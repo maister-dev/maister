@@ -53,6 +53,7 @@ import {
   structuredAskDeclaration,
 } from "@/lib/structured-ask";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import { decodeAssignmentQuestionSubject } from "@/lib/specialist-assignments/question-authority";
 import { requireProjectAction } from "@/lib/authz";
 import {
@@ -1230,12 +1231,17 @@ async function handlePermissionResponse(
     if (closedBefore) return closedAnswerRefusal(closedBefore);
     if (hitlRow.response === null) throw closedUnansweredRefusal();
   }
-  const assignmentClaim = await claimAssignmentForResponse({
+  const assignmentInput = {
     db,
     hitlRequestId,
     projectId: runRow.projectId,
     actor: args.actor,
-  });
+  };
+  const projectScratch =
+    runRow.runKind === "scratch" && typeof runRow.projectId === "string";
+  let assignmentClaim = projectScratch
+    ? null
+    : await claimAssignmentForResponse(assignmentInput);
 
   // Phase 1: claim the row with a row-level lock. Two semantics co-exist:
   //   1. unclaimed → CAS the response with our optionId
@@ -1247,11 +1253,29 @@ async function handlePermissionResponse(
   // "another request already finished — return 200 idempotently".
 
   const claim: PermissionClaim = await db.transaction(async (tx: any) => {
-    const lockedRunRows = await tx
-      .select()
-      .from(runs)
-      .where(eq(runs.id, runId))
-      .for("update");
+    if (projectScratch) {
+      await lockScratchRunRows(tx, runId);
+      const actor = args.actor;
+
+      if (actor.kind === "user")
+        await authorizeProjectScratchRun(
+          tx,
+          runId,
+          actor.userId,
+          "answerHitl",
+          { authMode: actor.personalTokenId ? "user" : "session" },
+        );
+      else
+        await assertScratchRunVisibleForActor(
+          tx,
+          runId,
+          actor.ownerUserId ?? null,
+        );
+    }
+    const runQuery = tx.select().from(runs).where(eq(runs.id, runId));
+    const lockedRunRows = await (projectScratch
+      ? runQuery
+      : runQuery.for("update"));
     const lockedHitl = await lockHitlRow(tx, hitlRequestId);
     const lockedRun = lockedRunRows[0];
 
@@ -1311,6 +1335,11 @@ async function handlePermissionResponse(
         tx,
       );
     }
+    if (projectScratch)
+      assignmentClaim = await claimAssignmentForResponse({
+        ...assignmentInput,
+        db: tx,
+      });
     if (lockedHitl.respondedAt) {
       if (lockedHitl.response === null) throw closedUnansweredRefusal();
       const stored = (lockedHitl.response ?? {}) as { optionId?: string };

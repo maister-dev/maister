@@ -613,6 +613,30 @@ export async function listBranches(
   }
 }
 
+export async function hasTagContainingCommit(
+  projectRepoPath: string,
+  commit: string,
+): Promise<boolean> {
+  const repo = validate(absolutePathSchema, projectRepoPath, "projectRepoPath");
+  const sha = validate(gitCommitSchema, commit, "commit");
+
+  try {
+    const { stdout } = await runGit(repo, [
+      "for-each-ref",
+      "--format=%(refname)",
+      `--contains=${sha}`,
+      "--count=1",
+      "refs/tags",
+    ]);
+
+    return stdout.trim() !== "";
+  } catch (err) {
+    throw new MaisterError("CONFLICT", "Git tag reachability check failed", {
+      cause: asError(err),
+    });
+  }
+}
+
 export type DiffRunWorkspaceArgs = {
   projectRepoPath: string;
   baseCommit: string;

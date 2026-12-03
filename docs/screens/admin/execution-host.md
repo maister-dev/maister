@@ -38,9 +38,9 @@ The scheduler panel links to `/admin/scheduler`; non-private run rows link to
 authorized run details (`title: null`, `href: null`, `canOpen: false` for
 another user's `private` scratch). Diagnostic panels are read-only; the
 **Active Slots** panel *(Implemented — ADR-233)* exposes one scoped mutation route
-for global admins (`POST /api/admin/execution-host/slots/{runId}/stop`), which
-returns strictly `{ ok, runId, runStatus, supervisorStopped }` with zero private
-content fields.
+for global admins (`POST /api/admin/execution-host/slots/{runId}/stop`).
+Successful stops return `{ ok, runId, runStatus, supervisorStopped }` with
+only operational fields.
 
 ## Layout
 
@@ -188,4 +188,6 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   leakage) and operational **Stop** (`ConfirmDialog` →
   `POST /api/admin/execution-host/slots/{runId}/stop` returning strictly
   `{ ok, runId, runStatus, supervisorStopped }`) while keeping direct content
-  routes at `404`.
+  routes at `404`. If the Run settles before the stop applies, the panel
+  refreshes Active Slots and announces the observed state from
+  `409 slot_already_settled`.

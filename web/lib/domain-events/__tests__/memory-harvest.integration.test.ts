@@ -7,7 +7,9 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { harvestEvents } from "@/lib/domain-events/memory-harvest";
+import { users } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { seedScratchRun } from "@/test-support/execution-host-seed";
 import {
   GRAPH_ONLY_CUTOVER_REASON,
   GRAPH_ONLY_CUTOVER_SOURCE,
@@ -126,6 +128,46 @@ beforeEach(async () => {
 });
 
 describe("memory_harvest consumer (T3.2)", () => {
+  it("does not publish a Scratch lesson if sharing ends while distillation is in flight", async () => {
+    const authorId = randomUUID();
+
+    await ctx.db
+      .insert(users)
+      .values({ id: authorId, email: `${authorId}@test.local` });
+    const { runId } = await seedScratchRun(ctx.db, {
+      projectId,
+      createdByUserId: authorId,
+      visibility: "project",
+    });
+    const event = await insertEvent({ kind: "run.crashed", projectId, runId });
+    let distillCalls = 0;
+    let embedCalls = 0;
+    const client = makeClient({
+      async complete(): Promise<string> {
+        distillCalls++;
+        await ctx.db.execute(
+          sql`UPDATE scratch_runs SET visibility='private' WHERE run_id=${runId}`,
+        );
+
+        return VALID_LESSON;
+      },
+      async embed(texts: string[]): Promise<number[][]> {
+        embedCalls++;
+
+        return texts.map(() => embedVector());
+      },
+    });
+
+    await harvestEvents([event], {
+      db: ctx.db,
+      resolveClient: resolve(client),
+    });
+
+    expect(distillCalls).toBe(1);
+    expect(embedCalls).toBe(0);
+    expect(await activeCount(projectId)).toBe(0);
+  });
+
   it("harvests a run-terminal event into a lesson with provenance FKs", async () => {
     const runId = await seedRun(projectId);
     const event = await insertEvent({

@@ -31,6 +31,7 @@ import { getDb } from "@/lib/db/client";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { isGraphOnlyCutoverFailure } from "@/lib/domain-events/cutover";
+import { projectAutomationEventIsAvailable } from "@/lib/domain-events/project-automation";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { nextFireAt } from "@/lib/run-schedules/cron";
@@ -779,6 +780,13 @@ export function buildAgentTriggersConsumer(
           );
           continue;
         }
+        if (!(await projectAutomationEventIsAvailable(_db, event))) {
+          log.debug(
+            { eventId: event.id },
+            "project automation source unavailable",
+          );
+          continue;
+        }
 
         // A Human-ask answer is a directed handoff, not a public event
         // subscription. It bypasses schedules and checks only the original
@@ -919,6 +927,7 @@ export function buildAgentTriggersConsumer(
                 .select({
                   sourceAgentId: runs.sourceAgentId,
                   agentId: runs.agentId,
+                  runKind: runs.runKind,
                 })
                 .from(runs)
                 .where(
@@ -1017,6 +1026,16 @@ export function buildAgentTriggersConsumer(
                 )
               )
                 throw error;
+              if (
+                error.details?.reason ===
+                "project_automation_source_unavailable"
+              ) {
+                log.debug(
+                  { eventId: event.id },
+                  "project automation source no longer available",
+                );
+                continue;
+              }
               const reason =
                 typeof error.details?.reason === "string" &&
                 (PROJECT_EVENT_REASON_CODES as readonly string[]).includes(
@@ -1197,6 +1216,13 @@ export function buildAgentTriggersConsumer(
 
             ownerSelected = true;
             try {
+              const {
+                _maisterProjectAutomationRestricted: scratchEligibility,
+                ...payload
+              } = event.payload;
+              const scratchSource =
+                typeof scratchEligibility === "boolean" ||
+                producing?.runKind === "scratch";
               const result = await launch({
                 agentId: row.agentId,
                 projectId: row.projectId,
@@ -1206,7 +1232,10 @@ export function buildAgentTriggersConsumer(
                   eventId: Number(event.id),
                   payload: {
                     kind: event.kind,
-                    payload: event.payload as Record<string, unknown>,
+                    payload,
+                    ...(scratchSource && event.runId !== null
+                      ? { scratchSourceRunId: event.runId }
+                      : {}),
                   },
                 },
                 agentScheduleId: row.scheduleId,

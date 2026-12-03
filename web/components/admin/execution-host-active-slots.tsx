@@ -39,6 +39,7 @@ const slotColumns = [
 function StopSlotButton({ runId }: { runId: string }): ReactElement {
   const t = useTranslations("adminExecutionHost");
   const tCommon = useTranslations("common");
+  const tStatus = useTranslations("run.runStatus");
   const router = useRouter();
   const feedback = useFeedback();
   const titleId = useId();
@@ -58,6 +59,31 @@ function StopSlotButton({ runId }: { runId: string }): ReactElement {
       );
 
       if (!response.ok) {
+        if (response.status === 409) {
+          const body: {
+            code?: unknown;
+            details?: { reason?: unknown; runStatus?: unknown };
+          } = await response.json();
+          const detail = body?.details;
+
+          if (
+            body?.code === "CONFLICT" &&
+            detail?.reason === "slot_already_settled" &&
+            typeof detail.runStatus === "string" &&
+            tStatus.has(detail.runStatus)
+          ) {
+            feedback.error({
+              message: t("activeSlots.stopAlreadySettled", {
+                status: tStatus(detail.runStatus),
+              }),
+              mutationId: `admin-stop-already-settled:${runId}:${detail.runStatus}`,
+            });
+            setOpen(false);
+            router.refresh();
+
+            return;
+          }
+        }
         setError(true);
 
         return;

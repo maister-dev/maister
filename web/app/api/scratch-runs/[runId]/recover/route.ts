@@ -38,7 +38,6 @@ import {
 import {
   loadScratchRecoveryRows,
   respawnScratchSession,
-  rollbackScratchClaim,
 } from "@/lib/scratch-runs/respawn";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import {
@@ -152,19 +151,31 @@ export async function POST(
     // ADR-097: project scratch runs enforce visibility + operate gate; a
     // project-less assistant run is bound to its launching user AND a live
     // working-dir lock — driving a resume writes into the locked dir.
-    if (owner.projectId) {
-      await authorizeProjectScratchRun(
-        db as unknown as ExecutionDb,
-        runId,
+    const authorizeRecovery = async (
+      connection: ExecutionDb,
+    ): Promise<void> => {
+      if (owner.projectId) {
+        await authorizeProjectScratchRun(
+          connection,
+          runId,
+          user.id,
+          "operateScratchRun",
+          { authMode: "session" },
+        );
+
+        return;
+      }
+      await assertLocalPackageAssistantActor(
+        owner,
         user.id,
-        "operateScratchRun",
-        { authMode: "session" },
+        {
+          requireLock: true,
+        },
+        connection,
       );
-    } else {
-      await assertLocalPackageAssistantActor(owner, user.id, {
-        requireLock: true,
-      });
-    }
+    };
+
+    await authorizeRecovery(db as unknown as ExecutionDb);
     const rows = await loadScratchRecoveryRows(db, runId);
     const { run, scratch, workspaceRemoved, acpSessionId, hostSessionId } =
       rows;
@@ -211,6 +222,8 @@ export async function POST(
     });
     const { action } = decision;
 
+    if (action !== "recover")
+      await authorizeRecovery(db as unknown as ExecutionDb);
     if (action === "open") {
       return NextResponse.json({
         runId,
@@ -244,20 +257,23 @@ export async function POST(
       );
     }
 
-    // Claim first: CAS `Crashed → Running` and mint the `scratch_recover`
-    // generation in the same tx (a concurrent recover loses the CAS → 409).
+    const prompt = body.prompt;
+    const preparedPayload = {
+      stepId: scratchStepId(),
+      prompt: normalizeScratchPrompt(prompt, rows.executor.agent, { runId }),
+    };
+    // Serialize admission, placement and the accepted prompt against hiding and
+    // other Scratch lifecycle writers before dispatching to the host.
     // The CAS is the literal `Crashed`, never the status this request read: a
     // budget-`Failed` or a parked `NeedsInputIdle` run is not recoverable. The
     // create then rides the client bound to that generation; a create failure
     // rolls the claim back. The ADR-097 working-dir confinement rides the
     // adopted handle (directory adoption of the package dir), no longer a wire
     // field.
-    const claimed = await db.transaction(async (tx: Db) => {
-      const [source] = await tx
-        .select()
-        .from(runs)
-        .where(eq(runs.id, runId))
-        .for("update");
+    const claimed = await db.transaction(async (tx: ExecutionDb) => {
+      await lockScratchRunRows(tx, runId);
+      await authorizeRecovery(tx);
+      const [source] = await tx.select().from(runs).where(eq(runs.id, runId));
 
       if (source?.status !== "Crashed") return null;
       const claimedRows = await tx
@@ -277,8 +293,7 @@ export async function POST(
       const [dialog] = await tx
         .select({ dialogStatus: scratchRuns.dialogStatus })
         .from(scratchRuns)
-        .where(eq(scratchRuns.runId, runId))
-        .for("update");
+        .where(eq(scratchRuns.runId, runId));
 
       if (dialog?.dialogStatus !== "Crashed")
         throw notRecoverable(runId, "Crashed");
@@ -306,14 +321,24 @@ export async function POST(
         );
       }
 
-      const assignment = await mintPlacement(tx as unknown as ExecutionDb, {
+      const assignment = await mintPlacement(tx, {
         runId,
         reason: "scratch_recover",
         host: placementHost,
       });
+      const queued = await queueScratchRecoverMessageBehind(tx, runId, prompt);
+      const message = queued
+        ? null
+        : await appendScratchMessage(tx, {
+            runId,
+            role: "user",
+            content: prompt,
+            delivery: "prompted",
+          });
 
       return {
         ...assignment,
+        prepared: { queued, messageId: message?.id ?? null },
         observed: {
           status: "Crashed" as const,
           currentStepId: source.currentStepId as string | null,
@@ -328,52 +353,7 @@ export async function POST(
         `scratch run ${runId} left Crashed concurrently — recover refused`,
       );
     }
-    const observed = claimed.observed;
-
-    const prompt = body.prompt;
-    const preparedPayload = {
-      stepId: scratchStepId(),
-      prompt: normalizeScratchPrompt(prompt, rows.executor.agent, { runId }),
-    };
-    const prepared = await db
-      .transaction(async (tx: Db) => {
-        await lockScratchRunRows(tx as unknown as ExecutionDb, runId);
-        const [current] = await tx
-          .select()
-          .from(runs)
-          .where(eq(runs.id, runId));
-
-        if (
-          current?.status !== "Running" ||
-          current.executionAssignmentId !== claimed.id
-        )
-          throw notRecoverable(runId, current?.status ?? "missing");
-        const queued = await queueScratchRecoverMessageBehind(
-          tx,
-          runId,
-          prompt,
-        );
-        const message = queued
-          ? null
-          : await appendScratchMessage(tx as unknown as ExecutionDb, {
-              runId,
-              role: "user",
-              content: prompt,
-              delivery: "prompted",
-            });
-
-        return { queued, messageId: message?.id ?? null };
-      })
-      .catch(async (error: unknown) => {
-        await rollbackScratchClaim(
-          db,
-          runId,
-          claimed.id,
-          observed,
-          "scratch_recover_rollback",
-        );
-        throw error;
-      });
+    const { observed, prepared } = claimed;
     const { execution, session, createOwner } = await respawnScratchSession({
       db,
       hosts,

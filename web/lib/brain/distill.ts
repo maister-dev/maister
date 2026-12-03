@@ -224,7 +224,11 @@ export function buildDistillPrompt(
 
 export async function distill(
   input: DistillInput,
-  opts: { db?: DistillDb; client?: OpenAiCompatibleClient } = {},
+  opts: {
+    db?: DistillDb;
+    client?: OpenAiCompatibleClient;
+    authorizeProviderCall?: () => Promise<void>;
+  } = {},
 ): Promise<DistilledLesson | null> {
   const db = opts.db ?? (getDb() as unknown as DistillDb);
   const client =
@@ -239,6 +243,7 @@ export async function distill(
   // Up to 2 attempts (one in-process retry). Invalid both times → null; the
   // harvest consumer logs + skips (a permanent failure, never a poison loop).
   for (let attempt = 0; attempt < 2; attempt++) {
+    await opts.authorizeProviderCall?.();
     const raw = await client.complete(prompt, {
       json: true,
       maxTokens: DISTILL_MAX_TOKENS,

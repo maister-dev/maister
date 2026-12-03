@@ -3824,6 +3824,7 @@ export type StopScratchWorkbenchResult = {
   runStatus: RunStatus;
   supervisorStopped: boolean;
   workspaceActive: boolean;
+  stopped: boolean;
 };
 
 async function deleteScratchSupervisorSessionIfLive(
@@ -3977,6 +3978,7 @@ export async function stopScratchWorkbench(
       runStatus: terminal.runStatus,
       supervisorStopped: false,
       workspaceActive: Boolean(workspace && !workspace.removedAt),
+      stopped: false,
     };
   }
 
@@ -3998,7 +4000,7 @@ export async function stopScratchWorkbench(
     );
   }
 
-  const stopped = await db.transaction(async (tx: Db) => {
+  const outcome = await db.transaction(async (tx: Db) => {
     // Re-checked under the run's locks (`runs`, then the dialog): a concurrent
     // stop, discard or crash that ended the dialog first wins, and this one
     // writes — and emits — nothing.
@@ -4008,11 +4010,17 @@ export async function stopScratchWorkbench(
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId));
 
-    if (!locked) return false;
+    if (!locked) throw unavailableScratchRun();
     if (isTerminalScratchDialogStatus(locked.dialogStatus)) {
       await closeOpenScratchPermissions(tx, runId, now);
+      const [settled] = await tx
+        .select({ runStatus: runs.status })
+        .from(runs)
+        .where(eq(runs.id, runId));
 
-      return false;
+      if (!settled) throw unavailableScratchRun();
+
+      return { ...locked, ...settled, stopped: false };
     }
     await tx
       .update(scratchRuns)
@@ -4052,29 +4060,24 @@ export async function stopScratchWorkbench(
         cause: { code: null, reason: "stop", source: "operator" },
       });
 
-    return true;
+    return {
+      dialogStatus: nextDialogStatus,
+      runStatus: nextRunStatus,
+      stopped: true,
+    };
   });
 
-  if (!stopped) {
-    const [current] = await db
-      .select({ dialogStatus: scratchRuns.dialogStatus })
-      .from(scratchRuns)
-      .where(eq(scratchRuns.runId, runId));
-
+  if (!outcome.stopped) {
     log.info(
-      { runId, dialogStatus: current?.dialogStatus ?? null },
+      {
+        runId,
+        dialogStatus: outcome.dialogStatus,
+        runStatus: outcome.runStatus,
+      },
       "scratch stop lost to a concurrent terminal transition",
     );
 
-    return {
-      runId,
-      dialogStatus: current?.dialogStatus ?? scratch.dialogStatus,
-      runStatus: runStatusForDialogStatus(
-        current?.dialogStatus ?? scratch.dialogStatus,
-      ),
-      supervisorStopped,
-      workspaceActive,
-    };
+    return { runId, ...outcome, supervisorStopped, workspaceActive };
   }
 
   if (nextDialogStatus === "Abandoned" && run.localPackageId) {
@@ -4110,8 +4113,7 @@ export async function stopScratchWorkbench(
 
   return {
     runId,
-    dialogStatus: nextDialogStatus,
-    runStatus: nextRunStatus,
+    ...outcome,
     supervisorStopped,
     workspaceActive,
   };

@@ -1,6 +1,8 @@
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -13,6 +15,7 @@ import {
   vi,
 } from "vitest";
 
+import { POST as stopSlot } from "@/app/api/admin/execution-host/slots/[runId]/stop/route";
 import * as fullSchema from "@/lib/db/schema";
 import {
   getAdminExecutionHostStatus,
@@ -26,6 +29,7 @@ import {
 } from "@/lib/queries/observatory";
 import { getObservatoryOverview } from "@/lib/queries/observatory-overview";
 import { loadRunTimings } from "@/lib/queries/run-timing";
+import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import {
   seedLocalHost,
   seedScratchRun,
@@ -47,6 +51,11 @@ vi.mock("@/lib/execution-host/platform-status", () => ({
 vi.mock("@/lib/authz", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/authz")>()),
   requireGlobalRole: requireGlobalRoleMock,
+}));
+
+vi.mock("@/lib/db/client", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/db/client")>()),
+  getDb: () => testDatabase.db,
 }));
 
 let testDatabase: StartedPostgresTestDb;
@@ -138,6 +147,83 @@ async function seedProject(name: string): Promise<{
 }
 
 describe("VIS-10 & VIS-12: Admin Execution Host activeSlots & Observatory visibility", () => {
+  it("reports the winning Scratch state when an admin stop loses the settlement lock", async () => {
+    const admin = await seedUser({ role: "admin", name: "Stop Operator" });
+    const author = await seedUser({ role: "member", name: "Scratch Author" });
+    const project = await seedProject("Settlement Project");
+    const { runId } = await seedScratchRun(testDatabase.db, {
+      projectId: project.id,
+      createdByUserId: author.id,
+      visibility: "private",
+      status: "Running",
+      dialogStatus: "Running",
+      name: "CANARY_PRIVATE_SETTLEMENT",
+    });
+
+    requireGlobalRoleMock.mockResolvedValue(admin);
+    const locked = Promise.withResolvers<number>();
+    const finish = Promise.withResolvers<void>();
+    const fixtureDb = testDatabase.db as unknown as Db;
+    const completing = fixtureDb.transaction(async (tx) => {
+      await lockScratchRunRows(tx, runId);
+      const { rows } = await tx.execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
+
+      locked.resolve(rows[0].pid);
+      await finish.promise;
+      await tx
+        .update(fullSchema.scratchRuns)
+        .set({ dialogStatus: "Done" })
+        .where(eq(fullSchema.scratchRuns.runId, runId));
+      await tx
+        .update(fullSchema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(fullSchema.runs.id, runId));
+    });
+    const holderPid = await locked.promise;
+    const stopping = stopSlot(
+      new Request(
+        `http://localhost/api/admin/execution-host/slots/${runId}/stop`,
+        {
+          method: "POST",
+          headers: { origin: "http://localhost" },
+        },
+      ),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    try {
+      await vi.waitFor(async () => {
+        const result = await testDatabase.pool.query(
+          "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+          [holderPid],
+        );
+
+        expect(result.rows).toHaveLength(1);
+      });
+    } finally {
+      finish.resolve();
+      await completing;
+    }
+
+    const response = await stopping;
+    const body = await response.json();
+
+    expect(response.status, JSON.stringify(body)).toBe(409);
+    expect(body).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "slot_already_settled", runStatus: "Done" },
+    });
+    expect(JSON.stringify(body)).not.toContain("CANARY_PRIVATE_SETTLEMENT");
+    const [settled] = await testDatabase.db
+      .select({ status: fullSchema.runs.status })
+      .from(fullSchema.runs)
+      .where(eq(fullSchema.runs.id, runId));
+
+    expect(settled?.status).toBe("Done");
+  });
+
   it("VIS-10: projects activeSlots across all 5 active statuses, reuses loadRunTimings & base rollups, and anonymizes foreign private scratches", async () => {
     const admin = await seedUser({ role: "admin", name: "Admin Operator" });
     const author = await seedUser({ role: "member", name: "Scratch Author" });

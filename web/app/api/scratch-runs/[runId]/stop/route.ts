@@ -67,7 +67,15 @@ export async function POST(
       });
     }
 
-    return NextResponse.json(await stopScratchWorkbench(runId));
+    const result = await stopScratchWorkbench(runId);
+
+    return NextResponse.json({
+      runId: result.runId,
+      dialogStatus: result.dialogStatus,
+      runStatus: result.runStatus,
+      supervisorStopped: result.supervisorStopped,
+      workspaceActive: result.workspaceActive,
+    });
   } catch (err) {
     return scratchRouteErrorResponse(err, {
       log,

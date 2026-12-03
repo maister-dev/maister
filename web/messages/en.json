@@ -1743,7 +1743,7 @@
       "confirmShareBody": "Project members with access will be able to read the conversation history and view its diff and files.",
       "confirmShareAction": "Share with project",
       "confirmHideTitle": "Make this conversation private?",
-      "confirmHideBody": "Other project members will lose access to the conversation, its history, diff, and files.",
+      "confirmHideBody": "Other project members will lose access to this conversation, its history, diff, and files in MAIster. Work you already published to Git stays available there.",
       "confirmHideAction": "Make private",
       "linkedCannotHide": "Conversations linked to a task cannot be made private.",
       "updated": "Visibility updated."
@@ -4433,6 +4433,7 @@
       "stopConfirmBody": "Stopping run {runId} will interrupt execution and free its slot.",
       "stopConfirmAction": "Stop run",
       "stopSuccess": "Run stopped.",
+      "stopAlreadySettled": "Run reached {status} before Stop could apply.",
       "stopFailed": "Could not stop the run. Try again.",
       "fields": {
         "author": "Author",

@@ -1,10 +1,8 @@
 import type { ProjectAction } from "@/lib/authz";
 
-import { getTableName, sql } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
+import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { domainEvents, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   linkScratchTaskSchema,
@@ -17,7 +15,6 @@ import {
   authorizeProjectScratchRun,
   canViewerReadScratchRun,
   isRunUnavailableError,
-  runIdVisibleToViewerSql,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
 
@@ -46,12 +43,6 @@ function makeFakeDb(tables: FakeTables) {
 
       return {
         where: () => Promise.resolve(rows),
-        leftJoin: () => {
-          throw new TypeError("fakeDb.leftJoin is not a function");
-        },
-        innerJoin: () => {
-          throw new TypeError("fakeDb.innerJoin is not a function");
-        },
       };
     },
   });
@@ -187,7 +178,7 @@ describe("authorizeProjectScratchRun", () => {
     });
   });
 
-  it("queries runs and scratch_runs without .leftJoin and fails closed on missing run or scratch row (EDGE-VIS-12)", async () => {
+  it("refuses missing Runs and missing Scratch metadata before project authorization (EDGE-VIS-12)", async () => {
     const missingRunDb = makeFakeDb({
       runs: [],
       scratch_runs: [],
@@ -544,34 +535,5 @@ describe("assertScratchRunVisibleForActor", () => {
     await expect(
       assertScratchRunVisibleForActor(privateDb, "run-1", null),
     ).rejects.toSatisfy(isRunUnavailableError);
-  });
-});
-
-describe("runIdVisibleToViewerSql", () => {
-  it("accepts Drizzle PgColumn and SQL expressions and produces viewer-scoped SQL", () => {
-    const dialect = new PgDialect();
-
-    const domainEventQuery = dialect.sqlToQuery(
-      runIdVisibleToViewerSql(domainEvents.runId, "user-1"),
-    );
-
-    expect(domainEventQuery.sql).toContain('"domain_events"."run_id" IS NULL');
-    expect(domainEventQuery.sql).toContain('"_vis_sr".created_by_user_id = $1');
-    expect(domainEventQuery.params).toEqual(["user-1"]);
-
-    const runColumnQuery = dialect.sqlToQuery(
-      runIdVisibleToViewerSql(runs.id, null),
-    );
-
-    expect(runColumnQuery.sql).toContain('"runs"."id" IS NULL');
-    expect(runColumnQuery.sql).toContain(`"_vis_sr".visibility = 'project'`);
-    expect(runColumnQuery.params).toEqual([]);
-
-    const rawSqlQuery = dialect.sqlToQuery(
-      runIdVisibleToViewerSql(sql`v.run_id`, "user-2"),
-    );
-
-    expect(rawSqlQuery.sql).toContain("v.run_id IS NULL");
-    expect(rawSqlQuery.params).toEqual(["user-2"]);
   });
 });

@@ -3,14 +3,20 @@ import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { Client } from "pg";
 import { expect, it } from "vitest";
 
+import { mainMigrationHash } from "@/lib/db/check-migrations";
 import { createMigrationRootThrough } from "@/lib/db/m43-cutover-migration-root";
-import { migrateTestDatabase } from "@/test-support/migrate-test-database";
+import {
+  migrateTestDatabase,
+  retireIdleTestDatabaseSessions,
+} from "@/test-support/migrate-test-database";
 import {
   startBarePostgresTestDb,
   startMainPostgresTestDb,
@@ -27,8 +33,9 @@ type MigrationLedger = "__drizzle_migrations" | "__drizzle_brain_migrations";
 type AppliedMigration = Readonly<{ hash: string; created_at: string }>;
 
 async function runMigrationCli(
-  database: StartedPostgresTestDb,
-  script: "migrate.ts" | "migrate-brain.ts",
+  database: Pick<StartedPostgresTestDb, "databaseUrl">,
+  script: "migrate.ts" | "migrate-brain.ts" | "check.ts",
+  cwd: string = process.cwd(),
 ): Promise<MigrationCliResult> {
   const url = new URL(database.databaseUrl);
 
@@ -37,13 +44,18 @@ async function runMigrationCli(
   try {
     const result = await execFileAsync(
       resolve("node_modules/.bin/tsx"),
-      ["--import", "./scripts/_register-shim.mjs", `lib/db/${script}`],
+      [
+        "--import",
+        resolve("scripts/_register-shim.mjs"),
+        resolve(`lib/db/${script}`),
+      ],
       {
-        cwd: process.cwd(),
+        cwd,
         env: {
           ...process.env,
           DB_URL: url.toString(),
           MAISTER_UPGRADE_MAINTENANCE: "1",
+          TSX_TSCONFIG_PATH: resolve("tsconfig.json"),
         },
         timeout: 45_000,
       },
@@ -66,6 +78,125 @@ async function runMigrationCli(
     };
   }
 }
+
+it("fences migration 0440 until the predecessor connection closes and refuses its journal after cutover", async () => {
+  const database = await startBarePostgresTestDb({
+    databaseName: "scratch_visibility_cutover",
+  });
+  const predecessorMigrations = await createMigrationRootThrough(
+    resolve("lib/db/migrations"),
+    "0439_attention_wake",
+  );
+  const predecessorRelease = await mkdtemp(
+    join(tmpdir(), "maister-before-0440-"),
+  );
+
+  try {
+    await migrateTestDatabase(database.pool, {
+      migrationsFolder: predecessorMigrations,
+    });
+    await database.pool.query(`
+      CREATE ROLE scratch_cutover_migrator LOGIN PASSWORD 'scratch-cutover-fixture';
+      GRANT USAGE ON SCHEMA drizzle TO scratch_cutover_migrator;
+      GRANT SELECT ON drizzle.__drizzle_migrations TO scratch_cutover_migrator;
+    `);
+    const restrictedUrl = new URL(database.databaseUrl);
+
+    restrictedUrl.username = "scratch_cutover_migrator";
+    restrictedUrl.password = "scratch-cutover-fixture";
+    const before = await appliedMigrations(database, "__drizzle_migrations");
+
+    await retireIdleTestDatabaseSessions(database.pool);
+    await mkdir(join(predecessorRelease, "lib", "db"), { recursive: true });
+    await symlink(
+      predecessorMigrations,
+      join(predecessorRelease, "lib", "db", "migrations"),
+      "dir",
+    );
+
+    const beforeCheck = await runMigrationCli(
+      database,
+      "check.ts",
+      predecessorRelease,
+    );
+
+    expect(beforeCheck.exitCode, beforeCheck.output).toBe(0);
+
+    const predecessorReader = new Client({
+      connectionString: database.databaseUrl,
+    });
+
+    await predecessorReader.connect();
+    try {
+      const {
+        rows: [predecessor],
+      } = await predecessorReader.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+      const restrictedInspector = new Client({
+        connectionString: restrictedUrl.href,
+      });
+
+      await restrictedInspector.connect();
+      try {
+        const visible = await restrictedInspector.query<{
+          backend_type: string | null;
+        }>(
+          "SELECT backend_type FROM pg_stat_activity WHERE datname = current_database() AND pid = $1",
+          [predecessor.pid],
+        );
+
+        expect(visible.rows).toEqual([{ backend_type: null }]);
+      } finally {
+        await restrictedInspector.end();
+      }
+
+      const refusal = await runMigrationCli(
+        { databaseUrl: restrictedUrl.href },
+        "migrate.ts",
+      );
+
+      expect(refusal.exitCode, refusal.output).toBe(1);
+      expect(refusal.output).toContain(
+        "scratch_visibility_requires_drained_database",
+      );
+      expect(
+        (
+          await predecessorReader.query<AppliedMigration>(
+            "SELECT hash,created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
+          )
+        ).rows,
+      ).toEqual(before);
+    } finally {
+      await predecessorReader.end();
+    }
+
+    const migrated = await runMigrationCli(database, "migrate.ts");
+
+    expect(migrated.exitCode, migrated.output).toBe(0);
+    const cutoverHash = mainMigrationHash("0440_scratch_run_visibility");
+
+    expect(
+      await appliedMigrations(database, "__drizzle_migrations"),
+    ).toContainEqual(expect.objectContaining({ hash: cutoverHash }));
+
+    const rollback = await runMigrationCli(
+      database,
+      "check.ts",
+      predecessorRelease,
+    );
+
+    expect(rollback.exitCode, rollback.output).toBe(1);
+    expect(rollback.output).toMatch(
+      /ahead of this binary.*0439_attention_wake/,
+    );
+    expect(rollback.output).toContain(cutoverHash.slice(0, 12));
+  } finally {
+    await rm(predecessorRelease, { recursive: true, force: true });
+    await rm(predecessorMigrations, { recursive: true, force: true });
+    await database.stop();
+  }
+}, 90_000);
 
 async function appliedMigrations(
   database: StartedPostgresTestDb,
@@ -166,6 +297,9 @@ it("bounds the actual main upgrade after0230, preserves its ledger on lock refus
       runMigrationCli(database, "migrate.ts"),
     );
 
+    blocker.release();
+    blocker = undefined;
+
     expect(refused.exitCode, refused.output).not.toBe(0);
     expect(refused.output).toContain("lock timeout");
     expect(await appliedMigrations(database, "__drizzle_migrations")).toEqual(
@@ -179,6 +313,7 @@ it("bounds the actual main upgrade after0230, preserves its ledger on lock refus
       ).rows,
     ).toEqual([]);
     await requireSessionBoundsBeforeDdl(database);
+    await retireIdleTestDatabaseSessions(database.pool);
     const recovered = await runMigrationCli(database, "migrate.ts");
 
     expect(recovered.exitCode, recovered.output).toBe(0);

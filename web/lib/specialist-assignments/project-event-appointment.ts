@@ -17,6 +17,7 @@ import { projectEventSourceReviewSchema } from "@/lib/agents/project-source-revi
 import { resolveProjectEventChainDepth } from "@/lib/agents/chain-depth";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
+import { lockProjectAutomationSource } from "@/lib/domain-events/project-automation";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
@@ -176,6 +177,7 @@ async function loadReviewedProjectEventSource(
     await tx.execute(
       sql`SELECT id FROM runs WHERE id=${source.producing_id} FOR SHARE`,
     );
+    await lockProjectAutomationSource(tx, source.project_id, reference.eventId);
     restrictions = source.source_capture.restrictions;
   } else if (source.event_actor_type !== "user")
     throw new MaisterError(

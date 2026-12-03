@@ -1816,6 +1816,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         ["main", "node:fs/promises.rm", "remove"],
         ["applyExecutionAbStage", "node:fs/promises.rm", "remove"],
+        ["applyMainLineage", "node:fs/promises.rm", "remove"],
       ],
       {
         authority:

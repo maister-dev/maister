@@ -140,4 +140,36 @@ describe("ExecutionHostActiveSlots", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(refresh).toHaveBeenCalledOnce();
   });
+
+  it("refreshes and reports the settled status when a stop did not win", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            code: "CONFLICT",
+            details: { reason: "slot_already_settled", runStatus: "Done" },
+          },
+          { status: 409 },
+        ),
+      ),
+    );
+    await mount();
+    const stop = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop run private-slot"]',
+    )!;
+
+    await act(async () => stop.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const confirm = Array.from(dialog.querySelectorAll("button")).find(
+      (button) => button.textContent === "Stop run",
+    )!;
+
+    await act(async () => confirm.click());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.textContent).toContain(
+      "Run reached Done before Stop could apply.",
+    );
+  });
 });

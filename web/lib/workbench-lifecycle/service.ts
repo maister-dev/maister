@@ -2610,10 +2610,23 @@ async function stopRunByKind(
     case "scratch": {
       const result = await deps.stopScratchWorkbench(runId);
 
+      if (result.runStatus !== "Review" && result.runStatus !== "Abandoned")
+        throw new MaisterError(
+          "CONFLICT",
+          "Scratch run changed before stop could apply",
+          {
+            details: {
+              reason: "run_state_changed",
+              runId,
+              status: result.runStatus,
+            },
+          },
+        );
+
       return {
         ok: true,
         runId,
-        runStatus: result.runStatus === "Review" ? "Review" : "Abandoned",
+        runStatus: result.runStatus,
         supervisorStopped: result.supervisorStopped,
       };
     }
@@ -3010,12 +3023,8 @@ function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
     stopScratchWorkbench: async (runId) => {
       const { stopScratchWorkbench } =
         await import("@/lib/scratch-runs/service");
-      const result = await stopScratchWorkbench(runId);
 
-      return {
-        runStatus: result.runStatus === "Review" ? "Review" : "Abandoned",
-        supervisorStopped: result.supervisorStopped,
-      };
+      return stopScratchWorkbench(runId);
     },
     assertWorkspaceRemovalAllowed,
     preserveWorktree,

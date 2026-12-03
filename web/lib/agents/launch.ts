@@ -112,6 +112,11 @@ import {
   retainDelegatedWorkInTransaction,
 } from "@/lib/specialist-assignments/delegated-intake";
 import { contentDigest } from "@/lib/evaluations/digest";
+import {
+  assertProjectAutomationSourceAvailable,
+  lockProjectAutomationSource,
+  scratchAutomationTriggerRunId,
+} from "@/lib/domain-events/project-automation";
 import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
 import { withSpecialistExecutor } from "@/lib/specialist-assignments/executor-lease";
 import {
@@ -1658,6 +1663,13 @@ async function launchAgentRunWithAdmission(
       return { deduped: true, triggerEventId: input.trigger.eventId };
     }
   }
+  if (input.trigger.source === "domain_event" && input.trigger.eventId != null)
+    await assertProjectAutomationSourceAvailable(
+      _db,
+      input.projectId,
+      input.trigger.eventId,
+      scratchAutomationTriggerRunId(input.trigger.payload),
+    );
 
   // M39 (ADR-106): branch on the flow_ref discriminant BEFORE the standalone
   // routing — an agent that declares a same-package flow drives that flow
@@ -2586,6 +2598,16 @@ async function launchAgentRunWithAdmission(
             "PRECONDITION",
             "Addressed package skill selection changed since the admitted Run",
             { details: { reason: "package_skill_view_integrity", runId } },
+          );
+        if (
+          input.trigger.source === "domain_event" &&
+          input.trigger.eventId != null
+        )
+          await lockProjectAutomationSource(
+            tx,
+            input.projectId,
+            input.trigger.eventId,
+            scratchAutomationTriggerRunId(input.trigger.payload),
           );
 
         const rows = await tx
@@ -5018,6 +5040,28 @@ async function driveAgentSession(
       return;
     }
   }
+  const projectEventSource =
+    !agentTurn &&
+    overridePrompt === undefined &&
+    !run.acpSessionId &&
+    run.companyId === null &&
+    run.projectId !== null &&
+    run.triggerSource === "domain_event" &&
+    run.triggerEventId !== null
+      ? {
+          projectId: run.projectId,
+          eventId: run.triggerEventId,
+          scratchRunId: scratchAutomationTriggerRunId(run.triggerPayload),
+        }
+      : null;
+
+  if (projectEventSource)
+    await assertProjectAutomationSourceAvailable(
+      _db,
+      projectEventSource.projectId,
+      projectEventSource.eventId,
+      projectEventSource.scratchRunId,
+    );
 
   const companyContext =
     run.companyId != null
@@ -6150,14 +6194,22 @@ async function driveAgentSession(
               },
             },
           );
-        agentTurn = await _db.transaction((tx: ExecutionDb) =>
-          admitAgentGenerationTurn(tx, {
+        agentTurn = await _db.transaction(async (tx: ExecutionDb) => {
+          if (projectEventSource)
+            await lockProjectAutomationSource(
+              tx,
+              projectEventSource.projectId,
+              projectEventSource.eventId,
+              projectEventSource.scratchRunId,
+            );
+
+          return admitAgentGenerationTurn(tx, {
             runId,
             assignmentId: execution.client.assignment.id,
             variant: ownedVariant,
             prompt,
-          }),
-        );
+          });
+        });
       }
       const ownedTurn = agentTurn;
 

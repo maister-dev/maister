@@ -14,6 +14,22 @@ export type TestDatabaseMigrationReceipt = {
   durationMs: number;
 };
 
+/** Retire the fixture's clients before a production migration checks for a drained database. */
+export async function retireIdleTestDatabaseSessions(
+  pool: Pool,
+): Promise<void> {
+  if (pool.totalCount !== pool.idleCount || pool.waitingCount > 0)
+    throw new Error("Migration fixture still owns active PostgreSQL clients");
+
+  while (pool.idleCount > 0) {
+    const client = await pool.connect();
+    const retired = new Promise<void>((resolve) => client.once("end", resolve));
+
+    client.release(true);
+    await retired;
+  }
+}
+
 /** Preserve Drizzle's ledger/transaction semantics with one pending-lineage submission. */
 export async function migrateTestDatabase(
   pool: Pool,

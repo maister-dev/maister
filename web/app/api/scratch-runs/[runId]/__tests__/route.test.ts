@@ -60,7 +60,7 @@ function tableOf(table: unknown): keyof Tables {
   throw new Error("unknown table");
 }
 
-const fakeDb = {
+const dbOperations = {
   execute: vi.fn(async () => ({ rows: [] })),
   select: () => ({
     from: (table: unknown) => ({
@@ -85,7 +85,12 @@ const fakeDb = {
 };
 
 vi.mock("@/lib/db/client", () => ({
-  getDb: () => fakeDb,
+  getDb: () => ({
+    ...dbOperations,
+    transaction: async <T>(
+      run: (tx: typeof dbOperations) => Promise<T>,
+    ): Promise<T> => run(dbOperations),
+  }),
 }));
 
 // M42 (ADR-114): the routes read runner identity + resume handle from the run's

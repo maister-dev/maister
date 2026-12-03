@@ -9,21 +9,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { createHitlAssignmentForRun } from "@/lib/assignments/service";
 import * as schema from "@/lib/db/schema";
 import {
   releaseAssignmentForRun,
   setDefaultTransportForTests,
 } from "@/lib/execution-host";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { createHitlRequest } from "@/lib/runs/hitl-create";
 import {
   launchScratchRunStaged,
   type ScratchRunResponse,
 } from "@/lib/scratch-runs/service";
+import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
+import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   createFakeExecutionHost,
@@ -39,6 +43,7 @@ const execFileAsync = promisify(execFile);
 
 const sessionState = vi.hoisted(() => ({
   userId: null as string | null,
+  beforeContext: undefined as (() => Promise<void>) | undefined,
 }));
 
 vi.mock("@/auth", () => ({
@@ -50,6 +55,22 @@ vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
+
+vi.mock("@/lib/runs/context-reader", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/lib/runs/context-reader")>();
+
+  return {
+    ...original,
+    readContextSnapshot: async (
+      ...args: Parameters<typeof original.readContextSnapshot>
+    ) => {
+      await sessionState.beforeContext?.();
+
+      return original.readContextSnapshot(...args);
+    },
+  };
+});
 
 let testDatabase: StartedPostgresTestDb;
 let db: StartedPostgresTestDb["db"];
@@ -71,6 +92,7 @@ type Routes = {
   launchPost: typeof import("@/app/api/scratch-runs/route").POST;
   detailGet: typeof import("@/app/api/scratch-runs/[runId]/route").GET;
   detailPatch: typeof import("@/app/api/scratch-runs/[runId]/route").PATCH;
+  hitlPost: typeof import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/respond/route").POST;
   visibilityPatch: typeof import("@/app/api/scratch-runs/[runId]/visibility/route").PATCH;
   linkTaskPost: typeof import("@/app/api/scratch-runs/[runId]/link-task/route").POST;
   messagesPost: typeof import("@/app/api/scratch-runs/[runId]/messages/route").POST;
@@ -273,6 +295,7 @@ beforeAll(async () => {
   const [
     launchMod,
     detailMod,
+    hitlMod,
     visibilityMod,
     linkTaskMod,
     messagesMod,
@@ -285,6 +308,7 @@ beforeAll(async () => {
   ] = await Promise.all([
     import("@/app/api/scratch-runs/route"),
     import("@/app/api/scratch-runs/[runId]/route"),
+    import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/respond/route"),
     import("@/app/api/scratch-runs/[runId]/visibility/route"),
     import("@/app/api/scratch-runs/[runId]/link-task/route"),
     import("@/app/api/scratch-runs/[runId]/messages/route"),
@@ -300,6 +324,7 @@ beforeAll(async () => {
     launchPost: launchMod.POST,
     detailGet: detailMod.GET,
     detailPatch: detailMod.PATCH,
+    hitlPost: hitlMod.POST,
     visibilityPatch: visibilityMod.PATCH,
     linkTaskPost: linkTaskMod.POST,
     messagesPost: messagesMod.POST,
@@ -324,6 +349,214 @@ afterAll(async () => {
 });
 
 describe("Scratch run visibility routes integration (Suites A-E)", () => {
+  it.each(["recovery", "permission"] as const)(
+    "leaves no %s claim when hiding wins the Run lock",
+    async (operation) => {
+      const runId = await launchPrivateScratch();
+      const recovering = operation === "recovery";
+      const hitlRequestId = randomUUID();
+      const status = recovering ? "Crashed" : "NeedsInput";
+      const [session] = await db
+        .select({ id: schema.runSessions.hostSessionId })
+        .from(schema.runSessions)
+        .where(eq(schema.runSessions.runId, runId));
+
+      if (!session?.id) throw new Error("Missing the Scratch host session");
+      await db
+        .update(schema.runs)
+        .set({ status })
+        .where(eq(schema.runs.id, runId));
+      await db
+        .update(schema.scratchRuns)
+        .set({ dialogStatus: status })
+        .where(eq(schema.scratchRuns.runId, runId));
+      if (recovering) {
+        await releaseAssignmentForRun(db, runId, "crash");
+        fake.sessions.delete(session.id);
+      } else {
+        await db.transaction((tx) =>
+          createHitlRequest(tx, {
+            id: hitlRequestId,
+            runId,
+            stepId: "scratch",
+            kind: "permission",
+            prompt: "Approve test permission?",
+            schema: {
+              requestId: "permission-race",
+              supervisorSessionId: session.id,
+              options: [{ optionId: "allow" }],
+            },
+          }),
+        );
+        await createHitlAssignmentForRun({
+          db,
+          runId,
+          hitlRequestId,
+          actionKind: "permission",
+          title: "Approve test permission?",
+        });
+      }
+      await updateScratchRunVisibility({
+        db,
+        runId,
+        viewerUserId: authorId,
+        visibility: "project",
+      });
+      sessionState.userId = teammateId;
+      let pending: Promise<Response> | undefined;
+
+      try {
+        await (db as unknown as Db).transaction(async (tx) => {
+          await lockScratchRunRows(tx, runId);
+          const [holder] = (
+            await tx.execute<{ pid: number }>(
+              sql`SELECT pg_backend_pid() AS pid`,
+            )
+          ).rows;
+
+          pending = recovering
+            ? routes.recoverPost(
+                jsonReq(`/api/scratch-runs/${runId}/recover`, "POST", {
+                  prompt: "Resume diagnosis",
+                }),
+                runCtx(runId),
+              )
+            : routes.hitlPost(
+                jsonReq(
+                  `/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
+                  "POST",
+                  { optionId: "allow" },
+                ),
+                {
+                  params: Promise.resolve({ runId, hitlRequestId }),
+                },
+              );
+          await expect
+            .poll(
+              async () => {
+                const [row] = (
+                  await testDatabase.pool.query<{ blocked: boolean }>(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked",
+                    [holder.pid],
+                  )
+                ).rows;
+
+                return row.blocked;
+              },
+              { timeout: 5_000 },
+            )
+            .toBe(true);
+          await updateScratchRunVisibility({
+            db: tx,
+            runId,
+            viewerUserId: authorId,
+            visibility: "private",
+          });
+        });
+      } finally {
+        await pending;
+      }
+      if (!pending) throw new Error("Missing the contested Scratch request");
+      await expectUnavailable404(await pending);
+      const [run] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, runId));
+
+      expect(run.status).toBe(status);
+      if (recovering) {
+        const placements = await db
+          .select({ id: schema.executionAssignments.id })
+          .from(schema.executionAssignments)
+          .where(
+            and(
+              eq(schema.executionAssignments.runId, runId),
+              eq(
+                schema.executionAssignments.placementReason,
+                "scratch_recover",
+              ),
+            ),
+          );
+
+        expect(placements).toHaveLength(0);
+      } else {
+        const [answer] = await db
+          .select({ response: schema.hitlRequests.response })
+          .from(schema.hitlRequests)
+          .where(eq(schema.hitlRequests.id, hitlRequestId));
+        const [assignment] = await db
+          .select({ status: schema.assignments.status })
+          .from(schema.assignments)
+          .where(eq(schema.assignments.hitlRequestId, hitlRequestId));
+
+        expect(answer.response).toBeNull();
+        expect(assignment.status).toBe("open");
+      }
+    },
+  );
+
+  it.each(["reading", "renaming"] as const)(
+    "refuses a teammate whose detail request is still %s when the author hides it",
+    async (operation) => {
+      const name = "Visibility race detail";
+      const runId = await launchPrivateScratch({ name });
+      const setVisibility = (visibility: "private" | "project") =>
+        updateScratchRunVisibility({
+          db,
+          runId,
+          viewerUserId: authorId,
+          visibility,
+        });
+
+      await setVisibility("project");
+      sessionState.userId = teammateId;
+      const reached = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = async () => {
+        reached.resolve();
+        await resume.promise;
+      };
+      const url = `/api/scratch-runs/${runId}`;
+      const request = jsonReq(url, operation === "reading" ? "GET" : "PATCH");
+
+      if (operation === "reading") sessionState.beforeContext = pause;
+      else {
+        vi.spyOn(request, "json").mockImplementationOnce(async () => {
+          await pause();
+
+          return { name: "Late rename" };
+        });
+      }
+      const pending =
+        operation === "reading"
+          ? routes.detailGet(request, runCtx(runId))
+          : routes.detailPatch(request, runCtx(runId));
+
+      try {
+        await Promise.race([
+          reached.promise,
+          pending.then(async (response) => {
+            throw new Error(
+              `Request finished before the gate (${response.status})`,
+            );
+          }),
+        ]);
+        await setVisibility("private");
+      } finally {
+        resume.resolve();
+        sessionState.beforeContext = undefined;
+      }
+
+      await expectUnavailable404(await pending, [name]);
+      const [scratch] = await db
+        .select({ name: schema.scratchRuns.name })
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, runId));
+
+      expect(scratch?.name).toBe(name);
+    },
+  );
+
   it("Suite A (VIS-04, VIS-05, EDGE-VIS-01, EDGE-VIS-12): allows author on private scratch, returns 404 run_unavailable for non-authors/globalAdmin/outsider/missing/flow across all 10 endpoints", async () => {
     const secretTitle = "TopSecretPrivateTitle";
     const runId = await launchPrivateScratch({ name: secretTitle });

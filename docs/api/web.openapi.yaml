@@ -5082,10 +5082,11 @@ paths:
       summary: Implemented (M22) — list git-tracked project-repo files (one level)
       description: |
         Requires the `readRepoFiles` action (project `member`). Lists git-tracked
-        entries one level under `?path=` via `git ls-tree` against
-        `projects.main_branch` HEAD (server-state `ref`) of `projects.repo_path`.
-        Tracked-only (same boundary as the run file routes). `?path=` validated by
-        `repoRelPathSchema`.
+        entries one level under `?path=` from a pinned, visible repository
+        commit. The project main branch supplies the default ref. In legacy
+        shared repositories, a tag without a visible containing branch is
+        accepted when the reader can access every managed Scratch and archive
+        ref and each reserved managed ref has an authorization record.
       operationId: listProjectFiles
       parameters:
         - name: slug
@@ -5097,6 +5098,11 @@ paths:
           required: false
           description: Repo-relative directory (default = repo root). Validated by `repoRelPathSchema`.
           schema: { type: string }
+        - name: ref
+          in: query
+          required: false
+          description: Git branch, tag, or commit. Omission or an empty value selects the project main branch.
+          schema: { type: string, maxLength: 255 }
       responses:
         "200":
           description: One-level tracked file/dir listing.
@@ -5110,7 +5116,15 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: The project, visible Git source, or requested directory is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotFoundBody" }
+        "409":
+          description: Repository ref enumeration failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
 
   /api/projects/{slug}/capability-catalog:
     get:
@@ -21788,7 +21802,19 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          description: |
+            The slot cannot be stopped. When the Run settles first,
+            `details.reason` is `slot_already_settled` and `details.runStatus`
+            reports its observed state (`Review`, `Done`, `Failed`,
+            `Crashed`, or `Abandoned`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              example:
+                code: CONFLICT
+                message: Run settled before stop could apply
+                details: { reason: slot_already_settled, runStatus: Done }
         "503": { $ref: "#/components/responses/ExecutorUnavailable" }
 
   /api/runs/{runId}/operational/acknowledge:

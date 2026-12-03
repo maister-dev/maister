@@ -1508,7 +1508,7 @@ exposing private scratch contents to global administrators:
   stoppable status allow-list `{Pending, Running, NeedsInput, NeedsInputIdle, HumanWorking}`. Company Run controls require current read, source and cancellation authority. Company stop records its native cancellation intent before draining host sessions.
   Stop invokes `promoteNextPending` for the appropriate pool, logs
   `admin.operational_stop`, and returns
-  `{ ok, runId, runStatus, supervisorStopped }`. The confirmation identifies the slot by its opaque Run ID. Scratch content routes still enforce their unavailable-resource contract.
+  `{ ok, runId, runStatus, supervisorStopped }`. If Scratch settles before the stop owns its transition, the response is `409 CONFLICT` with `details.reason: slot_already_settled` and the winning `details.runStatus`. The confirmation identifies the slot by its opaque Run ID. Scratch content routes still enforce their unavailable-resource contract.
 
 ## Expectations
 

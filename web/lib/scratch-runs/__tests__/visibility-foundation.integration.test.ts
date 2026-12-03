@@ -776,6 +776,8 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
       "Fixture revision",
     );
     const commit = (await git(workspace.path, "rev-parse", "HEAD")).trim();
+
+    await git(workspace.path, "tag", "private-draft", commit);
     const source = { db, projectId: launchProjectId, repoPath: launchRepoPath };
     const reader = { ...source, viewerUserId: memberId };
     const [project] = await db
@@ -816,6 +818,11 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     });
     await expect(
       resolveVisibleProjectBase(reader, commit),
+    ).rejects.toMatchObject({
+      details: { reason: "project_git_source_unavailable" },
+    });
+    await expect(
+      resolveVisibleProjectBase(reader, "refs/tags/private-draft"),
     ).rejects.toMatchObject({
       details: { reason: "project_git_source_unavailable" },
     });
@@ -870,6 +877,40 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     await expect(
       resolveVisibleProjectBase(reader, workspace.branch),
     ).resolves.toBe(commit);
+  });
+
+  it("resolves a tag-only release commit without exposing an unowned managed Scratch ref", async () => {
+    const repoPath = join(tmpRoot, "release-repo");
+
+    await execFileAsync("git", ["init", "-q", "-b", "main", repoPath]);
+    await git(repoPath, "config", "user.email", "vis@test.local");
+    await git(repoPath, "config", "user.name", "Vis Test");
+    await git(repoPath, "config", "commit.gpgsign", "false");
+    await git(repoPath, "commit", "--allow-empty", "-qm", "Initial revision");
+    await git(repoPath, "switch", "--quiet", "--detach");
+    await git(repoPath, "commit", "--allow-empty", "-qm", "Tag-only release");
+    const commit = (await git(repoPath, "rev-parse", "HEAD")).trim();
+
+    await git(repoPath, "tag", "-a", "-m", "Release", "v1.0.0");
+    await git(repoPath, "switch", "--quiet", "main");
+    const { id: projectId } = await seedProjectRow(db, {
+      slug: "vis-release-proj",
+      repoPath,
+    });
+    const reader = { db, projectId, repoPath, viewerUserId: memberId };
+
+    for (const source of ["v1.0.0", "refs/tags/v1.0.0", commit]) {
+      await expect(resolveVisibleProjectBase(reader, source)).resolves.toBe(
+        commit,
+      );
+    }
+
+    await git(repoPath, "branch", "maister/private-scratch/unowned", commit);
+    await expect(
+      resolveVisibleProjectBase(reader, "v1.0.0"),
+    ).rejects.toMatchObject({
+      details: { reason: "project_git_source_unavailable" },
+    });
   });
 
   it("defaults new project scratch launch to 'private', respects explicit 'project', and defaults omitted visibility with linkedTaskId to 'project'", async () => {

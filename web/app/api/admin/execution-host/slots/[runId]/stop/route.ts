@@ -7,6 +7,7 @@ import { z } from "zod";
 import { maisterErrorBody } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { httpStatusForAuthz, requireGlobalRole } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
+import { SETTLED_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { stopOperationalSlotAsAdmin } from "@/lib/runs/stop";
 import {
   isRunUnavailableError,
@@ -20,6 +21,7 @@ const log = pino({
 });
 
 const runIdSchema = z.string().uuid();
+const settledRunStatus = z.enum(SETTLED_RUN_STATUSES);
 
 type RouteParams = { params: Promise<{ runId: string }> };
 
@@ -98,7 +100,16 @@ export async function POST(
         "admin operational stop rejected",
       );
 
-      return NextResponse.json(maisterErrorBody(err), {
+      const body = maisterErrorBody(err);
+      const runStatus = settledRunStatus.safeParse(err.details?.runStatus);
+      const publicBody =
+        err.code === "CONFLICT" &&
+        body.details?.reason === "slot_already_settled" &&
+        runStatus.success
+          ? { ...body, details: { ...body.details, runStatus: runStatus.data } }
+          : body;
+
+      return NextResponse.json(publicBody, {
         status,
         headers: { "Cache-Control": "private, no-store" },
       });

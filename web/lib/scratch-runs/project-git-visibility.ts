@@ -8,7 +8,11 @@ import pino from "pino";
 import { runs, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
-import { listBranches, resolveBaseCommit } from "@/lib/worktree";
+import {
+  hasTagContainingCommit,
+  listBranches,
+  resolveBaseCommit,
+} from "@/lib/worktree";
 
 const log = pino({
   name: "scratch-project-git",
@@ -138,12 +142,26 @@ export async function resolveVisibleProjectBase(
     containsCommit: commit,
   });
   const access = await readScratchBranchAccess(project);
-  const localName = ref.replace(/^(?:refs\/)?heads\//u, "");
+  const localName = ref.replace(/^(?:refs\/)?(?:heads|tags)\//u, "");
+
+  if (!branchCanBeRead(localName, access)) unavailableBase(project);
+  if (containingBranches.some((branch) => branchCanBeRead(branch, access)))
+    return commit;
+
+  // Tags can retain descendants of private heads, including after a managed
+  // ref is removed. They do not supply independent publication authority.
+  const [tagged, branches] = await Promise.all([
+    hasTagContainingCommit(project.repoPath, commit),
+    listBranches(project.repoPath, { includeRemotes: true }),
+  ]);
+  const currentAccess = await readScratchBranchAccess(project);
 
   if (
-    branchCanBeRead(localName, access) &&
-    containingBranches.some((name) => branchCanBeRead(name, access))
+    tagged &&
+    ![...currentAccess.values()].includes(false) &&
+    branches.every((branch) => branchCanBeRead(branch, currentAccess))
   )
     return commit;
+
   unavailableBase(project);
 }

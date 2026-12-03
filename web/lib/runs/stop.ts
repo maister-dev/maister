@@ -53,6 +53,7 @@ import {
   settleAddressedWorkloadStops,
 } from "@/lib/execution-host/workspace-stop";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import {
   markAbandoned,
   releaseHumanWorking,
@@ -566,6 +567,21 @@ export type AdminOperationalStopResult = {
   supervisorStopped: boolean;
 };
 
+function stopSlotConflict(runStatus: Run["status"]): MaisterError {
+  if (isSettledRunStatus(runStatus))
+    return new MaisterError("CONFLICT", "Run settled before stop could apply", {
+      details: { reason: "slot_already_settled", runStatus },
+    });
+
+  return new MaisterError(
+    "CONFLICT",
+    "Execution slot can no longer be stopped",
+    {
+      details: { reason: "slot_not_stoppable", status: runStatus },
+    },
+  );
+}
+
 async function stopActiveScratchSlot(
   db: Db,
   runId: string,
@@ -578,8 +594,18 @@ async function stopActiveScratchSlot(
   const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
   const res = await stopScratchWorkbench(runId, { db });
 
+  if (!res.stopped) throw stopSlotConflict(res.runStatus);
+  if (res.runStatus !== "Review" && res.runStatus !== "Abandoned")
+    throw new MaisterError(
+      "CRASH",
+      "Scratch stop returned an unexpected state",
+      {
+        details: { runId, runStatus: res.runStatus },
+      },
+    );
+
   return {
-    runStatus: res.runStatus === "Review" ? "Review" : "Abandoned",
+    runStatus: res.runStatus,
     supervisorStopped: res.supervisorStopped,
   };
 }
@@ -641,13 +667,8 @@ export async function stopOperationalSlotAsAdmin(
     throw unavailableScratchRun();
   }
 
-  if (!ADMIN_STOPPABLE_SLOT_STATUSES.has(run.status)) {
-    throw new MaisterError(
-      "CONFLICT",
-      `run ${runId} is not in an active stoppable slot status (${run.status})`,
-      { details: { reason: "slot_not_stoppable", status: run.status } },
-    );
-  }
+  if (!ADMIN_STOPPABLE_SLOT_STATUSES.has(run.status))
+    throw stopSlotConflict(run.status);
 
   let scratchVisibility: string | null = null;
   let hasScratchRow = false;

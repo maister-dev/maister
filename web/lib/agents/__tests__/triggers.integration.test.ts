@@ -35,7 +35,9 @@ import {
 import { loadAgentContext } from "@/lib/agents/launch";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
-import { domainEvents } from "@/lib/db/schema";
+import { domainEvents, users } from "@/lib/db/schema";
+import { emitDomainEvent } from "@/lib/domain-events/outbox";
+import { seedScratchRun } from "@/test-support/execution-host-seed";
 import { initRepo } from "@/test-support/git-fixture";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
@@ -853,6 +855,132 @@ describe("agent cron dispatcher (agent_tick.dispatcher)", () => {
 });
 
 describe("agent_triggers outbox consumer (ADR-086/087)", () => {
+  it("admits only Scratch events shared at emission and dispatch", async () => {
+    const agentId = await seedAgent({
+      id: "scratch-event-observer",
+      triggers: ["domain_event"],
+    });
+    const scheduleId = randomUUID();
+
+    await pool.query(
+      `INSERT INTO agent_schedules (id, agent_id, project_id, trigger_type, event_match)
+       VALUES ($1, $2, $3, 'event', '{"kinds":["run.crashed"]}')`,
+      [scheduleId, agentId, projectId],
+    );
+    const authorId = randomUUID();
+
+    await db
+      .insert(users)
+      .values({ id: authorId, email: `${authorId}@test.local` });
+    const privateAtEmission = await seedScratchRun(db, {
+      projectId,
+      createdByUserId: authorId,
+      visibility: "private",
+    });
+    const privateAtDispatch = await seedScratchRun(db, {
+      projectId,
+      createdByUserId: authorId,
+      visibility: "project",
+    });
+    const shared = await seedScratchRun(db, {
+      projectId,
+      createdByUserId: authorId,
+      visibility: "project",
+    });
+
+    for (const { runId } of [privateAtEmission, privateAtDispatch, shared]) {
+      await db.transaction((tx) =>
+        emitDomainEvent({
+          db: tx,
+          kind: "run.crashed",
+          projectId,
+          runId,
+          parentRunId: null,
+          cause: {
+            code: "CRASH",
+            reason: "session_crashed",
+            source: "scratch",
+          },
+          payload: { runId, runKind: "scratch" },
+        }),
+      );
+    }
+    await pool.query(
+      `UPDATE scratch_runs SET visibility = CASE WHEN run_id = $1 THEN 'project' ELSE 'private' END
+       WHERE run_id IN ($1, $2)`,
+      [privateAtEmission.runId, privateAtDispatch.runId],
+    );
+    const events = (await db.select().from(domainEvents)).filter(
+      (event) => event.kind === "run.crashed",
+    );
+    const sharedEvent = events.find((event) => event.runId === shared.runId);
+
+    expect(events).toHaveLength(3);
+    if (!sharedEvent) throw new Error("Shared Scratch event was not retained");
+    const consumer = triggers.buildAgentTriggersConsumer({ db });
+
+    await consumer.handle(events);
+
+    const attempts = await pool.query<{ trigger_event_id: string }>(
+      "SELECT trigger_event_id FROM agent_trigger_attempts WHERE schedule_id = $1",
+      [scheduleId],
+    );
+    const launched = await pool.query<{
+      trigger_event_id: string;
+      trigger_payload: Record<string, unknown>;
+    }>(
+      "SELECT trigger_event_id, trigger_payload FROM runs WHERE agent_id = $1",
+      [agentId],
+    );
+    const expected = [{ trigger_event_id: String(sharedEvent.id) }];
+
+    expect(attempts.rows).toEqual(expected);
+    expect(launched.rows).toEqual([
+      {
+        ...expected[0],
+        trigger_payload: expect.objectContaining({
+          scratchSourceRunId: shared.runId,
+          payload: {
+            runId: shared.runId,
+            runKind: "scratch",
+            cause: {
+              code: "CRASH",
+              reason: "session_crashed",
+              source: "scratch",
+            },
+            parentRunId: null,
+          },
+        }),
+      },
+    ]);
+    const unavailableEvent = events.find(
+      (event) => event.runId === privateAtDispatch.runId,
+    );
+
+    if (!unavailableEvent)
+      throw new Error("Hidden Scratch event was not retained");
+    await pool.query("DELETE FROM runs WHERE id = $1", [
+      privateAtDispatch.runId,
+    ]);
+    await expect(
+      launchModule.launchAgentRun({
+        projectId,
+        agentId,
+        trigger: {
+          source: "domain_event",
+          eventId: Number(unavailableEvent.id),
+          payload: {
+            kind: unavailableEvent.kind,
+            payload: { runKind: "scratch", runId: privateAtDispatch.runId },
+          },
+        },
+        db,
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "project_automation_source_unavailable" },
+    });
+  });
+
   it("at-least-once redelivery of the same event converges to exactly one run", async () => {
     const eventAgent = await seedAgent({
       id: "event-agent",

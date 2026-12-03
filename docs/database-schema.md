@@ -6315,3 +6315,5 @@ Use the staged PostgreSQL migration harness on populated predecessor data. Check
   `scratch_runs_linked_task_visibility_check` (`CHECK (linked_task_id IS NULL OR visibility = 'project')`),
   and partial index `scratch_runs_project_visibility_owner_idx` on
   `(project_id, visibility, created_by_user_id) WHERE project_id IS NOT NULL`.
+
+Apply `0440` using the [non-rolling Web cutover and rollback procedure](deployment.md#16-scratch-conversation-visibility-adr-233).
