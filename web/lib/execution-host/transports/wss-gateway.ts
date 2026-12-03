@@ -7,6 +7,8 @@ import type {
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
 import type {
+  CommandRetirementAck,
+  CommandRetirementRequest,
   DeleteSessionOutcome,
   InputDeliveryResult,
   RuntimeObjectContentStream,
@@ -70,6 +72,7 @@ import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer"
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
 import { readRuntimeObjectMetadata } from "@/lib/execution-host/runtime-object-metadata";
+import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
@@ -611,6 +614,8 @@ export function createExecutionHostWssGateway(
       | { operation: "uploadRuntimeObject"; arguments: [commandId: string] },
   ) {
     const [commandId] = request.arguments;
+    if (request.operation === "retireCommand")
+      throw new Error("Receipt retirement requires a terminal command witness");
     const kind = ledgerCommandKinds[request.operation];
     const [owner] = await db
       .select({
@@ -721,13 +726,10 @@ export function createExecutionHostWssGateway(
     return { owner, target };
   }
 
-  async function dispatchLedgerCommandLocal(
+  async function revalidateLedgerLease(
     lease: ActiveDeliveryLease,
-    request: ExecutionHostLedgerRelay,
-  ): Promise<ExecutionHostReadResult> {
-    const hostId = lease.hostId;
-    const { owner, target } = await resolveLedgerCommand(hostId, request);
-    const current = await readActiveDeliveryLease(db, hostId);
+  ): Promise<ActiveDeliveryLease> {
+    const current = await readActiveDeliveryLease(db, lease.hostId);
     if (
       !current ||
       current.sessionId !== lease.sessionId ||
@@ -739,6 +741,24 @@ export function createExecutionHostWssGateway(
         "Execution host authority changed before command delivery",
       );
     }
+    return current;
+  }
+
+  async function dispatchLedgerCommandLocal(
+    lease: ActiveDeliveryLease,
+    request: ExecutionHostLedgerRelay,
+  ): Promise<ExecutionHostReadResult> {
+    const hostId = lease.hostId;
+    if (request.operation === "retireCommand") {
+      const [commandId] = request.arguments;
+      const proof = await readCommandRetirementProof(db, hostId, commandId);
+      return dispatchLocal(await revalidateLedgerLease(lease), {
+        operation: request.operation,
+        arguments: [commandId, proof],
+      });
+    }
+    const { owner, target } = await resolveLedgerCommand(hostId, request);
+    const current = await revalidateLedgerLease(lease);
     const { command, hostKey } = owner;
     log.debug(
       {
@@ -868,6 +888,30 @@ export function createExecutionHostWssGateway(
     );
   }
 
+  async function deliverLedgerCommand(
+    hostId: string,
+    request: ExecutionHostLedgerRelay,
+  ): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      lease.mode !== "wss" ||
+      !lease.effectiveOperations.includes(request.operation)
+    ) {
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The active transport cannot deliver this command",
+      );
+    }
+    const delivery =
+      lease.gatewayId === gatewayId
+        ? dispatchLedgerCommandLocal(lease, request)
+        : relay.request(hostId, lease, request);
+    return delivery.catch((cause: unknown) => {
+      throw unknownCommandOutcome(request.operation, "network", cause);
+    });
+  }
+
   async function sendLedgerCommand(
     hostId: string,
     request: ExecutionHostLedgerRelay,
@@ -884,24 +928,7 @@ export function createExecutionHostWssGateway(
       retainedWorkspacePrepareRequest(owner.command, owner.hostKey);
     if (request.operation === "sendWorkspaceMaterialization")
       retainedWorkspaceMaterializeRequest(owner.command, owner.hostKey);
-    const lease = await readActiveDeliveryLease(db, hostId);
-    if (
-      !lease ||
-      lease.mode !== "wss" ||
-      !lease.effectiveOperations.includes(request.operation)
-    ) {
-      throw unavailable(
-        "execution_host_operation_unavailable",
-        "The active transport cannot deliver this command",
-      );
-    }
-    const delivery =
-      lease.gatewayId === gatewayId
-        ? dispatchLedgerCommandLocal(lease, request)
-        : relay.request(hostId, lease, request);
-    const result = await delivery.catch((cause: unknown) => {
-      throw unknownCommandOutcome(request.operation, "network", cause);
-    });
+    const result = await deliverLedgerCommand(hostId, request);
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };
     if (result.status >= 400) {
@@ -973,6 +1000,48 @@ export function createExecutionHostWssGateway(
       "deleteSession",
       "invalid_session_delete_reply",
     );
+  }
+
+  async function retireCommand(
+    hostId: string,
+    commandId: string,
+    proof: CommandRetirementRequest,
+  ): Promise<CommandRetirementAck> {
+    const expected = await readCommandRetirementProof(db, hostId, commandId);
+    if (
+      expected.assignmentEpoch !== proof.assignmentEpoch ||
+      expected.expectedPhase !== proof.expectedPhase ||
+      expected.expectedRequestSha256 !== proof.expectedRequestSha256
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The proposed retirement proof differs from the recorded command witness",
+        {
+          details: { reason: "invalid_retirement_proof", commandId },
+        },
+      );
+    const result = await deliverLedgerCommand(hostId, {
+      operation: "retireCommand",
+      arguments: [commandId],
+    });
+    if (result.status >= 400)
+      throw supervisorErrorToMaister(
+        result.status,
+        result.body,
+        "PRECONDITION",
+      );
+    const ack = z
+      .strictObject({
+        commandId: z.literal(commandId),
+        requestSha256: z.literal(expected.expectedRequestSha256),
+        phase: z.literal(expected.expectedPhase),
+        retiredAt: z.iso.datetime({ offset: true }),
+        compacted: z.boolean(),
+      })
+      .safeParse(result.body);
+    if (result.status !== 200 || !ack.success)
+      throw unknownCommandOutcome("retireCommand", "invalid_retirement_reply");
+    return ack.data;
   }
 
   async function reserveRuntimeObject(
@@ -1443,6 +1512,7 @@ export function createExecutionHostWssGateway(
     openObject,
     cancelPrompt,
     deleteSession,
+    retireCommand,
     reserveRuntimeObject,
     uploadRuntimeObject,
     createSession,

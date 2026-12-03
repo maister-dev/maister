@@ -69,6 +69,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "deliverInput",
       "deleteSession",
       "listSessionsForRun",
+      "retireCommand",
       "cancelPrompt",
       "getCommandReceipt",
       "sendWorkspacePreparation",
@@ -514,6 +515,42 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     ).toMatchObject({
       status: 200,
       body: { version: "1", records: [{ runId, sessionId, status: "exited" }] },
+    });
+    const terminal = host.hostState.getReceipt(remove.command.id);
+    if (!terminal) throw new Error("The completed teardown has no receipt");
+    const proof = {
+      expectedRequestSha256: terminal.requestDigest,
+      expectedPhase: "completed",
+      assignmentEpoch: 1,
+    };
+    expect(
+      await invoke({
+        operation: "retireCommand",
+        arguments: [remove.command.id, { ...proof, assignmentEpoch: 2 }],
+      }),
+    ).toMatchObject({ status: 409 });
+    const retirement = {
+      operation: "retireCommand",
+      arguments: [remove.command.id, proof],
+    };
+    expect(await invoke(retirement)).toMatchObject({
+      status: 200,
+      body: {
+        commandId: remove.command.id,
+        phase: "completed",
+        compacted: true,
+      },
+    });
+    expect(await invoke(retirement)).toMatchObject({
+      status: 200,
+      body: {
+        commandId: remove.command.id,
+        phase: "completed",
+        compacted: false,
+      },
+    });
+    expect(host.hostState.getReceipt(remove.command.id)?.body).toEqual({
+      retired: true,
     });
     expect(
       host.registry

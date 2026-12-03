@@ -269,6 +269,16 @@ type ReserveRuntimeObjectControl = Readonly<{
     FencedCommandEnvelope<"runtime_object.reserve", Record<string, unknown>>,
   ];
 }>;
+export type CommandRetirementProof = Readonly<{
+  expectedRequestSha256: string | null;
+  expectedPhase: "completed" | "rejected";
+  assignmentEpoch: number;
+}>;
+
+type RetireCommandControl = Readonly<{
+  operation: "retireCommand";
+  arguments: [commandId: string, proof: CommandRetirementProof];
+}>;
 export type UploadRuntimeObjectControl = Readonly<{
   operation: "uploadRuntimeObject";
   arguments: [
@@ -367,6 +377,7 @@ export const executionHostLedgerOperations = [
   "sendWorkspacePreparation",
   "sendWorkspaceMaterialization",
   "reserveRuntimeObject",
+  "retireCommand",
 ] as const;
 export type ExecutionHostLedgerOperation =
   (typeof executionHostLedgerOperations)[number];
@@ -383,6 +394,7 @@ export type ExecutionHostControl =
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
   | ReserveRuntimeObjectControl
+  | RetireCommandControl
   | UploadRuntimeObjectControl
   | StartPromptControl
   | ObjectDataCommand
@@ -431,12 +443,56 @@ export function executionHostControlTimeoutMs(
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
   if (operation === "reserveRuntimeObject") return 10_000;
+  if (operation === "retireCommand") return 10_000;
   return 5_000;
 }
 
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "retireCommand") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !executionHostCommandIdPattern.test(args[0])
+    )
+      throw new Error("Invalid execution-host receipt retirement arguments");
+    const proof = exactRecord(args[1], [
+      "expectedRequestSha256",
+      "expectedPhase",
+      "assignmentEpoch",
+    ]);
+    if (
+      !proof ||
+      (proof.expectedRequestSha256 !== null &&
+        (typeof proof.expectedRequestSha256 !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(proof.expectedRequestSha256))) ||
+      (proof.expectedPhase !== "completed" &&
+        proof.expectedPhase !== "rejected") ||
+      typeof proof.assignmentEpoch !== "number" ||
+      !Number.isSafeInteger(proof.assignmentEpoch) ||
+      proof.assignmentEpoch < 0 ||
+      proof.assignmentEpoch > 2_147_483_647
+    )
+      throw new Error("Invalid execution-host receipt retirement proof");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [
+          args[0],
+          {
+            expectedRequestSha256: proof.expectedRequestSha256,
+            expectedPhase: proof.expectedPhase,
+            assignmentEpoch: proof.assignmentEpoch,
+          },
+        ],
+      },
+    };
+  }
   if (payload?.operation === "uploadRuntimeObject") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1)

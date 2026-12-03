@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "./db";
 import type { ExecutionHosts } from "./client";
+import type { CommandRetirementRequest } from "./contracts";
 
 import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
@@ -20,7 +21,7 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
@@ -28,6 +29,7 @@ import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 // Retirement is bounded by the SAME window the ledger already promises for a
 // legal retry. Widening it silently would widen the idempotency claim too.
 export const COMMAND_REPLAY_GRACE_DAYS = 7;
+const COMMAND_REPLAY_GRACE_MS = COMMAND_REPLAY_GRACE_DAYS * 24 * 60 * 60 * 1_000;
 
 const RETIREMENT_BATCH_SIZE = 100;
 
@@ -87,31 +89,8 @@ type Candidate = {
   runKind: string;
 };
 
-// Every disqualifying fact is read in ONE keyset page so the scan cost is a
-// function of the page, not of how many rows happen to be protected.
-async function loadCandidates(
-  db: Db,
-  opts: { limit: number; after?: RetirementCursor },
-): Promise<Candidate[]> {
-  const predicate = [
-    isNull(executionCommands.retiredAt),
-    inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
-    sql`${executionCommands.completedAt} IS NOT NULL`,
-  ];
-
-  if (opts.after) {
-    predicate.push(
-      or(
-        gt(executionCommands.completedAt, opts.after.completedAt),
-        and(
-          eq(executionCommands.completedAt, opts.after.completedAt),
-          gt(executionCommands.id, opts.after.id),
-        ),
-      )!,
-    );
-  }
-
-  const rows = await db
+function retirementCandidates(db: Db) {
+  return db
     .select({
       id: executionCommands.id,
       runId: executionCommands.runId,
@@ -140,7 +119,34 @@ async function loadCandidates(
     .leftJoin(
       executionEventStreams,
       eq(executionEventStreams.id, executionEvents.eventStreamId),
-    )
+    );
+}
+
+// Every disqualifying fact is read in ONE keyset page so the scan cost is a
+// function of the page, not of how many rows happen to be protected.
+async function loadCandidates(
+  db: Db,
+  opts: { limit: number; after?: RetirementCursor },
+): Promise<Candidate[]> {
+  const predicate = [
+    isNull(executionCommands.retiredAt),
+    inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
+    sql`${executionCommands.completedAt} IS NOT NULL`,
+  ];
+
+  if (opts.after) {
+    predicate.push(
+      or(
+        gt(executionCommands.completedAt, opts.after.completedAt),
+        and(
+          eq(executionCommands.completedAt, opts.after.completedAt),
+          gt(executionCommands.id, opts.after.id),
+        ),
+      )!,
+    );
+  }
+
+  const rows = await retirementCandidates(db)
     .where(and(...predicate))
     .orderBy(asc(executionCommands.completedAt), asc(executionCommands.id))
     .limit(opts.limit);
@@ -200,6 +206,49 @@ export function classifyCommandRetirement(
 
 function retirementPhase(state: string): "completed" | "rejected" {
   return state === "succeeded" ? "completed" : "rejected";
+}
+
+export async function readCommandRetirementProof(
+  db: Db,
+  hostId: string,
+  commandId: string,
+): Promise<CommandRetirementRequest> {
+  const [candidate] = await retirementCandidates(db).where(
+    and(
+      eq(executionCommands.id, commandId),
+      eq(executionCommands.executionHostId, hostId),
+      gt(executionCommands.attempts, 0),
+      inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
+    ),
+  );
+  if (!candidate?.completedAt)
+    throw new MaisterError(
+      "CONFLICT",
+      "The host has no terminal command retirement witness",
+      {
+        details: { reason: "retirement_evidence_missing", commandId },
+      },
+    );
+  const held = classifyCommandRetirement(
+    { ...candidate, completedAt: candidate.completedAt },
+    {
+      now: new Date(),
+      graceMs: COMMAND_REPLAY_GRACE_MS,
+    },
+  );
+  if (held)
+    throw new MaisterError(
+      "CONFLICT",
+      "The command is still needed for replay or reconciliation",
+      {
+        details: { reason: held, commandId },
+      },
+    );
+  return {
+    expectedRequestSha256: candidate.requestSha256,
+    expectedPhase: retirementPhase(candidate.state),
+    assignmentEpoch: candidate.assignmentEpoch,
+  };
 }
 
 // The tombstone: identity, digests and outcome disposition survive; the
@@ -278,7 +327,6 @@ export async function retireEligibleCommands(
   const hosts = opts.hosts ?? defaultExecutionHosts;
   const now = opts.now ?? new Date();
   const log = opts.logger ?? defaultLog;
-  const graceMs = COMMAND_REPLAY_GRACE_DAYS * 24 * 60 * 60 * 1000;
   const summary: CommandRetirementSummary = {
     examined: 0,
     retired: 0,
@@ -315,7 +363,7 @@ export async function retireEligibleCommands(
         "command-retirement-protected",
       );
     };
-    const local = classifyCommandRetirement(row, { now, graceMs });
+    const local = classifyCommandRetirement(row, { now, graceMs: COMMAND_REPLAY_GRACE_MS });
 
     if (local) {
       note(local);
@@ -431,7 +479,7 @@ export async function reportUnreconciledCommands(
         lt(
           executionCommands.completedAt,
           new Date(
-            now.getTime() - COMMAND_REPLAY_GRACE_DAYS * 24 * 60 * 60 * 1000,
+            now.getTime() - COMMAND_REPLAY_GRACE_MS,
           ),
         ),
       ),

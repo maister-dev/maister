@@ -303,6 +303,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const commandId = randomUUID();
     const deleteId = randomUUID();
     const deleteFrames: unknown[] = [];
+    const retirementFrames: unknown[] = [];
     const workspaceCommandId = randomUUID();
     const materializeId = randomUUID();
     const materializedHandle = asExecutionWorkspaceId(
@@ -478,6 +479,28 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             ETag: objectEtag(1, emptyObject.sha256),
           })
           .end();
+        return;
+      }
+      if (
+        request.method === "POST" &&
+        request.url === `/commands/${deleteId}/retirement`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          retirementFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.end(
+            JSON.stringify({
+              commandId: deleteId,
+              requestSha256: null,
+              phase: "completed",
+              retiredAt: new Date().toISOString(),
+              compacted: true,
+            }),
+          );
+        });
         return;
       }
       if (request.url?.startsWith("/commands/")) {
@@ -853,6 +876,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const workspaceId = randomUUID();
     const nodeAttemptId = randomUUID();
     const createdAt = new Date();
+    const oldCompletion = new Date(createdAt.getTime() - 8 * 86_400_000);
     const workspacePayload = {
       mode: "emptyDirectory",
       inputDigest: "e".repeat(64),
@@ -991,11 +1015,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       });
       await tx.execute(sql`
         insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
-          assignment_epoch, kind, target_session_id, state, attempts, max_attempts)
+          assignment_epoch, kind, target_session_id, state, attempts, max_attempts, created_at)
         values (${cancellationId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.cancel',
-          ${hostSessionId}, 'delivering', 1, 2),
+          ${hostSessionId}, 'delivering', 1, 2, now()),
           (${deleteId}, ${retainedRunId}, ${retainedAssignmentId}, ${receipt.hostId}, 1, 'session.delete',
-          ${hostSessionId}, 'delivering', 1, 2)
+          ${hostSessionId}, 'delivering', 1, 2, ${oldCompletion.toISOString()})
       `);
       await tx.insert(executionCommands).values({
         id: workspaceCommandId,
@@ -1432,6 +1456,43 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         payload: {},
       },
     ]);
+    const retirement = {
+      expectedRequestSha256: null,
+      expectedPhase: "completed" as const,
+      assignmentEpoch: 1,
+    };
+    await expect(
+      requestingGateway.retireCommand(receipt.hostId, deleteId, retirement),
+    ).rejects.toMatchObject({
+      details: { reason: "retirement_evidence_missing" },
+    });
+    await database.db
+      .update(executionCommands)
+      .set({ state: "succeeded", completedAt: oldCompletion })
+      .where(eq(executionCommands.id, deleteId));
+    await expect(
+      requestingGateway.retireCommand(receipt.hostId, deleteId, retirement),
+    ).rejects.toMatchObject({ details: { reason: "run_retained" } });
+    await database.db.execute(
+      sql`update runs set status='Done' where id=${retainedRunId}`,
+    );
+    await expect(
+      requestingGateway.retireCommand(receipt.hostId, deleteId, {
+        ...retirement,
+        assignmentEpoch: 2,
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "invalid_retirement_proof" },
+    });
+    expect(retirementFrames).toEqual([]);
+    await expect(
+      requestingGateway.retireCommand(receipt.hostId, deleteId, retirement),
+    ).resolves.toMatchObject({
+      commandId: deleteId,
+      phase: "completed",
+      compacted: true,
+    });
+    expect(retirementFrames).toEqual([retirement]);
     runtimeEvent = {
       envelopeVersion: 1,
       eventId,

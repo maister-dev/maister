@@ -230,6 +230,13 @@ function workloadRequest(request: JsonControl): {
   method?: "DELETE";
 } {
   switch (request.operation) {
+    case "retireCommand": {
+      const [id, proof] = request.arguments;
+      return {
+        path: `/commands/${encodeURIComponent(id)}/retirement`,
+        body: JSON.stringify(proof),
+      };
+    }
     case "reserveRuntimeObject":
       return {
         path: "/runtime-objects",
