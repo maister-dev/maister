@@ -34,7 +34,7 @@ export async function GET(
     return new Response(new Uint8Array(bytes), {
       status: contentRange ? 206 : 200,
       headers: {
-        "Cache-Control": "private, no-store",
+        "Cache-Control": "private, no-store, no-transform",
         "Content-Type": "application/octet-stream",
         "Content-Length": String(bytes.byteLength),
         ETag: etag,

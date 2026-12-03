@@ -740,7 +740,7 @@ paths:
                 type: string
                 maxLength: 128
         "206":
-          description: Verified range, at most 8 MiB
+          description: Verified range, at most 8 MiB. A streamed response may omit Content-Length. The connector verifies the actual byte count against the signed transfer ticket before sealing the input.
           content:
             application/octet-stream:
               schema:

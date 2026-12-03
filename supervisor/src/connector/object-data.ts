@@ -389,11 +389,11 @@ export async function receiveObjectUploadOverHttps(
       },
     },
   );
+  const contentLength = response.headers.get("content-length");
   if (
     response.status !== (range ? 206 : 200) ||
     response.headers.get("etag") !== etag ||
-    parseObjectContentLength(response.headers.get("content-length")) !==
-      sizeBytes ||
+    (contentLength !== null && parseObjectContentLength(contentLength) !== sizeBytes) ||
     response.headers.get("content-range") !==
       (range ? `bytes 0-${sizeBytes - 1}/${sizeBytes}` : null) ||
     parseObjectDigest(response.headers.get("content-digest")) !== sha256 ||

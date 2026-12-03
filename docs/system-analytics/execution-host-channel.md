@@ -65,7 +65,9 @@ the same lane. Migration `0447` extends the short-lived window to a staged
 input. The connector signs GET against the exact range and strong ETag. Web
 rechecks the original declaration and marks the ticket served before returning
 bytes. The native upload retains its command ID and assignment. The connector
-checks the digest before completing the private upload stream.
+checks the streamed byte count and digest against the signed offer before
+completing the private upload. If the HTTPS response includes a Content-Length
+header it must match the offer.
 
 A live handover signs the expected generation and replacement offer with the
 previous delivery key. The new lease starts reconciling, while the old receive
