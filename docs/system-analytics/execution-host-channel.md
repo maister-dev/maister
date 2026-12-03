@@ -26,7 +26,7 @@ The socket owner also starts the existing canonical event consumer when both WSS
 
 WSS supports addressed workspace preparation and versioned workspace receipts. The gateway reconstructs the prepare request from the existing assignment and command ledger. The connector supplies the verified workload identity on the private addressed request and checks that the acceptance points to the original command receipt.
 
-The Web workspace reader uses the original owner's active lease for retained status and Git diff requests. The socket owner requires the recorded workspace generation and checks it again before returning a successful response. The host seals the diff as an opaque object. Retrieval of its bytes over the outbound channel remains designed.
+The Web workspace reader uses the original owner's active lease for retained status and Git diff requests. The socket owner requires the recorded workspace generation and checks it again before returning a successful response. The host seals the diff as an opaque object. Web verifies its bytes through the negotiated data lane before returning the diff.
 
 The HTTPS read profile activates after three Upgrade-only refusals or timeouts and a fresh signed HTTPS offer. A healthy poll session stays on HTTPS. A reconnect within five minutes uses the observed fallback again. A later reconnect tries WSS first. Migration [0445](../../web/lib/db/migrations/0445_stage_d_delivery_nonces.sql) records single-use request proofs. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
 
@@ -35,6 +35,8 @@ The HTTPS read profile activates after three Upgrade-only refusals or timeouts a
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.
 
 Prompt dispatch preserves the v2 immutable request and exact session target through the private workload socket. Native receipts and canonical prompt events carry the same request digest. The `checkpointSession` operation routes the committed checkpoint command through that socket on either mode. Web validates the session ID and monotonic receipt before exposing a Flow question. A downlevel channel that omits this operation can accept CLI-only Flows. Project Runs with ACP actions or sessions wait for a capable lease.
+
+An answered Flow question rejoins the checkpoint's original host. The scheduler and answer claim validate the active lease and its required operations before minting the next assignment epoch. Prompt completion reads its private manifest and response by the immutable references in the command evidence. The same bounded transfer validates their length, generation and digest on both transports. Browser object and artifact reads continue to require a catalogued object and the applicable Run access.
 
 ### Wire and retry rules
 

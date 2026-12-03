@@ -293,6 +293,14 @@ export async function loadCurrentFlowNodeQuestionSession(
   return row ?? null;
 }
 
+/** Fenced checkpoint owners may resume over a current compatible outbound lease. */
+export function flowQuestionHostReady(db: Pick<Db, "select">) {
+  return sql`(
+    (host.kind='outbound' AND ${hasActiveDeliveryLease(db, sql`host.id`, ["createSession", "startPrompt", "checkpointSession"])})
+    OR (host.kind='local_direct' AND host.readiness='ready')
+  )`;
+}
+
 /** Current accepted answers for the correlated Run. Callers order them by first acceptance. */
 function eligibleFlowQuestionAnswers(db: Pick<Db, "select">) {
   const primary = configuredSelectedExecutionEndpoint();
@@ -306,11 +314,6 @@ function eligibleFlowQuestionAnswers(db: Pick<Db, "select">) {
     (host.transport->>'role' IS DISTINCT FROM 'secondary' ${currentPrimary})
     OR (host.transport->>'role'='secondary' AND host.host_key=ANY(${sql.param(peerKeys)}::text[]))
   ))`;
-  const ready = sql`(
-    (host.kind='outbound' AND ${hasActiveDeliveryLease(db, sql`host.id`)})
-    OR (host.kind='local_direct' AND host.readiness='ready')
-  )`;
-
   return sql`SELECT q.step_id,q.flow_answer_accepted_at,q.id,prior.execution_host_id,
         availability.ready AS host_ready FROM hitl_requests q
     JOIN node_attempts n ON n.id=q.flow_node_attempt_id AND n.run_id=q.run_id
@@ -319,7 +322,7 @@ function eligibleFlowQuestionAnswers(db: Pick<Db, "select">) {
       AND prior.state='released' AND prior.released_reason='checkpointed'
     JOIN execution_hosts host ON host.id=prior.execution_host_id AND host.retired_at IS NULL
       AND host.readiness_reason IS DISTINCT FROM 'identity_changed' AND ${addressableHost}
-    CROSS JOIN LATERAL (SELECT ${ready} AS ready) availability
+    CROSS JOIN LATERAL (SELECT ${flowQuestionHostReady(db)} AS ready) availability
     JOIN execution_commands checkpoint ON checkpoint.id=n.action_resume->>'checkpointCommandId'
       AND checkpoint.kind='session.checkpoint' AND checkpoint.state='succeeded' AND checkpoint.run_id=prior.run_id
       AND checkpoint.execution_assignment_id=prior.id AND checkpoint.assignment_epoch=prior.epoch

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -11,11 +11,13 @@ import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema, type TaskLaunchV2
 import { seedTaskLaunchFixture, type TaskLaunchFixture } from "../test-support/task-launch-admission";
 import { git } from "../test-support/git-fixture";
 import type { StartedPostgresTestDb } from "../test-support/pg-container";
+import { seedTaskAgentFlowFacadeFixture } from "../test-support/task-agent-flow-facade";
 
 const exec = promisify(execFile);
 export const taskTitle = "Queued before enrollment";
 export const pollingTaskTitle = "Run after HTTPS fallback";
 export const waitingPinnedTitle = "Wait for the pinned supervisor";
+export const questionTaskTitle = "Answer the enrolled supervisor";
 const proofFile = "stage-d-proof.txt";
 const proofOutput = "Written by the enrolled supervisor";
 const approvedLocator = "https://maister-stage-d.example.test/qualified.git";
@@ -66,10 +68,15 @@ export async function prepareInstalledHost(root: string, releaseDir: string, hos
   await exec("git", ["config", "--file", gitConfig, `url.file://${fixture.repo}.insteadOf`, approvedLocator]);
   const fixtureAdapter = fileURLToPath(new URL("../../supervisor/test/fixtures/mock-acp-compatibility.mjs", import.meta.url));
   const adapter = join(workloadRoot, "opencode");
+  const deniedAccess = join(workloadRoot, "deny-model-access");
+  const fixtureNetwork = join(workloadRoot, "fixture-network.json");
   await writeFile(adapter, [
     "#!/usr/bin/env node",
+    "import { existsSync, readFileSync } from 'node:fs';",
     "if (process.argv.includes('--version')) { console.log('opencode fixture 1.0.0'); } else {",
     "process.argv.push('--named-runner-access');",
+    `if (existsSync(${JSON.stringify(deniedAccess)})) process.argv.push('--reject-model-access');`,
+    `if (existsSync(${JSON.stringify(fixtureNetwork)})) Object.assign(process.env, JSON.parse(readFileSync(${JSON.stringify(fixtureNetwork)}, 'utf8')));`,
     `await import(${JSON.stringify(pathToFileURL(fixtureAdapter).href)});`,
     "}",
   ].join("\n"));
@@ -86,10 +93,11 @@ export async function prepareInstalledHost(root: string, releaseDir: string, hos
     MAISTER_ADAPTER_BINARY_OPENCODE: adapter,
   };
   await mkdir(runtimeRoot, { mode: 0o700 });
-  await exec(process.execPath, [
+  const smokeArguments = [
     join(dirname(main), "smoke-acp-adapter.mjs"), "--runner", runner,
     "--cache", join(runtimeRoot, "adapter-smoke-cache.json"), "opencode",
-  ], { env });
+  ];
+  await exec(process.execPath, smokeArguments, { env });
 
   // Mirror the service's descriptor activation on a disposable local account.
   const activate = [
@@ -104,20 +112,25 @@ export async function prepareInstalledHost(root: string, releaseDir: string, hos
     "os.environ.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS='1', LISTEN_FDNAMES='maister-workload')",
     "os.execv(sys.argv[2], sys.argv[2:])",
   ].join("\n");
-  return { root, hostKey, manifest, main, socketPath, env, activationScript: activate };
+  return { root, hostKey, manifest, main, socketPath, env, activationScript: activate, deniedAccess, smokeArguments, fixtureNetwork };
 }
 
 export type InstalledRunFixture = Awaited<ReturnType<typeof prepareInstalledRun>>;
 
-export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture: TaskLaunchFixture) {
+export async function refuseInstalledRunnerAccess(host: InstalledRunFixture): Promise<void> {
+  await writeFile(host.deniedAccess, "fixture provider denied access\n", { mode: 0o600 });
+  await assert.rejects(exec(process.execPath, host.smokeArguments, { env: host.env }), { code: 1 },
+    "A packaged named-runner smoke must refuse the provider's sign-in response");
+}
+
+export async function restoreInstalledRunnerAccess(host: InstalledRunFixture): Promise<void> {
+  await rm(host.deniedAccess);
+  await exec(process.execPath, host.smokeArguments, { env: host.env });
+}
+
+async function seedInstalledFixtureFlow(database: StartedPostgresTestDb, fixture: TaskLaunchFixture, manifest: object): Promise<string> {
   const flowId = randomUUID();
   const revisionId = randomUUID();
-  const titles = ["Keep supervisor A occupied", "Keep supervisor B occupied"] as const;
-  const manifest = {
-    schemaVersion: 1,
-    name: "Slot pressure fixture",
-    nodes: [{ id: "work", type: "cli", action: { command: "sleep 90" }, transitions: { success: "done" } }],
-  };
   await database.pool.query(
     `INSERT INTO flow_revisions
       (id,flow_ref_id,source,version_label,resolved_revision,manifest_digest,manifest,schema_version,installed_path,setup_status,package_status,exec_trust)
@@ -129,6 +142,29 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
      SELECT $1,project_id,$1,source,version,installed_path,$4,schema_version,$2,enablement_state,trust_status
      FROM flows WHERE id=$3`, [flowId, revisionId, fixture.flowId, manifest],
   );
+  return flowId;
+}
+
+export async function seedQuestionTask(database: StartedPostgresTestDb, root: string, fixture: TaskLaunchFixture): Promise<void> {
+  const { agentId } = await seedTaskAgentFlowFacadeFixture(database, { root, projectId: fixture.projectId,
+    flowId: fixture.flowId, triggers: ["flow"] });
+  const flowId = await seedInstalledFixtureFlow(database, fixture, {
+    schemaVersion: 1, name: "Enrolled supervisor question fixture",
+    nodes: [{ id: "work", type: "ai_coding", settings: { agent: agentId },
+      action: { prompt: "Stage D qualification: ask for a marker" }, transitions: { success: "done" } }],
+  });
+  await database.pool.query(
+    "INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,6,$3,'Request one marker',$4)",
+    [randomUUID(), fixture.projectId, questionTaskTitle, flowId],
+  );
+}
+
+export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture: TaskLaunchFixture) {
+  const titles = ["Keep supervisor A occupied", "Keep supervisor B occupied"] as const;
+  const flowId = await seedInstalledFixtureFlow(database, fixture, {
+    schemaVersion: 1, name: "Slot pressure fixture",
+    nodes: [{ id: "work", type: "cli", action: { command: "sleep 90" }, transitions: { success: "done" } }],
+  });
   await database.pool.query(
     `INSERT INTO tasks (id,project_id,number,title,prompt,flow_id)
      VALUES ($1,$4,3,$5,'Occupy a physical worker slot',$7), ($2,$4,4,$6,'Occupy a physical worker slot',$7),

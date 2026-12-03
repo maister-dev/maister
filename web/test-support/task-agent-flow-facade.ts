@@ -18,7 +18,7 @@ import {
 /** A real package-pinned cron/manual facade over an already configured immutable Flow revision. */
 export async function seedTaskAgentFlowFacadeFixture(
   database: StartedPostgresTestDb,
-  input: Readonly<{ root: string; projectId: string; flowId: string }>,
+  input: Readonly<{ root: string; projectId: string; flowId: string; triggers?: typeof agents.$inferSelect["triggers"] }>,
 ): Promise<
   Readonly<{ agentId: string; packageInstallId: string; installedPath: string }>
 > {
@@ -44,11 +44,12 @@ export async function seedTaskAgentFlowFacadeFixture(
   const sourcePath = path.join(installedPath, "maister-agents", "facade.md");
   const packageInstallId = randomUUID();
   const agentId = `${packageName}:facade`;
+  const triggers = input.triggers ?? ["manual", "cron"];
 
   await mkdir(path.dirname(sourcePath), { recursive: true });
   await writeFile(
     sourcePath,
-    `---\nname: Scheduled facade\ndescription: frozen scheduled Flow request\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual, cron]\nrisk_tier: read_only\nflow: ${flow.flowRefId}\n---\nFollow the exact task and the recorded scheduled request.\n`,
+    `---\nname: Scheduled facade\ndescription: frozen scheduled Flow request\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [${triggers.join(", ")}]\nrisk_tier: read_only\nflow: ${flow.flowRefId}\n---\nFollow the exact task and the recorded scheduled request.\n`,
   );
   await database.db.insert(packageInstalls).values({
     id: packageInstallId,
@@ -80,7 +81,7 @@ export async function seedTaskAgentFlowFacadeFixture(
     description: "frozen scheduled Flow request",
     workspace: "worktree",
     mode: "session",
-    triggers: ["manual", "cron"],
+    triggers,
     riskTier: "read_only",
     sourcePath,
     enabled: true,

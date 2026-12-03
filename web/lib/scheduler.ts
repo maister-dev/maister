@@ -44,6 +44,7 @@ import {
   markResumed,
 } from "@/lib/runs/state-transitions";
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { readHostCapacityWaitReason, reserveRunHostCapacity, usesHostCapacityReservations, type HostCapacityWaitReason } from "@/lib/execution-host/host-capacity";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
@@ -1538,7 +1539,10 @@ export async function promoteNextPending(
                 ? await getHostById(tx, previous.executionHostId)
                 : await findActiveLocalHost(tx);
 
-          if (!host || host.retiredAt || host.readiness !== "ready") {
+          const ready = host && !host.retiredAt && (host.kind === "outbound"
+            ? question.kind === "ready" || Boolean(await readActiveDeliveryLease(tx, host.id))
+            : host.readiness === "ready");
+          if (!host || !ready) {
             log.warn(
               { runId, assignmentId: previous?.id ?? null },
               "queued Flow resume has no ready checkpoint host; left queued",

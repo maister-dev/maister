@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as httpServer, request as upstreamRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect, type Server } from "node:net";
@@ -18,10 +18,10 @@ import { HOST_CONTROL_MAX_BYTES } from "../../runtime/execution-host-reads";
 import { seedAdmin, WORKER_ADMIN } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  approveInstalledHost, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, readInstalledHostArtifact, seedBusyHostTasks, seedUngrantedProjectTask,
+  approveInstalledHost, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
 } from "./stage-d-installed-run";
-import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
+import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 
 const exec = promisify(execFile);
 const hostname = "maister-stage-d.example.test";
@@ -32,10 +32,14 @@ const storeId = randomUUID();
 const { values } = parseArgs({ options: {
   "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
   "lose-https-acceptance": { type: "boolean" },
+  "runner-access-transition": { type: "boolean" },
+  "workload-question": { type: "boolean" },
 } });
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
 assert(!values["previous-release-dir"] || values["third-host"], "An in-place upgrade requires the three-supervisor case");
 assert(!values["lose-https-acceptance"] || values["release-dir"], "An acceptance fault requires an installed release");
+assert(!values["runner-access-transition"] || values["release-dir"] && !values["third-host"], "A runner access transition requires one installed supervisor");
+assert(!values["workload-question"] || values["release-dir"] && !values["third-host"], "A workflow question requires one installed supervisor");
 
 async function readFaultProxyBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -93,7 +97,7 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv): Promise<ChildProc
   child.stdout.on("data", (chunk: Buffer) => {
     if (chunk.toString().includes("web-listening")) ready.resolve();
     for (const line of chunk.toString().split("\n")) {
-      if (/"msg":"[^"]*(?:launch|reservation|workspace)[^"]*"/u.test(line))
+      if (/"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned)[^"]*"/u.test(line))
         process.stdout.write(line + "\n");
     }
   });
@@ -131,7 +135,10 @@ try {
   const webEnvironment: NodeJS.ProcessEnv = {
     ...process.env, NODE_ENV: "production", AUTH_URL: origin, AUTH_TRUST_HOST: "true",
     AUTH_SECRET: randomBytes(32).toString("base64url"), DB_URL: database.databaseUrl,
-    MAISTER_WEB_BIND_ADDRESS: "127.0.0.1", MAISTER_DATA_DIR: join(root, "web"),
+    MAISTER_WEB_BIND_ADDRESS: "127.0.0.1", MAISTER_RUNTIME_ROOT: join(root, "web"),
+    MAISTER_WORKTREES_ROOT: join(root, "web-worktrees"), MAISTER_REPOS_ROOT: join(root, "web-repos"),
+    MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
+    MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
     MAISTER_SUPERVISOR_URL: `http://127.0.0.1:${unusedDirectPort}`,
     MAISTER_DEFAULT_PACKAGE_SOURCES: "", NEXT_TELEMETRY_DISABLED: "1",
   };
@@ -246,6 +253,12 @@ try {
   type InstalledHost = Awaited<ReturnType<typeof prepareInstalledHost>>;
   async function startArchivedWorkload(artifact: InstalledHost): Promise<ChildProcess> {
     const args = ["-c", artifact.activationScript, artifact.socketPath, process.execPath, artifact.main, "--workload-socket"];
+    if (values["workload-question"]) {
+      // The fixture adapter trusts only the private CA and CONNECT route for this test origin.
+      await writeFile(artifact.fixtureNetwork, JSON.stringify({
+        NODE_OPTIONS: "--use-env-proxy", HTTPS_PROXY: proxyUrl, NO_PROXY: "", NODE_EXTRA_CA_CERTS: cert,
+      }), { mode: 0o600 });
+    }
     const child = launch(args, artifact.env, "python3");
     children.push(child);
     const ready = Promise.withResolvers<void>();
@@ -405,7 +418,7 @@ try {
     await expect(offlineRow.getByText("Offline", { exact: true })).toBeVisible();
     await expect(offlineRow.getByText("Slots: 1 / 1", { exact: true })).toBeVisible();
   }
-  const { connectorEnvironment, connectorArgs } = await startEnrolledHost("Replica-owned supervisor", installed);
+  const { connectorEnvironment, connectorArgs, connector } = await startEnrolledHost("Replica-owned supervisor", installed);
   const readLease = () => readHostLease(hostKey);
   await expect.poll(readLease, { timeout: 15_000 }).toBeDefined();
   const lease = await readLease();
@@ -423,7 +436,26 @@ try {
   assert.equal(result.status(), 200);
   assert.equal((await result.json()).version, version);
   assert.ok(requested.otherReplica > 0 && requested.upgrade > 0);
+  let runnerAccessRestored: boolean | undefined;
+  if (installed && values["runner-access-transition"]) await refuseInstalledRunnerAccess(installed);
   if (projectId) await approveInstalledHost(page, projectId, lease.host_id, origin);
+  if (installed && projectId && pending && values["runner-access-transition"]) {
+    const queuedRequestId = pending;
+    const currentRunnerReadiness = async () => {
+      const settings = await page.request.get(`/api/projects/${projectId}/settings/execution-host/v2`);
+      assert.equal(settings.status(), 200, await settings.text());
+      const body: { bindings: { hostId: string; defaultRunnerReadiness: string }[] } = await settings.json();
+      return body.bindings.find(({ hostId }) => hostId === lease.host_id)?.defaultRunnerReadiness;
+    };
+    await expect.poll(currentRunnerReadiness, { timeout: 20_000 }).toMatch(/^runner_(configuration_unavailable|smoke_required)$/u);
+    await expect.poll(() => launchStatus(page, queuedRequestId), { timeout: 20_000 }).toMatchObject({
+      kind: "accepted", actualExecutionHostId: null, runId: null,
+    });
+    await restoreInstalledRunnerAccess(installed);
+    await expect.poll(currentRunnerReadiness, { timeout: 80_000 }).toBe("ready");
+    assert.deepEqual(await readLease(), lease, "The same supervisor and lease must regain readiness without restart");
+    runnerAccessRestored = true;
+  }
   const runId = pending ? await verifyInstalledRun(page, database, pending, lease.host_id) : null;
   const runDiff = runId ? await verifyInstalledRunDiff(page, runId) : null;
   const busyOwners = busyRuns.length === 0 ? [] : (await database.pool.query<{ id: string; execution_host_id: string }>(
@@ -535,6 +567,96 @@ try {
       loseAcceptanceSession = undefined;
     } else assert.equal((await readLease())?.generation, polledGeneration);
   }
+  let answeredQuestion: { runId: string; questionId: string } | undefined;
+  if (values["workload-question"] && projectId && installed) {
+    await seedQuestionTask(database, root, installed.fixture);
+    const receipt = await submitInstalledRun(page, projectId, questionTaskTitle);
+    const accepted = async () => taskLaunchV2ReceiptSchema.parse(await launchStatus(page, receipt.requestId));
+    await expect.poll(accepted, { timeout: 45_000 }).toMatchObject({
+      kind: "bound", actualExecutionHostId: lease.host_id, runId: expect.any(String),
+    });
+    const bound = await accepted();
+    assert(bound.kind === "bound" && bound.runId);
+    const { runId: questionRunId } = bound;
+    const readQuestion = async () => (await database.pool.query<{ id: string; prompt: string }>(
+      `SELECT id,prompt FROM hitl_requests WHERE run_id=$1 AND kind='agent_question'
+        AND activation_state='active' AND responded_at IS NULL AND superseded_at IS NULL`, [questionRunId],
+    )).rows[0];
+    try {
+      await expect.poll(readQuestion, { timeout: 45_000 }).toMatchObject({
+        id: expect.any(String), prompt: "What marker should the enrolled supervisor append?",
+      });
+    } catch (error) {
+      const { rows } = await database.pool.query(
+        `SELECT run.status, command.kind, command.state, command.last_error->>'code' AS error_code,
+           coalesce(command.last_error->'details'->>'reason', command.last_error->>'reason') AS error_reason
+         FROM runs run LEFT JOIN execution_commands command ON command.run_id=run.id WHERE run.id=$1`, [questionRunId],
+      );
+      console.log(JSON.stringify({ questionRunId, questionRunState: rows }));
+      throw error;
+    }
+    const question = await readQuestion();
+    const beforeQuestionReconnect = await readLease();
+    assert(question && beforeQuestionReconnect);
+    await stop(connector);
+    await expect.poll(readLease, { timeout: 15_000 }).toBeUndefined();
+    startConnector(connectorArgs, connectorEnvironment);
+    await expect.poll(readLease, { timeout: 25_000 }).toMatchObject({
+      host_id: lease.host_id, mode: "httpsPoll", boot_id: beforeQuestionReconnect.boot_id,
+      generation: String(BigInt(beforeQuestionReconnect.generation) + 1n),
+    });
+    await page.goto(`/runs/${questionRunId}`);
+    const form = page.getByTestId("pending-input-card").filter({ hasText: question.prompt })
+      .getByTestId("agent-question-response");
+    const marker = `Stage D marker ${randomUUID()}`;
+    await form.getByRole("textbox", { name: "Marker" }).fill(marker);
+    const delivered = page.waitForResponse((reply) => reply.request().method() === "POST" && reply.url().endsWith(`/hitl/${question.id}/respond`));
+    await form.getByRole("button", { name: "Answer clarification" }).click();
+    assert.equal((await delivered).status(), 202);
+    const readQuestionRun = async () => (await database.pool.query<{
+      status: string;
+      current_step_id: string;
+      resume_started_at: Date | null;
+      attempts: Array<{ attempt: number; status: string; ordinal: number; resume_kind: string | null }>;
+    }>(`SELECT run.status, run.current_step_id, run.resume_started_at,
+      (SELECT json_agg(json_build_object('attempt', node.attempt, 'status', node.status,
+        'ordinal', node.action_prompt_ordinal, 'resume_kind', node.action_resume->>'kind',
+        'error_code', node.error_code, 'error_reason', node.error_reason, 'auto_retry', node.auto_retry) ORDER BY node.attempt)
+       FROM node_attempts node WHERE node.run_id=run.id) AS attempts
+      FROM runs run WHERE run.id=$1`, [questionRunId])).rows[0];
+    try {
+      await expect.poll(readQuestionRun, { timeout: 45_000 }).toMatchObject({
+        status: "Review", attempts: [{ attempt: 1, status: "Succeeded" }],
+      });
+    } catch (error) {
+      const { rows } = await database.pool.query(
+        `SELECT kind,state,application_state,application_error->>'causeReason' AS reason,
+          application_error->'causeDetails'->>'causeCode' AS detail
+          FROM execution_commands WHERE run_id=$1 AND kind IN ('session.create','session.prompt','session.checkpoint')
+          ORDER BY created_at`, [questionRunId],
+      );
+      console.log(JSON.stringify({ questionRunId, state: await readQuestionRun(), commands: rows }));
+      throw error;
+    }
+    const diff = await page.request.get(`/api/runs/${questionRunId}/diff?scope=run&raw=1`);
+    assert.equal(diff.status(), 200, await diff.text());
+    const content: { diff: string } = await diff.json();
+    assert.equal(content.diff.split("\n").filter((line) => line === `+${marker}`).length, 1);
+    const { rows: ownership } = await database.pool.query<{ host: string; epoch: number; released_reason: string | null }>(
+      `SELECT execution_host_id AS host, epoch, released_reason FROM execution_assignments WHERE run_id=$1 ORDER BY epoch`,
+      [questionRunId],
+    );
+    expect(ownership).toEqual([
+      { host: lease.host_id, epoch: 1, released_reason: "checkpointed" },
+      expect.objectContaining({ host: lease.host_id, epoch: 2 }),
+    ]);
+    const { rows: answered } = await database.pool.query<{ delivered: boolean }>(
+      `SELECT responded_at IS NOT NULL AND flow_answer_accepted_at IS NOT NULL AS delivered FROM hitl_requests WHERE run_id=$1`,
+      [questionRunId],
+    );
+    assert.deepEqual(answered, [{ delivered: true }]);
+    answeredQuestion = { runId: questionRunId, questionId: question.id };
+  }
   let capacityGeneration: string | undefined;
   if (installed) {
     const activeGeneration = (await readLease())?.generation;
@@ -563,6 +685,8 @@ try {
     ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
     ...(partitionedRun ? { partitionedRun, retainedCommandId: acceptedBeforePartition[0].id, partitionRecoveryMode } : {}),
     ...(lostAcceptances.length ? { lostAcceptances } : {}),
+    ...(runnerAccessRestored ? { runnerAccessRestored } : {}),
+    ...(answeredQuestion ? { answeredQuestion } : {}),
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   }));

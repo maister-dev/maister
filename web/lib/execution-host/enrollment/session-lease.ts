@@ -494,7 +494,7 @@ export type ActiveDeliveryLease = Pick<
   | "successorPublicKey"
 >;
 
-function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrapper) {
+function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrapper, requiredOperations: readonly string[] = []) {
   return db
     .select({
       hostId: executionHostDelivery.hostId,
@@ -533,6 +533,7 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
           eq(users.accountStatus, "active"),
         ),
         sql`${executionHostDelivery.expiresAt} > statement_timestamp()`,
+        requiredOperations.length ? sql`${executionHostDelivery.effectiveOperations} ?& ${sql.param(requiredOperations)}::text[]` : undefined,
       ),
     );
 }
@@ -545,8 +546,8 @@ export async function readActiveDeliveryLease(
   return lease;
 }
 
-export function hasActiveDeliveryLease(db: Pick<Db, "select">, hostId: SQLWrapper) {
-  return sql`EXISTS (${activeDeliveryLeases(db, hostId)})`;
+export function hasActiveDeliveryLease(db: Pick<Db, "select">, hostId: SQLWrapper, requiredOperations?: readonly string[]) {
+  return sql`EXISTS (${activeDeliveryLeases(db, hostId, requiredOperations)})`;
 }
 
 export async function renewWssAttachment(

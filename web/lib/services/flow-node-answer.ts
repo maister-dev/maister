@@ -25,7 +25,7 @@ import {
   nodeQuestionReceipt,
 } from "./flow-node-question";
 
-import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
+import { flowQuestionHostReady, latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
 import {
   assignments,
   hitlRequests,
@@ -382,7 +382,8 @@ export async function authorizeFlowNodeAnswerResume(
   const proof =
     await tx.execute(sql`SELECT checkpoint.id FROM execution_commands checkpoint
       JOIN execution_assignments prior ON prior.id=checkpoint.execution_assignment_id AND prior.run_id=checkpoint.run_id
-      JOIN execution_hosts host ON host.id=prior.execution_host_id AND host.retired_at IS NULL AND host.readiness='ready'
+      JOIN execution_hosts host ON host.id=prior.execution_host_id AND host.retired_at IS NULL
+        AND host.readiness_reason IS DISTINCT FROM 'identity_changed' AND ${flowQuestionHostReady(tx)}
       JOIN run_session_incarnations inc ON inc.id=${resume.sourceIncarnationId} AND inc.run_id=prior.run_id AND inc.execution_assignment_id=prior.id
       AND inc.host_session_id=checkpoint.target_session_id AND inc.acp_session_id=${resume.resumeSessionId} AND inc.state IN ('checkpointed','exited')
       WHERE checkpoint.id=${resume.checkpointCommandId} AND checkpoint.kind='session.checkpoint' AND checkpoint.state='succeeded'
