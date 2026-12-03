@@ -19,7 +19,7 @@ import {
   projectPackageAttachments,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { runRevisionSetup } from "@/lib/flows";
 import { runCapabilityRevisionSetup } from "@/lib/capabilities/import";
 import { settleTrustedPackageSetup } from "@/lib/packages/attach";
@@ -139,7 +139,7 @@ export async function executeTrustedSetup(
     let status: Awaited<ReturnType<typeof runRevisionSetup>>;
 
     if (target.kind === "flow") {
-      if (projectFlowSetupOwner(claim.projectId) === "selectedHost") {
+      if ((await readProjectFlowSetupOwner(db, claim.projectId)) === "selectedHost") {
         await db.transaction(async (tx) => {
           await authorize(tx);
           await reconcileDependencyCatalog(tx, claim.projectId);
@@ -154,6 +154,7 @@ export async function executeTrustedSetup(
       if (!flow) changed();
       status = await runRevisionSetup({
         db,
+        projectId: claim.projectId,
         revisionId: flow.id,
         installedPath: flow.installedPath,
         signal,

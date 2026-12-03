@@ -133,6 +133,15 @@ class CompatibilityAgent {
   }
 
   async prompt(params) {
+    if (process.argv.includes("--named-runner-access")) {
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: {
+          type: "text", text: process.argv.includes("--reject-model-access") ? "Sign in to continue" : "MAISTER_RUNNER_READY",
+        } },
+      });
+      return { stopReason: "end_turn" };
+    }
     if (process.argv.includes("--duplicate-first-capability-probe")) {
       if (toolNameForPrompt(params).startsWith("mcp__")) return { stopReason: "end_turn" };
       await this.connection.requestPermission({

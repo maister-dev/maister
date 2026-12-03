@@ -22,7 +22,7 @@ import {
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
-import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 
 export type ProjectCoordinatorProvider = Readonly<{
   snapshot: ProjectCoordinatorFlowSnapshot;
@@ -96,7 +96,7 @@ export async function loadProjectCoordinatorProvider(
     flow.flowRefId,
     flow,
     decoded.success ? decoded.data : null,
-    projectFlowSetupOwner(projectId),
+    await readProjectFlowSetupOwner(tx, projectId),
   );
   if (!decoded.success || decoded.data.execTrust !== "trusted")
     throw new MaisterError(

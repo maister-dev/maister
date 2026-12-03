@@ -566,6 +566,9 @@ export const SupervisorDiagnosticsSchema = z
                   protocolVersion: z.number().int().positive().nullable(),
                 })
                 .strict(),
+              attestedRunnerProfiles: z.array(z.strictObject({
+                profileDigest: z.string().regex(/^[a-f0-9]{64}$/u), checkedAt: z.iso.datetime(),
+              })).max(20).optional(),
               // ADR-182: optional so a host older than the steering contract
               // still parses; `supported: null` = no smoke evidence.
               steering: z

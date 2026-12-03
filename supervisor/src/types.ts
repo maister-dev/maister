@@ -14,7 +14,9 @@ import { COMMAND_KINDS } from "../../runtime/command-kinds";
 import { CLAUDE_NATIVE_MODES } from "../../runtime/claude-native-permissions";
 import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
 import { WORKSPACE_INPUT_MAX_FILES } from "../../runtime/workspace-input-policy";
+import { MAX_ATTESTED_RUNNER_PROFILES } from "../../runtime/runner-smoke-profile";
 
+import { AttestedRunnerProfileSchema } from "./adapter-smoke-cache";
 import { NEW_WORK_REFUSALS, type OutboxLimit } from "./host-runtime-errors";
 import { RuntimeEventSequenceSchema } from "./runtime-events";
 
@@ -1375,6 +1377,7 @@ const AdapterSmokeDiagnosticSchema = z
     reason: z.string().min(1).nullable(),
     checkedAt: z.string().datetime().nullable(),
     protocolVersion: z.number().int().positive().nullable(),
+    attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).readonly().optional(),
     readOnlySession: AdapterSmokeReadOnlySessionSchema,
     // ADR-130: capabilityEnforcement is a simple dimension (no probe version /
     // staleness) — distinct from the richer read-only-session evidence.

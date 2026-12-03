@@ -22,10 +22,11 @@ import {
   type Readable as NodeReadable,
   type Writable as NodeWritable,
 } from "node:stream";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
+import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 import {
   connectAcpClient,
   type AcpClientHandlers,
@@ -697,7 +698,7 @@ export async function smokeAdapter(
     );
   }
   const provisioned = provisionRunnerLaunch(runner);
-  const childEnv = buildChildEnv({ executor: provisioned.executor });
+  const childEnv = buildChildEnv(provisioned);
   const cwd = await mkdtemp(join(tmpdir(), `maister-acp-smoke-${adapter}-`));
 
   if (adapter === "claude" && options.capabilityEnforcement) {
@@ -719,11 +720,17 @@ export async function smokeAdapter(
   });
   const permissionObservations: PermissionProbeObservation[] = [];
   const capabilityObservations: CapabilityProbeObservation[] = [];
+  const attestRunner = Boolean(options.runner && !options.capabilityEnforcement && !options.readOnlySession);
+  const readyText = "MAISTER_RUNNER_READY";
+  let modelOutput = "";
   const client = options.capabilityEnforcement
     ? createCapabilityEnforcementProbeClient(capabilityObservations)
     : options.readOnlySession
       ? createReadOnlyProbeClient(permissionObservations)
-      : noopClient;
+      : { ...noopClient, async sessionUpdate({ update }: acp.SessionNotification) {
+          if (attestRunner && update.sessionUpdate === "agent_message_chunk" && update.content.type === "text")
+            modelOutput = (modelOutput + update.content.text).slice(0, 1024);
+        } };
 
   try {
     await waitForSpawn(child);
@@ -761,11 +768,9 @@ export async function smokeAdapter(
                 name: "maister",
                 command: process.execPath,
                 args: [
-                  "--import",
-                  import.meta.resolve("tsx"),
-                  fileURLToPath(
-                    new URL("./smoke-capability-server.ts", import.meta.url),
-                  ),
+                  ...(import.meta.url.endsWith(".ts")
+                    ? ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("./smoke-capability-server.ts", import.meta.url))]
+                    : [fileURLToPath(new URL("./smoke-capability-server.mjs", import.meta.url))]),
                 ],
                 env: [],
               },
@@ -788,6 +793,16 @@ export async function smokeAdapter(
         }),
         `${adapter} configured model`,
       );
+    }
+    if (attestRunner) {
+      if (runtime.modelChannel === "advisory" && runner.model !== "default" && readSessionModels(session).currentModelId !== runner.model)
+        throw new Error(`${adapter} did not attest the configured model`);
+      const prompt = await withSmokeTimeout(connection.prompt({
+        sessionId: session.sessionId,
+        prompt: [{ type: "text", text: `Reply with exactly ${readyText}. Do not call any tools.` }],
+      }), `${adapter} model access`);
+      if (prompt.stopReason !== "end_turn" || modelOutput.trim() !== readyText)
+        throw new Error(`${adapter} did not complete the model access check`);
     }
     const readOnlySession =
       options.readOnlySession && !options.capabilityEnforcement
@@ -834,6 +849,8 @@ export async function smokeAdapter(
 
 async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
   const results: SmokeResult[] = [];
+  const namedProfile = args.runner && !args.readOnlySession && !args.capabilityEnforcement
+    ? runnerSmokeProfileDigest(args.runner) : undefined;
 
   for (const adapter of args.adapters) {
     if (args.cachePath && args.readOnlySession) {
@@ -859,7 +876,7 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
       results.map((result) => ({
         adapter: result.adapter,
         status: result.status,
-        ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.reason ? { reason: namedProfile ? "Named runner model access check did not complete" : result.reason } : {}),
         ...(result.protocolVersion
           ? { protocolVersion: result.protocolVersion }
           : {}),
@@ -870,6 +887,7 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
           ? { capabilityEnforcement: result.capabilityEnforcement }
           : {}),
         ...(result.steering ? { steering: result.steering } : {}),
+        ...(namedProfile ? { runnerProfileDigest: namedProfile } : {}),
       })),
     );
   }
@@ -908,16 +926,7 @@ async function main(): Promise<void> {
   }
 }
 
-function isMainModule(): boolean {
-  const entrypoint = process.argv[1];
-
-  return (
-    entrypoint !== undefined &&
-    import.meta.url === pathToFileURL(entrypoint).href
-  );
-}
-
-if (isMainModule()) {
+if (import.meta.main) {
   main().catch((err) => {
     process.stderr.write(`${errorMessage(err)}\n`);
     process.exitCode = 1;

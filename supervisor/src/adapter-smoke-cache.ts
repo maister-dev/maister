@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
+import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
 import { getAdapterRuntime } from "./adapter-registry";
 
 const AdapterSmokeEvidenceSchema = z
@@ -29,11 +30,16 @@ const SteeringSmokeEvidenceSchema = z
   })
   .strict();
 
+export const AttestedRunnerProfileSchema = z.strictObject({
+  profileDigest: z.string().regex(runnerSmokeProfileDigestPattern), checkedAt: z.iso.datetime(),
+});
+
 const AdapterSmokeCacheEntrySchema = AdapterSmokeEvidenceSchema.extend({
   readOnlySession: VersionedSmokeEvidenceSchema.optional(),
   // ADR-130: cached evidence that capability_guard enforcement is safe at the seam.
   capabilityEnforcement: VersionedSmokeEvidenceSchema.optional(),
   steering: SteeringSmokeEvidenceSchema.optional(),
+  attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).optional(),
 }).strict();
 
 const AdapterSmokeAdaptersSchema = z
@@ -79,6 +85,7 @@ export type AdapterSmokeDiagnostic = {
   readonly readOnlySession: AdapterSmokeDimensionDiagnostic;
   readonly capabilityEnforcement: AdapterSmokeCapabilityDiagnostic;
   readonly steering: AdapterSteeringDiagnostic;
+  readonly attestedRunnerProfiles?: readonly z.infer<typeof AttestedRunnerProfileSchema>[];
 };
 
 // ADR-182: informational only — `supported: null` means no smoke evidence.
@@ -137,6 +144,7 @@ export type AdapterSmokeCacheWriteEntry = {
     readonly protocolVersion?: number;
   };
   readonly steering?: { readonly supported: boolean };
+  readonly runnerProfileDigest?: string;
 };
 
 const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set([
@@ -213,6 +221,7 @@ export function smokeDiagnosticForAdapter(
     cache,
   );
   const steering = steeringDiagnosticForAdapter(adapter, cache);
+  const entry = cache.entries[adapter];
 
   if (!SMOKE_REQUIRED_ADAPTERS.has(adapter)) {
     return {
@@ -223,6 +232,7 @@ export function smokeDiagnosticForAdapter(
       readOnlySession,
       capabilityEnforcement,
       steering,
+      ...(entry?.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
     };
   }
 
@@ -237,8 +247,6 @@ export function smokeDiagnosticForAdapter(
       steering,
     };
   }
-
-  const entry = cache.entries[adapter];
 
   if (!entry) {
     return {
@@ -260,6 +268,7 @@ export function smokeDiagnosticForAdapter(
     readOnlySession,
     capabilityEnforcement,
     steering,
+    ...(entry.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
   };
 }
 
@@ -496,10 +505,16 @@ export async function writeAdapterSmokeCache(
     // invocations) — a single-dimension write must not clobber the sibling. A
     // generic write (neither dimension) replaces the entry and clears both.
     const prev = adapters[entry.adapter];
+    const attestedRunnerProfiles = (prev?.attestedRunnerProfiles ?? [])
+      .filter(({ profileDigest }) => profileDigest !== entry.runnerProfileDigest);
+    const profiles = entry.runnerProfileDigest && entry.status === "ok"
+      ? [{ profileDigest: entry.runnerProfileDigest, checkedAt }, ...attestedRunnerProfiles]
+      : attestedRunnerProfiles;
 
     adapters[entry.adapter] = {
       status: entry.status,
       checkedAt,
+      ...(profiles.length ? { attestedRunnerProfiles: profiles.slice(0, MAX_ATTESTED_RUNNER_PROFILES) } : {}),
       ...(entry.reason ? { reason: entry.reason } : {}),
       ...(entry.protocolVersion
         ? { protocolVersion: entry.protocolVersion }

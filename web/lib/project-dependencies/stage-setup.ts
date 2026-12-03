@@ -7,7 +7,7 @@ import type { PreparedCapability } from "@/lib/capabilities/import";
 
 import { runMaterialSetup, withSetupAuthority } from "./setup";
 
-import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { requiresExplicitNativeFindingsEnablement } from "@/lib/flows/enablement-states";
 import { MaisterError } from "@/lib/errors";
 
@@ -28,7 +28,7 @@ export async function stageFlowSetup(
   signal?: AbortSignal,
 ): Promise<void> {
   if (
-    projectFlowSetupOwner(projectId) === "selectedHost" ||
+    (await readProjectFlowSetupOwner(db, projectId)) === "selectedHost" ||
     revision.setupStatus !== "pending" ||
     requiresExplicitNativeFindingsEnablement(revision.manifest)
   )
@@ -36,6 +36,7 @@ export async function stageFlowSetup(
   await settle(
     {
       kind: "flow",
+      projectId,
       target: revision.installedPath,
       revision: revision.revisionId,
       db,

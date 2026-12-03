@@ -98,6 +98,22 @@ To upgrade a systemd installation, pause admission and confirm that the workload
 4. For a personal host, offer the project from **Settings → Personal execution hosts**. A project administrator approves the repository binding in the project’s **Settings → Execution hosts**. Configure Git credentials and the runner's sign-in under the workload account. The approval identifies the source and its revision. The workload service resolves it with its own Git configuration.
 5. Choose **Any eligible supervisor** as the project default or pin a granted supervisor. A queued request can wait for source verification and then for a slot. The displayed assigned host owns the Run and its retained workspace across reconnects.
 
+Run the named runner smoke under the workload service account with the same
+working environment, adapter and credential references as the service. Supply
+the approved `runner` launch descriptor with `permissionPolicy` set to
+`default`. The check sends one bounded model request and records the matching
+profile digest after a successful reply. The connector learns the proof through
+supervisor diagnostics while credentials and response text stay local.
+
+```sh
+node "$MAISTER_SUPERVISOR_RELEASE/supervisor/dist/smoke-acp-adapter.mjs" \
+  --runner /path/to/approved-runner.json \
+  --cache "$MAISTER_RUNTIME_ROOT/adapter-smoke-cache.json" codex
+```
+
+Repeat the check after changing the runner profile or when project readiness
+asks for current evidence. Replace `codex` with the adapter in that descriptor.
+
 Use drain before planned maintenance. Revoke when the host should lose access. Retained commands and artifacts still carry their original ownership evidence. See [enrollment](system-analytics/execution-host-enrollment.md), [placement](system-analytics/execution-host-placement.md) and the [Stage D qualification record](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
 
 ### Enrolled supervisor in Compose

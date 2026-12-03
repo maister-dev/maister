@@ -22,6 +22,7 @@ import {
   projects,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 
 const log = pino({ name: "project-dependency-setup" });
 
@@ -211,6 +212,7 @@ export async function runMaterialSetup(input: {
   target: string;
   kind: "flow" | "capability";
   revision: string;
+  projectId?: string;
   contentWitness?: string;
   signal?: AbortSignal;
 }): Promise<"done" | "failed" | "not_required"> {
@@ -332,6 +334,11 @@ export async function runMaterialSetup(input: {
       )
         conflict("revision_mismatch");
       if (receipt?.status === "succeeded") return { acquired: false } as const;
+      if (input.kind === "flow" && input.projectId &&
+        (await readProjectFlowSetupOwner(tx, input.projectId)) === "selectedHost")
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "Flow setup now belongs to the project's execution host", {
+          details: { reason: "launch_settings_changed", projectId: input.projectId },
+        });
       if (
         !receipt &&
         input.contentWitness &&

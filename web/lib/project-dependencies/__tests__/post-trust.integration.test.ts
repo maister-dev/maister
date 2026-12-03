@@ -336,6 +336,18 @@ it("retries an exact trusted standalone Flow revision after a settings-visible s
   ]);
 });
 
+it("keeps executable Flow setup on its selected boundary while Auto has no connected supervisor", async () => {
+  const { db, projectId, flow, ready, head } = await pendingFlow("automatic-host");
+  await expect(access(ready)).rejects.toMatchObject({ code: "ENOENT" });
+  await db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, projectId));
+  await trustExecutable({ db, projectId, flowId: flow.flowRowId, actorUserId: actor });
+  const [revision] = await db.select({ setup: flowRevisions.setupStatus, trust: flowRevisions.execTrust })
+    .from(flowRevisions).innerJoin(flows, eq(flows.enabledRevisionId, flowRevisions.id))
+    .where(eq(flows.id, flow.flowRowId));
+  expect(revision).toEqual({ setup: "pending", trust: "trusted" });
+  expect(await db.select().from(attempts).where(eq(attempts.declarationId, head.id))).toEqual([]);
+});
+
 it("reports a repairable failure when a pending Flow script disappears before trust", async () => {
   const { db, projectId, flow, head } = await pendingFlow("missing");
   await rm(join(flow.installedPath, "setup.sh"));

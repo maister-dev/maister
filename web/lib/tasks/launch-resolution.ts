@@ -473,7 +473,7 @@ async function resolveFlowLaunchSettingsForSource(
 
   if (revision && revision.flowRefId !== flow.flowRefId)
     throw launchRefusal("flow_unavailable", "PRECONDITION");
-  assertFlowLaunchable(flow.flowRefId, flow, revision ?? null, projectFlowSetupOwner(project.id));
+  assertFlowLaunchable(flow.flowRefId, flow, revision ?? null, projectFlowSetupOwner(project.id, project));
   if (!revision) throw launchRefusal("flow_unavailable", "PRECONDITION");
   const manifest = parseExecutableStoredFlowManifest(revision.manifest, {
     code: "CONFIG",

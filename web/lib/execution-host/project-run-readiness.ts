@@ -11,8 +11,10 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { evaluateRunnerReadiness } from "@/lib/acp-runners/readiness";
+import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
   executionHostObservations,
   executionHostProjectReadiness,
@@ -109,12 +111,11 @@ async function observeCandidate(
   if (!adapter?.available) return "runner_adapter_unavailable";
   if (evaluateRunnerReadiness({ runner, diagnostics: diagnostic.data }).status !== "Ready")
     return "runner_configuration_unavailable";
-  const checked = Date.parse(adapter.smoke.checkedAt ?? "");
-  if (
-    adapter.smoke.status !== "ok" ||
-    !Number.isFinite(checked) ||
-    Math.abs(Date.now() - checked) > smokeLifetimeMs
-  )
+  const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });
+  const expectedDigest = runnerSmokeProfileDigest(profile);
+  const observation = adapter.smoke.attestedRunnerProfiles?.find(({ profileDigest }) => profileDigest === expectedDigest);
+  const checked = Date.parse(observation?.checkedAt ?? "");
+  if (!Number.isFinite(checked) || Math.abs(Date.now() - checked) > smokeLifetimeMs)
     return "runner_smoke_required";
   const [git, facade] = await Promise.all([
     read({

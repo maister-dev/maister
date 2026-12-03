@@ -36,7 +36,8 @@ import { requireDependencyAdmin } from "@/lib/project-dependencies/claims";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { configuredSelectedExecutionEndpoint, projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import {
   localDirectoryContentDigest,
   installFlowPlugin,
@@ -2251,10 +2252,11 @@ export async function settleTrustedPackageSetup(
       );
 
     for (const rev of revRows) {
-      const rerun = projectFlowSetupOwner(projectId) === "manager" &&
+      const rerun = (await readProjectFlowSetupOwner(db, projectId)) === "manager" &&
         (rev.setupStatus === "pending" || rev.setupStatus === "failed");
       const setupStatus = rerun
         ? await runRevisionSetup({
+            projectId,
             revisionId: rev.id,
             installedPath: rev.installedPath,
             db,
@@ -2300,7 +2302,7 @@ async function enableReadyTrustedPackageFlows(
         eq(schemaModule.flows.enablementState, "Installed"),
       ),
     );
-  const selectedHostSetup = projectFlowSetupOwner(projectId) === "selectedHost";
+  const selectedHostSetup = (await readProjectFlowSetupOwner(db, projectId)) === "selectedHost";
   const ready = candidates
     .filter(
       ({ revision }) =>

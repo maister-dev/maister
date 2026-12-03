@@ -24,6 +24,7 @@ import { WebSocket } from "ws";
 import { and, eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
+import { runnerSmokeProfileDigest } from "../../../../../../../runtime/runner-smoke-profile";
 import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../../../../../../runtime/execution-host-address";
 import {
   currentSessionAuthorization,
@@ -632,6 +633,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           return;
         }
         response.end(JSON.stringify(readinessDiagnostics ?? { host: hostKey, probe: "fresh" }));
+        return;
+      }
+      if (request.url?.startsWith("/_workload/project-facade/")) {
+        response.end(JSON.stringify({ state: "ready", toolset: "project-run" }));
         return;
       }
       if (request.url?.startsWith("/sessions?runId=") && request.url === `/sessions?runId=${runId}`) {
@@ -1259,16 +1264,44 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       status: "ready", version: "fixture", checkedAt: new Date().toISOString(),
       adapters: [], envRefs: [],
     };
-    await expect.poll(async () => {
+    const readiness = async () => {
       const [evidence] = await database.db.select().from(executionHostProjectReadiness)
         .where(eq(executionHostProjectReadiness.runnerId, runnerId));
       return evidence;
-    }, { timeout: 8_000, interval: 200 }).toMatchObject({
+    };
+    await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({
       projectId: project.id,
       hostId: receipt.hostId,
       runnerId,
       grantRevision: 1n,
       reason: "runner_adapter_unavailable",
+    });
+    const runnerProfile = runnerSmokeProfileDigest({
+      version: 1, runnerId, adapter: "opencode", capabilityAgent: "opencode",
+      model: "fixture-model", provider: { kind: "agent_native" },
+    });
+    const checkedAt = new Date().toISOString();
+    const diagnosticState = { status: "not_required", reason: null, checkedAt: null, protocolVersion: null };
+    const namedProfiles = [{ profileDigest: "b".repeat(64), checkedAt }];
+    readinessDiagnostics = {
+      status: "ready", version: "fixture", checkedAt, envRefs: [], adapters: [{
+        id: "opencode", binary: "opencode", source: "path", path: "/test/bin/opencode", available: true,
+        version: "fixture", error: null, smoke: {
+          ...diagnosticState, status: "ok", checkedAt, protocolVersion: 1, attestedRunnerProfiles: namedProfiles,
+          readOnlySession: { ...diagnosticState, probeVersion: null, staleReason: null },
+          capabilityEnforcement: diagnosticState,
+        },
+      }],
+    };
+    const rerunReadiness = () => database.db.update(platformAcpRunners)
+      .set({ updatedAt: new Date() }).where(eq(platformAcpRunners.id, runnerId));
+    await rerunReadiness();
+    await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({ reason: "runner_smoke_required" });
+    namedProfiles.push({ profileDigest: runnerProfile, checkedAt });
+    await rerunReadiness();
+    await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({ reason: null });
+    expect(await (await readBindings(new Request(projectUrl), projectParams)).json()).toMatchObject({
+      bindings: expect.arrayContaining([expect.objectContaining({ hostId: receipt.hostId, defaultRunnerReadiness: "ready" })]),
     });
     await database.db.update(projects).set({ defaultRunnerId: null }).where(eq(projects.id, project.id));
     readinessDiagnostics = null;
@@ -2209,7 +2242,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await expectBindingAck("remove", 4n);
     await expect(requestingGateway.read(receipt.hostId, repositoryRead))
       .rejects.toMatchObject({ details: { reason: "project_binding_required" } });
-    expect(repositoryReads).toHaveLength(2);
+    expect(repositoryReads).toHaveLength(3);
     await expect(requestingGateway.sendWorkspacePreparation(receipt.hostId, workspaceCommandId))
       .rejects.toMatchObject({ details: { reason: "project_binding_required" } });
     expect(workspaceFrames).toHaveLength(1);

@@ -15,7 +15,7 @@ import { requireParentPackageTrust } from "@/lib/project-dependencies/member-tru
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { runRevisionSetup } from "@/lib/flows";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (see schema.integration.test.ts).
@@ -86,7 +86,7 @@ export async function trustExecutable(args: {
     );
   }
 
-  const managerOwnsSetup = projectFlowSetupOwner(args.projectId) === "manager";
+  const managerOwnsSetup = (await readProjectFlowSetupOwner(db, args.projectId)) === "manager";
 
   // Flip exec_trust → trusted unconditionally (idempotent).
   const queued = await db.transaction(async (tx: Db) => {
@@ -128,6 +128,7 @@ export async function trustExecutable(args: {
       () =>
         runRevisionSetup({
           db,
+          projectId: args.projectId,
           revisionId: rev.id,
           installedPath: rev.installedPath,
         }),

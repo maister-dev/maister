@@ -28,6 +28,7 @@ import { hasReadyPlatformRunner } from "@/lib/acp-runners/ready-runner";
 import { enumerateRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import {
   declaredRunnerMappings,
   declaredFlowRunnerUnavailable,
@@ -248,7 +249,7 @@ export async function listLaunchableFlowSummaries(
   projectId: string,
   client: NodePgDatabase<typeof schema> = db(),
 ): Promise<ExtFlowSummary[]> {
-  const [rows, hasReadyRunner, capabilityRefs] = await Promise.all([
+  const [rows, hasReadyRunner, capabilityRefs, setupOwner] = await Promise.all([
     client
       .select({
         id: flows.id,
@@ -272,12 +273,14 @@ export async function listLaunchableFlowSummaries(
       .orderBy(asc(flows.createdAt)),
     hasReadyPlatformRunner(client),
     readProjectCapabilityRefs(client, [projectId]),
+    readProjectFlowSetupOwner(client, projectId),
   ]);
 
   return rows
     .filter((row) =>
       isProjectFlowLaunchable({
         projectId,
+        setupOwner,
         enabledRevisionId: row.enabledRevisionId,
         enablementState: row.enablementState,
         hasReadyRunner: hasReadyRunner && !row.runnerUnavailable,
@@ -514,6 +517,7 @@ export async function getProjectPageData(
     enabled: f.enabledRevisionId !== null,
     launchable: isProjectFlowLaunchable({
       projectId: project.id,
+      placementPolicy: project,
       enabledRevisionId: f.enabledRevisionId,
       enablementState: f.enablementState,
       hasReadyRunner: hasReadyRunner && !f.runnerUnavailable,
