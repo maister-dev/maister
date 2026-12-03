@@ -39,7 +39,10 @@ async function start(): Promise<void> {
   assertSupportedNode(process.versions.node);
   const rawPort = process.env.PORT ?? "3000";
   const port = Number(rawPort);
-  const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
+  const dev = process.env.NODE_ENV === "development";
+  const host = process.argv.includes("--loopback")
+    ? "127.0.0.1"
+    : (process.env.MAISTER_WEB_BIND_ADDRESS ?? "0.0.0.0");
 
   if (
     !/^\d+$/.test(rawPort) ||
@@ -49,12 +52,17 @@ async function start(): Promise<void> {
   )
     throw new RangeError("PORT must be an integer between 1 and 65535");
   // Next fetches Server Action redirect results from this server's private origin.
-  process.env.__NEXT_PRIVATE_ORIGIN = `http://127.0.0.1:${port}`;
+  const privateHostname =
+    hostname === "0.0.0.0" || hostname === "::" ? "127.0.0.1" : hostname;
+  const privateAddress = privateHostname.includes(":")
+    ? `[${privateHostname}]`
+    : privateHostname;
+  process.env.__NEXT_PRIVATE_ORIGIN = `http://${privateAddress}:${port}`;
   // Next installs its upgrade listener on the provided HTTP server. Keep a
   // single listener on the listening server so an execution socket has one owner.
   const nextUpgrades = createServer();
   const app = next({
-    dev: false,
+    dev,
     hostname: host,
     port,
     httpServer: nextUpgrades,

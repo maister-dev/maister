@@ -1079,8 +1079,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       quiesce: () => {},
       drain: requestingGateway.shutdown,
       readExecutionHost: requestingGateway.read,
-      openExecutionHostObject: (id, object, options) =>
-        socketGateway.openObject(id, object, options),
+      openExecutionHostObject: requestingGateway.openObject,
       subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
       ensureHttpsEventConsumer: requestingGateway.ensureHttpsEventConsumer,
     });
@@ -1700,7 +1699,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     });
     expect(uploads).toEqual([]);
     await expect(
-      gateway.uploadRuntimeObject(receipt.hostId, uploadId, inputBytes),
+      requestingGateway.uploadRuntimeObject(
+        receipt.hostId,
+        uploadId,
+        inputBytes,
+      ),
     ).resolves.toMatchObject({
       objectId: reservation.objectId,
       state: "available",

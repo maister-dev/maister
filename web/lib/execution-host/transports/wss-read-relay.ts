@@ -12,14 +12,16 @@ import type {
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
 import type { ObjectDataCommand } from "../../../../runtime/execution-host-object-transfer";
+import type { RuntimeObjectContentStream } from "../contracts";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { executionHostControlTimeoutMs } from "../../../../runtime/execution-host-control";
 import { readCommand } from "../../../../runtime/execution-host-reads";
+import { parseObjectDigest } from "../../../../runtime/object-integrity";
 
 import { executionHostLedgerRelaySchema } from "./ledger-control";
 
@@ -34,6 +36,7 @@ import {
   readActiveDeliveryLease,
 } from "@/lib/execution-host/enrollment/session-lease";
 import { MaisterError } from "@/lib/errors";
+import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
 
 const log = pino({ name: "execution-host-read-relay" });
 
@@ -52,6 +55,45 @@ type RelayResult = {
   reply: ExecutionHostReadResult;
   transferBytes: Buffer | null;
 };
+
+async function captureObjectWindow(
+  body: ReadableStream<Uint8Array>,
+  headers: Omit<RuntimeObjectContentStream, "body">,
+  witness: Pick<RangeWitness, "length" | "sha256">,
+): Promise<Buffer> {
+  if (
+    headers.contentLength !== witness.length ||
+    parseObjectDigest(headers.reprDigest) !== witness.sha256
+  ) {
+    await body.cancel();
+    throw runtimeObjectResponseIntegrityError();
+  }
+  const bytes = Buffer.alloc(witness.length);
+  const hash = createHash("sha256");
+  let offset = 0;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > witness.length) {
+        await reader.cancel();
+        throw runtimeObjectResponseIntegrityError();
+      }
+      bytes.set(value, offset);
+      hash.update(value);
+      offset += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (
+    offset !== witness.length ||
+    hash.digest("hex") !== parseObjectDigest(headers.contentDigest)
+  )
+    throw runtimeObjectResponseIntegrityError();
+  return bytes;
+}
 
 function refusal(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
@@ -81,6 +123,15 @@ export function createWssReadRelay(
     dispatchLedgerCommandLocal: (
       lease: ActiveDeliveryLease,
       request: ExecutionHostLedgerRelay,
+    ) => Promise<ExecutionHostReadResult>;
+    dispatchObjectReadLocal: (
+      lease: ActiveDeliveryLease,
+      request: ObjectDataCommand,
+    ) => Promise<RuntimeObjectContentStream>;
+    dispatchObjectUploadLocal: (
+      lease: ActiveDeliveryLease,
+      request: UploadCommand,
+      bytes: Buffer,
     ) => Promise<ExecutionHostReadResult>;
     createListener?: () => Client;
   }>,
@@ -118,11 +169,12 @@ export function createWssReadRelay(
   async function report(
     row: ReadRelay,
     result: ExecutionHostReadResult | null,
+    transferBytes: Buffer | null = null,
   ): Promise<void> {
     await db.transaction(async (tx) => {
       const recorded = await tx
         .update(executionHostReadRelays)
-        .set({ state: result ? "done" : "failed", result })
+        .set({ state: result ? "done" : "failed", result, transferBytes })
         .where(
           and(
             eq(executionHostReadRelays.id, row.id),
@@ -147,6 +199,38 @@ export function createWssReadRelay(
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
 
+        return;
+      }
+      if (row.request.operation === "openRuntimeObjectContent") {
+        const { transfer, ...request } = row.request;
+        const content = await input.dispatchObjectReadLocal(lease, request);
+        const { body, ...headers } = content;
+        const transferBytes = await captureObjectWindow(
+          body,
+          headers,
+          transfer,
+        );
+        await report(
+          row,
+          { status: headers.contentRange ? 206 : 200, body: headers },
+          transferBytes,
+        );
+        return;
+      }
+      if (row.request.operation === "uploadRuntimeObject") {
+        if (!row.transferBytes) throw runtimeObjectResponseIntegrityError();
+        const request: UploadCommand = {
+          operation: "uploadRuntimeObject",
+          arguments: row.request.arguments,
+        };
+        await report(
+          row,
+          await input.dispatchObjectUploadLocal(
+            lease,
+            request,
+            row.transferBytes,
+          ),
+        );
         return;
       }
       const sessionCommand = executionHostLedgerRelaySchema.safeParse(
@@ -175,7 +259,19 @@ export function createWssReadRelay(
         { relayId: row.id, ...queryErrorDiagnostics(error) },
         "execution host relay read failed",
       );
-      await report(row, null);
+      await report(
+        row,
+        error instanceof MaisterError &&
+          error.details?.reason === "runtime_object_integrity_mismatch"
+          ? {
+              status: 400,
+              body: {
+                reason: "runtime_object_integrity_mismatch",
+                message: error.message,
+              },
+            }
+          : null,
+      );
     }
   }
 

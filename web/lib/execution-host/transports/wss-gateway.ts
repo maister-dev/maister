@@ -778,16 +778,10 @@ export function createExecutionHostWssGateway(
       );
   }
 
-  async function uploadRuntimeObject(
-    hostId: string,
-    commandId: string,
+  function checkedUpload(
+    witness: Awaited<ReturnType<typeof readLedgerCommand>>,
     bytes: Uint8Array,
-  ): Promise<RuntimeObjectMetadata> {
-    const upload = {
-      operation: "uploadRuntimeObject",
-      arguments: [commandId],
-    } satisfies ExecutionHostLedgerRelay;
-    const witness = await readLedgerCommand(db, hostId, upload);
+  ) {
     const { owner, target } = witness;
     const { command } = owner;
     const { generation, sizeBytes, sha256 } = command.payload;
@@ -816,13 +810,50 @@ export function createExecutionHostWssGateway(
           details: { reason: "runtime_object_too_large" },
         },
       );
+    return { target, generation, sizeBytes, sha256 };
+  }
+
+  async function sendWssObjectUpload(
+    lease: ActiveDeliveryLease,
+    upload: ExecutionHostLedgerRelay,
+    witness: Awaited<ReturnType<typeof readLedgerCommand>>,
+    sha256: string,
+    bytes: Uint8Array,
+  ): Promise<ExecutionHostReadResult> {
+    const current = await revalidateLedgerLease(lease);
+    const ticket = objectData.offerUpload(current, sha256, bytes);
+    try {
+      const [result] = await Promise.all([
+        dispatchLocal(
+          current,
+          renderLedgerControl(upload, witness),
+          ticket.offer,
+        ),
+        ticket.attached,
+      ]);
+      return result;
+    } finally {
+      ticket.cancel();
+    }
+  }
+
+  async function uploadRuntimeObject(
+    hostId: string,
+    commandId: string,
+    bytes: Uint8Array,
+  ): Promise<RuntimeObjectMetadata> {
+    const upload = {
+      operation: "uploadRuntimeObject",
+      arguments: [commandId],
+    } satisfies ExecutionHostLedgerRelay;
+    const witness = await readLedgerCommand(db, hostId, upload);
+    const { target, generation, sizeBytes, sha256 } = checkedUpload(
+      witness,
+      bytes,
+    );
     const lease = await readActiveDeliveryLease(db, hostId);
 
-    if (
-      !lease ||
-      (lease.mode === "wss" && lease.gatewayId !== gatewayId) ||
-      !lease.effectiveOperations.includes("uploadRuntimeObject")
-    )
+    if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject"))
       throw unavailable(
         "execution_host_operation_unavailable",
         "The Web socket owner cannot upload this runtime object",
@@ -832,7 +863,7 @@ export function createExecutionHostWssGateway(
     try {
       const retained = await recoverLedgerReply(hostId, upload, witness);
       if (retained) result = retained;
-      else if (lease.mode === "httpsPoll")
+      else if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId)
         result = await relay.requestObjectUpload(
           hostId,
           lease,
@@ -840,21 +871,14 @@ export function createExecutionHostWssGateway(
           sha256,
           bytes,
         );
-      else {
-        const ticket = objectData.offerUpload(lease, sha256, bytes);
-        try {
-          [result] = await Promise.all([
-            dispatchLocal(
-              lease,
-              renderLedgerControl(upload, witness),
-              ticket.offer,
-            ),
-            ticket.attached,
-          ]);
-        } finally {
-          ticket.cancel();
-        }
-      }
+      else
+        result = await sendWssObjectUpload(
+          lease,
+          upload,
+          witness,
+          sha256,
+          bytes,
+        );
     } catch (error) {
       throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
     }
@@ -1007,6 +1031,17 @@ export function createExecutionHostWssGateway(
     gatewayId,
     readLocal,
     dispatchLedgerCommandLocal,
+    dispatchObjectReadLocal: async (lease, request) => {
+      const current = await revalidateLedgerLease(lease);
+      return openObjectOnLease(current, request.arguments[0], {
+        range: request.arguments[1] ?? undefined,
+      });
+    },
+    dispatchObjectUploadLocal: async (lease, request, bytes) => {
+      const witness = await readLedgerCommand(db, lease.hostId, request);
+      const { sha256 } = checkedUpload(witness, bytes);
+      return sendWssObjectUpload(lease, request, witness, sha256, bytes);
+    },
     createListener,
   });
 
@@ -1094,13 +1129,21 @@ export function createExecutionHostWssGateway(
 
     if (
       !lease ||
-      (lease.mode === "wss" && lease.gatewayId !== gatewayId) ||
       !lease.effectiveOperations.includes("openRuntimeObjectContent")
     )
       throw unavailable(
         "execution_host_operation_unavailable",
         "The Web socket owner cannot serve this object transfer",
       );
+    return openObjectOnLease(lease, objectId, opts);
+  }
+
+  async function openObjectOnLease(
+    lease: ActiveDeliveryLease,
+    objectId: string,
+    opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+  ): Promise<RuntimeObjectContentStream> {
+    const hostId = lease.hostId;
     const [object] = await db
       .select({
         generation: executionRuntimeObjects.generation,
@@ -1183,7 +1226,7 @@ export function createExecutionHostWssGateway(
       return parsed.data;
     };
 
-    if (lease.mode === "httpsPoll") {
+    if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId) {
       const { reply, transferBytes } = await relay.requestObjectRead(
         hostId,
         lease,
