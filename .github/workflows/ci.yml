@@ -664,16 +664,18 @@ jobs:
           -t 'recovers headless enrollment and rotation'
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
-      - name: Run queued board work on the signed supervisor and read its diff across transports
+      - name: Verify queued board work and Flow answers on the signed supervisor
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
         run: |
           set -o pipefail
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
-            --release-dir /opt/maister-supervisor/current --lose-https-acceptance 2>&1 | tee stage-d-installed-run.log
+            --release-dir /opt/maister-supervisor/current --lose-https-acceptance \
+            --runner-access-transition --workload-question 2>&1 | tee stage-d-installed-run.log
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
-            --release-dir /opt/maister-supervisor/current --third-host 2>&1 | tee -a stage-d-installed-run.log
+            --release-dir /opt/maister-supervisor/current --third-host \
+            --direct-coexistence-release "$MAISTER_STAGE_D_PREVIOUS_RELEASE" 2>&1 | tee -a stage-d-installed-run.log
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
             --release-dir /opt/maister-supervisor/current --third-host \
             --previous-release-dir "$MAISTER_STAGE_D_PREVIOUS_RELEASE" 2>&1 | tee -a stage-d-installed-run.log

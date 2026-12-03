@@ -18,6 +18,10 @@ export const taskTitle = "Queued before enrollment";
 export const pollingTaskTitle = "Run after HTTPS fallback";
 export const waitingPinnedTitle = "Wait for the pinned supervisor";
 export const questionTaskTitle = "Answer the enrolled supervisor";
+export const activateWorkload = fileURLToPath(new URL(
+  "../../supervisor/test/fixtures/activate-workload.py",
+  import.meta.url,
+));
 const proofFile = "stage-d-proof.txt";
 const proofOutput = "Written by the enrolled supervisor";
 const approvedLocator = "https://maister-stage-d.example.test/qualified.git";
@@ -99,20 +103,7 @@ export async function prepareInstalledHost(root: string, releaseDir: string, hos
   ];
   await exec(process.execPath, smokeArguments, { env });
 
-  // Mirror the service's descriptor activation on a disposable local account.
-  const activate = [
-    "import os, socket, sys",
-    "listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)",
-    "listener.bind(sys.argv[1])",
-    "os.chmod(sys.argv[1], 0o600)",
-    "listener.listen(128)",
-    "fd = listener.fileno()",
-    "if fd != 3: os.dup2(fd, 3)",
-    "os.set_inheritable(3, True)",
-    "os.environ.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS='1', LISTEN_FDNAMES='maister-workload')",
-    "os.execv(sys.argv[2], sys.argv[2:])",
-  ].join("\n");
-  return { root, hostKey, manifest, main, socketPath, env, activationScript: activate, deniedAccess, smokeArguments, fixtureNetwork };
+  return { root, hostKey, manifest, main, socketPath, env, deniedAccess, smokeArguments, fixtureNetwork };
 }
 
 export type InstalledRunFixture = Awaited<ReturnType<typeof prepareInstalledRun>>;

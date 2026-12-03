@@ -18,7 +18,7 @@ import { HOST_CONTROL_MAX_BYTES } from "../../runtime/execution-host-reads";
 import { seedAdmin, WORKER_ADMIN } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  approveInstalledHost, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedQuestionTask, seedUngrantedProjectTask,
+  activateWorkload, approveInstalledHost, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
 } from "./stage-d-installed-run";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
@@ -34,12 +34,15 @@ const { values } = parseArgs({ options: {
   "lose-https-acceptance": { type: "boolean" },
   "runner-access-transition": { type: "boolean" },
   "workload-question": { type: "boolean" },
+  "direct-coexistence-release": { type: "string" },
 } });
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
 assert(!values["previous-release-dir"] || values["third-host"], "An in-place upgrade requires the three-supervisor case");
 assert(!values["lose-https-acceptance"] || values["release-dir"], "An acceptance fault requires an installed release");
 assert(!values["runner-access-transition"] || values["release-dir"] && !values["third-host"], "A runner access transition requires one installed supervisor");
 assert(!values["workload-question"] || values["release-dir"] && !values["third-host"], "A workflow question requires one installed supervisor");
+assert(!values["direct-coexistence-release"] || values["third-host"] && !values["previous-release-dir"],
+  "Mixed direct and outbound qualification needs the HTTPS partition-recovery case");
 
 async function readFaultProxyBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -132,6 +135,40 @@ try {
     "-keyout", key, "-out", cert,
   ]);
   const [firstPort, secondPort, unusedDirectPort] = await Promise.all([freePort(), freePort(), freePort()]);
+  const directOrigin = `http://127.0.0.1:${unusedDirectPort}`;
+  const directTaskTitle = "Run on the retained direct supervisor";
+  let directProject: { id: string; hostKey: string; buildId: string } | undefined;
+  if (installed && values["direct-coexistence-release"]) {
+    const directTaskId = await seedUngrantedProjectTask(database, installed.fixture);
+    const { rows: [scope] } = await database.pool.query<{ project_id: string }>(
+      "UPDATE tasks SET title=$2 WHERE id=$1 RETURNING project_id", [directTaskId, directTaskTitle],
+    );
+    const id = scope.project_id;
+    await database.pool.query(
+      "UPDATE projects SET task_key='DIRECT',repo_path=$2,execution_host_auto_placement=true WHERE id=$1",
+      [id, installed.fixture.repo],
+    );
+    const directHostKey = `eh_${randomUUID().replaceAll("-", "")}`;
+    const artifact = await prepareInstalledHost(join(root, "direct"), resolve(values["direct-coexistence-release"]),
+      directHostKey, installed.fixture);
+    const direct = launch([artifact.main], {
+      ...artifact.env,
+      MAISTER_SUPERVISOR_BIND_ADDRESS: "127.0.0.1",
+      MAISTER_SUPERVISOR_PORT: String(unusedDirectPort),
+      MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [id]: installed.fixture.repo }),
+    });
+    direct.stdout.resume();
+    children.push(direct);
+    await expect.poll(async () => {
+      try {
+        const reply = await fetch(`${directOrigin}/health`);
+        return reply.ok ? await reply.json() : null;
+      } catch {
+        return null;
+      }
+    }, { timeout: 10_000 }).toMatchObject({ host: { hostKey: directHostKey }, version: artifact.manifest.release });
+    directProject = { id, hostKey: directHostKey, buildId: artifact.manifest.buildId };
+  }
   const webEnvironment: NodeJS.ProcessEnv = {
     ...process.env, NODE_ENV: "production", AUTH_URL: origin, AUTH_TRUST_HOST: "true",
     AUTH_SECRET: randomBytes(32).toString("base64url"), DB_URL: database.databaseUrl,
@@ -139,7 +176,12 @@ try {
     MAISTER_WORKTREES_ROOT: join(root, "web-worktrees"), MAISTER_REPOS_ROOT: join(root, "web-repos"),
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
-    MAISTER_SUPERVISOR_URL: `http://127.0.0.1:${unusedDirectPort}`,
+    MAISTER_SUPERVISOR_URL: directOrigin,
+    ...(directProject ? {
+      MAISTER_SELECTED_EXECUTION_HOST_KEY: directProject.hostKey,
+      MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([directProject.id]),
+      MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS: "1",
+    } : {}),
     MAISTER_DEFAULT_PACKAGE_SOURCES: "", NEXT_TELEMETRY_DISABLED: "1",
   };
   const first = await startWeb(firstPort, webEnvironment);
@@ -252,7 +294,7 @@ try {
   const settings = await settingsContext.newPage();
   type InstalledHost = Awaited<ReturnType<typeof prepareInstalledHost>>;
   async function startArchivedWorkload(artifact: InstalledHost): Promise<ChildProcess> {
-    const args = ["-c", artifact.activationScript, artifact.socketPath, process.execPath, artifact.main, "--workload-socket"];
+    const args = [activateWorkload, artifact.socketPath, process.execPath, artifact.main, "--workload-socket"];
     if (values["workload-question"]) {
       // The fixture adapter trusts only the private CA and CONNECT route for this test origin.
       await writeFile(artifact.fixtureNetwork, JSON.stringify({
@@ -466,6 +508,7 @@ try {
   assert.equal(busyOwners.length, busyRuns.length, "Both original hosts must remain busy when the third host finishes");
   assert(busyOwners.every((owner) => owner.execution_host_id !== lease.host_id));
   let partitionRecoveryMode: "wss" | "httpsPoll" | undefined;
+  let directCoexistence: { hostId: string; buildId: string; runId: string; diffSha256: string } | undefined;
   if (firstPeerHost && beforePartition && partitionedRun) {
     const { artifact, connection } = firstPeerHost;
     partitionRecoveryMode = values["previous-release-dir"] ? "wss" : "httpsPoll";
@@ -477,6 +520,22 @@ try {
     });
     denyUpgrade = false;
     assert.deepEqual(await runningCommand(partitionedRun), acceptedBeforePartition);
+    if (directProject) {
+      const { rows: [registered] } = await database.pool.query<{ id: string }>(
+        "SELECT id FROM execution_hosts WHERE host_key=$1 AND kind='local_direct' AND retired_at IS NULL",
+        [directProject.hostKey],
+      );
+      assert(registered);
+      assert.equal((await readLease())?.mode, "wss");
+      assert.equal((await readHostLease(artifact.hostKey))?.mode, "httpsPoll");
+      const directRequest = await submitInstalledRun(page, directProject.id, directTaskTitle);
+      const directRunId = await verifyInstalledRun(page, database, directRequest.requestId, registered.id);
+      const directDiff = await verifyInstalledRunDiff(page, directRunId);
+      directCoexistence = {
+        hostId: registered.id, buildId: directProject.buildId, runId: directRunId,
+        diffSha256: createHash("sha256").update(directDiff).digest("hex"),
+      };
+    }
   }
   const stopBusyRun = async (id: string): Promise<void> => {
     const stopped = await page.request.post(`/api/runs/${id}/stop`, { headers: { origin } });
@@ -551,6 +610,10 @@ try {
   const polledGeneration = polledLease.generation;
   await expect(row.getByText(/Active: HTTPS long polling/u)).toBeVisible({ timeout: 15_000 });
   if (runId) assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
+  if (directCoexistence) {
+    const retained = await verifyInstalledRunDiff(page, directCoexistence.runId);
+    assert.equal(createHash("sha256").update(retained).digest("hex"), directCoexistence.diffSha256);
+  }
   let polledRunId: string | undefined;
   if (projectId) {
     if (values["lose-https-acceptance"]) loseAcceptanceSession = polledLease;
@@ -688,6 +751,7 @@ try {
     ...(runnerAccessRestored ? { runnerAccessRestored } : {}),
     ...(answeredQuestion ? { answeredQuestion } : {}),
     ...(upgradedHost ? { upgradedHost } : {}),
+    ...(directCoexistence ? { directCoexistence } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   }));
 } finally {

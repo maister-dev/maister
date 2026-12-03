@@ -2,36 +2,32 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { get } from "node:http";
-import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { expect, it } from "vitest";
 
 const entry = new URL("../main.ts", import.meta.url).href;
+const activateWorkload = fileURLToPath(
+  new URL("../../test/fixtures/activate-workload.py", import.meta.url),
+);
 
-function startWorkload(root: string, listener?: Server): ChildProcess {
-  const descriptor = (
-    listener as (Server & { _handle: { fd: number } }) | undefined
-  )?._handle.fd;
+function startWorkload(root: string, socketPath?: string): ChildProcess {
   const startup = `
     process.argv = [process.execPath, ${JSON.stringify(entry)}, "--workload-socket"];
-    if (${descriptor !== undefined}) {
-      process.env.LISTEN_PID = String(process.pid);
-      process.env.LISTEN_FDS = "1";
-      process.env.LISTEN_FDNAMES = "maister-workload";
-    }
     await import(${JSON.stringify(entry)});
   `;
+  const args = [
+    "--import",
+    import.meta.resolve("tsx"),
+    "--input-type=module",
+    "--eval",
+    startup,
+  ];
   return spawn(
-    process.execPath,
-    [
-      "--import",
-      import.meta.resolve("tsx"),
-      "--input-type=module",
-      "--eval",
-      startup,
-    ],
+    socketPath ? "python3" : process.execPath,
+    socketPath ? [activateWorkload, socketPath, process.execPath, ...args] : args,
     {
       cwd: root,
       env: {
@@ -40,7 +36,7 @@ function startWorkload(root: string, listener?: Server): ChildProcess {
         MAISTER_RUNTIME_ROOT: root,
         NODE_ENV: "production",
       },
-      stdio: ["ignore", "pipe", "pipe", descriptor ?? "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     },
   );
 }
@@ -64,13 +60,10 @@ function health(socketPath: string): Promise<number | undefined> {
 it("starts and drains the real workload daemon on its inherited private socket", async () => {
   const root = await mkdtemp(join(tmpdir(), "maister-ipc-"));
   const socketPath = join(root, "workload.sock");
-  const server = createServer();
   let child: ChildProcess | undefined;
   let closed: Promise<unknown[]> | undefined;
   try {
-    server.listen(socketPath);
-    await once(server, "listening");
-    child = startWorkload(root, server);
+    child = startWorkload(root, socketPath);
     closed = once(child, "close");
     const workload = child;
     const ready = new Promise<void>((resolve, reject) => {
@@ -96,7 +89,6 @@ it("starts and drains the real workload daemon on its inherited private socket",
   } finally {
     child?.kill("SIGKILL");
     await closed;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
