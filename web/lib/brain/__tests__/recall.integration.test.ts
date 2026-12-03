@@ -237,7 +237,9 @@ describe("recall — hybrid ranking (T4.1)", () => {
       limit: 10,
     });
 
-    expect(hits.map((h) => h.content)).toEqual([NEAR, MID, FAR]);
+    // NEAR (dist=0.0) and MID (dist=0.4) pass the cosine-distance cutoff,
+    // while orthogonal FAR (dist=1.0, zero lexical overlap) is excluded.
+    expect(hits.map((h) => h.content)).toEqual([NEAR, MID]);
     // exactly one embed (the query); NEVER a completion at read (E-6)
     expect(embedCalls).toBe(1);
     expect(completeCalls).toBe(0);
@@ -425,6 +427,22 @@ describe("recall — review-fix hardening (lexical fallback, KNN scoping, kill s
     await expect(
       recall(disabled, QUERY, { db: ctx.db, client }),
     ).rejects.toMatchObject({ code: "CONFIG" });
+  });
+
+  it("degrades transparently to lexical-only when embeddings are unconfigured (no CONFIG throw)", async () => {
+    const itemId = randomUUID();
+
+    await ctx.db.execute(sql`
+      INSERT INTO brain_items (id, project_id, kind, title, content, status, confidence, content_hash)
+      VALUES (${itemId}, ${projectId}, 'lesson', 'Lexical fallback', 'the recall query zzqzz works without embeddings', 'active', 0.5, ${randomUUID()})
+    `);
+
+    const hits = await recall(projectId, QUERY, {
+      db: ctx.db,
+      limit: 10,
+    });
+
+    expect(hits.map((h) => h.id)).toContain(itemId);
   });
 });
 

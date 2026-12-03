@@ -369,6 +369,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
       : [FIXTURE_WATCHDOG, "--import"]),
     TSX_LOADER,
     SERVER_ENTRY,
+    "--loopback",
   ];
   const wrapped = options.isolation
     ? options.isolation.driver.wrap(

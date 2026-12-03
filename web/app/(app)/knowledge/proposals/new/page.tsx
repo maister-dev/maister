@@ -11,6 +11,7 @@ import { KnowledgeProposalForm } from "@/components/brain/knowledge-proposal-for
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { knowledgeOwnerChoices } from "@/lib/brain/knowledge-ui";
+import { listKnowledgeWitnesses } from "@/lib/brain/knowledge-witnesses";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge");
@@ -25,25 +26,38 @@ export default async function NewKnowledgeProposalPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
+  const db = getDb();
+  const principal = { kind: "user" as const, userId: user.id };
   const owners = await knowledgeOwnerChoices(
-    getDb(),
-    { kind: "user", userId: user.id },
+    db,
+    principal,
     "knowledge:propose",
   );
   const { owner } = await searchParams;
   const inherited = owners.find(
     (option) => option.owner.kind === "project" && option.value === owner,
   );
+  const initialWitnesses =
+    owners.length > 0
+      ? await listKnowledgeWitnesses(db, principal, {
+          owner: inherited?.owner,
+          limit: 15,
+        }).catch(() => [])
+      : [];
 
   return (
     <>
-      <KnowledgeHeader activeTab="records" title={t("newProposal")} />
+      <KnowledgeHeader activeTab="reviews" title={t("newProposal")} />
       {owners.length === 0 ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`}>
           {t("noOwners")}
         </p>
       ) : (
-        <KnowledgeProposalForm inheritedOwner={inherited} owners={owners} />
+        <KnowledgeProposalForm
+          inheritedOwner={inherited}
+          initialWitnesses={initialWitnesses}
+          owners={owners}
+        />
       )}
     </>
   );

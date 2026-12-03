@@ -3400,7 +3400,7 @@ export async function runGraph(
         loaded.task.prompt,
       );
 
-  // ADR-122: the last non-empty ambient projection, threaded into the terminal
+  // ADR-122: the latest ambient projection, threaded into the terminal
   // post-loop rewrite so run.json does not silently drop `brain` at run end
   // (manual takeover / paused-run readers see what the agent saw).
   let lastBrain: BrainAmbientEntry[] | undefined;
@@ -3452,7 +3452,7 @@ export async function runGraph(
         // scope has db + policy) and pass it INTO writeRunContext as plain data
         // so buildRunContext stays pure. Best-effort — never throws (a failure
         // inside returns undefined), never fails the run.
-        const brain = await getAmbientBrainProjection({
+        lastBrain = await getAmbientBrainProjection({
           db,
           projectId: loaded.run.projectId,
           brainContext: loaded.run.brainContext ?? null,
@@ -3461,8 +3461,6 @@ export async function runGraph(
           runId,
           nodeAttemptId: null,
         });
-
-        if (brain) lastBrain = brain;
 
         await writeRunContext({
           resultContract: loaded.run.resultContract,
@@ -3473,7 +3471,7 @@ export async function runGraph(
           effectivePrompt: clarificationContext?.effectivePrompt,
           clarifications: clarificationContext?.clarifications,
           db,
-          brain: brain ?? lastBrain,
+          brain: lastBrain,
         }).catch((err) =>
           log2.debug(
             { err: asError(err).message },

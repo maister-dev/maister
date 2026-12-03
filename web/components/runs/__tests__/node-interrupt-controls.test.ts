@@ -180,8 +180,7 @@ describe("NodeInterruptControls — irreversible actions confirm first", () => {
   });
 });
 
-// ADR-183 amendment 2026-09-28 (M4): the primary (amber) button is the
-// server's default, not always restart_node.
+// ADR-183 amendment 2026-09-28 (M4): the server selects the primary action.
 describe("NodeInterruptControls — the default option is the primary button", () => {
   function buttonClass(html: string, label: string): string {
     const markup = html

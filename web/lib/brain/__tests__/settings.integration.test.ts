@@ -66,7 +66,9 @@ describe("updateBrainSettings (T5.1)", () => {
     expect(s.distillModel).toBe("distiller");
     expect(s.distillApiKeyRef).toBe("env:DISTILL_API_KEY");
 
-    // CLEAR distill only (partial patch — other fields untouched)
+    await updateBrainSettings({ ambientMemoryEnabled: false }, ctx.db);
+
+    // An unrelated provider edit preserves the platform ambient switch.
     await updateBrainSettings(
       { distillBaseUrl: null, distillModel: null, distillApiKeyRef: null },
       ctx.db,
@@ -75,11 +77,13 @@ describe("updateBrainSettings (T5.1)", () => {
     expect(s.distillBaseUrl).toBeNull();
     expect(s.distillModel).toBeNull();
     expect(s.distillApiKeyRef).toBeNull();
-    expect(s.embeddingModel).toBe("text-embedding-3-small"); // untouched
+    expect(s.embeddingModel).toBe("text-embedding-3-small");
+    expect(s.ambientMemoryEnabled).toBe(false);
 
     // re-SET
     await updateBrainSettings(
       {
+        ambientMemoryEnabled: true,
         distillBaseUrl: "https://distill-2.test/v1",
         distillModel: "distiller-2",
         distillApiKeyRef: "env:DISTILL_2_API_KEY",
@@ -89,6 +93,7 @@ describe("updateBrainSettings (T5.1)", () => {
     s = await getBrainSettings(ctx.db);
     expect(s.distillBaseUrl).toBe("https://distill-2.test/v1");
     expect(s.distillModel).toBe("distiller-2");
+    expect(s.ambientMemoryEnabled).toBe(true);
     expect(s.distillApiKeyRef).toBe("env:DISTILL_2_API_KEY");
   });
 

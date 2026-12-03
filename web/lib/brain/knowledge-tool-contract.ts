@@ -74,8 +74,13 @@ export const knowledgeToolInputSchemas = {
     .strict(),
   knowledge_proposals_list: knowledgeProposalListSchema,
   knowledge_decide: knowledgeProposalDecisionSchema
-    .extend({ proposalId: postgresTextSchema.min(1).max(128) })
-    .strict(),
+    .safeExtend({ proposalId: postgresTextSchema.min(1).max(128) })
+    .meta({
+      anyOf: [
+        { type: "object", properties: { decision: { const: "accept" } } },
+        { type: "object", properties: { acceptAndConfirm: { const: false } } },
+      ],
+    }),
   knowledge_confirm: knowledgeConfirmationInputSchema
     .extend({ recordId: postgresTextSchema.min(1).max(128) })
     .strict(),

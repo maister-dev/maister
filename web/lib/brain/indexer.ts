@@ -200,21 +200,28 @@ async function loadExactPeerSourcePaths(
 async function loadExistingChunks(
   db: IndexerTx,
   source: SourceRow,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
 ): Promise<Map<string, ExistingChunk>> {
-  const rows = await db.execute(sql`
-    SELECT c.id, c.stable_id, c.content_hash,
-           EXISTS (
-             SELECT 1 FROM brain_embeddings e
-             WHERE e.chunk_id = c.id
-               AND e.embedding_model = ${client.model}
-               AND e.embedding_dimensions = ${client.dimensions}
-               AND e.chunker_id = ${source.chunker_id}
-               AND e.chunker_version = ${source.chunker_version}
-           ) AS has_current_embedding
-    FROM brain_chunks c
-    WHERE c.source_id = ${source.id}
-  `);
+  const rows =
+    client === null
+      ? await db.execute(sql`
+          SELECT c.id, c.stable_id, c.content_hash, false AS has_current_embedding
+          FROM brain_chunks c
+          WHERE c.source_id = ${source.id}
+        `)
+      : await db.execute(sql`
+          SELECT c.id, c.stable_id, c.content_hash,
+                 EXISTS (
+                   SELECT 1 FROM brain_embeddings e
+                   WHERE e.chunk_id = c.id AND e.content_hash = c.content_hash
+                     AND e.embedding_model = ${client.model}
+                     AND e.embedding_dimensions = ${client.dimensions}
+                     AND e.chunker_id = ${source.chunker_id}
+                     AND e.chunker_version = ${source.chunker_version}
+                 ) AS has_current_embedding
+          FROM brain_chunks c
+          WHERE c.source_id = ${source.id}
+        `);
 
   return new Map(
     rows.rows.map((row) => [
@@ -232,14 +239,24 @@ async function loadExistingChunks(
 async function hasCurrentCoverage(
   db: IndexerTx,
   source: SourceRow,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
 ): Promise<boolean> {
+  if (client === null) {
+    const rows = await db.execute(sql`
+      SELECT count(c.id)::int AS chunk_count
+      FROM brain_chunks c
+      WHERE c.source_id = ${source.id}
+    `);
+
+    return Number(rows.rows[0]?.chunk_count ?? 0) > 0;
+  }
+
   const rows = await db.execute(sql`
     SELECT count(c.id)::int AS chunk_count,
            count(e.id)::int AS embedding_count
     FROM brain_chunks c
     LEFT JOIN brain_embeddings e
-      ON e.chunk_id = c.id
+      ON e.chunk_id = c.id AND e.content_hash = c.content_hash
      AND e.embedding_model = ${client.model}
      AND e.embedding_dimensions = ${client.dimensions}
      AND e.chunker_id = ${source.chunker_id}
@@ -320,7 +337,7 @@ async function buildChunkPlans(
   source: SourceRow,
   drafts: BrainChunkDraft[],
   existing: Map<string, ExistingChunk>,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
 ): Promise<ChunkPlan[]> {
   const plans: ChunkPlan[] = [];
   let segmentCount = 0;
@@ -329,9 +346,10 @@ async function buildChunkPlans(
     const contentHash = sha256(draft.content);
     const old = existing.get(draft.stableId);
     const shouldEmbed =
-      old === undefined ||
-      old.content_hash !== contentHash ||
-      !old.has_current_embedding;
+      client !== null &&
+      (old === undefined ||
+        old.content_hash !== contentHash ||
+        !old.has_current_embedding);
     const segments = shouldEmbed ? splitForEmbedding(draft.content) : [];
 
     segmentCount += segments.length;
@@ -355,7 +373,10 @@ async function buildChunkPlans(
       );
     }
 
-    const vectors = segments.length > 0 ? await client.embed(segments) : [];
+    const vectors =
+      client !== null && segments.length > 0
+        ? await client.embed(segments)
+        : [];
 
     plans.push({
       draft,
@@ -399,7 +420,7 @@ async function persistChunkPlans(
   source: SourceRow,
   sourceHash: string,
   job: SourceJobRow,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
   plans: ChunkPlan[],
 ): Promise<number> {
   await pruneSourceChunks(tx, source, plans);
@@ -500,7 +521,7 @@ async function pruneRemovedGlobPaths(
 async function upsertChunkPlans(
   tx: IndexerTx,
   source: SourceRow,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
   plans: ChunkPlan[],
 ): Promise<number> {
   let chunksEmbedded = 0;
@@ -531,13 +552,19 @@ async function upsertChunkPlans(
     `);
     const chunkId = String(row.rows[0]?.id);
 
-    if (!plan.shouldEmbed) continue;
-
     if (plan.existing && plan.existing.content_hash !== plan.contentHash) {
       await tx.execute(sql`
         DELETE FROM brain_embeddings WHERE chunk_id = ${chunkId}
       `);
     }
+
+    if (!client || !plan.shouldEmbed) continue;
+
+    await tx.execute(sql`
+      DELETE FROM brain_embeddings
+      WHERE chunk_id=${chunkId} AND embedding_model=${client.model} AND embedding_dimensions=${client.dimensions}
+        AND chunker_id=${source.chunker_id} AND chunker_version=${source.chunker_version} AND content_hash<>${plan.contentHash}
+    `);
 
     for (let i = 0; i < plan.segments.length; i++) {
       await tx.execute(sql`
@@ -622,7 +649,7 @@ function chunkSourceFiles(
 
 async function processGlobSourceIndexJob(
   db: SourceIndexerDb,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
   job: SourceJobRow,
   source: SourceRow,
 ): Promise<SourceIndexResult> {
@@ -751,7 +778,7 @@ async function processGlobSourceIndexJob(
 
 export async function processSourceIndexJob(
   db: SourceIndexerDb,
-  client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient | null,
   job: SourceJobRow,
 ): Promise<SourceIndexResult> {
   if (!(await claimSourceJob(db, job))) return { chunksEmbedded: 0 };

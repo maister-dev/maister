@@ -4,7 +4,7 @@ import type { KnowledgeTransaction } from "@/lib/brain/knowledge-access";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { SpaceDb } from "./access";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { verifyActorTurnGrants } from "./turn-grants";
@@ -62,38 +62,70 @@ export async function lockSpaceKnowledgeRead(
   return selectedProjectIds;
 }
 
+export async function isSpaceCompanyKnowledgeEnabled(
+  transaction: KnowledgeTransaction,
+  turnId: string,
+): Promise<boolean> {
+  const { rows } = await transaction.execute(sql`
+    SELECT s.ambient_company_knowledge_enabled
+    FROM space_discussion_turns t
+    JOIN space_discussions d ON d.id = t.discussion_id
+    JOIN spaces s ON s.id = d.space_id
+    WHERE t.id = ${turnId}
+      AND d.scope_kind = 'space'
+      AND d.space_id IS NOT NULL
+      AND s.status = 'active'
+      AND s.retired_at IS NULL
+    LIMIT 1
+  `);
+
+  return rows[0]?.ambient_company_knowledge_enabled === true;
+}
+
 export async function knowledgeSourcesWithinScope(
   transaction: KnowledgeTransaction,
   sourceProjects: ReadonlySet<string>,
   restrictions: readonly KnowledgeAccessRestriction[],
+  opts?: { allowCompanyKnowledge?: boolean },
 ): Promise<boolean> {
+  const allowCompanyKnowledge = opts?.allowCompanyKnowledge === true;
   const dependencyIds = new Set<string>();
 
   for (const restriction of restrictions) {
-    if (restriction.kind === "record") dependencyIds.add(restriction.recordId);
-    else if (
+    if (restriction.kind === "record") {
+      dependencyIds.add(restriction.recordId);
+    } else if (restriction.kind === "company") {
+      if (!allowCompanyKnowledge) return false;
+    } else if (
       !("projectId" in restriction) ||
       !sourceProjects.has(restriction.projectId)
-    )
+    ) {
       return false;
+    }
   }
   if (dependencyIds.size > 0) {
     const { rows } = await transaction.execute(sql`
-      SELECT id,project_id FROM brain_items
+      SELECT id, project_id, company_id FROM brain_items
       WHERE id IN (${sql.join(
         [...dependencyIds].map((id) => sql`${id}`),
         sql`, `,
       )})
     `);
 
-    if (
-      rows.length !== dependencyIds.size ||
-      rows.some(
-        ({ project_id }) =>
-          typeof project_id !== "string" || !sourceProjects.has(project_id),
-      )
-    )
-      return false;
+    if (rows.length !== dependencyIds.size) return false;
+
+    for (const row of rows) {
+      if (typeof row.project_id === "string") {
+        if (!sourceProjects.has(row.project_id)) return false;
+      } else if (
+        row.project_id === null &&
+        typeof row.company_id === "string"
+      ) {
+        if (!allowCompanyKnowledge) return false;
+      } else {
+        return false;
+      }
+    }
   }
 
   return true;
@@ -111,12 +143,20 @@ export async function recordSpaceKnowledgeRead(
       | { kind: "company"; companyId: string };
     restrictions: readonly KnowledgeAccessRestriction[];
   }>[],
+  opts?: { allowCompanyKnowledge?: boolean },
 ): Promise<void> {
+  const allowCompanyKnowledge =
+    opts?.allowCompanyKnowledge ??
+    (sources.some((s) => s.owner.kind === "company")
+      ? await isSpaceCompanyKnowledgeEnabled(transaction, consumer.turnId)
+      : false);
+
   if (
     !(await knowledgeSourcesWithinScope(
       transaction,
       new Set(selectedProjectIds),
       sources.flatMap(({ restrictions }) => restrictions),
+      { allowCompanyKnowledge },
     ))
   )
     throw unavailableKnowledgeReference();
@@ -128,18 +168,24 @@ export async function recordSpaceKnowledgeRead(
     .where(
       and(
         eq(spaceDiscussionTurnSources.turnId, consumer.turnId),
-        eq(spaceDiscussionTurnSources.restrictionClass, "knowledge_read"),
+        inArray(spaceDiscussionTurnSources.restrictionClass, [
+          "knowledge_read",
+          "company_knowledge_read",
+        ]),
       ),
     );
   const seen = new Set(existing.map(({ digest }) => digest));
   const additions: (typeof spaceDiscussionTurnSources.$inferInsert)[] = [];
 
   for (const { id, revision, owner, restrictions } of sources) {
-    if (
-      owner.kind !== "project" ||
-      !selectedProjectIds.includes(owner.projectId)
-    )
+    if (owner.kind === "project") {
+      if (!selectedProjectIds.includes(owner.projectId))
+        throw unavailableKnowledgeReference();
+    } else if (owner.kind === "company") {
+      if (!allowCompanyKnowledge) throw unavailableKnowledgeReference();
+    } else {
       throw unavailableKnowledgeReference();
+    }
 
     const knowledgeRestrictions = canonicalKnowledgeRestrictions(restrictions);
     const sourceDigest = contentDigest({ id, revision, knowledgeRestrictions });
@@ -148,12 +194,13 @@ export async function recordSpaceKnowledgeRead(
     seen.add(sourceDigest);
     additions.push({
       turnId: consumer.turnId,
-      projectId: owner.projectId,
-      sourceKind: "brain",
+      projectId: owner.kind === "project" ? owner.projectId : null,
+      sourceKind: owner.kind === "project" ? "brain" : "company_knowledge",
       sourceId: id,
       sourceRevision: String(revision),
       sourceDigest,
-      restrictionClass: "knowledge_read",
+      restrictionClass:
+        owner.kind === "project" ? "knowledge_read" : "company_knowledge_read",
       knowledgeRestrictions,
       disclosed: true,
     });

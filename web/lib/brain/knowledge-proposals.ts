@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { KnowledgeAccessRestriction, Owner } from "@/lib/company/types";
-import type { KnowledgeAttribution } from "./record-types";
+import type { KnowledgeFreshness, KnowledgeAttribution } from "./record-types";
 import type {
   CreateKnowledgeProposalInput,
   KnowledgeDraft,
@@ -39,6 +39,7 @@ import { inspectKnowledgeWitness } from "./knowledge-witnesses";
 import { knowledgeRecordGrant } from "./knowledge-record-grant";
 import { knowledgeActorSchema } from "./knowledge-read-types";
 import { captureKnowledgeRecordReference } from "./knowledge-record-capture";
+import { enqueueKnowledgeItemEmbedJob } from "./reindex";
 import {
   additionalKnowledgeRestrictions,
   lockKnowledgeWriteConsumer,
@@ -48,14 +49,15 @@ import {
   authorizeSourceRestrictions,
   parseKnowledgeRestrictions,
   authorizeKnowledgeRevisionRead,
+  unavailableKnowledgeReference,
 } from "./knowledge-restrictions";
 
 import { installationRunProjects } from "@/lib/agents/installation-source-capture";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { ownerSchema } from "@/lib/company/types";
 import { contentDigest } from "@/lib/evaluations/digest";
-import { MaisterError } from "@/lib/errors";
-import { redactQueryError } from "@/lib/db/pg-error";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { emitKnowledgeRecordChange } from "@/lib/domain-events/outbox";
 
 const log = pino({
@@ -80,9 +82,19 @@ export type KnowledgeProposalReceipt = Pick<
   | "acceptedRecordId"
   | "acceptedRecordRevision"
 > &
-  Readonly<{ duplicate: boolean }>;
+  Readonly<{
+    duplicate: boolean;
+    confirmationId?: string | null;
+    confirmationStatus?: "confirmed" | "revoked" | null;
+  }>;
 
-function receipt(row: StoredProposal): KnowledgeProposalReceipt {
+function receipt(
+  row: StoredProposal,
+  confirmation?: Readonly<{
+    confirmationId?: string | null;
+    confirmationStatus?: "confirmed" | "revoked" | null;
+  }>,
+): KnowledgeProposalReceipt {
   return {
     duplicate: false,
     id: String(row.id),
@@ -91,11 +103,23 @@ function receipt(row: StoredProposal): KnowledgeProposalReceipt {
     status: row.status as KnowledgeProposalDto["status"],
     acceptedRecordId: row.published_record_id as string | null,
     acceptedRecordRevision: row.published_record_revision as number | null,
+    ...(confirmation?.confirmationId !== undefined && {
+      confirmationId: confirmation.confirmationId,
+    }),
+    ...(confirmation?.confirmationStatus !== undefined && {
+      confirmationStatus: confirmation.confirmationStatus,
+    }),
   };
 }
 
-function replayedReceipt(row: StoredProposal): KnowledgeProposalReceipt {
-  return { ...receipt(row), duplicate: true };
+function replayedReceipt(
+  row: StoredProposal,
+  confirmation?: Readonly<{
+    confirmationId?: string | null;
+    confirmationStatus?: "confirmed" | "revoked" | null;
+  }>,
+): KnowledgeProposalReceipt {
+  return { ...receipt(row, confirmation), duplicate: true };
 }
 
 async function retainSubmission(
@@ -586,27 +610,51 @@ async function identicalPublication(
   return { recordId: String(row.id), revision: Number(row.current_revision) };
 }
 
-async function writeKnowledgeRevision(
+export async function writeKnowledgeRevision(
   tx: KnowledgeTransaction,
   input: Readonly<{
     owner: Owner;
     draft: KnowledgeDraft;
     links: readonly WitnessLink[];
-    proposalId: string;
+    proposalId: string | null;
     attribution: KnowledgeAttribution;
     reviewer: KnowledgeAuthorityActor;
     recordId: string;
     revision: number;
     priorRevision: number | null;
+    editReason?: string;
     restrictions: readonly KnowledgeAccessRestriction[];
+    provenance?: "submitted" | "human_direct";
+    confidence?: number;
+    tags?: readonly string[];
+    freshness?: KnowledgeFreshness;
+    originatingWork?: Readonly<Record<string, unknown>> | null;
   }>,
 ): Promise<void> {
+  const provenance = input.provenance ?? "submitted";
+  const confidence = input.confidence ?? 0.3;
+  const freshness: KnowledgeFreshness = input.freshness ?? {
+    state: "unknown",
+    applicability: "unknown",
+    observedAt: null,
+    sourceAt: null,
+    capturedAt: new Date().toISOString(),
+  };
+  const originatingWork =
+    input.originatingWork === undefined
+      ? { runId: input.attribution.runId }
+      : input.originatingWork;
+
   await tx.execute(
     sql`SELECT set_config('maister.knowledge_writer','native_v1',true)`,
   );
   if (input.priorRevision === null) {
     await tx.execute(
-      sql`INSERT INTO brain_items(id,project_id,company_id,current_revision,kind,title,content,confidence,content_hash,source_run_id,source_restrictions) VALUES(${input.recordId},${input.owner.kind === "project" ? input.owner.projectId : null},${input.owner.kind === "company" ? input.owner.companyId : null},${input.revision},${input.draft.kind},${input.draft.title},${input.draft.assertion},0.3,${sha256(input.draft.assertion)},${input.attribution.runId},${JSON.stringify(input.restrictions)}::jsonb)`,
+      sql`INSERT INTO brain_items(id,project_id,company_id,current_revision,kind,title,content,confidence,content_hash,source_run_id,source_restrictions,tags) VALUES(${input.recordId},${input.owner.kind === "project" ? input.owner.projectId : null},${input.owner.kind === "company" ? input.owner.companyId : null},${input.revision},${input.draft.kind},${input.draft.title},${input.draft.assertion},${confidence},${sha256(input.draft.assertion)},${input.attribution.runId},${JSON.stringify(input.restrictions)}::jsonb,${JSON.stringify(input.tags ?? [])}::jsonb)`,
+    );
+  } else if (input.tags !== undefined) {
+    await tx.execute(
+      sql`UPDATE brain_items SET source_restrictions=${JSON.stringify(input.restrictions)}::jsonb,current_revision=${input.revision},kind=${input.draft.kind},title=${input.draft.title},content=${input.draft.assertion},content_hash=${sha256(input.draft.assertion)},tags=${JSON.stringify(input.tags)}::jsonb,updated_at=now() WHERE id=${input.recordId}`,
     );
   } else {
     await tx.execute(
@@ -614,7 +662,7 @@ async function writeKnowledgeRevision(
     );
   }
   await tx.execute(
-    sql`INSERT INTO brain_record_revisions(record_id,revision,assertion,title,kind,basis,content_sha256,attribution,freshness,limitations,missing_evidence,proposal_id,provenance,source_restrictions) VALUES(${input.recordId},${input.revision},${input.draft.assertion},${input.draft.title},${input.draft.kind},${input.draft.basis},${sha256(input.draft.assertion)},${JSON.stringify(input.attribution)}::jsonb,${JSON.stringify({ state: "unknown", applicability: "unknown", observedAt: null, sourceAt: null, capturedAt: new Date().toISOString() })}::jsonb,${JSON.stringify(input.draft.limitations)}::jsonb,${JSON.stringify(input.draft.missingEvidence)}::jsonb,${input.proposalId},'submitted',${JSON.stringify(input.restrictions)}::jsonb)`,
+    sql`INSERT INTO brain_record_revisions(record_id,revision,assertion,title,kind,basis,content_sha256,attribution,freshness,limitations,missing_evidence,proposal_id,provenance,source_restrictions) VALUES(${input.recordId},${input.revision},${input.draft.assertion},${input.draft.title},${input.draft.kind},${input.draft.basis},${sha256(input.draft.assertion)},${JSON.stringify(input.attribution)}::jsonb,${JSON.stringify(freshness)}::jsonb,${JSON.stringify(input.draft.limitations)}::jsonb,${JSON.stringify(input.draft.missingEvidence)}::jsonb,${input.proposalId},${provenance},${JSON.stringify(input.restrictions)}::jsonb)`,
   );
   for (const link of input.links)
     await tx.execute(
@@ -640,7 +688,7 @@ async function writeKnowledgeRevision(
   }
   const change = (
     await tx.execute(
-      sql`INSERT INTO brain_record_changes(record_id,prior_revision,accepted_revision,proposal_id,actor,originating_work) VALUES(${input.recordId},${input.priorRevision},${input.revision},${input.proposalId},${JSON.stringify(input.reviewer)}::jsonb,${JSON.stringify({ runId: input.attribution.runId })}::jsonb) RETURNING id`,
+      sql`INSERT INTO brain_record_changes(record_id,prior_revision,accepted_revision,proposal_id,actor,originating_work,edit_reason) VALUES(${input.recordId},${input.priorRevision},${input.revision},${input.proposalId},${JSON.stringify(input.reviewer)}::jsonb,${originatingWork === null ? null : JSON.stringify(originatingWork)}::jsonb,${input.editReason ?? null}) RETURNING id`,
     )
   ).rows[0];
 
@@ -667,6 +715,7 @@ async function writeKnowledgeRevision(
       revision: input.revision,
       priorRevision: input.priorRevision,
       proposalId: input.proposalId,
+      provenance,
       actorId: input.reviewer.id,
     },
     "knowledge revision published",
@@ -736,6 +785,272 @@ async function acceptKnowledgeProposal(
   return { recordId, revision };
 }
 
+function deriveAtomicConfirmKey(
+  proposalId: string,
+  idempotencyKey: string,
+): string {
+  return `confirm:${sha256(`${proposalId}:${idempotencyKey}`).slice(0, 56)}`;
+}
+
+async function authorizeAcceptAndConfirmRecord(
+  tx: KnowledgeTransaction,
+  principal: KnowledgePrincipal,
+  recordId: string,
+): Promise<{ row: Record<string, unknown>; authority: KnowledgeAuthority }> {
+  const row = (
+    await tx.execute(
+      sql`SELECT * FROM brain_items WHERE id=${recordId} FOR UPDATE`,
+    )
+  ).rows[0];
+
+  if (!row) throw unavailableKnowledgeReference();
+  await authorizeKnowledgeRecordRead(tx, principal, recordId);
+
+  let authority: KnowledgeAuthority;
+
+  try {
+    authority = await authorizeKnowledge(
+      tx,
+      principal,
+      knowledgeOwner(row),
+      "knowledge:confirm",
+    );
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED")
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Confirm authority is required for acceptAndConfirm",
+        { details: { reason: "confirm_authority_required" } },
+      );
+    throw error;
+  }
+
+  if (authority.actor.kind !== "user")
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Accept and confirm requires an authenticated human verifier",
+    );
+
+  if (row.visibility === "restricted") {
+    const [grant] = (
+      await tx.execute(
+        sql`SELECT ${knowledgeRecordGrant(sql`${recordId}`, authority.actor, "knowledge:confirm")} AS allowed`,
+      )
+    ).rows;
+
+    if (grant?.allowed !== true)
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Confirm authority is required on this restricted record",
+        { details: { reason: "confirm_authority_required" } },
+      );
+  }
+
+  return { row, authority };
+}
+
+export type ConfirmKnowledgeInput = Readonly<{
+  recordId: string;
+  principal: KnowledgePrincipal;
+  expectedRevision: number;
+  decision: "confirm" | "revoke";
+  witnessIds: readonly string[];
+  reason: string;
+  idempotencyKey: string;
+}>;
+
+export type ConfirmKnowledgeReceipt = Readonly<{
+  id: string;
+  revision: number;
+  status: "confirmed" | "revoked";
+  duplicate: boolean;
+}>;
+
+export async function confirmKnowledgeRecordInTransaction(
+  tx: KnowledgeTransaction,
+  input: ConfirmKnowledgeInput,
+  selection:
+    "standalone" | "atomic_explicit" | "atomic_available" = "standalone",
+): Promise<ConfirmKnowledgeReceipt> {
+  const atomic = selection !== "standalone";
+
+  if (
+    !postgresTextSchema.min(1).max(128).safeParse(input.recordId).success ||
+    !knowledgeConfirmationInputSchema.safeParse({
+      expectedRevision: input.expectedRevision,
+      decision: input.decision,
+      witnessIds: input.witnessIds,
+      reason: input.reason,
+      idempotencyKey: input.idempotencyKey,
+    }).success
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "Invalid exact-revision knowledge confirmation decision",
+    );
+
+  const digest = contentDigest({
+    revision: input.expectedRevision,
+    decision: input.decision,
+    witnessIds: [...new Set(input.witnessIds)].sort(),
+    reason: input.reason,
+  });
+
+  const current = atomic
+    ? await authorizeAcceptAndConfirmRecord(tx, input.principal, input.recordId)
+    : await (async () => {
+        const access = await recordAccess(
+          tx,
+          input.principal,
+          input.recordId,
+          "knowledge:confirm",
+        );
+
+        await recordAccess(
+          tx,
+          input.principal,
+          input.recordId,
+          "knowledge:read",
+        );
+
+        return access;
+      })();
+
+  const prior = (
+    await tx.execute(
+      sql`SELECT id,record_revision,decision,request_digest FROM brain_confirmations WHERE record_id=${input.recordId} AND idempotency_key=${input.idempotencyKey}`,
+    )
+  ).rows[0];
+
+  if (prior) {
+    if (prior.request_digest !== digest)
+      throw new MaisterError(
+        "CONFLICT",
+        "Confirmation delivery key already names a different decision",
+        { details: { reason: "idempotency_payload_mismatch" } },
+      );
+
+    return {
+      duplicate: true,
+      id: String(prior.id),
+      revision: Number(prior.record_revision),
+      status: prior.decision === "confirm" ? "confirmed" : "revoked",
+    };
+  }
+  if (Number(current.row.current_revision) !== input.expectedRevision)
+    throw new MaisterError("CONFLICT", "Confirmation record revision is stale");
+  const revision = (
+    await tx.execute(
+      sql`SELECT attribution FROM brain_record_revisions WHERE record_id=${input.recordId} AND revision=${input.expectedRevision}`,
+    )
+  ).rows[0];
+
+  if (
+    current.authority.actor.kind !== "user" &&
+    (!current.authority.policy.confirmationClasses.includes(
+      String(current.row.kind),
+    ) ||
+      (revision?.attribution as KnowledgeAttribution | undefined)?.id ===
+        current.authority.actor.id)
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "A separate explicitly authorized verifier is required",
+    );
+  const evidence: Record<string, unknown>[] = [];
+
+  if (input.decision === "confirm") {
+    for (const id of new Set(input.witnessIds)) {
+      const linked = (
+        await tx.execute(
+          sql`SELECT witness_id FROM brain_revision_evidence WHERE record_id=${input.recordId} AND revision=${input.expectedRevision} AND witness_id=${id} AND relation='supports'`,
+        )
+      ).rows[0];
+
+      if (!linked)
+        throw new MaisterError(
+          atomic ? "CONFLICT" : "PRECONDITION",
+          "Confirmation evidence must support this exact assertion revision",
+          atomic
+            ? { details: { reason: "knowledge_evidence_unavailable" } }
+            : undefined,
+        );
+      let inspection: Awaited<ReturnType<typeof inspectKnowledgeWitness>>;
+
+      try {
+        inspection = await inspectKnowledgeWitness(tx, input.principal, id);
+      } catch (error) {
+        if (
+          atomic &&
+          isMaisterError(error) &&
+          error.code === "PRECONDITION" &&
+          error.details?.reason === "knowledge_reference_unavailable"
+        )
+          throw new MaisterError(
+            "CONFLICT",
+            "Factual confirmation requires currently available supporting evidence",
+            { details: { reason: "knowledge_evidence_unavailable" } },
+          );
+        throw error;
+      }
+
+      if (inspection.witness.availability !== "available") {
+        if (selection === "atomic_available") continue;
+        throw new MaisterError(
+          atomic ? "CONFLICT" : "PRECONDITION",
+          "Factual confirmation requires currently available supporting evidence",
+          { details: { reason: "knowledge_evidence_unavailable" } },
+        );
+      }
+      evidence.push(await witness(tx, input.principal, id));
+    }
+    if (evidence.length === 0)
+      throw new MaisterError(
+        atomic ? "CONFLICT" : "PRECONDITION",
+        "Confirmation requires available supporting evidence",
+        atomic
+          ? { details: { reason: "knowledge_evidence_unavailable" } }
+          : undefined,
+      );
+  }
+  const id = randomUUID();
+
+  await tx.execute(
+    sql`INSERT INTO brain_confirmations(id,record_id,record_revision,decision,confirmer,policy_snapshot,evidence_witnesses,reason,idempotency_key,request_digest) VALUES(${id},${input.recordId},${input.expectedRevision},${input.decision},${JSON.stringify(current.authority.actor)}::jsonb,${JSON.stringify(current.authority.policy)}::jsonb,${JSON.stringify(evidence)}::jsonb,${input.reason},${input.idempotencyKey},${digest})`,
+  );
+  await emitKnowledgeRecordChange({
+    db: tx,
+    owner: knowledgeOwner(current.row),
+    recordId: input.recordId,
+    revision: input.expectedRevision,
+    changeId: id,
+    cause: input.decision === "confirm" ? "confirmed" : "revoked",
+    actor: {
+      type: current.authority.actor.kind,
+      id: current.authority.actor.id,
+    },
+  });
+  log.info(
+    {
+      confirmationId: id,
+      recordId: input.recordId,
+      revision: input.expectedRevision,
+      decision: input.decision,
+      selection,
+      policyId: current.authority.policy.authorityId,
+      evidenceCount: evidence.length,
+    },
+    "knowledge confirmation decided",
+  );
+
+  return {
+    duplicate: false,
+    id,
+    revision: input.expectedRevision,
+    status: input.decision === "confirm" ? "confirmed" : "revoked",
+  };
+}
+
 export async function reviewKnowledgeProposal(
   db: KnowledgeDatabase,
   input: Readonly<{
@@ -745,6 +1060,9 @@ export async function reviewKnowledgeProposal(
     decision: "accept" | "reject";
     reason: string;
     idempotencyKey: string;
+    acceptAndConfirm?: boolean;
+    confirmWitnessIds?: readonly string[];
+    confirmReason?: string;
   }>,
 ): Promise<KnowledgeProposalReceipt> {
   if (
@@ -754,20 +1072,55 @@ export async function reviewKnowledgeProposal(
       decision: input.decision,
       reason: input.reason,
       idempotencyKey: input.idempotencyKey,
+      ...(input.acceptAndConfirm !== undefined && {
+        acceptAndConfirm: input.acceptAndConfirm,
+      }),
+      ...(input.confirmWitnessIds !== undefined && {
+        confirmWitnessIds: input.confirmWitnessIds,
+      }),
+      ...(input.confirmReason !== undefined && {
+        confirmReason: input.confirmReason,
+      }),
     }).success
   )
     throw new MaisterError(
       "CONFIG",
       "Invalid exact-revision knowledge review decision",
     );
+
   const digest = contentDigest({
     revision: input.expectedRevision,
     decision: input.decision,
     reason: input.reason,
+    ...(input.acceptAndConfirm === true
+      ? {
+          acceptAndConfirm: true,
+          confirmWitnessIds: input.confirmWitnessIds
+            ? [...new Set(input.confirmWitnessIds)].sort()
+            : null,
+          confirmReason: input.confirmReason ?? null,
+        }
+      : {}),
   });
+  const confirmKey = deriveAtomicConfirmKey(
+    input.proposalId,
+    input.idempotencyKey,
+  );
+
+  log.debug(
+    {
+      proposalId: input.proposalId,
+      decision: input.decision,
+      acceptAndConfirm: input.acceptAndConfirm === true,
+      expectedRevision: input.expectedRevision,
+    },
+    "[KnowledgeProposals.review] reviewing knowledge proposal",
+  );
+
+  let outcome: KnowledgeProposalReceipt;
 
   try {
-    return await db.transaction(async (tx) => {
+    outcome = await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       await lockKnowledgeWriteConsumer(tx, input.principal);
@@ -794,11 +1147,28 @@ export async function reviewKnowledgeProposal(
           proposal.decision_digest !== digest ||
           retainedActor.data?.actor.kind !== authority.actor.kind ||
           retainedActor.data.actor.id !== authority.actor.id
-        )
+        ) {
+          const isMismatch =
+            proposal.decision_key === input.idempotencyKey &&
+            retainedActor.data?.actor.kind === authority.actor.kind &&
+            retainedActor.data?.actor.id === authority.actor.id &&
+            proposal.decision_digest !== digest;
+
           throw new MaisterError(
             "CONFLICT",
             "Knowledge proposal already has a different decision",
+            isMismatch
+              ? { details: { reason: "idempotency_payload_mismatch" } }
+              : undefined,
           );
+        }
+        let replayConfirmation:
+          | Readonly<{
+              confirmationId?: string | null;
+              confirmationStatus?: "confirmed" | "revoked" | null;
+            }>
+          | undefined;
+
         if (proposal.status === "accepted") {
           if (proposal.kind === "knowledge_correct")
             await recordAccess(
@@ -814,13 +1184,37 @@ export async function reviewKnowledgeProposal(
             Number(proposal.published_record_revision),
             access,
           );
+          if (
+            input.acceptAndConfirm === true &&
+            typeof proposal.published_record_id === "string"
+          ) {
+            await authorizeAcceptAndConfirmRecord(
+              tx,
+              input.principal,
+              proposal.published_record_id,
+            );
+            const conf = (
+              await tx.execute(
+                sql`SELECT id, decision FROM brain_confirmations WHERE record_id=${proposal.published_record_id} AND idempotency_key=${confirmKey} LIMIT 1`,
+              )
+            ).rows[0];
+
+            replayConfirmation = {
+              confirmationId: conf ? String(conf.id) : null,
+              confirmationStatus: conf
+                ? conf.decision === "confirm"
+                  ? "confirmed"
+                  : "revoked"
+                : null,
+            };
+          }
         }
         log.debug(
           { proposalId: input.proposalId },
           "knowledge decision replay authorized",
         );
 
-        return replayedReceipt(proposal);
+        return replayedReceipt(proposal, replayConfirmation);
       }
       if (Number(proposal.revision) !== input.expectedRevision)
         throw new MaisterError(
@@ -855,9 +1249,10 @@ export async function reviewKnowledgeProposal(
         proposal.source_restrictions,
       );
       let publication: PublishedRecord | null = null;
+      let links: WitnessLink[] = [];
 
       if (input.decision === "accept") {
-        const links = await evidenceLinks(
+        links = await evidenceLinks(
           tx,
           input.principal,
           parsed.data,
@@ -892,41 +1287,86 @@ export async function reviewKnowledgeProposal(
       if (!row)
         throw new MaisterError("CRASH", "Knowledge decision was not retained");
 
+      let confirmation:
+        | Readonly<{
+            confirmationId: string;
+            confirmationStatus: "confirmed" | "revoked";
+          }>
+        | undefined;
+
+      if (
+        input.acceptAndConfirm === true &&
+        recordId !== null &&
+        recordRevision !== null
+      ) {
+        const witnessIds =
+          input.confirmWitnessIds ??
+          links
+            .filter((link) => link.relation === "supports")
+            .map((link) => link.id);
+        const confirmed = await confirmKnowledgeRecordInTransaction(
+          tx,
+          {
+            recordId,
+            principal: input.principal,
+            expectedRevision: recordRevision,
+            decision: "confirm",
+            witnessIds,
+            reason: input.confirmReason ?? input.reason,
+            idempotencyKey: confirmKey,
+          },
+          input.confirmWitnessIds === undefined
+            ? "atomic_available"
+            : "atomic_explicit",
+        );
+
+        confirmation = {
+          confirmationId: confirmed.id,
+          confirmationStatus: confirmed.status,
+        };
+      }
+
       log.info(
         {
           proposalId: input.proposalId,
           decision: input.decision,
+          acceptAndConfirm: input.acceptAndConfirm === true,
           expectedRevision: input.expectedRevision,
           policyId: authority.policy.authorityId,
           recordId,
+          recordRevision,
+          confirmationId: confirmation?.confirmationId ?? null,
         },
-        "knowledge proposal reviewed",
+        "[KnowledgeProposals.review] knowledge proposal reviewed",
       );
 
-      return receipt(row);
+      return receipt(row, confirmation);
     });
   } catch (error) {
     throw redactQueryError(error);
   }
+
+  if (!outcome.duplicate && outcome.status === "accepted") {
+    try {
+      await enqueueKnowledgeItemEmbedJob(db, outcome.owner);
+    } catch (error) {
+      log.warn(
+        {
+          proposalId: input.proposalId,
+          ...queryErrorDiagnostics(error),
+        },
+        "[KnowledgeProposals.review] failed to enqueue post-commit knowledge embed job",
+      );
+    }
+  }
+
+  return outcome;
 }
 
 export async function confirmKnowledgeRecord(
   db: KnowledgeDatabase,
-  input: Readonly<{
-    recordId: string;
-    principal: KnowledgePrincipal;
-    expectedRevision: number;
-    decision: "confirm" | "revoke";
-    witnessIds: readonly string[];
-    reason: string;
-    idempotencyKey: string;
-  }>,
-): Promise<{
-  id: string;
-  revision: number;
-  status: "confirmed" | "revoked";
-  duplicate: boolean;
-}> {
+  input: ConfirmKnowledgeInput,
+): Promise<ConfirmKnowledgeReceipt> {
   if (
     !postgresTextSchema.min(1).max(128).safeParse(input.recordId).success ||
     !knowledgeConfirmationInputSchema.safeParse({
@@ -941,139 +1381,14 @@ export async function confirmKnowledgeRecord(
       "CONFIG",
       "Invalid exact-revision knowledge confirmation decision",
     );
-  const digest = contentDigest({
-    revision: input.expectedRevision,
-    decision: input.decision,
-    witnessIds: [...new Set(input.witnessIds)].sort(),
-    reason: input.reason,
-  });
 
   try {
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       await lockKnowledgeWriteConsumer(tx, input.principal);
-      const current = await recordAccess(
-        tx,
-        input.principal,
-        input.recordId,
-        "knowledge:confirm",
-      );
 
-      await recordAccess(tx, input.principal, input.recordId, "knowledge:read");
-      const prior = (
-        await tx.execute(
-          sql`SELECT id,record_revision,decision,request_digest FROM brain_confirmations WHERE record_id=${input.recordId} AND idempotency_key=${input.idempotencyKey}`,
-        )
-      ).rows[0];
-
-      if (prior) {
-        if (prior.request_digest !== digest)
-          throw new MaisterError(
-            "CONFLICT",
-            "Confirmation delivery key already names a different decision",
-          );
-
-        return {
-          duplicate: true,
-          id: String(prior.id),
-          revision: Number(prior.record_revision),
-          status: prior.decision === "confirm" ? "confirmed" : "revoked",
-        };
-      }
-      if (Number(current.row.current_revision) !== input.expectedRevision)
-        throw new MaisterError(
-          "CONFLICT",
-          "Confirmation record revision is stale",
-        );
-      const revision = (
-        await tx.execute(
-          sql`SELECT attribution FROM brain_record_revisions WHERE record_id=${input.recordId} AND revision=${input.expectedRevision}`,
-        )
-      ).rows[0];
-
-      if (
-        current.authority.actor.kind !== "user" &&
-        (!current.authority.policy.confirmationClasses.includes(
-          String(current.row.kind),
-        ) ||
-          (revision?.attribution as KnowledgeAttribution | undefined)?.id ===
-            current.authority.actor.id)
-      )
-        throw new MaisterError(
-          "UNAUTHORIZED",
-          "A separate explicitly authorized verifier is required",
-        );
-      const evidence: Record<string, unknown>[] = [];
-
-      if (input.decision === "confirm") {
-        if (input.witnessIds.length === 0)
-          throw new MaisterError(
-            "PRECONDITION",
-            "Confirmation requires available supporting evidence",
-          );
-        for (const id of new Set(input.witnessIds)) {
-          const linked = (
-            await tx.execute(
-              sql`SELECT witness_id FROM brain_revision_evidence WHERE record_id=${input.recordId} AND revision=${input.expectedRevision} AND witness_id=${id} AND relation='supports'`,
-            )
-          ).rows[0];
-
-          if (!linked)
-            throw new MaisterError(
-              "PRECONDITION",
-              "Confirmation evidence must support this exact assertion revision",
-            );
-          const inspection = await inspectKnowledgeWitness(
-            tx,
-            input.principal,
-            id,
-          );
-
-          if (inspection.witness.availability !== "available")
-            throw new MaisterError(
-              "PRECONDITION",
-              "Factual confirmation requires currently available supporting evidence",
-              { details: { reason: "knowledge_evidence_unavailable" } },
-            );
-          evidence.push(await witness(tx, input.principal, id));
-        }
-      }
-      const id = randomUUID();
-
-      await tx.execute(
-        sql`INSERT INTO brain_confirmations(id,record_id,record_revision,decision,confirmer,policy_snapshot,evidence_witnesses,reason,idempotency_key,request_digest) VALUES(${id},${input.recordId},${input.expectedRevision},${input.decision},${JSON.stringify(current.authority.actor)}::jsonb,${JSON.stringify(current.authority.policy)}::jsonb,${JSON.stringify(evidence)}::jsonb,${input.reason},${input.idempotencyKey},${digest})`,
-      );
-      await emitKnowledgeRecordChange({
-        db: tx,
-        owner: knowledgeOwner(current.row),
-        recordId: input.recordId,
-        revision: input.expectedRevision,
-        changeId: id,
-        cause: input.decision === "confirm" ? "confirmed" : "revoked",
-        actor: {
-          type: current.authority.actor.kind,
-          id: current.authority.actor.id,
-        },
-      });
-      log.info(
-        {
-          confirmationId: id,
-          recordId: input.recordId,
-          revision: input.expectedRevision,
-          decision: input.decision,
-          policyId: current.authority.policy.authorityId,
-          evidenceCount: evidence.length,
-        },
-        "knowledge confirmation decided",
-      );
-
-      return {
-        duplicate: false,
-        id,
-        revision: input.expectedRevision,
-        status: input.decision === "confirm" ? "confirmed" : "revoked",
-      };
+      return confirmKnowledgeRecordInTransaction(tx, input);
     });
   } catch (error) {
     throw redactQueryError(error);

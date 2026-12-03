@@ -31,7 +31,10 @@ import pino from "pino";
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
 import { PERMISSION_RESUME_PROMPT } from "./graph/permission-resume";
-import { recordDispatchedPrompt } from "./graph/prompt-record";
+import {
+  recordDispatchedPrompt,
+  promptDispatchKey,
+} from "./graph/prompt-record";
 import { renderStrict } from "./templating";
 import {
   admitNodePrompt,
@@ -85,7 +88,21 @@ import {
 } from "@/lib/run-results/contract";
 import { nativeFindingsCompletionPrompt } from "@/lib/run-results/findings-prompt";
 import { assertOperationalDispatchIntegrity } from "@/lib/agents/operational-context";
-import { assertNativeRunKnowledgeInputs } from "@/lib/brain/knowledge-execution-access";
+import {
+  assembleCompanySpecialistAmbientContext,
+  buildCompanyAmbientQuery,
+} from "@/lib/agents/company-session-context";
+import { resolveAmbientMemoryEnabled } from "@/lib/brain/ambient-config";
+import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
+import {
+  assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+  type AmbientMemoryBundle,
+} from "@/lib/brain/ambient-context";
+import {
+  assertNativeRunKnowledgeInputs,
+  recordNativeRunSourcesInTransaction,
+} from "@/lib/brain/knowledge-execution-access";
 import { queryErrorDiagnostics, redactQueryError } from "@/lib/db/pg-error";
 import {
   parseScheduledRequestSnapshot,
@@ -1379,12 +1396,24 @@ async function resolveFlowRolePrompt(
   ctx: RunAgentStepCtx,
 ): Promise<{ prompt: string; personaId: string | null }> {
   const agentId = ctx.agentBinding?.id ?? ctx.runPersonaAgentId;
+
   if (!ctx.worktreePath && agentId) {
-    const { attestAddressedFlowPersona, readAddressedFlowPersona } = await import("@/lib/agents/addressed-flow-persona");
-    const persona = await readAddressedFlowPersona(ctx.db, ctx.runId, ctx.stepId, agentId);
+    const { attestAddressedFlowPersona, readAddressedFlowPersona } =
+      await import("@/lib/agents/addressed-flow-persona");
+    const persona = await readAddressedFlowPersona(
+      ctx.db,
+      ctx.runId,
+      ctx.stepId,
+      agentId,
+    );
     const rolePrompt = usesStructuredKnowledgeContext(ctx)
-      ? await attestAddressedFlowPersona(ctx.db, { runId: ctx.runId, nodeAttemptId: ctx.nodeAttemptId, persona })
+      ? await attestAddressedFlowPersona(ctx.db, {
+          runId: ctx.runId,
+          nodeAttemptId: ctx.nodeAttemptId,
+          persona,
+        })
       : persona.prompt;
+
     return persona.mode === "session"
       ? { prompt: `${rolePrompt}\n\n## Task\n\n${prompt}`, personaId: agentId }
       : { prompt, personaId: null };
@@ -1563,7 +1592,9 @@ async function dispatchAgentStep(
 
   if (isProjectNode && ctx.resumeSessionId)
     await database.transaction((tx) =>
-      assertMemorySessionSources(tx, ctx.runId),
+      assertMemorySessionSources(tx, ctx.runId, {
+        recipientAttemptId: nodeAttemptId,
+      }),
     );
   const memory =
     isProjectNode && role.personaId && !ctx.resumeSessionId
@@ -1574,11 +1605,21 @@ async function dispatchAgentStep(
           nodeId: ctx.stepId,
         })
       : null;
+  const ambient = await resolveFlowNodeAmbientPrompt({
+    db: database,
+    ctx,
+    rolePersonaId: role.personaId ?? undefined,
+    stepPromptText: renderStrict(
+      step.prompt,
+      ctx.context as unknown as Record<string, unknown>,
+      { traceLog: log },
+    ),
+  });
   const visiblePrompt = ctx.resumeSessionId
     ? RESUME_READONLY_LIFT + clarifiedPrompt
-    : memory
-      ? [clarifiedPrompt, memory.text].join("\n\n")
-      : clarifiedPrompt;
+    : [clarifiedPrompt, memory?.text, ambient?.promptBlock]
+        .filter((part): part is string => Boolean(part && part.length > 0))
+        .join("\n\n");
 
   const resolvedPrompt =
     ctx.waitContentNodes?.length && ctx.promptOwner.variant === "node"
@@ -1700,6 +1741,7 @@ async function dispatchAgentStep(
     ctx,
     bound,
     resolvedPrompt,
+    ambient?.snapshotId ?? null,
     memory?.projectId,
     nodeQuestion,
   );
@@ -1711,11 +1753,263 @@ type NodeQuestionCapability = Readonly<{
   promptOrdinal: number;
 }>;
 
+async function resolveFlowNodeAmbientPrompt(args: {
+  db: Db;
+  ctx: RunAgentStepCtx;
+  rolePersonaId: string | undefined;
+  stepPromptText: string;
+}): Promise<AmbientMemoryBundle | null> {
+  const { db, ctx, rolePersonaId, stepPromptText } = args;
+
+  if (
+    !ctx.nodeAttemptId ||
+    ctx.promptOwner?.variant !== "node" ||
+    ctx.resumeSessionId
+  ) {
+    return null;
+  }
+  if (typeof db.select !== "function" || typeof db.execute !== "function") {
+    return null;
+  }
+
+  const [runRow] = await db
+    .select({
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      brainContext: runs.brainContext,
+      createdByUserId: runs.createdByUserId,
+      sourceAgentId: runs.sourceAgentId,
+      agentId: runs.agentId,
+      resultContract: runs.resultContract,
+      knowledgeAccess: runs.knowledgeAccess,
+    })
+    .from(runs)
+    .where(eq(runs.id, ctx.runId));
+
+  if (!runRow) return null;
+  const dispatchKey = promptDispatchKey(ctx.promptOwner);
+
+  if (
+    "owner" in ctx.context.run &&
+    ctx.context.run.owner.kind === "company" &&
+    "assignment" in ctx.context
+  ) {
+    const companyId = runRow.companyId ?? ctx.context.run.owner.companyId;
+    const companyAgentId =
+      rolePersonaId ??
+      ctx.agentBinding?.id ??
+      ctx.runPersonaAgentId ??
+      runRow.sourceAgentId ??
+      runRow.agentId;
+
+    if (!companyId || !companyAgentId) {
+      log.debug(
+        {
+          runId: ctx.runId,
+          nodeAttemptId: ctx.nodeAttemptId,
+          companyId: companyId ?? null,
+          skippedReason: "missing_company_agent",
+        },
+        "[FlowRunnerAgent.ambient] skipped company flow ambient context",
+      );
+
+      if (companyId) {
+        await assertAmbientDeliveryCanBeOmitted(
+          db,
+          {
+            surface: "company_flow",
+            companyId,
+            runId: ctx.runId,
+            nodeAttemptId: ctx.nodeAttemptId,
+          },
+          buildCompanyAmbientQuery(ctx.context.assignment),
+          dispatchKey,
+        );
+      }
+      return null;
+    }
+
+    const bundle = await assembleCompanySpecialistAmbientContext({
+      db,
+      companyId,
+      runId: ctx.runId,
+      nodeAttemptId: ctx.nodeAttemptId,
+      agentId: companyAgentId,
+      userId: runRow.createdByUserId,
+      brainContext: runRow.brainContext,
+      promptDispatchKey: dispatchKey,
+      objectiveInput: ctx.context.assignment,
+    });
+
+    log.info(
+      {
+        runId: ctx.runId,
+        nodeAttemptId: ctx.nodeAttemptId,
+        companyId,
+        snapshotId: bundle?.snapshotId ?? null,
+        factCount: bundle?.facts.length ?? 0,
+        retrievalMode: bundle?.retrievalMode ?? null,
+        skippedReason: bundle?.skippedReason ?? null,
+      },
+      "[FlowRunnerAgent.ambient] company flow ambient context resolved",
+    );
+
+    return bundle?.promptBlock ? bundle : null;
+  }
+
+  if (!runRow.projectId) return null;
+
+  const queryParts =
+    "task" in ctx.context
+      ? [ctx.context.task.title, ctx.context.task.prompt]
+      : [stepPromptText];
+  const queryText = queryParts
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join("\n");
+
+  const anchor = {
+    surface: "flow" as const,
+    projectId: runRow.projectId,
+    runId: ctx.runId,
+    nodeAttemptId: ctx.nodeAttemptId,
+  };
+  const policy = await resolveAmbientMemoryEnabled(db, {
+    projectId: runRow.projectId,
+    runOverride: runRow.brainContext,
+  });
+
+  if (!policy.effective) {
+    log.debug(
+      {
+        runId: ctx.runId,
+        nodeAttemptId: ctx.nodeAttemptId,
+        projectId: runRow.projectId,
+        skippedReason: "ambient_disabled",
+      },
+      "[FlowRunnerAgent.ambient] skipped project flow ambient context",
+    );
+
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText, dispatchKey);
+    return null;
+  }
+
+  const isNative = usesStructuredKnowledgeContext({
+    resultContract: runRow.resultContract,
+    knowledgeAccess: runRow.knowledgeAccess,
+  });
+  const flowAgentId =
+    rolePersonaId ??
+    ctx.agentBinding?.id ??
+    ctx.runPersonaAgentId ??
+    runRow.sourceAgentId ??
+    runRow.agentId ??
+    null;
+
+  if (isNative && !flowAgentId) {
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText, dispatchKey);
+
+    return null;
+  }
+
+  if (queryText.length === 0) {
+    log.debug(
+      {
+        runId: ctx.runId,
+        nodeAttemptId: ctx.nodeAttemptId,
+        projectId: runRow.projectId,
+        skippedReason: "empty_query",
+      },
+      "[FlowRunnerAgent.ambient] skipped project flow ambient context",
+    );
+
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText, dispatchKey);
+    return null;
+  }
+
+  let vaultId: string | undefined;
+
+  if (flowAgentId) {
+    const vaultRows = await db.execute(sql`
+      SELECT id FROM agent_memory_vaults
+      WHERE project_id = ${runRow.projectId} AND agent_id = ${flowAgentId}
+      LIMIT 1
+    `);
+
+    if (typeof vaultRows.rows[0]?.id === "string") {
+      vaultId = vaultRows.rows[0].id;
+    }
+  }
+
+  const bundle = await assembleAmbientMemoryContext({
+    db,
+    anchor,
+    promptDispatchKey: dispatchKey,
+    actor:
+      isNative && flowAgentId
+        ? {
+            type: "agent",
+            id: flowAgentId,
+            agentId: flowAgentId,
+            userId: runRow.createdByUserId,
+          }
+        : {
+            type: "system",
+            id: ctx.runId,
+            userId: runRow.createdByUserId,
+          },
+    queryText,
+    projectScopes: [
+      {
+        projectId: runRow.projectId,
+        ...(ctx.projectSlug ? { slug: ctx.projectSlug } : {}),
+      },
+    ],
+    ...(vaultId
+      ? {
+          vaultScope: {
+            vaultId,
+            projectId: runRow.projectId,
+            includeRefs: isNative,
+          },
+        }
+      : {}),
+    persistSnapshot: true,
+  });
+
+  if (isNative && bundle.facts.length > 0 && bundle.restrictions.length > 0) {
+    await db.transaction(async (tx) => {
+      await recordNativeRunSourcesInTransaction(
+        tx,
+        ctx.runId,
+        bundle.restrictions,
+        ctx.nodeAttemptId,
+      );
+    });
+  }
+
+  log.info(
+    {
+      runId: ctx.runId,
+      nodeAttemptId: ctx.nodeAttemptId,
+      projectId: runRow.projectId,
+      snapshotId: bundle.snapshotId,
+      factCount: bundle.facts.length,
+      retrievalMode: bundle.retrievalMode,
+      skippedReason: bundle.skippedReason ?? null,
+    },
+    "[FlowRunnerAgent.ambient] project flow ambient context resolved",
+  );
+
+  return bundle.promptBlock ? bundle : null;
+}
+
 async function runNewSession(
   _step: AgentStepLike,
   ctx: RunAgentStepCtx,
   execution: AgentExecution,
   resolvedPrompt: string,
+  ambientSnapshotId: string | null,
   memoryProjectId?: string,
   nodeQuestion?: NodeQuestionCapability,
 ): Promise<
@@ -1746,6 +2040,7 @@ async function runNewSession(
         profileLogicalName: `${ctx.stepId}-capability-profile.json`,
         instructionsLogicalName: `${ctx.stepId}-capability-instructions.md`,
       };
+
       if (ctx.capabilityContent) {
         capabilityBundle = await publishCapabilityBundleContent(
           capabilityOwner,
@@ -1773,7 +2068,8 @@ async function runNewSession(
       ) {
         const { issueProjectVaultNodeToken, issueFlowQuestionNodeToken } =
           await import("@/lib/agents/tokens");
-        const { agentFacadeMcpServerForRun } = await import("@/lib/agents/launch");
+        const { agentFacadeMcpServerForRun } =
+          await import("@/lib/agents/launch");
         const credential = nodeQuestion
           ? await issueFlowQuestionNodeToken({
               ...nodeQuestion,
@@ -1941,6 +2237,14 @@ async function runNewSession(
                       hostSessionId,
                       promptOwner,
                     );
+
+            if (ambientSnapshotId)
+              await bindAmbientSnapshotToDispatch(
+                tx,
+                ctx.runId,
+                ambientSnapshotId,
+                promptDispatchKey(promptOwner),
+              );
             const claim = ctx.flowDriverClaim;
 
             return {

@@ -19,25 +19,24 @@ Brain's behavior matches the repository's documentation model.
 | Project admin/owner | Current Brain settings | Toggle Brain, edit home resolution, choose projection flow, configure source defaults |
 | Global admin | Same as project owner | Same as project owner |
 
-Editing requires `editSettings`. Enabling Brain still requires platform
-embedding and distill settings; otherwise the route refuses `CONFIG`.
+Editing requires `editSettings`. Enabling Brain requires the Brain migrations. Lexical search works immediately. An embedding provider adds vector search, and a distillation model enables harvest.
 
 ## Navigation
 
-Entry point: project settings tab. When enablement and the indexing prerequisites
-are ready, the Brain tab becomes available. Exits: the available Project Brain
+Entry point: project settings tab. The Brain tab becomes available after the Brain migrations have been applied. Exits: the available Project Brain
 page, source list, platform Brain settings for global admins.
 
 ```mermaid
 flowchart TD
     Settings["Project settings"] --> BrainBlock["Brain block"]
-    BrainBlock --> BrainPage["Project Brain when indexing is ready"]
+    BrainBlock --> BrainPage["Project Brain when the schema is ready"]
     BrainBlock --> Platform["Admin Brain settings"]
 ```
 
 ## Layout & regions
 
-- Enablement row: project Brain toggle and status.
+- The Brain switch enables project search and indexing.
+- The ambient-memory selector offers the platform default, on, or off for this project.
 - Home resolution: per-kind dropdown selectors with the default policy plus
   `owned` and `indexed` choices.
 - Sources: managed from the Project Brain tab, not duplicated in Settings.
@@ -53,7 +52,7 @@ Detailed behavior stays in system analytics docs.
 stateDiagram-v2
     [*] --> ReadOnly
     ReadOnly --> Editing: user has editSettings
-    Editing --> Invalid: missing platform config or invalid home map
+    Editing --> Invalid: missing Brain schema or invalid home map
     Invalid --> Editing: correction
     Editing --> Saved
 ```
@@ -62,7 +61,7 @@ stateDiagram-v2
 
 - Server-side read: `settings-panel.tsx` reads `brain_project_config`.
 - Implemented write: `PATCH /api/projects/{slug}/settings` with `brainEnabled`,
-  `homeResolution`, `projectionFlowId`, and `autonomyDefaults`.
+  `ambientMemoryEnabled`, `homeResolution`, `projectionFlowId`, and `autonomyDefaults`.
 - Dedicated `/api/projects/{slug}/settings/brain` remains a designed split
   route in the OpenAPI document, not the current UI path.
 

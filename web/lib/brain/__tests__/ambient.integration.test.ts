@@ -4,15 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   fakeEmbeddingClient,
@@ -79,7 +71,7 @@ beforeEach(async () => {
 });
 
 describe("getAmbientBrainProjection (T4.3)", () => {
-  it("IT-CBE-06 native context advertises structured retrieval without embedding or injecting the unversioned ambient projection", async () => {
+  it("keeps native ambient scoped to the bound attempt and publishes structured retrieval in run.json", async () => {
     const contract = buildFlowExportContract({
       flowRefId: "native-context",
       resolvedRevision: "a".repeat(40),
@@ -95,19 +87,17 @@ describe("getAmbientBrainProjection (T4.3)", () => {
     await ctx.db.execute(
       sql`UPDATE runs SET result_contract=${JSON.stringify(contract)}::jsonb WHERE id=${runId}`,
     );
-    const embed = vi.fn(client.embed);
     const brain = await getAmbientBrainProjection({
       db: ctx.db,
       projectId,
       brainContext: true,
       taskTitle: "Fix",
-      taskPrompt: "resolve the failing gate",
+      taskPrompt: "ambient-worthy lesson",
       runId,
-      client: { ...client, embed },
+      client,
     });
 
     expect(brain).toBeUndefined();
-    expect(embed).not.toHaveBeenCalled();
     expect(await ambientSnapshotCount()).toBe(0);
     const worktreePath = await mkdtemp(join(tmpdir(), "native-run-context-"));
 
@@ -119,6 +109,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
         taskPrompt: "Use evidence-linked findings.",
         db: ctx.db,
         resultContract: contract,
+        brain,
       });
       const context: unknown = JSON.parse(
         await readFile(join(worktreePath, ".maister", "run.json"), "utf8"),
@@ -130,6 +121,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
           resultContract: "evidence_findings_v1",
           retrieval: "structured_tools",
         },
+
       });
       expect(context).not.toHaveProperty("brain");
     } finally {
@@ -143,7 +135,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       projectId,
       brainContext: true,
       taskTitle: "Fix",
-      taskPrompt: "resolve the failing gate",
+      taskPrompt: "ambient-worthy lesson",
       runId,
       client,
     });
@@ -176,19 +168,20 @@ describe("getAmbientBrainProjection (T4.3)", () => {
     expect(await ambientSnapshotCount()).toBe(0);
   });
 
-  it("treats null brain_context as opt-in OFF (no ambient)", async () => {
+  it("treats null brain_context as inherit (defaults ON when platform/project policy is enabled)", async () => {
     const brain = await getAmbientBrainProjection({
       db: ctx.db,
       projectId,
       brainContext: null,
       taskTitle: "Fix",
-      taskPrompt: "x",
+      taskPrompt: "ambient-worthy lesson",
       runId,
       client,
     });
 
-    expect(brain).toBeUndefined();
-    expect(await ambientSnapshotCount()).toBe(0);
+    expect(brain).toBeDefined();
+    expect(brain?.length).toBeGreaterThanOrEqual(1);
+    expect(await ambientSnapshotCount()).toBe(1);
   });
 
   it("honors the project kill switch: disabled project → no recall, no snapshot even with brain_context = true (F1)", async () => {
@@ -290,6 +283,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       tier: "owned" as const,
       id: `item-${i}`,
       itemId: `item-${i}`,
+      revision: 1,
       kind: "lesson" as const,
       title: `Owned ${i}`,
       content: `owned ${i}`,
@@ -326,6 +320,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       tier: "owned" as const,
       id: `item-${i}`,
       itemId: `item-${i}`,
+      revision: 1,
       kind: "lesson" as const,
       title: `Owned ${i}`,
       content: `owned ${i}`,
@@ -370,7 +365,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       projectId,
       brainContext: true as const,
       taskTitle: "Fix",
-      taskPrompt: "resolve",
+      taskPrompt: "ambient-worthy lesson",
       runId,
       client,
     };
@@ -412,7 +407,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       projectId,
       brainContext: true as const,
       taskTitle: "Fix",
-      taskPrompt: "same query",
+      taskPrompt: "ambient-worthy lesson",
       runId,
       client: countingClient,
     };
@@ -438,7 +433,7 @@ describe("writeRunContext brain injection (T4.3)", () => {
       projectId,
       brainContext: true,
       taskTitle: "Fix",
-      taskPrompt: "resolve",
+      taskPrompt: "ambient-worthy lesson",
       runId,
       client,
     });
@@ -446,7 +441,7 @@ describe("writeRunContext brain injection (T4.3)", () => {
     await writeRunContext({
       runId,
       worktreePath: dir,
-      taskPrompt: "resolve",
+      taskPrompt: "ambient-worthy lesson",
       db: ctx.db,
       brain,
     });

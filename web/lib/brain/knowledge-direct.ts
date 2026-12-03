@@ -1,0 +1,925 @@
+import "server-only";
+
+import type { Owner } from "@/lib/company/types";
+import type {
+  KnowledgeDatabase,
+  KnowledgeTransaction,
+} from "./knowledge-access";
+import type { KnowledgeRecordDto } from "./knowledge-read-types";
+import type { KnowledgeAction, KnowledgePrincipal } from "./knowledge-types";
+
+import { randomUUID } from "node:crypto";
+
+import { sql } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import {
+  authorizeKnowledge,
+  knowledgeOwner,
+  resolveKnowledgePrincipal,
+} from "./knowledge-access";
+import {
+  lockKnowledgeReadConsumer,
+  lockKnowledgeWriteConsumer,
+} from "./knowledge-disclosure";
+import { writeKnowledgeRevision } from "./knowledge-proposals";
+import {
+  knowledgeOwnerActionPolicy,
+  knowledgeReadPolicyCte,
+  knowledgeSourceRestrictionsReadable,
+} from "./knowledge-query-policy";
+import { knowledgeRecordGrant } from "./knowledge-record-grant";
+import { directKnowledgeRequiresReview } from "./knowledge-owner-selection";
+import { readKnowledgeRecord } from "./knowledge-records";
+import {
+  authorizeKnowledgeRecordRead,
+  parseKnowledgeRestrictions,
+  unavailableKnowledgeReference,
+} from "./knowledge-restrictions";
+import { enqueueKnowledgeItemEmbedJob } from "./reindex";
+import {
+  knowledgeDeliveryKeySchema,
+  knowledgeRevisionSchema,
+} from "./knowledge-types";
+import { knowledgeTimestamp } from "./knowledge-witnesses";
+import { KNOWLEDGE_KINDS } from "./record-types";
+import { getBrainSettings, isEmbeddingConfigured } from "./settings";
+
+import { installationCompany } from "@/lib/company/grants";
+import { ownerSchema } from "@/lib/company/types";
+import {
+  isUniqueViolation,
+  redactQueryError,
+  queryErrorDiagnostics,
+} from "@/lib/db/pg-error";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { contentDigest } from "@/lib/evaluations/digest";
+import { postgresTextSchema } from "@/lib/text-schema";
+
+const log = pino({
+  name: "brain:knowledge-direct",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+const reasonSchema = postgresTextSchema
+  .min(1)
+  .max(2000)
+  .regex(/\S/, "An actionable reason is required");
+
+const tagSchema = postgresTextSchema.min(1).max(64);
+
+export const directKnowledgeCreateSchema = z
+  .object({
+    owner: ownerSchema,
+    kind: z.enum(KNOWLEDGE_KINDS),
+    title: postgresTextSchema.min(1).max(256),
+    content: postgresTextSchema.min(1).max(32000),
+    basis: z.enum(["observed", "inferred", "unknown"]).optional(),
+    tags: z.array(tagSchema).max(10).optional(),
+    idempotencyKey: knowledgeDeliveryKeySchema,
+  })
+  .strict();
+
+export const directKnowledgeUpdateSchema = z
+  .object({
+    expectedRevision: knowledgeRevisionSchema,
+    title: postgresTextSchema.min(1).max(256),
+    content: postgresTextSchema.min(1).max(32000),
+    tags: z.array(tagSchema).max(10).optional(),
+    reason: reasonSchema,
+    idempotencyKey: knowledgeDeliveryKeySchema,
+  })
+  .strict();
+
+export const knowledgeFreshnessInputSchema = z
+  .object({
+    state: z.enum(["stale", "current"]),
+    expectedRevision: knowledgeRevisionSchema,
+    reason: reasonSchema,
+    idempotencyKey: knowledgeDeliveryKeySchema,
+  })
+  .strict();
+
+export type DirectKnowledgeCreateInput = z.infer<
+  typeof directKnowledgeCreateSchema
+>;
+export type DirectKnowledgeUpdateInput = z.infer<
+  typeof directKnowledgeUpdateSchema
+>;
+export type KnowledgeFreshnessInput = z.infer<
+  typeof knowledgeFreshnessInputSchema
+>;
+
+export type DirectKnowledgeWriteResult = Readonly<{
+  record: KnowledgeRecordDto;
+  duplicate: boolean;
+}>;
+
+export type KnowledgeStatusDto = Readonly<{
+  retrievalMode: "hybrid" | "lexical-only";
+  indexedCount: number;
+  chunkCount: number;
+  lastIndexedAt: string | null;
+  embeddingModel: string | null;
+  embeddingDimensions: number | null;
+}>;
+
+function assertHumanDirectPrincipal(
+  principal: KnowledgePrincipal,
+  operation: string,
+): asserts principal is Extract<KnowledgePrincipal, { kind: "user" }> {
+  if (principal.kind !== "user") {
+    log.warn(
+      {
+        principalKind: principal.kind,
+        operation,
+        reason: "human_only_direct_authoring",
+      },
+      `[KnowledgeDirect.${operation}] rejected non-user principal`,
+    );
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Direct knowledge authoring requires an authenticated human user",
+      { details: { reason: "human_only_direct_authoring" } },
+    );
+  }
+}
+
+async function authorizeDirectEdit(
+  tx: KnowledgeTransaction,
+  principal: Extract<KnowledgePrincipal, { kind: "user" }>,
+  owner: Owner,
+  kind: DirectKnowledgeCreateInput["kind"],
+) {
+  await authorizeKnowledge(tx, principal, owner, "knowledge:read");
+  const proposeAuth = await authorizeKnowledge(
+    tx,
+    principal,
+    owner,
+    "knowledge:propose",
+  );
+
+  if (directKnowledgeRequiresReview(owner, kind)) {
+    await authorizeKnowledge(tx, principal, owner, "knowledge:review");
+  }
+
+  return proposeAuth;
+}
+
+async function assertRestrictedRecordActions(
+  tx: KnowledgeTransaction,
+  recordId: string,
+  actor: { kind: "user" | "agent"; id: string },
+  actions: readonly KnowledgeAction[],
+): Promise<void> {
+  for (const action of actions) {
+    const [grant] = (
+      await tx.execute(
+        sql`SELECT ${knowledgeRecordGrant(sql`${recordId}`, actor, action)} AS allowed`,
+      )
+    ).rows;
+
+    if (grant?.allowed !== true)
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Current restricted record edit authority is required",
+      );
+  }
+}
+
+async function enqueuePostCommitEmbed(
+  db: KnowledgeDatabase,
+  owner: Owner,
+  operation: string,
+): Promise<void> {
+  try {
+    await enqueueKnowledgeItemEmbedJob(db, owner);
+  } catch (error) {
+    log.warn(
+      {
+        ownerKind: owner.kind,
+        ...queryErrorDiagnostics(error),
+      },
+      `[KnowledgeDirect.${operation}] failed to enqueue post-commit knowledge embed job`,
+    );
+  }
+}
+
+function ownerColumns(owner: Owner): {
+  projectId: string | null;
+  companyId: string | null;
+  ownerId: string;
+} {
+  return owner.kind === "project"
+    ? { projectId: owner.projectId, companyId: null, ownerId: owner.projectId }
+    : { projectId: null, companyId: owner.companyId, ownerId: owner.companyId };
+}
+
+function handleContentHashConflict(
+  error: unknown,
+  userId: string,
+  ownerKind: Owner["kind"],
+  operation: string,
+): never {
+  if (
+    isUniqueViolation(error, "brain_items_active_hash_uq") ||
+    isUniqueViolation(error, "brain_items_company_active_hash_uq")
+  ) {
+    log.warn(
+      { userId, ownerKind, reason: "duplicate_content_hash" },
+      `[KnowledgeDirect.${operation}] duplicate active content_hash refused`,
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "An active knowledge record with identical content already exists",
+    );
+  }
+
+  throw error;
+}
+
+export async function createDirectKnowledgeRecord(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: DirectKnowledgeCreateInput,
+): Promise<DirectKnowledgeWriteResult> {
+  assertHumanDirectPrincipal(principal, "create");
+
+  const parsed = directKnowledgeCreateSchema.safeParse(input);
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid direct knowledge creation input");
+
+  const data = parsed.data;
+  const basis = data.basis ?? "observed";
+  const tags = data.tags ?? [];
+  const digest = contentDigest({
+    action: "create",
+    owner: data.owner,
+    kind: data.kind,
+    title: data.title,
+    content: data.content,
+    basis,
+    tags,
+  });
+
+  log.debug(
+    {
+      userId: principal.userId,
+      ownerKind: data.owner.kind,
+      kind: data.kind,
+    },
+    "[KnowledgeDirect.create] creating direct knowledge record",
+  );
+
+  let result: DirectKnowledgeWriteResult;
+
+  try {
+    result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      await lockKnowledgeWriteConsumer(tx, principal);
+
+      if (data.owner.kind === "company") {
+        const canonicalCompanyId = await installationCompany(tx);
+
+        if (data.owner.companyId !== canonicalCompanyId) {
+          log.warn(
+            {
+              userId: principal.userId,
+              ownerKind: "company",
+              reason: "company_grant_required",
+            },
+            "[KnowledgeDirect.create] non-canonical companyId refused",
+          );
+          throw new MaisterError(
+            "UNAUTHORIZED",
+            "An explicit current company grant is required",
+            { details: { reason: "company_grant_required" } },
+          );
+        }
+      }
+
+      const authority = await authorizeDirectEdit(
+        tx,
+        principal,
+        data.owner,
+        data.kind,
+      );
+      const principalKey = `${authority.actor.kind}:${authority.actor.id}`;
+      const { projectId, companyId, ownerId } = ownerColumns(data.owner);
+
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`knowledge-direct:${data.owner.kind}:${ownerId}:${principalKey}`},0))`,
+      );
+
+      const prior = (
+        await tx.execute(
+          sql`SELECT record_id, revision, request_digest FROM brain_direct_write_deliveries WHERE project_id IS NOT DISTINCT FROM ${projectId} AND company_id IS NOT DISTINCT FROM ${companyId} AND principal_key=${principalKey} AND delivery_key=${data.idempotencyKey} LIMIT 1`,
+        )
+      ).rows[0];
+
+      if (prior) {
+        if (prior.request_digest !== digest) {
+          log.warn(
+            {
+              userId: principal.userId,
+              ownerKind: data.owner.kind,
+              reason: "idempotency_payload_mismatch",
+            },
+            "[KnowledgeDirect.create] idempotency key payload mismatch",
+          );
+          throw new MaisterError(
+            "CONFLICT",
+            "Direct knowledge delivery key already names different input",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        const existing = await readKnowledgeRecord(tx, principal, {
+          recordId: String(prior.record_id),
+          revision: Number(prior.revision),
+        });
+
+        return { record: existing.record, duplicate: true };
+      }
+
+      const recordId = randomUUID();
+      const now = new Date().toISOString();
+
+      try {
+        await writeKnowledgeRevision(tx, {
+          owner: data.owner,
+          draft: {
+            title: data.title,
+            kind: data.kind,
+            assertion: data.content,
+            basis,
+            evidence: [],
+            missingEvidence: [],
+            limitations: [],
+          },
+          links: [],
+          proposalId: null,
+          attribution: authority.actor,
+          reviewer: authority.actor,
+          recordId,
+          revision: 1,
+          priorRevision: null,
+          restrictions: [],
+          provenance: "human_direct",
+          confidence: 1.0,
+          tags,
+          freshness: {
+            state: "current",
+            applicability: basis === "observed" ? "known" : "unknown",
+            observedAt: basis === "observed" ? now : null,
+            sourceAt: null,
+            capturedAt: now,
+          },
+          originatingWork: null,
+        });
+      } catch (error) {
+        handleContentHashConflict(
+          error,
+          principal.userId,
+          data.owner.kind,
+          "create",
+        );
+      }
+
+      await tx.execute(
+        sql`INSERT INTO brain_direct_write_deliveries(project_id,company_id,principal_key,delivery_key,request_digest,record_id,revision) VALUES(${projectId},${companyId},${principalKey},${data.idempotencyKey},${digest},${recordId},${1})`,
+      );
+
+      const created = await readKnowledgeRecord(tx, principal, {
+        recordId,
+        revision: 1,
+      });
+
+      log.info(
+        {
+          recordId,
+          revision: 1,
+          provenance: "human_direct",
+          ownerKind: data.owner.kind,
+          kind: data.kind,
+        },
+        "[KnowledgeDirect.create] direct knowledge record created",
+      );
+
+      return { record: created.record, duplicate: false };
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+
+  if (!result.duplicate) {
+    await enqueuePostCommitEmbed(db, result.record.owner, "create");
+  }
+
+  return result;
+}
+
+export async function updateDirectKnowledgeRecord(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  recordId: string,
+  input: DirectKnowledgeUpdateInput,
+): Promise<DirectKnowledgeWriteResult> {
+  assertHumanDirectPrincipal(principal, "update");
+
+  if (!postgresTextSchema.min(1).max(128).safeParse(recordId).success)
+    throw new MaisterError("CONFIG", "Invalid knowledge record identity");
+
+  const parsed = directKnowledgeUpdateSchema.safeParse(input);
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid direct knowledge update input");
+
+  const data = parsed.data;
+  const digest = contentDigest({
+    action: "update",
+    recordId,
+    expectedRevision: data.expectedRevision,
+    title: data.title,
+    content: data.content,
+    tags: data.tags ?? null,
+    reason: data.reason,
+  });
+
+  log.debug(
+    {
+      userId: principal.userId,
+      recordId,
+      expectedRevision: data.expectedRevision,
+    },
+    "[KnowledgeDirect.update] updating direct knowledge record",
+  );
+
+  let result: DirectKnowledgeWriteResult;
+
+  try {
+    result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      await lockKnowledgeWriteConsumer(tx, principal);
+
+      const row = (
+        await tx.execute(
+          sql`SELECT * FROM brain_items WHERE id=${recordId} FOR UPDATE`,
+        )
+      ).rows[0];
+
+      if (!row) throw unavailableKnowledgeReference();
+      await authorizeKnowledgeRecordRead(tx, principal, recordId);
+
+      const owner = knowledgeOwner(row);
+      const kind = String(row.kind) as DirectKnowledgeCreateInput["kind"];
+      const authority = await authorizeDirectEdit(tx, principal, owner, kind);
+
+      if (row.visibility === "restricted") {
+        const requiredActions: KnowledgeAction[] =
+          directKnowledgeRequiresReview(owner, kind)
+            ? ["knowledge:propose", "knowledge:review"]
+            : ["knowledge:propose"];
+
+        await assertRestrictedRecordActions(
+          tx,
+          recordId,
+          authority.actor,
+          requiredActions,
+        );
+      }
+
+      const principalKey = `${authority.actor.kind}:${authority.actor.id}`;
+      const { projectId, companyId, ownerId } = ownerColumns(owner);
+
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`knowledge-direct:${owner.kind}:${ownerId}:${principalKey}`},0))`,
+      );
+
+      // Idempotency MUST run before expectedRevision CAS so replays succeed after revision advances.
+      const prior = (
+        await tx.execute(
+          sql`SELECT record_id, revision, request_digest FROM brain_direct_write_deliveries WHERE project_id IS NOT DISTINCT FROM ${projectId} AND company_id IS NOT DISTINCT FROM ${companyId} AND principal_key=${principalKey} AND delivery_key=${data.idempotencyKey} LIMIT 1`,
+        )
+      ).rows[0];
+
+      if (prior) {
+        if (prior.request_digest !== digest) {
+          log.warn(
+            {
+              userId: principal.userId,
+              recordId,
+              reason: "idempotency_payload_mismatch",
+            },
+            "[KnowledgeDirect.update] idempotency key payload mismatch",
+          );
+          throw new MaisterError(
+            "CONFLICT",
+            "Direct knowledge delivery key already names different input",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        const existing = await readKnowledgeRecord(tx, principal, {
+          recordId: String(prior.record_id),
+          revision: Number(prior.revision),
+        });
+
+        return { record: existing.record, duplicate: true };
+      }
+
+      const currentRevision = Number(row.current_revision);
+
+      if (currentRevision !== data.expectedRevision) {
+        log.warn(
+          {
+            userId: principal.userId,
+            recordId,
+            expectedRevision: data.expectedRevision,
+            currentRevision,
+            reason: "stale_record_revision",
+          },
+          "[KnowledgeDirect.update] stale record revision CAS failure",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Knowledge record revision is stale",
+          {
+            details: {
+              reason: "stale_record_revision",
+              currentRevision,
+            },
+          },
+        );
+      }
+
+      if (currentRevision === 2147483647)
+        throw new MaisterError(
+          "CONFLICT",
+          "Knowledge record revision is exhausted",
+        );
+
+      const priorRevRow = (
+        await tx.execute(
+          sql`SELECT basis FROM brain_record_revisions WHERE record_id=${recordId} AND revision=${currentRevision}`,
+        )
+      ).rows[0];
+      const basis = (
+        priorRevRow?.basis === "observed" ||
+        priorRevRow?.basis === "inferred" ||
+        priorRevRow?.basis === "unknown"
+          ? priorRevRow.basis
+          : "unknown"
+      ) as "observed" | "inferred" | "unknown";
+      const restrictions =
+        parseKnowledgeRestrictions(row.source_restrictions) ?? [];
+      const nextRevision = currentRevision + 1;
+      const now = new Date().toISOString();
+
+      try {
+        await writeKnowledgeRevision(tx, {
+          owner,
+          draft: {
+            title: data.title,
+            kind,
+            assertion: data.content,
+            basis,
+            evidence: [],
+            missingEvidence: [],
+            limitations: [],
+          },
+          links: [],
+          proposalId: null,
+          attribution: authority.actor,
+          reviewer: authority.actor,
+          recordId,
+          revision: nextRevision,
+          priorRevision: currentRevision,
+          editReason: data.reason,
+          restrictions,
+          provenance: "human_direct",
+          confidence: 1.0,
+          ...(data.tags !== undefined ? { tags: data.tags } : {}),
+          freshness: {
+            state: "current",
+            applicability: basis === "observed" ? "known" : "unknown",
+            observedAt: basis === "observed" ? now : null,
+            sourceAt: null,
+            capturedAt: now,
+          },
+          originatingWork: null,
+        });
+      } catch (error) {
+        handleContentHashConflict(
+          error,
+          principal.userId,
+          owner.kind,
+          "update",
+        );
+      }
+
+      await tx.execute(
+        sql`INSERT INTO brain_direct_write_deliveries(project_id,company_id,principal_key,delivery_key,request_digest,record_id,revision) VALUES(${projectId},${companyId},${principalKey},${data.idempotencyKey},${digest},${recordId},${nextRevision})`,
+      );
+
+      const updated = await readKnowledgeRecord(tx, principal, {
+        recordId,
+        revision: nextRevision,
+      });
+
+      log.info(
+        {
+          recordId,
+          revision: nextRevision,
+          provenance: "human_direct",
+          ownerKind: owner.kind,
+          kind,
+        },
+        "[KnowledgeDirect.update] direct knowledge record updated",
+      );
+
+      return { record: updated.record, duplicate: false };
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+
+  if (!result.duplicate) {
+    await enqueuePostCommitEmbed(db, result.record.owner, "update");
+  }
+
+  return result;
+}
+
+export async function updateKnowledgeFreshness(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  recordId: string,
+  input: KnowledgeFreshnessInput,
+): Promise<KnowledgeRecordDto> {
+  assertHumanDirectPrincipal(principal, "freshness");
+
+  if (!postgresTextSchema.min(1).max(128).safeParse(recordId).success)
+    throw new MaisterError("CONFIG", "Invalid knowledge record identity");
+
+  const parsed = knowledgeFreshnessInputSchema.safeParse(input);
+
+  if (!parsed.success)
+    throw new MaisterError(
+      "CONFIG",
+      "Invalid knowledge freshness override input",
+    );
+
+  const data = parsed.data;
+  const digest = contentDigest({
+    recordId,
+    expectedRevision: data.expectedRevision,
+    state: data.state,
+    reason: data.reason,
+  });
+
+  log.debug(
+    {
+      userId: principal.userId,
+      recordId,
+      expectedRevision: data.expectedRevision,
+      state: data.state,
+    },
+    "[KnowledgeDirect.freshness] updating non-destructive freshness override",
+  );
+
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      await lockKnowledgeWriteConsumer(tx, principal);
+
+      const row = (
+        await tx.execute(
+          sql`SELECT id, project_id, company_id, current_revision, visibility FROM brain_items WHERE id=${recordId} FOR SHARE`,
+        )
+      ).rows[0];
+
+      if (!row) throw unavailableKnowledgeReference();
+      await authorizeKnowledgeRecordRead(tx, principal, recordId);
+
+      const owner = knowledgeOwner(row);
+      let authority;
+
+      for (const action of ["knowledge:review", "knowledge:propose"] as const) {
+        try {
+          const candidate = await authorizeKnowledge(
+            tx,
+            principal,
+            owner,
+            action,
+          );
+
+          if (row.visibility === "restricted")
+            await assertRestrictedRecordActions(tx, recordId, candidate.actor, [
+              action,
+            ]);
+          authority = candidate;
+          break;
+        } catch (error) {
+          if (!isMaisterError(error) || error.code !== "UNAUTHORIZED")
+            throw error;
+        }
+      }
+      if (!authority) {
+        log.warn(
+          { recordId, ownerKind: owner.kind, principalKind: principal.kind },
+          "Knowledge freshness change refused",
+        );
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Current edit or review authority is required on this record",
+        );
+      }
+
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`knowledge-freshness:${recordId}`},0))`,
+      );
+
+      const prior = (
+        await tx.execute(
+          sql`SELECT record_revision, request_digest FROM brain_freshness_overrides WHERE record_id=${recordId} AND idempotency_key=${data.idempotencyKey} LIMIT 1`,
+        )
+      ).rows[0];
+
+      if (prior) {
+        if (prior.request_digest !== digest) {
+          log.warn(
+            {
+              userId: principal.userId,
+              recordId,
+              reason: "idempotency_payload_mismatch",
+            },
+            "[KnowledgeDirect.freshness] idempotency key payload mismatch",
+          );
+          throw new MaisterError(
+            "CONFLICT",
+            "Freshness override delivery key already names different input",
+            { details: { reason: "idempotency_payload_mismatch" } },
+          );
+        }
+
+        return (
+          await readKnowledgeRecord(tx, principal, {
+            recordId,
+            revision: Number(prior.record_revision),
+          })
+        ).record;
+      }
+
+      const currentRevision = Number(row.current_revision);
+
+      if (currentRevision !== data.expectedRevision) {
+        log.warn(
+          {
+            userId: principal.userId,
+            recordId,
+            expectedRevision: data.expectedRevision,
+            currentRevision,
+            reason: "stale_record_revision",
+          },
+          "[KnowledgeDirect.freshness] stale record revision CAS failure",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Knowledge record revision is stale",
+          {
+            details: {
+              reason: "stale_record_revision",
+              currentRevision,
+            },
+          },
+        );
+      }
+
+      await tx.execute(
+        sql`INSERT INTO brain_freshness_overrides(id,record_id,record_revision,state,reason,actor,idempotency_key,request_digest) VALUES(${randomUUID()},${recordId},${currentRevision},${data.state},${data.reason},${JSON.stringify(authority.actor)}::jsonb,${data.idempotencyKey},${digest})`,
+      );
+
+      const updated = await readKnowledgeRecord(tx, principal, {
+        recordId,
+        revision: currentRevision,
+      });
+
+      log.info(
+        {
+          recordId,
+          revision: currentRevision,
+          state: data.state,
+        },
+        "[KnowledgeDirect.freshness] freshness override recorded",
+      );
+
+      return updated.record;
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}
+
+export async function getKnowledgeStatus(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  options: Readonly<{ projectId?: string }> = {},
+): Promise<KnowledgeStatusDto> {
+  if (
+    options.projectId !== undefined &&
+    !postgresTextSchema.min(1).max(128).safeParse(options.projectId).success
+  )
+    throw new MaisterError("CONFIG", "Invalid project identity");
+
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      await lockKnowledgeReadConsumer(tx, principal);
+
+      const identity = await resolveKnowledgePrincipal(
+        tx,
+        principal,
+        "knowledge:read",
+      );
+
+      if (options.projectId !== undefined) {
+        await authorizeKnowledge(
+          tx,
+          principal,
+          { kind: "project", projectId: options.projectId },
+          "knowledge:read",
+        );
+      }
+
+      const settings = await getBrainSettings(
+        tx as unknown as Parameters<typeof getBrainSettings>[0],
+      );
+      const retrievalMode = isEmbeddingConfigured(settings)
+        ? "hybrid"
+        : "lexical-only";
+      const itemScope =
+        options.projectId !== undefined
+          ? sql`i.status='active' AND (i.expires_at IS NULL OR i.expires_at > now()) AND i.project_id=${options.projectId}`
+          : sql`i.status='active' AND (i.expires_at IS NULL OR i.expires_at > now())`;
+      const policy = knowledgeReadPolicyCte(identity, itemScope);
+      const ownerReadable = knowledgeOwnerActionPolicy(
+        identity,
+        sql`s.project_id`,
+        sql`s.company_id`,
+        "knowledge:read",
+      );
+      const projectFilter =
+        options.projectId === undefined
+          ? sql`true`
+          : sql`s.project_id=${options.projectId}`;
+      const sourceFilter = sql`(${projectFilter}) AND s.enabled AND s.chunker_id <> 'native_submission'
+        AND (${ownerReadable}) AND (${knowledgeSourceRestrictionsReadable(identity, sql`s.source_restrictions`)})`;
+
+      const row = (
+        await tx.execute(sql`
+          ${policy}
+          SELECT
+            (SELECT count(*)::integer FROM knowledge_readable_records) AS indexed_count,
+            (SELECT count(*)::integer FROM brain_chunks c JOIN brain_sources s ON s.id=c.source_id WHERE ${sourceFilter}) AS chunk_count,
+            GREATEST(
+              (SELECT max(s.last_indexed_at) FROM brain_sources s WHERE ${sourceFilter}),
+              (SELECT max(e.embedded_at) FROM brain_embeddings e JOIN knowledge_readable_records r ON r.id=e.item_id)
+            ) AS last_indexed_at
+        `)
+      ).rows[0];
+
+      const status: KnowledgeStatusDto = {
+        retrievalMode,
+        indexedCount: Number(row?.indexed_count ?? 0),
+        chunkCount: Number(row?.chunk_count ?? 0),
+        lastIndexedAt:
+          row?.last_indexed_at != null
+            ? knowledgeTimestamp(row.last_indexed_at)
+            : null,
+        embeddingModel: settings.embeddingModel,
+        embeddingDimensions: settings.embeddingDimensions,
+      };
+
+      log.debug(
+        {
+          retrievalMode: status.retrievalMode,
+          indexedCount: status.indexedCount,
+          chunkCount: status.chunkCount,
+          projectScoped: options.projectId !== undefined,
+        },
+        "[KnowledgeDirect.status] computed authorized knowledge status",
+      );
+
+      return status;
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}

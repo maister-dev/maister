@@ -19,6 +19,7 @@ import {
 import {
   librarianVaultRoute,
   librarianVaultToolSpecs,
+  vaultSearchInput,
 } from "./librarian-vault-tools";
 import { isToolsetName, TOOLSETS } from "./toolsets";
 import {
@@ -636,21 +637,8 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   memory_search: {
     description:
-      "Search current visible notes in the session vault. Use lexical mode by default; vector requires installation configuration. A tag alone lists notes with that tag.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      anyOf: [
-        { required: ["q"] },
-        { required: ["tag"], properties: { mode: { const: "lexical" } } },
-      ],
-      properties: {
-        ...vaultPage,
-        q: { type: "string", minLength: 1, maxLength: 2000 },
-        tag: { type: "string", minLength: 1, maxLength: 128 },
-        mode: { type: "string", enum: ["lexical", "vector"] },
-      },
-    },
+      "Search visible notes in the session vault. Text queries default to hybrid search with lexical fallback. A tag alone lists matching notes.",
+    inputSchema: vaultSearchInput,
     annotations: { readOnlyHint: true },
   },
   memory_backlinks: {

@@ -271,7 +271,14 @@ async function startRealSupervisorAttempt(
   // leads its own process group so `kill()` reaches the adapters it spawns.
   const child: ChildProcess = spawn(
     process.execPath,
-    ["--import", FIXTURE_WATCHDOG, "--import", TSX_LOADER, SUPERVISOR_MAIN],
+    [
+      "--import",
+      FIXTURE_WATCHDOG,
+      "--import",
+      TSX_LOADER,
+      SUPERVISOR_MAIN,
+      "--loopback",
+    ],
     {
       cwd: SUPERVISOR_DIR,
       env,

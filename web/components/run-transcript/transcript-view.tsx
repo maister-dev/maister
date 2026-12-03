@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { InjectedMemoryBlockView } from "@/components/brain/injected-memory-disclosure";
 import type { CompactionMarker } from "@/lib/run-transcript/compaction";
 import type { Components } from "react-markdown";
 import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
@@ -19,6 +20,7 @@ import remarkGfm from "remark-gfm";
 import { UserMessage } from "./user-message";
 import { isLongUserText, repeatedUserIds } from "./user-message-presentation";
 
+import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
 import {
   ProductArtifactSelection,
   productArtifactReference,
@@ -35,8 +37,11 @@ export type TranscriptMessage = {
   role: TranscriptRole;
   content: string;
   createdAt: string;
+  attemptId?: string | null;
   delivery?: "queued" | "prompted" | "steered" | null;
   preview?: { originalBytes: number; fullContentHref: string };
+  injectedMemory?: InjectedMemoryBlockView | null;
+  additionalInjectedMemory?: readonly InjectedMemoryBlockView[];
   structuredAsk?: TranscriptStructuredAsk;
 };
 
@@ -587,6 +592,7 @@ export function TranscriptView({
   renderAttachments,
   renderCustomMessage,
   renderFlowActionResult,
+  renderMessageFooter,
   structuredAskActor,
 }: {
   messages: TranscriptMessage[];
@@ -601,6 +607,7 @@ export function TranscriptView({
   renderFlowActionResult?: (
     payload: ScratchFlowActionResultPayload,
   ) => ReactElement | null;
+  renderMessageFooter?: (message: TranscriptMessage) => ReactElement | null;
   structuredAskActor?: {
     userId: string;
     runId: string;
@@ -868,6 +875,24 @@ export function TranscriptView({
   function renderAnchoredBlock(block: TranscriptBlock): ReactElement | null {
     if (block.kind === "tools") return renderBlock(block);
 
+    const footer =
+      renderMessageFooter?.(block.message) ??
+      [
+        block.message.injectedMemory,
+        ...(block.message.additionalInjectedMemory ?? []),
+      ].map((memory) =>
+        memory && memory.items.length > 0 ? (
+          <InjectedMemoryDisclosure
+            key={memory.snapshotId}
+            block={memory}
+            className={clsx(
+              "mt-2 max-w-[88%]",
+              block.message.role === "user" && "ml-auto",
+            )}
+          />
+        ) : null,
+      );
+
     return (
       <div
         key={block.message.id}
@@ -876,6 +901,7 @@ export function TranscriptView({
       >
         {renderBlock(block)}
         <PreviewNotice labels={labels} message={block.message} />
+        {footer}
       </div>
     );
   }

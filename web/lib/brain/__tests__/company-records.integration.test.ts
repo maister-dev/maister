@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import bcrypt from "bcryptjs";
 import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -140,7 +141,8 @@ it("IT-CBK-01 explicit action grants are isolated from ownership, global admin a
     requireCompanyActionForUser("reader", companyId, "knowledge:read"),
   ).rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
   await database.pool.query(
-    "UPDATE users SET account_status='active',must_change_password=true WHERE id='reader'",
+    "UPDATE users SET account_status='active',password_hash=$1,must_change_password=true WHERE id='reader'",
+    [await bcrypt.hash(randomUUID(), 4)],
   );
   await expect(
     requireCompanyActionForUser("reader", companyId, "knowledge:read"),
@@ -397,15 +399,6 @@ it("IT-CBE-06 inherited source restrictions are immutable, partition deduplicati
       JSON.stringify([{ kind: "company", companyId }]),
     ],
   );
-  expect(
-    (
-      await loadProjectBrainPanelData(
-        database.db,
-        project.id,
-        "source-classification-canary",
-      )
-    ).memory,
-  ).toEqual([]);
   const readerId = randomUUID();
   const principal = { kind: "user" as const, userId: readerId };
 
@@ -417,6 +410,15 @@ it("IT-CBE-06 inherited source restrictions are immutable, partition deduplicati
     "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
     [randomUUID(), project.id, readerId],
   );
+  expect(
+    (
+      await loadProjectBrainPanelData(
+        database.db,
+        { projectId: project.id, userId: readerId },
+        "source-classification-canary",
+      )
+    ).memory,
+  ).toEqual([]);
   await database.pool.query(
     "INSERT INTO company_grants(company_id,principal_type,principal_id,action,created_by) VALUES($1,'user',$2,'knowledge:read',$2)",
     [companyId, readerId],

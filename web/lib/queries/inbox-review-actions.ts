@@ -45,8 +45,14 @@ import {
 import { projectRolesForActions } from "@/lib/authz";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { lockKnowledgeWriteConsumer } from "@/lib/brain/knowledge-disclosure";
-import { getKnowledgeProposal } from "@/lib/brain/knowledge-proposal-read";
-import { reviewKnowledgeProposal } from "@/lib/brain/knowledge-proposals";
+import {
+  getKnowledgeProposal,
+  inspectKnowledgeProposal,
+} from "@/lib/brain/knowledge-proposal-read";
+import {
+  reviewKnowledgeProposal,
+  type KnowledgeProposalReceipt,
+} from "@/lib/brain/knowledge-proposals";
 import { getKnowledgeWitnessContent } from "@/lib/brain/knowledge-witnesses";
 import { concludeBrainProposal, getBrainProposal } from "@/lib/brain/proposals";
 import { readBrainProposalDraftContent } from "@/lib/brain/projection";
@@ -517,7 +523,7 @@ export async function getProposalReviewDetail(
           "CONFIG",
           "Knowledge reviews do not have continuation pages",
         );
-      const proposal = await getKnowledgeProposal(
+      const { proposal, canAcceptAndConfirm } = await inspectKnowledgeProposal(
         sharedTx(tx),
         principal,
         selection.id,
@@ -553,6 +559,7 @@ export async function getProposalReviewDetail(
         summary: proposal.content.assertion,
         sourceRevisionId: null,
         nextCursor: null,
+        canAcceptAndConfirm,
       };
     }
     if (selection.kind === "vault") {
@@ -773,6 +780,8 @@ type ReviewReceipt = DecisionDisposition &
     status: "applied" | "rejected";
     receiptId: string;
     replayed: boolean;
+    confirmationId?: string | null;
+    confirmationStatus?: "confirmed" | "revoked" | null;
   }>;
 
 async function settle(
@@ -835,18 +844,30 @@ async function settle(
     throw new MaisterError(
       "CONFLICT",
       "Review request key already belongs to another decision",
+      { details: { reason: "idempotency_payload_mismatch" } },
     );
+  let knowledgeDecision: KnowledgeProposalReceipt | null = null;
+
   if (item.kind === "knowledge") {
-    const decision = await reviewKnowledgeProposal(sharedTx(tx), {
+    knowledgeDecision = await reviewKnowledgeProposal(sharedTx(tx), {
       principal,
       proposalId: item.id,
       expectedRevision: approvalVersion(item.expectedVersion),
       decision: item.decision,
       reason: item.reason ?? "",
       idempotencyKey: item.requestKey,
+      ...(item.acceptAndConfirm !== undefined && {
+        acceptAndConfirm: item.acceptAndConfirm,
+      }),
+      ...(item.confirmWitnessIds !== undefined && {
+        confirmWitnessIds: item.confirmWitnessIds,
+      }),
+      ...(item.confirmReason !== undefined && {
+        confirmReason: item.confirmReason,
+      }),
     });
 
-    if (decision.duplicate && !prior)
+    if (knowledgeDecision.duplicate && !prior)
       throw new MaisterError(
         "CONFLICT",
         "Knowledge proposal already has a native decision",
@@ -856,6 +877,12 @@ async function settle(
   if (prior) {
     return {
       ...(await readDecisionDisposition(tx, audience, item, brain?.id)),
+      ...(knowledgeDecision?.confirmationId !== undefined && {
+        confirmationId: knowledgeDecision.confirmationId,
+      }),
+      ...(knowledgeDecision?.confirmationStatus !== undefined && {
+        confirmationStatus: knowledgeDecision.confirmationStatus,
+      }),
       status: state,
       receiptId: prior.id,
       replayed: true,
@@ -890,6 +917,12 @@ async function settle(
 
   return {
     ...(await readDecisionDisposition(tx, audience, item, brain?.id)),
+    ...(knowledgeDecision?.confirmationId !== undefined && {
+      confirmationId: knowledgeDecision.confirmationId,
+    }),
+    ...(knowledgeDecision?.confirmationStatus !== undefined && {
+      confirmationStatus: knowledgeDecision.confirmationStatus,
+    }),
     status: state,
     receiptId: record.id,
     replayed: false,

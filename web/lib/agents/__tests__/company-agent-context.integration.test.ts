@@ -16409,14 +16409,19 @@ describe("context disclosure and retained company execution reads", () => {
     ).rejects.toMatchObject({
       details: { reason: "knowledge_reference_unavailable" },
     });
-    expect(
-      (
-        await searchKnowledge(database.db, nativePrincipal, {
-          q: "Derived project-private",
-          limit: 10,
-        })
-      ).items,
-    ).toEqual([]);
+    const derivedSearchItems = (
+      await searchKnowledge(database.db, nativePrincipal, {
+        q: "Derived project-private",
+        limit: 10,
+      })
+    ).items;
+
+    expect(derivedSearchItems.map((item) => item.id)).not.toContain(
+      acceptedDerived.acceptedRecordId,
+    );
+    expect(derivedSearchItems.map((item) => item.title)).not.toContain(
+      "Derived project-private summary",
+    );
 
     await database.pool.query(
       "INSERT INTO brain_record_grants(record_id,principal_type,principal_id,action,created_by) VALUES($1,'agent',$2,'knowledge:propose',$3::jsonb)",

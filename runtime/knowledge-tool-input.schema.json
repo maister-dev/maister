@@ -3661,8 +3661,8 @@
     "additionalProperties": false
   },
   "knowledge_decide": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
+    "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "expectedRevision": {
         "type": "integer",
@@ -3697,6 +3697,34 @@
         "maxLength": 128,
         "pattern": "^[A-Za-z0-9._:-]+$"
       },
+      "acceptAndConfirm": {
+        "type": "boolean"
+      },
+      "confirmWitnessIds": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        }
+      },
+      "confirmReason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "allOf": [
+          {
+            "type": "string",
+            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+          },
+          {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        ]
+      },
       "proposalId": {
         "type": "string",
         "minLength": 1,
@@ -3711,7 +3739,25 @@
       "idempotencyKey",
       "proposalId"
     ],
-    "additionalProperties": false
+    "additionalProperties": false,
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "const": "accept"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "acceptAndConfirm": {
+            "const": false
+          }
+        }
+      }
+    ]
   },
   "knowledge_confirm": {
     "$schema": "http://json-schema.org/draft-07/schema#",

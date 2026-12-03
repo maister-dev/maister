@@ -53,6 +53,7 @@ import {
   resolveCompanyAgentRunner,
   defaultRunSessionValues,
 } from "@/lib/acp-runners/resolve";
+import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { inspectKnowledgeEvidenceReference } from "@/lib/brain/knowledge-reference";
 import { assertNativeRunKnowledgeInputsInTransaction } from "@/lib/brain/knowledge-execution-access";
 import {
@@ -413,8 +414,14 @@ async function insertCompanyAgentRun(
       ? await installationRunSourceCapture(tx, execution.retryOfRunId)
       : undefined;
 
+  const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
+    projectId: null,
+    flowOrAgentDefault: definition.ambientMemoryEnabled,
+  });
+
   await tx.insert(runs).values({
     id: runId,
+    brainContext: resolvedBrainContext,
     agentScheduleId: execution.triggerReservation?.scheduleId ?? null,
     triggerEventId: execution.triggerReservation?.triggerEventId ?? null,
     agentChainDepth: execution.triggerReservation?.agentChainDepth ?? 0,

@@ -132,7 +132,7 @@ export async function admitNodePrompt(
     await currentFlowNodeAnswer(tx, runId, attempt.id);
   }
   await assertNodePermissionContinuation(tx, attempt, assignment);
-  await assertMemorySessionSources(tx, runId, attempt.id);
+  await assertMemorySessionSources(tx, runId, { sessionKey: attempt.id });
   const [binding] = await tx
     .select({ session: runSessions, incarnation: runSessionIncarnations })
     .from(runSessions)

@@ -45,6 +45,7 @@ import {
 import { spaceUuidSchema } from "./schemas";
 import {
   gatherScopedTurnContext,
+  recordDeliveredSpaceAmbient,
   sourcesWithinTurnScope,
 } from "./source-context";
 import { checkTurnCapsInTx, verifyActorTurnGrants } from "./turn-grants";
@@ -80,6 +81,7 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import { projectRolesForActions } from "@/lib/authz";
+import { HYBRID_RANKER_VERSION } from "@/lib/brain/hybrid-search";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -1365,6 +1367,7 @@ export async function dispatchSpaceDiscussionTurn(
         db,
         visibleProposal.revision.visibilityRefs,
         selected,
+        { allowCompanyKnowledge: context.allowCompanyKnowledge },
       ));
     const currentDraft = canIncludeProposal
       ? JSON.stringify({
@@ -1447,13 +1450,53 @@ export async function dispatchSpaceDiscussionTurn(
       hostSessionId,
       { stepId: SPACE_DISCUSSION_STEP_ID, prompt },
       {
-        admitOwner: (tx) =>
-          admitSpaceDiscussionPrompt(tx, boundClient, hostSessionId, {
-            discussionId: prepared.discussionId,
-            turnId: prepared.turnId,
-            scopeGeneration: prepared.scopeGeneration,
-            promptOrdinal: 0,
-          }),
+        admitOwner: async (tx) => {
+          const admission = await admitSpaceDiscussionPrompt(
+            tx,
+            boundClient,
+            hostSessionId,
+            {
+              discussionId: prepared.discussionId,
+              turnId: prepared.turnId,
+              scopeGeneration: prepared.scopeGeneration,
+              promptOrdinal: 0,
+            },
+          );
+          await recordDeliveredSpaceAmbient(
+            tx as unknown as Parameters<typeof recordDeliveredSpaceAmbient>[0],
+            { turnId: prepared.turnId, userId: prepared.actor.id },
+            context.deliveredSources,
+          );
+          if (context.ambientSnapshot) {
+            await tx.execute(sql`
+        INSERT INTO brain_snapshots (
+          id, project_id, company_id, run_id, node_attempt_id,
+          surface, librarian_turn_id, space_discussion_turn_id,
+          scratch_message_id, scratch_turn_seq,
+          actor_type, actor_id, trigger,
+          query, query_hash, retrieval_mode, embedding_model,
+          returned_items, rendered_chars, scope_counts, ranker_version
+        )
+        VALUES (
+          ${randomUUID()}, NULL, NULL, NULL, NULL,
+          'space_discussion', NULL, ${prepared.turnId},
+          NULL, NULL,
+          'user', ${prepared.actor.id}, 'ambient',
+          ${context.ambientSnapshot.query},
+          ${context.ambientSnapshot.queryHash},
+          ${context.ambientSnapshot.retrievalMode},
+          ${context.ambientSnapshot.embeddingModel},
+          ${JSON.stringify(context.ambientSnapshot.returnedItems)}::jsonb,
+          ${context.ambientSnapshot.renderedChars},
+          ${JSON.stringify(context.ambientSnapshot.scopeCounts)}::jsonb,
+          ${HYBRID_RANKER_VERSION}
+        )
+        ON CONFLICT DO NOTHING
+      `);
+          }
+
+          return admission;
+        },
       },
     );
 

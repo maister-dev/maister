@@ -103,6 +103,30 @@ Scoped MCP exposes knowledge search, exact knowledge records, and repository tre
 The initiating turn may publish an ordered question under its frozen scope. The current respondent and source checks govern a new answer and exactly one follow-up turn. [R1 contract](structured-ask.md).
 
 
+## Ambient workspace and company knowledge retrieval and inline disclosure (Implemented — ADR-236, ADR-234)
+
+| Capability | Implemented behavior | Concrete enforcement |
+| --- | --- | --- |
+| Query-aware hybrid retrieval | A nonempty normalized question retrieves authorized facts across the selected projects and eligible company records under one ambient deadline. An empty normalized question skips retrieval. Search embeds the question once, caps SQL statement time and stops optional owner reads at the deadline. Prompt admission reauthorizes the retained revisions and records only facts fitted into the prompt | `ambient-librarians.integration.test.ts` ranking assertions |
+| First-class request budget reservation | Reserve system prompt + `## Current Request` character budget FIRST before appending retrieved tasks, Brain context, and transcript history so tail truncation never clips the request | `source-context.ts` budget reservation + `60,000`-char overflow test |
+| Four-gate company knowledge boundary | Admit Company Brain records into Space turns ONLY when `spaces.ambient_company_knowledge_enabled = true` AND the actor holds live company `knowledge:read` | (1) `0441` `space_discussion_turn_sources_kind_check` (`'company_knowledge'`) + `SPACE_DISCUSSION_SOURCE_KINDS`, (2) `visibility-refs.ts` `projectId === null` company-grant branch, (3) `spaces/knowledge-disclosure.ts`, (4) `brain/knowledge-records.ts` `spaceRead` gate |
+| Snapshot provenance & inline disclosure | `scoped-turns.ts` persists `brain_snapshots` (`surface='space_discussion'`, `space_discussion_turn_id`) BEFORE prompt dispatch; `spaces/conversations.ts` attaches live-RBAC `injectedMemory` ONLY to `role === "assistant"` messages (suppressing when `restricted === true` or `restrictedOnBind && !isBindRestrictedOwner`) | `0015` `brain_snapshots` FK + CHECK, `loadInjectedMemoryForViewer` (`injected-memory-read.ts`), `transcript-memory-disclosure.integration.test.ts` |
+
+Space Librarian context assembly reserves the current request budget first, blends query-ranked project and company records across all four disclosure gates, and attaches live-RBAC inline memory disclosure only to assistant replies (Implemented).
+
+```mermaid
+flowchart LR
+    REQ["User Message + Selected Projects"] --> RES["Reserve System + ## Current Request Budget First"]
+    REQ --> PRJ["Project Brain Hybrid Search (selectedProjectIds)"]
+    REQ --> CMP{"ambient_company_knowledge_enabled AND live company knowledge:read?"}
+    CMP -- yes --> CB["Company Brain Hybrid Search + source_kind = company_knowledge"]
+    CMP -- no --> SKIP["Skip Company Brain"]
+    PRJ --> MERGE["Bounded Ambient Block + brain_snapshots (space_discussion_turn_id)"]
+    CB --> MERGE
+    RES --> PROMPT["Dispatch space_librarian Prompt"]
+    MERGE --> PROMPT
+```
+
 ## Expectations
 
 - **SDS-01:** Personal `librarian_conversations` singletons, personal memory, and legacy native Run URLs MUST remain isolated from `space_discussions` and `space_discussion_turns`.
@@ -127,6 +151,8 @@ The initiating turn may publish an ordered question under its frozen scope. The 
 ## Linked artifacts
 
 - [ADR-229: Shared Space scope, discussion binding, and source-gated disclosure](../decisions/adr-229.md)
+- [ADR-236: Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing](../decisions/adr-236.md) (Implemented)
+- [ADR-234: Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure](../decisions/adr-234.md) (Implemented)
 - [Multi-project Spaces analytics](multi-project-spaces.md)
 - [Multi-project Spaces traceability matrix](multi-project-spaces-traceability.md)
 - [Librarian authority analytics](librarian-authority.md)

@@ -58,6 +58,9 @@ export function vaultErrorResponse(
       {
         code: status === 401 ? "UNAUTHENTICATED" : "UNAUTHORIZED",
         message: error.message,
+        ...(error.details?.reason === "confirm_authority_required" && {
+          details: { reason: error.details.reason },
+        }),
       },
       status,
     );
@@ -76,7 +79,9 @@ export function vaultErrorResponse(
         message: error.message,
         ...((error.details?.reason === "agent_memory_disabled" ||
           error.details?.reason === "agent_memory_attachment_disabled" ||
-          error.details?.reason === "agent_memory_cutover_required") && {
+          error.details?.reason === "agent_memory_cutover_required" ||
+          error.details?.reason === "knowledge_evidence_unavailable" ||
+          error.details?.reason === "idempotency_payload_mismatch") && {
           details: { reason: error.details.reason },
         }),
       },

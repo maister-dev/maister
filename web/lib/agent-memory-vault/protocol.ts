@@ -25,7 +25,7 @@ export const MEMORY_PROTOCOL_HASH = createHash("sha256")
 const omitted =
   "More paths omitted. Use memory view /memories and follow its cursor.";
 
-function escapeMarkers(value: string): string {
+export function escapeMemoryProtocolMarkers(value: string): string {
   return value
     .replaceAll(
       MEMORY_BEGIN,
@@ -42,14 +42,14 @@ function indexSection(index: string | null): string {
     protocol,
     "",
     "/memories/index.md",
-    index === null ? "(empty)" : escapeMarkers(index),
+    index === null ? "(empty)" : escapeMemoryProtocolMarkers(index),
     "",
     "Visible paths",
   ].join("\n");
 }
 
 function pathLine(path: string): string {
-  return "- " + escapeMarkers(path);
+  return "- " + escapeMemoryProtocolMarkers(path);
 }
 
 export function renderFrozenMemoryProtocol(

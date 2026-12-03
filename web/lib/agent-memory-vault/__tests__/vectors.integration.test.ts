@@ -40,7 +40,15 @@ it("AV-09 reads the active vector generation, fences an in-flight stale head, an
     response.writeHead(200, { "content-type": "application/json" }).end(
       JSON.stringify({
         data: [
-          { index: 0, embedding: input[0] === "zero" ? [0, 0, 0] : [1, 0, 0] },
+          {
+            index: 0,
+            embedding:
+              input[0] === "zero"
+                ? [0, 0, 0]
+                : input[0] === "orthogonal"
+                  ? [0, 1, 0]
+                  : [1, 0, 0],
+          },
         ],
       }),
     );
@@ -113,6 +121,9 @@ it("AV-09 reads the active vector generation, fences an in-flight stale head, an
     expect(await searchMemory(fixture.db, query, prepare)).toMatchObject({
       hits: [{ revisionId: head.revisionId }],
     });
+    expect(
+      await searchMemory(fixture.db, { q: "orthogonal", limit: 1 }, prepare),
+    ).toMatchObject({ hits: [] });
     await expect(
       searchMemory(fixture.db, { ...query, q: "zero" }, prepare),
     ).rejects.toMatchObject({ code: "EMBEDDING_UNAVAILABLE" });

@@ -16,6 +16,12 @@ const sections: LeftRailNavSection[] = [
   { id: "projects", label: "Projects", href: "/projects", ready: true },
   { id: "activity", label: "Activity", href: "/activity", ready: true },
   { id: "inbox", label: "Inbox", href: "/inbox", ready: true },
+  {
+    id: "knowledge",
+    label: "Memory & Knowledge",
+    href: "/knowledge",
+    ready: true,
+  },
   { id: "studio", label: "Studio", href: "/studio", ready: true },
   { id: "mcps", label: "MCPs", href: "/mcps", ready: true },
   { id: "users", label: "Users", href: "/admin/users", ready: true },
@@ -183,5 +189,47 @@ describe("rail badges", () => {
 
     expect(html).not.toContain("inbox-nav-badge");
     expect(badgeTag(html, "activity-nav-badge")).toBeTruthy();
+  });
+
+  it("renders the pending reviews badge on Memory & Knowledge rather than Inbox", () => {
+    const withReviews: RailBadges = {
+      ...BOTH_BADGES,
+      reviews: { value: 5, tone: "neutral", label: "5 pending reviews" },
+    };
+
+    const expanded = renderActive(null, withReviews, "expanded");
+    const inboxLinkExpanded = linkTag(expanded, "inbox");
+    const knowledgeAnchorStart = expanded.indexOf(
+      'data-testid="rail-nav-knowledge"',
+    );
+    const knowledgeAnchorEnd = expanded.indexOf("</a>", knowledgeAnchorStart);
+    const knowledgeAnchor = expanded.slice(
+      knowledgeAnchorStart,
+      knowledgeAnchorEnd,
+    );
+
+    expect(inboxLinkExpanded).toBeTruthy();
+    expect(knowledgeAnchor).toContain('data-testid="reviews-nav-badge"');
+    expect(knowledgeAnchor).toContain(">5<");
+
+    const inboxAnchorStart = expanded.indexOf('data-testid="rail-nav-inbox"');
+    const inboxAnchorEnd = expanded.indexOf("</a>", inboxAnchorStart);
+
+    expect(expanded.slice(inboxAnchorStart, inboxAnchorEnd)).not.toContain(
+      'data-testid="reviews-nav-badge"',
+    );
+
+    const collapsed = renderActive(null, withReviews, "collapsed");
+    const collapsedKnowledgeStart = collapsed.indexOf(
+      'data-testid="rail-nav-knowledge"',
+    );
+    const collapsedKnowledgeEnd = collapsed.indexOf(
+      "</a>",
+      collapsedKnowledgeStart,
+    );
+
+    expect(
+      collapsed.slice(collapsedKnowledgeStart, collapsedKnowledgeEnd),
+    ).toContain('data-testid="reviews-nav-badge-collapsed"');
   });
 });

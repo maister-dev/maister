@@ -145,7 +145,9 @@ function LeftRailNavBody({
         const badge = badges[section.id];
         const shownBadge = badge && badge.value > 0 ? badge : null;
         const reviewsBadge =
-          section.id === "inbox" && badges.reviews && badges.reviews.value > 0
+          section.id === "knowledge" &&
+          badges.reviews &&
+          badges.reviews.value > 0
             ? badges.reviews
             : null;
 

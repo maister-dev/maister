@@ -61,11 +61,19 @@ export function knowledgeProposalHttpReceipt(
   revision: number;
   status: "pending" | "accepted" | "rejected";
   duplicate: boolean;
+  confirmationId?: string | null;
+  confirmationStatus?: "confirmed" | "revoked" | null;
 } {
   return {
     id: receipt.id,
     revision: receipt.revision,
     status: receipt.status,
     duplicate: receipt.duplicate,
+    ...(receipt.confirmationId !== undefined && {
+      confirmationId: receipt.confirmationId,
+    }),
+    ...(receipt.confirmationStatus !== undefined && {
+      confirmationStatus: receipt.confirmationStatus,
+    }),
   };
 }

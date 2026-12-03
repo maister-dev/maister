@@ -28,16 +28,15 @@ Brain improves the system without becoming a second authority.
 
 ## Navigation
 
-The Brain tab is visible only when the project has Brain enabled, the instance
-has the Brain migration lineage, and the platform embedding base URL, model,
-and dimensions are configured. When any prerequisite is absent, the tab is
-omitted and a direct `?tab=brain` URL falls back to the project board.
+The project page exposes the Brain tab once the instance has applied the Brain
+migration lineage. Opening the tab requires project `readBrain` access.
+When indexing is disabled, an administrator can enable it here. Embedding
+configuration adds vector retrieval to lexical search.
 
 Entry points: the available project-board Brain tab, project settings Brain
 block after enablement, proposal notifications. Exits: existing project file
 viewer for canonical pointers, Project Settings Brain, authored draft review,
-board task created from a docs projection. Project and platform settings remain
-the configuration path before the tab becomes available.
+board task created from a docs projection. Project and platform settings control indexing and provider configuration.
 
 ```mermaid
 flowchart TD
@@ -92,7 +91,9 @@ viewer and therefore reuse its member gate and `readRepoFiles` checks.
 ```mermaid
 stateDiagram-v2
     [*] --> Availability
-    Availability --> Board: Brain off, schema missing, or embeddings unconfigured
+    Availability --> Board: Brain schema missing
+    Availability --> Disabled: Brain indexing disabled
+    Disabled --> Loading: administrator enables indexing
     Availability --> Loading: tab available and selected
     Loading --> Empty: enabled but no memories/sources/proposals
     Loading --> Ready
@@ -121,7 +122,7 @@ Namespace: `brain.*` in `web/messages/en.json` and `web/messages/ru.json`.
 
 ## Linked artifacts
 
-- ADR-127, ADR-128
+- ADR-127, ADR-128, [ADR-236](../../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Implemented), [ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) (Implemented), [ADR-235](../../decisions.md#adr-235-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Implemented)
 - [`docs/api/web.openapi.yaml`](../../api/web.openapi.yaml)
 - [`docs/api/external/operations.openapi.yaml`](../../api/external/operations.openapi.yaml)
 - [`docs/db/brain-domain.md`](../../db/brain-domain.md)
@@ -129,3 +130,9 @@ Namespace: `brain.*` in `web/messages/en.json` and `web/messages/ru.json`.
 ## Proposal review (Implemented)
 
 Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group.
+
+## Lexical-first tab visibility, default items, and Brain Status Strip (Implemented — ADR-236, ADR-234, ADR-235)
+
+- **Lexical-first visibility:** `canShowProjectBrainTab` requires ONLY that Brain migrations are applied (no embedding provider or `distillModel` block). When `brainEnabled === false`, the tab renders an enable CTA calling `PATCH /api/projects/{slug}/settings` (which succeeds without embedding configuration) (Implemented).
+- **No search-only blank wall:** When `brain_query === ""`, `<ProjectBrainPanel>` renders recent/top project items by default rather than an instruction-only wall; when `brain_query !== ""`, hits render highlighted `<mark>` snippets from structured tokens (never `dangerouslySetInnerHTML`) (Implemented).
+- **Status strip & reindex feedback:** `<BrainStatusStrip>` displays `Hybrid Vector + FTS` vs `Lexical-only`, current authorized record and chunk counts, the most recent source indexing or record embedding time, and `Reindex now`. The action reports queued jobs when enabled sources produced work and an empty queue when no sources were eligible. Platform administrators can open the embedding configuration from the strip.

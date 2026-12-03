@@ -21,6 +21,7 @@ const cronerRestriction = {
 };
 
 const librarianGovernedImports = {
+  "conversation.ts": ["brain/injected-memory-read"],
   "disclosed-context.ts": ["brain/knowledge-restrictions"],
   "history-search.ts": ["brain/knowledge-disclosure"],
   "knowledge-card-effects.ts": [
@@ -41,7 +42,8 @@ const librarianGovernedImports = {
     "brain/knowledge-write-types",
   ],
   "read-models.ts": ["brain/knowledge-restrictions"],
-  "runtime.ts": ["brain/knowledge-disclosure"],
+  "retrieval.ts": ["brain/ambient-context", "brain/hybrid-search"],
+  "runtime.ts": ["brain/ambient-context", "brain/knowledge-disclosure"],
   "vault-routes.ts": [
     "agent-memory-vault/commands",
     "agent-memory-vault/http",
@@ -55,6 +57,7 @@ const librarianGovernedImports = {
     "agent-memory-vault/store",
     "brain/knowledge-disclosure",
   ],
+  "view.ts": ["brain/injected-memory-read"],
 };
 
 function librarianImportRule(allowed = []) {

@@ -56,7 +56,7 @@ repository.
 **Activity** (`/activity`) lists changes in time order. Reading events or
 marking them read never clears an Inbox decision. **Needs you** counts pending
 decisions. A separate Inbox badge tracks pending
-[knowledge and memory reviews](/guides/company-brain#review-publication-and-confirmation-separately).
+[knowledge and memory reviews](/guides/company-brain#publish-a-proposal-and-confirm-its-evidence).
 **Updates** tracks unread activity. You can turn on browser push notifications
 in Account on supported browsers.
 

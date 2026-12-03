@@ -48,7 +48,7 @@ describe("real-supervisor harness", () => {
     });
     const listening = once(competing, "listening");
 
-    competing.listen(0, "0.0.0.0");
+    competing.listen(0, "127.0.0.1");
     await listening;
     const address = competing.address();
 

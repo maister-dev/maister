@@ -466,7 +466,7 @@
     "switchProjects": "Projects",
     "switchLabel": "Home surface",
     "incoming": "Incoming requests",
-    "knowledge": "Knowledge"
+    "knowledge": "Memory & Knowledge"
   },
   "studio": {
     "catalog": {
@@ -2525,6 +2525,7 @@
       "reset": "Reset to defaults",
       "saved": "Saved"
     },
+    "brainAmbientMemoryEnabled": "Include memory automatically across the platform",
     "brainTitle": "Project Brain providers",
     "brainHint": "Platform embedding + distillation providers for per-project memory. API keys are stored as env:NAME references, never secret values. Switching the embedding model or dimensions triggers a non-destructive reindex — never a schema migration.",
     "brainEmbeddingSection": "Embeddings",
@@ -2560,7 +2561,8 @@
     "brainProjectionFlow": "Projection flow",
     "brainProjectionFlowNone": "None",
     "brainProjectSaved": "Saved",
-    "brainNotConfigured": "Configure the platform embedding provider and distillation model first (admin Settings) before enabling.",
+    "brainAmbientLabel": "Ambient memory for new runs",
+    "brainAmbientInherit": "Inherit platform setting",
     "evaluationLabTitle": "Evaluation Lab",
     "evaluationLabSub": "Methodologies, judge panels, and evaluation profiles for reproducible Study evaluations.",
     "fieldDescription": "Description",
@@ -2672,7 +2674,11 @@
     "rejectReason": "Reason",
     "reviewInInbox": "Open review in Inbox",
     "emptyProposals": "No proposals.",
-    "structuredKnowledge": "Structured knowledge records"
+    "structuredKnowledge": "Structured knowledge records",
+    "recentRecordsTitle": "Recent memory & indexed sources",
+    "enableBrainTitle": "Project Brain indexing is off",
+    "enableBrainBody": "Enable Project Brain to index project sources and populate ambient memory.",
+    "enableBrain": "Enable Project Brain"
   },
   "newtask": {
     "title": "New task",
@@ -3086,6 +3092,11 @@
     "closeAndSync": "Close & sync from upstream"
   },
   "run": {
+    "memorySummary": {
+      "title": "Memory context",
+      "attemptHeading": "Attempt {attemptId}",
+      "legacyHashNote": "Legacy agent memory hash: {hash}"
+    },
     "humanDecisionHistory": {
       "title": "Human decisions",
       "empty": "No attributed decisions have been recorded for this Run.",
@@ -7382,7 +7393,8 @@
     "memoryProjectSlug": "Project slug",
     "memorySave": "Save",
     "memoryCancelEdit": "Cancel edit",
-    "memoryError": "Memory could not be changed. Review its current state and try again."
+    "memoryError": "Memory could not be changed. Review its current state and try again.",
+    "includeWorkspaceKnowledge": "Include workspace knowledge"
   },
   "operationalAgents": {
     "title": "Operation result",
@@ -8294,10 +8306,11 @@
       "legacy": "Legacy memory before vault activation",
       "awaiting_cutover": "Awaiting vault activation"
     },
-    "reviewWorkspace": "Awaiting review",
+    "reviewWorkspace": "Reviews",
     "agentMemory": "Agent memory",
     "inboxLink": "Open Inbox",
-    "title": "Company Brain",
+    "title": "Memory & Knowledge",
+    "browseSearch": "Browse & Search",
     "eyebrow": "Knowledge and evidence",
     "subtitle": "Inspect assertions, their sources and review decisions. Ownership and access are separate.",
     "navigation": "Knowledge navigation",
@@ -8508,7 +8521,126 @@
     "evidenceDiagnostic": {
       "record_evidence_missing": "Retained evidence is unavailable; no source metadata has been reconstructed.",
       "proposal_source_capture_missing": "The proposal's retained source capture is currently unavailable."
-    }
+    },
+    "disclosure": {
+      "lookupHeader": "Tool lookup · {count, plural, one {# result} other {# results}}",
+      "originalMessageUnrecorded": "The original transcript message was not recorded.",
+      "originalTextUnrecorded": "The original text was not recorded.",
+      "headerLabel": "Memory context · {count, plural, one {# fact} other {# facts}}",
+      "modeHybrid": "Hybrid",
+      "modeLexical": "Lexical",
+      "scope": {
+        "personal": "Personal",
+        "project": "Project",
+        "company": "Company",
+        "vault": "Vault"
+      },
+      "badge": {
+        "note": "Note",
+        "active": "Active",
+        "verified": "Verified",
+        "stale": "Stale"
+      },
+      "maskedTitle": "Restricted memory item",
+      "maskedBody": "Hidden under your current access ({reason}).",
+      "maskReason": {
+        "company_access_revoked": "company access revoked",
+        "project_access_revoked": "project access revoked",
+        "personal_memory_forgotten": "forgotten personal memory",
+        "personal_memory_unavailable": "personal memory unavailable",
+        "vault_revision_redacted": "vault revision redacted",
+        "vault_access_revoked": "vault access revoked",
+        "record_unavailable": "record unavailable",
+        "access_revoked": "access revoked"
+      },
+      "openSource": "Open source",
+      "markStale": "Mark stale",
+      "markingStale": "Marking…",
+      "markedStale": "Marked as stale.",
+      "edit": "Edit",
+      "forget": "Forget",
+      "forgetConfirmBody": "Forget this personal memory and exclude it from future context across conversations?",
+      "forgetting": "Forgetting…",
+      "forgotten": "Personal memory forgotten.",
+      "dismiss": "Dismiss",
+      "dismissing": "Dismissing…",
+      "dismissed": "Dismissed from this turn.",
+      "actionError": "Could not update this memory item."
+    },
+    "statusStrip": {
+      "modeHybrid": "Hybrid Vector + FTS",
+      "modeLexical": "Lexical-only",
+      "indexedRecords": "{count, number} records",
+      "indexedChunks": "{count, number} chunks",
+      "lastIndexedLabel": "Last indexed",
+      "neverIndexed": "Not indexed yet",
+      "reindexNow": "Reindex now",
+      "reindexing": "Reindexing…",
+      "noEnabledSources": "No enabled sources to reindex.",
+      "reindexStarted": "Reindex request queued.",
+      "openSettings": "Configure embeddings",
+      "errorAccess": "Your current access does not permit reindexing.",
+      "errorConflict": "A reindex is already in progress or settings changed.",
+      "errorUnavailable": "Embedding or indexing service is unavailable.",
+      "errorFailed": "Could not start reindexing."
+    },
+    "directEditor": {
+      "createHeading": "Add knowledge note",
+      "editHeading": "Edit knowledge record",
+      "ownerLabel": "Owner",
+      "ownerPlaceholder": "Choose an owner",
+      "kindLabel": "Kind",
+      "titleLabel": "Title",
+      "titlePlaceholder": "Short summary title",
+      "contentLabel": "Content",
+      "contentPlaceholder": "Write the knowledge note or procedure…",
+      "basisLabel": "Basis",
+      "tagsLabel": "Tags (comma-separated)",
+      "tagsPlaceholder": "postgres, migrations, ops",
+      "reasonLabel": "Change reason",
+      "reasonPlaceholder": "Why is this record being updated?",
+      "submitCreate": "Save note",
+      "submitEdit": "Save changes",
+      "saving": "Saving…",
+      "createdToast": "Knowledge record saved.",
+      "updatedToast": "Knowledge record updated.",
+      "validationOwner": "Select an owner before saving.",
+      "validationTitle": "Title is required.",
+      "validationContent": "Content is required.",
+      "validationReason": "A change reason is required when editing.",
+      "errorStaleRevision": "This record changed elsewhere. Reload to review the latest revision before saving.",
+      "errorDuplicateContent": "An active record with identical content already exists.",
+      "errorHumanOnly": "Direct knowledge authoring is restricted to authenticated human users.",
+      "errorIdempotencyMismatch": "This save key was already used with different content. Retry to save."
+    },
+    "addNote": "Add note",
+    "editRecord": "Edit",
+    "markStale": "Mark stale",
+    "markCurrent": "Mark current",
+    "markedCurrent": "Marked as current.",
+    "openPersonalMemory": "Open Personal Memory",
+    "verificationDetails": "Verification details",
+    "confirmationDecisionId": "Confirmation decision",
+    "acceptAndConfirm": "Accept & Confirm",
+    "acceptWithoutConfirming": "Accept without confirming",
+    "acceptedAndConfirmedToast": "Proposal accepted and confirmed.",
+    "acceptedToast": "Proposal accepted.",
+    "rejectedToast": "Proposal rejected.",
+    "decisionReasonPlaceholder": "Explain the review decision…",
+    "titlePlaceholder": "Short descriptive title",
+    "assertionPlaceholder": "Write the assertion or rule clearly…",
+    "witnessReferencePlaceholder": "Paste an exact witness ID or pick one above",
+    "sourceTitlePlaceholder": "Title for the captured source",
+    "sourceTextPlaceholder": "Paste supporting source text…",
+    "missingReasonPlaceholder": "Explain why supporting evidence is absent…",
+    "limitationsPlaceholder": "Note scope limits or caveats…",
+    "witnessPickerSearchLabel": "Search recent evidence",
+    "witnessPickerSearchPlaceholder": "Filter by ID, selector, or source version…",
+    "witnessPickerBrowse": "Search witnesses",
+    "witnessPickerResultsLabel": "Matching evidence witnesses",
+    "witnessPickerEmpty": "No accessible evidence witnesses matched.",
+    "witnessPickerError": "Could not load evidence witnesses.",
+    "enableBrainSuccess": "Project Brain enabled."
   },
   "findings": {
     "title": "Evidence-linked findings",
@@ -8739,6 +8871,7 @@
     "cancel": "Cancel",
     "manageSpace": "Manage space",
     "renameTitle": "Space details",
+    "ambientCompanyKnowledgeEnabled": "Include company knowledge in Space Librarian replies",
     "renameSave": "Save details",
     "saving": "Saving…",
     "projectsTitle": "Enrolled projects",

@@ -16,11 +16,19 @@ import { assertBrainSchemaApplied } from "@/lib/brain/guard";
 import { lockKnowledgeReadConsumer } from "@/lib/brain/knowledge-disclosure";
 import { recordNativeRunSourcesInTransaction } from "@/lib/brain/knowledge-execution-access";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
-import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
+import { tryEmbedQueryWithFallback } from "@/lib/brain/hybrid-search";
+import {
+  getBrainEmbeddingClient,
+  type OpenAiCompatibleClient,
+} from "@/lib/brain/openai-compatible";
 import { createBrainProposal } from "@/lib/brain/proposals";
-import { recall, writeBrainSnapshot } from "@/lib/brain/recall";
+import {
+  captureRecallResult,
+  recall,
+  writeBrainSnapshot,
+} from "@/lib/brain/recall";
 import { RANKER_VERSION } from "@/lib/brain/recall-ranker";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 
 async function requireBrainProject(
   tx: Db,
@@ -64,11 +72,32 @@ export async function recallInstallationBrain(
       slug,
       "memory:read",
     );
-    const client = await getBrainEmbeddingClient(tx);
+    let client: OpenAiCompatibleClient | undefined;
+
+    try {
+      client = await getBrainEmbeddingClient(tx);
+    } catch (err) {
+      if (!isMaisterError(err) || err.code !== "CONFIG") throw err;
+    }
+
+    const embedResult = client
+      ? await tryEmbedQueryWithFallback(query.q, {
+          circuitBreakerKey: `brain-recall:${client.version}`,
+          getClient: async () => client!,
+        })
+      : null;
+    const retrievalMode =
+      embedResult?.mode === "hybrid" ? "hybrid" : "lexical-only";
+    const embeddingModel =
+      embedResult?.mode === "hybrid" ? embedResult.model : null;
+
     const hits = (
       await recall(projectId, query.q, {
         db: tx,
-        client,
+        ...(client ? { client } : {}),
+        ...(embedResult?.mode === "hybrid"
+          ? { queryEmbedding: embedResult.vector }
+          : {}),
         limit: query.limit,
         kinds: query.kinds,
         minConfidence: query.minConfidence,
@@ -86,13 +115,10 @@ export async function recallInstallationBrain(
       actorType: "agent",
       trigger: "explicit",
       query: query.q,
-      embeddingModel: client.model,
+      retrievalMode,
+      embeddingModel,
       rankerVersion: RANKER_VERSION,
-      returnedItems: hits.map(({ itemId, score }) => ({
-        tier: "owned",
-        itemId,
-        score,
-      })),
+      returnedItems: hits.map(captureRecallResult),
     });
 
     return { items: hits };

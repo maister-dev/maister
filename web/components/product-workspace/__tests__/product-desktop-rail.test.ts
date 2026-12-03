@@ -17,7 +17,7 @@ vi.mock("@/components/product-workspace/project-rail", () => ({
 }));
 
 describe("ProductDesktopRail", () => {
-  it("renders only Inbox and Activity and hides every engineering and admin section", async () => {
+  it("renders Inbox, Memory & Knowledge, and Activity and hides every engineering and admin section", async () => {
     const sections = buildLeftRailSections((key) => key, "admin");
     const element = await ProductDesktopRail({
       badges: {},
@@ -27,13 +27,15 @@ describe("ProductDesktopRail", () => {
     const html = renderToStaticMarkup(element);
 
     const inboxIndex = html.indexOf('data-testid="rail-nav-inbox"');
+    const knowledgeIndex = html.indexOf('data-testid="rail-nav-knowledge"');
     const activityIndex = html.indexOf('data-testid="rail-nav-activity"');
 
     expect(inboxIndex).toBeGreaterThan(-1);
-    expect(activityIndex).toBeGreaterThan(inboxIndex);
+    expect(knowledgeIndex).toBeGreaterThan(inboxIndex);
+    expect(activityIndex).toBeGreaterThan(knowledgeIndex);
 
     for (const hidden of sections.filter(
-      ({ id }) => id !== "inbox" && id !== "activity",
+      ({ id }) => id !== "inbox" && id !== "knowledge" && id !== "activity",
     )) {
       expect(html).not.toContain(`data-testid="rail-nav-${hidden.id}"`);
     }

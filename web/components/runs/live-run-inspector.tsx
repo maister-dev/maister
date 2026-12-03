@@ -73,6 +73,8 @@ export function LiveRunInspector({
   liveCost,
   liveWallClock,
   facts,
+  initialMemoryContext,
+  memorySummaryEnabled = true,
   ...rest
 }: LiveRunInspectorProps): ReactElement {
   const live = isLiveRunStatus(runStatus);
@@ -82,7 +84,8 @@ export function LiveRunInspector({
     initiallyHidden,
   );
   const shown = useContext(InspectorVisibilityContext);
-  const active = live && shown && !hidden;
+  const visible = shown && !hidden;
+  const active = live && visible;
   const summaryKey = `${rest.runId}:${changeScope}`;
   const [liveSummaryOverride, setLiveSummaryOverride] = useState<{
     key: string;
@@ -229,6 +232,9 @@ export function LiveRunInspector({
         {...rest}
         changeSummary={changeSummary}
         facts={liveFacts}
+        initialMemoryContext={visible ? initialMemoryContext : undefined}
+        memorySummaryEnabled={visible && memorySummaryEnabled}
+        runStatus={runStatus}
         stale={stale}
       />
     </>

@@ -304,6 +304,7 @@ export const agentDefinitionFrontmatterSchema = z
     // missing facade is then NOT a launch error (fail-loud applies only when
     // the agent actually requires it).
     platform_mcp: z.boolean().optional(),
+    ambient_memory_enabled: z.boolean().optional(),
     risk_tier: z.enum(AGENT_RISK_TIER_KINDS),
     // (ADR-106) Optional same-package flow this agent drives. Membership in the
     // package manifest's flows[] is enforced at registration.
@@ -416,6 +417,7 @@ export type ParsedAgentDefinition = {
   triggers: AgentTriggerKind[];
   capabilityProfile: AgentCapabilityProfile | null;
   platformMcp: boolean;
+  ambientMemoryEnabled?: boolean;
   riskTier: AgentRiskTier;
   flow: string | null;
   recommended: AgentRecommended | null;
@@ -483,6 +485,9 @@ export function parseAgentDefinition(
     triggers: fm.triggers,
     capabilityProfile: fm.capability_profile ?? null,
     platformMcp: fm.platform_mcp ?? true,
+    ...(fm.ambient_memory_enabled === undefined
+      ? {}
+      : { ambientMemoryEnabled: fm.ambient_memory_enabled }),
     riskTier: fm.risk_tier,
     flow: fm.flow ?? null,
     recommended: fm.recommended ?? null,
@@ -508,6 +513,7 @@ export type AgentDefinitionInput = {
   triggers: AgentTriggerKind[];
   capabilityProfile?: AgentCapabilityProfile | null;
   platformMcp?: boolean;
+  ambientMemoryEnabled?: boolean;
   riskTier: AgentRiskTier;
   flow?: string | null;
   recommended?: AgentRecommended | null;
@@ -538,6 +544,9 @@ export function renderAgentDefinition(input: AgentDefinitionInput): string {
       ? { capability_profile: input.capabilityProfile }
       : {}),
     ...(input.platformMcp === false ? { platform_mcp: false } : {}),
+    ...(input.ambientMemoryEnabled === undefined
+      ? {}
+      : { ambient_memory_enabled: input.ambientMemoryEnabled }),
     risk_tier: input.riskTier,
     ...(input.flow ? { flow: input.flow } : {}),
     ...(input.recommended ? { recommended: input.recommended } : {}),

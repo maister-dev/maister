@@ -155,6 +155,7 @@ it("pages scratch history in both directions and preserves current messages, att
     baseBranch: "main",
     baseCommit: "deadbeef",
     dialogStatus: "Running",
+    visibility: "project",
   });
   const rows = Array.from({ length: 1000 }, (_, sequence) => ({
     id: randomUUID(),

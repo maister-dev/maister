@@ -1,3 +1,4 @@
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 
 export const SPACE_ROLES = ["owner", "contributor", "reader"] as const;
@@ -108,6 +109,7 @@ export interface SpaceDetail {
   slug: string;
   name: string;
   description: string;
+  ambientCompanyKnowledgeEnabled: boolean;
   status: SpaceStatus;
   scopeGeneration: number;
   revision: number;
@@ -201,6 +203,7 @@ export const SPACE_DISCUSSION_SOURCE_KINDS = [
   "board",
   "repo_file",
   "brain",
+  "company_knowledge",
   "artifact",
   "discussion",
   "reference",
@@ -312,6 +315,7 @@ export interface SpaceDiscussionMessageDTO {
   body: string;
   restricted: boolean;
   citations: SpaceDiscussionCitation[];
+  injectedMemory?: InjectedMemoryBlock | null;
   createdAt: string;
   structuredAsk?: import("./structured-ask-contract").SpaceQuestion & {
     canAnswer: boolean;

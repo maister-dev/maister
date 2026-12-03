@@ -258,6 +258,7 @@ table agent_memory_note_index {
   headings jsonb [not null]
   state text [not null]
   document tsvector [not null]
+  body_snippet text
 
   indexes {
     (vault_id, note_id) [pk]
@@ -2833,6 +2834,7 @@ table platform_runtime_settings {
   distill_api_key_ref text
   librarian_enabled boolean [not null, default: false]
   librarian_runner_id text
+  ambient_memory_enabled boolean [not null, default: true]
   workspace_integrity_max_size_mib integer
   workspace_integrity_max_duration_seconds integer
   workspace_integrity_max_entries integer
@@ -3258,6 +3260,7 @@ table projects {
   autonomous_completion jsonb
   autonomous_completion_revision integer [not null, default: 0]
   brain_enabled boolean [not null, default: false]
+  ambient_memory_enabled boolean
   task_key text [not null, unique]
   next_task_number integer [not null, default: 1]
   created_at "timestamp with time zone" [not null, default: `now()`]
@@ -3472,6 +3475,7 @@ table run_messages {
   run_id text [not null]
   node_attempt_id text
   sequence integer [not null]
+  sender_user_id text
   role text [not null]
   content text [not null]
   first_supervisor_event_id text
@@ -4104,6 +4108,7 @@ table scratch_runs {
   project_id text
   local_package_id text
   name text
+  ambient_sources jsonb
   initial_prompt text [not null]
   launch_key text
   launch_digest text
@@ -4822,6 +4827,7 @@ table spaces {
   retired_at "timestamp with time zone"
   retired_by_user_id text
   owner_frozen_at "timestamp with time zone"
+  ambient_company_knowledge_enabled boolean [not null, default: true]
   created_by_user_id text [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
@@ -6037,6 +6043,18 @@ table brain_confirmations {
   recorded_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table brain_direct_write_deliveries {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  project_id text
+  company_id text
+  principal_key text [not null]
+  delivery_key text [not null]
+  request_digest text [not null]
+  record_id text [not null]
+  revision integer [not null]
+  received_at "timestamp with time zone" [not null, default: `now()`]
+}
+
 table brain_edges {
   id text [pk, not null]
   project_id text
@@ -6096,6 +6114,19 @@ table brain_evidence_witnesses {
   captured_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table brain_freshness_overrides {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  override_sequence bigint [not null]
+  record_id text [not null]
+  record_revision integer [not null]
+  state text [not null]
+  reason text [not null]
+  actor jsonb [not null]
+  idempotency_key text [not null]
+  request_digest text [not null]
+  recorded_at "timestamp with time zone" [not null, default: `now()`]
+}
+
 table brain_harvested_events {
   project_id text [not null]
   domain_event_id bigint [not null]
@@ -6108,11 +6139,15 @@ table brain_harvested_events {
 
 table brain_index_jobs {
   id text [pk, not null]
-  project_id text [not null]
+  project_id text
+  company_id text
   source_id text
   reason text [not null]
   status text [not null, default: 'queued']
   progress integer [not null, default: 0]
+  attempts integer [not null, default: 0]
+  next_attempt_at "timestamp with time zone"
+  last_error jsonb
   resumable_cursor jsonb
   created_at "timestamp with time zone" [not null, default: `now()`]
 }
@@ -6222,6 +6257,7 @@ table brain_record_changes {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   record_id text [not null]
   prior_revision integer
+  edit_reason text
   accepted_revision integer [not null]
   proposal_id text
   actor jsonb [not null]
@@ -6274,19 +6310,38 @@ table brain_revision_evidence {
   }
 }
 
+table brain_snapshot_dispatches {
+  prompt_dispatch_key text [pk, not null]
+  snapshot_id text [not null]
+
+  indexes {
+    snapshot_id [name: 'brain_snapshot_dispatches_snapshot_idx']
+  }
+}
+
 table brain_snapshots {
   id text [pk, not null]
   project_id text
   company_id text
   run_id text
   node_attempt_id text
+  surface text [not null, default: 'explicit']
+  librarian_turn_id text
+  space_discussion_turn_id text
+  scratch_message_id text
+  scratch_turn_seq integer
+  legacy_duplicate boolean [not null, default: false]
   actor_type text [not null]
   actor_id text [not null]
   trigger text [not null]
   query text [not null]
   query_hash text [not null]
-  embedding_model text [not null]
+  retrieval_mode text [not null, default: 'hybrid']
+  embedding_model text
   returned_items jsonb [not null]
+  rendered_chars integer [not null, default: 0]
+  scope_counts jsonb [not null, default: `{}`]
+  dismissed_refs jsonb [not null, default: `[]`]
   ranker_version text [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
 }
@@ -7024,6 +7079,8 @@ ref run_messages_run_id_runs_id_fk: run_messages.run_id > runs.id [delete: casca
 
 ref run_messages_node_attempt_id_node_attempts_id_fk: run_messages.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
 
+ref run_messages_sender_user_id_users_id_fk: run_messages.sender_user_id > users.id [delete: set null, update: no action]
+
 ref run_messages_steer_command_id_execution_commands_id_fk: run_messages.steer_command_id > execution_commands.id [delete: restrict, update: no action]
 
 ref run_publication_observations_owner_fk: run_publication_observations.(project_id, run_id, publication_id) > run_publications.(project_id, run_id, id) [delete: cascade, update: no action]
@@ -7567,3 +7624,5 @@ ref workspaces_promotion_owner_user_id_users_id_fk: workspaces.promotion_owner_u
 ref workspaces_preparation_assignment_fk: workspaces.(preparation_assignment_id, run_id, execution_host_id) > execution_assignments.(id, run_id, execution_host_id) [delete: no action, update: no action]
 
 ref workspaces_root_host_fk: workspaces.(root_workspace_id, execution_host_id) > workspaces.(id, execution_host_id) [delete: no action, update: no action]
+
+ref brain_snapshot_dispatches_snapshot_id_brain_snapshots_id_fk: brain_snapshot_dispatches.snapshot_id > brain_snapshots.id [delete: cascade, update: no action]

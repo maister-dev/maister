@@ -1,12 +1,13 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { projects, runMessages, runs } from "@/lib/db/schema";
+import { runMessages } from "@/lib/db/schema";
 import {
   scratchTranscriptAssistantPredicate,
   scratchTranscriptClearPredicate,
 } from "@/lib/db/scratch-transcript-predicates";
 import { isScratchTranscriptClearCommand } from "@/lib/scratch-runs/commands";
+import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import {
   applyMainMigration,
   declareCurrentTestDatabaseWriter,
@@ -15,7 +16,6 @@ import {
 } from "@/test-support/pg-container";
 
 const runId = "scratch-boundary-history";
-const projectId = "scratch-boundary-project";
 // Check the server predicate against the existing JavaScript command on each
 // ECMAScript whitespace code point and neighboring non-whitespace characters.
 const candidates = [
@@ -37,47 +37,33 @@ beforeAll(async () => {
   const { db } = database;
 
   await declareCurrentTestDatabaseWriter(database);
-  await db.insert(projects).values({
-    id: projectId,
-    taskKey: "BOUNDARY",
+  const projectId = await seedProject(db, {
     slug: "scratch-boundary",
-    name: "Scratch",
     repoPath: "/tmp/scratch-boundary",
-    maisterYamlPath: "/tmp/scratch-boundary/maister.yaml",
   });
-  await db.insert(runs).values({
+  await seedRun(db, {
     id: runId,
     projectId,
     runKind: "scratch",
-    flowVersion: "scratch",
     status: "Running",
   });
-  await db.insert(runMessages).values(
-    candidates.map((content, sequence) => ({
-      id: `message-${sequence}`,
-      runId,
-      sequence,
-      role: "user" as const,
-      content,
-    })),
-  );
-  await db.insert(runMessages).values([
-    {
-      id: "private",
-      runId,
-      sequence: 100,
-      role: "user",
-      viaOperationId: "scratch-ask:hidden",
-      content: "/clear",
-    },
-    {
-      id: "answer",
-      runId,
-      sequence: 101,
-      role: "assistant",
-      content: "response",
-    },
-  ]);
+  // Seed with the predecessor column list. Current Drizzle insert shapes also
+  // include the later Scratch sender column.
+  await db.execute(sql`
+    INSERT INTO run_messages (id, run_id, sequence, role, content)
+    VALUES ${sql.join(
+      candidates.map(
+        (content, sequence) =>
+          sql`(${`message-${sequence}`}, ${runId}, ${sequence}, 'user', ${content})`,
+      ),
+      sql`, `,
+    )}
+  `);
+  await db.execute(sql`
+    INSERT INTO run_messages (id, run_id, sequence, role, via_operation_id, content)
+    VALUES ('private', ${runId}, 100, 'user', 'scratch-ask:hidden', '/clear'),
+           ('answer', ${runId}, 101, 'assistant', NULL, 'response')
+  `);
   await db.execute(sql`
     INSERT INTO run_messages (id, run_id, sequence, role, content)
     SELECT 'tool-' || n, ${runId}, n, 'tool', 'tool result'

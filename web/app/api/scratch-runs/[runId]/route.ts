@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ScratchDetail } from "@/lib/scratch-runs/dialog";
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
@@ -15,6 +16,8 @@ import {
 } from "@/lib/runs/structured-ask-transcript";
 import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { isBrainSchemaApplied } from "@/lib/brain/guard";
+import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
@@ -162,17 +165,20 @@ function publicCapabilityProfile(
 // The documented `ScratchMessage`: a message row also carries ledger and
 // projection handles (`steer_command_id`, `prompt_dispatch_key`) the browser
 // has no use for.
-function publicMessage(row: {
-  id: string;
-  runId: string;
-  sequence: number;
-  role: string;
-  content: string;
-  supervisorEventId: string | null;
-  createdAt: Date;
-  delivery: string | null;
-  viaOperationId?: string | null;
-}) {
+function publicMessage(
+  row: {
+    id: string;
+    runId: string;
+    sequence: number;
+    role: string;
+    content: string;
+    supervisorEventId: string | null;
+    createdAt: Date;
+    delivery: string | null;
+    viaOperationId?: string | null;
+  },
+  injectedMemory: InjectedMemoryBlock | null = null,
+) {
   return {
     id: row.id,
     runId: row.runId,
@@ -182,6 +188,7 @@ function publicMessage(row: {
     supervisorEventId: row.supervisorEventId,
     createdAt: row.createdAt,
     delivery: row.delivery,
+    injectedMemory,
   };
 }
 
@@ -387,6 +394,52 @@ export async function GET(
       (projectRows[0] as { slug?: string } | undefined)?.slug ?? null;
     const pendingHitl: PendingHitlRow | undefined = pendingHitlRows[0];
 
+    const injectedMemoryByMessageId = new Map<string, InjectedMemoryBlock>();
+
+    if (
+      transcript.messages.length > 0 &&
+      (await isBrainSchemaApplied(getDb()))
+    ) {
+      const messageIds = transcript.messages.map(({ id }) => id);
+      const blocks = await loadInjectedMemoryForViewer(
+        getDb(),
+        sessionUser.id,
+        {
+          kind: "scratch_messages",
+          runId,
+          messageIds,
+        },
+      );
+
+      if (blocks.length > 0) {
+        const snapRows = (
+          await getDb().execute(sql`
+            SELECT id, scratch_message_id
+            FROM brain_snapshots
+            WHERE id IN (${sql.join(
+              blocks.map((block) => sql`${block.snapshotId}`),
+              sql`, `,
+            )})
+              AND run_id = ${runId}
+              AND scratch_message_id IS NOT NULL
+          `)
+        ).rows;
+        const blockBySnapId = new Map(blocks.map((b) => [b.snapshotId, b]));
+
+        for (const snapRow of snapRows) {
+          const messageId =
+            typeof snapRow.scratch_message_id === "string"
+              ? snapRow.scratch_message_id
+              : null;
+          const block = blockBySnapId.get(String(snapRow.id));
+
+          if (messageId && block) {
+            injectedMemoryByMessageId.set(messageId, block);
+          }
+        }
+      }
+    }
+
     const [asks, activeAsk] = await Promise.all([
       readTranscriptStructuredAsks(
         getDb(),
@@ -408,7 +461,10 @@ export async function GET(
         : null,
     ]);
     const messages = transcript.messages.map((row) => {
-      const message = publicMessage(row);
+      const message = publicMessage(
+        row,
+        injectedMemoryByMessageId.get(row.id) ?? null,
+      );
       const structuredAsk = asks.get(message.id);
 
       return structuredAsk ? { ...message, structuredAsk } : message;
@@ -466,17 +522,15 @@ export async function GET(
       ),
     ]);
 
-    if (scratch.productSource) {
-      try {
-        await assertRunKnowledgeDisclosure(
-          getDb(),
-          { kind: "user", userId: sessionUser.id },
-          runId,
-        );
-      } catch (error) {
-        if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
-        throw error;
-      }
+    try {
+      await assertRunKnowledgeDisclosure(
+        getDb(),
+        { kind: "user", userId: sessionUser.id },
+        runId,
+      );
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
+      throw error;
     }
     const auth = run.projectId ? await authorizeProjectRead() : null;
     const createdByUserId = auth

@@ -1391,6 +1391,7 @@ export const flowYamlV1Schema = graphOnlyManifestInputSchema.pipe(
       schemaVersion: z.literal(1),
       name: z.string().min(1),
       metadata: flowMetadataSchema.optional(),
+      ambient_memory_enabled: z.boolean().optional(),
       recommended_executor: z.never().optional(),
       runner_profiles: z
         .record(capabilityRefIdSchema, flowRunnerProfileSchema)

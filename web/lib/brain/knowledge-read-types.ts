@@ -111,6 +111,8 @@ export const knowledgeRecordSchema = z
     owner: ownerSchema,
     revision: knowledgeRevisionSchema,
     title: postgresTextSchema.min(1).max(256),
+    tags: z.array(z.string()).optional(),
+    editReason: postgresTextSchema.min(1).max(2000).optional(),
     assertion: postgresTextSchema.min(1).max(32000),
     assertionTruncated: z.boolean(),
     kind: z.enum(KNOWLEDGE_KINDS),
@@ -152,6 +154,13 @@ export const knowledgeRecordSchema = z
     updatedAt: z.string().datetime(),
   })
   .strict();
+export const knowledgeSnippetSegmentSchema = z
+  .object({
+    text: z.string(),
+    match: z.boolean(),
+  })
+  .strict();
+
 export const knowledgeSummarySchema = knowledgeRecordSchema
   .pick({
     id: true,
@@ -170,6 +179,7 @@ export const knowledgeSummarySchema = knowledgeRecordSchema
     assertionTruncated: z.boolean(),
     confirmationState: z.enum(["unconfirmed", "confirmed", "revoked"]),
     freshnessState: z.enum(["current", "stale", "unknown"]),
+    snippet: z.array(knowledgeSnippetSegmentSchema).optional(),
   })
   .strict();
 export const knowledgeSearchSchema = z

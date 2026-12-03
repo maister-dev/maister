@@ -84,6 +84,12 @@ const dbOperations = {
   }),
 };
 
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  assertRunKnowledgeDisclosure: vi.fn(async () => undefined),
+}));
 vi.mock("@/lib/db/client", () => ({
   getDb: () => ({
     ...dbOperations,
@@ -415,6 +421,7 @@ describe("GET /api/scratch-runs/[runId]", () => {
         supervisorEventId: null,
         createdAt: "2026-09-26T10:00:00.000Z",
         delivery: "steered",
+        injectedMemory: null,
       },
     ]);
   });

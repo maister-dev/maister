@@ -14,6 +14,13 @@ export const BRAIN_POLICY = {
   // Sub-project B: indexed chunks fill only leftover ambient slots.
   ambientIndexedMax: 2,
   ambientIndexedMinScore: 0.25,
+  // ADR-234 bounded ambient prompt-plane defaults and RRF floor.
+  ambientDefaultMaxChars: 6000,
+  ambientDefaultTimeoutMs: 1500,
+  ambientMaxFacts: 8,
+  ambientMaxExcerptChars: 600,
+  ambientFailureTtlMs: 60_000,
+  ambientMinRrfFloor: 0.25,
   // Ambient retrieval floor. It never indicates factual confirmation. It must not
   // exceed initialConfidence: retain no longer reinforces, so nothing raises an
   // item's confidence and a higher floor would exclude every new item.

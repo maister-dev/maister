@@ -26,6 +26,7 @@ export type ComposerInput = {
   current: ComposerMessage;
   summaries: ComposerRevisioned[];
   memoryItems: ComposerRevisioned[];
+  workspaceKnowledgeBlock?: string | null;
   maxChars: number;
 };
 
@@ -76,6 +77,9 @@ function frame(input: ComposerInput, historyBlock: string | null): string {
           "What this person asked you to remember",
           input.memoryItems.map((m) => `- ${m.text}`).join("\n"),
         )
+      : null,
+    input.workspaceKnowledgeBlock
+      ? section("Relevant workspace knowledge", input.workspaceKnowledgeBlock)
       : null,
     historyBlock
       ? section("Conversation so far (oldest first)", historyBlock)

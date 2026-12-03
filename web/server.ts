@@ -38,6 +38,7 @@ async function start(): Promise<void> {
   assertSupportedNode(process.versions.node);
   const rawPort = process.env.PORT ?? "3000";
   const port = Number(rawPort);
+  const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
 
   if (
     !/^\d+$/.test(rawPort) ||
@@ -48,7 +49,7 @@ async function start(): Promise<void> {
     throw new RangeError("PORT must be an integer between 1 and 65535");
   // Next fetches Server Action redirect results from this server's private origin.
   process.env.__NEXT_PRIVATE_ORIGIN = `http://127.0.0.1:${port}`;
-  const app = next({ dev: false, hostname: "0.0.0.0", port });
+  const app = next({ dev: false, hostname: host, port });
 
   await Promise.all([app.prepare(), waitForApplicationLifecycle(60_000)]);
   const handler = app.getRequestHandler();
@@ -96,9 +97,9 @@ async function start(): Promise<void> {
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "0.0.0.0", resolve);
+    server.listen(port, host, resolve);
   });
-  log.info({ port, node: process.versions.node }, "web-listening");
+  log.info({ host, port, node: process.versions.node }, "web-listening");
 }
 
 void start().catch((error: unknown) => {

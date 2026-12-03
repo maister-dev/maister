@@ -119,9 +119,11 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   );
   const rail = page.locator('nav[aria-label="Sections"]');
   const decisions = rail.getByTestId("inbox-nav-badge");
-  const reviews = rail.getByTestId("reviews-nav-badge");
+  const knowledge = rail.getByRole("link", { name: /^Memory & Knowledge/u });
+  const reviews = knowledge.getByTestId("reviews-nav-badge");
 
   await expect(decisions).toHaveText("1");
+  await expect(knowledge).toHaveAttribute("href", "/knowledge");
   await expect(reviews).toHaveCount(0);
   const group = page.getByRole("region", { name: "Knowledge & memory" });
   const pathname = "/memories/index.md";
@@ -179,6 +181,8 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   await page.goto(`/inbox?proposalKind=vault&proposalId=${receipt.proposalId}`);
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Close proposal" }).click();
+  await expect(page).toHaveURL("/inbox#knowledge-memory");
+  await expect(dialog).toBeHidden();
 
   await page.goto(
     `/knowledge/memory?${new URLSearchParams({ projectId, agentId })}`,
@@ -301,7 +305,7 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
     vault.getByText("Permanent after review", { exact: true }),
   ).toBeVisible();
   await expect(
-    vault.getByRole("button", { name: "Изменить заметку" }),
+    vault.getByRole("button", { name: "Редактировать заметку", exact: true }),
   ).toHaveCount(0);
   const exact = new URL(page.url()).searchParams;
   const legacy = new URLSearchParams({
@@ -323,6 +327,9 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   });
 
   await page.goto(`/knowledge/memory?${current}`);
+  await expect(
+    vault.getByRole("region", { name: "Обратные ссылки", exact: true }),
+  ).toContainText("Видимых заметок со ссылкой сюда нет.");
   await vault
     .getByRole("button", { name: "Предложить на основе заметки" })
     .click();

@@ -20,6 +20,7 @@ const log = pino({
 });
 
 export interface BrainSettings {
+  ambientMemoryEnabled?: boolean;
   embeddingBaseUrl: string | null;
   embeddingModel: string | null;
   embeddingDimensions: number | null;
@@ -40,6 +41,7 @@ function rowToSettings(
   row: Record<string, unknown> | undefined,
 ): BrainSettings {
   return {
+    ambientMemoryEnabled: row?.ambient_memory_enabled !== false,
     embeddingBaseUrl: (row?.embedding_base_url as string | null) ?? null,
     embeddingModel: (row?.embedding_model as string | null) ?? null,
     embeddingDimensions:
@@ -54,7 +56,7 @@ function rowToSettings(
 }
 
 const SETTINGS_SELECT = sql`
-  SELECT embedding_base_url, embedding_model, embedding_dimensions,
+  SELECT ambient_memory_enabled, embedding_base_url, embedding_model, embedding_dimensions,
          embedding_api_key_ref, distill_base_url, distill_model,
          distill_api_key_ref
   FROM platform_runtime_settings WHERE id = 'singleton'
@@ -76,13 +78,6 @@ export function isEmbeddingConfigured(s: BrainSettings): boolean {
   );
 }
 
-// The enable-gate contract (T5.2): a project may only be enabled when the
-// embedding config and distillation model are set. Distillation base/key may
-// fall back to the embedding provider for compatibility.
-export function isBrainFullyConfigured(s: BrainSettings): boolean {
-  return isEmbeddingConfigured(s) && Boolean(s.distillModel);
-}
-
 export const ENV_REF_RE = /^env:[A-Za-z_][A-Za-z0-9_]*$/;
 
 // pgvector HNSW indexes support at most 2000 dimensions — a larger value would
@@ -100,33 +95,96 @@ async function insertReconcileJobs(
   exec: SettingsTx,
   model: string,
   dimensions: number,
-  reason: "model_switch" | "manual",
+  reason: "model_switch" | "manual" | "event",
   projectId?: string,
 ): Promise<number> {
   const projectClause = projectId ? sql` AND p.id = ${projectId}` : sql``;
-  const r = await exec.execute(sql`
+  const projectResult = await exec.execute(sql`
     INSERT INTO brain_index_jobs (id, project_id, reason, status)
     SELECT gen_random_uuid()::text, p.id, ${reason}, 'queued'
     FROM projects p
     WHERE p.brain_enabled = true${projectClause}
       AND NOT EXISTS (
         SELECT 1 FROM brain_index_jobs j
-        WHERE j.project_id = p.id AND j.status IN ('queued', 'running')
+        WHERE j.project_id = p.id
+          AND j.source_id IS NULL
+          AND j.status IN ('queued', 'running')
       )
       AND EXISTS (
         SELECT 1 FROM brain_items i
         WHERE i.project_id = p.id AND i.status = 'active'
+          AND (${reason} <> 'event' OR NOT EXISTS (
+            SELECT 1 FROM brain_index_jobs failed
+            WHERE failed.project_id = p.id AND failed.source_id IS NULL AND failed.status = 'failed'
+              AND failed.created_at >= i.updated_at
+          ))
           AND NOT EXISTS (
             SELECT 1 FROM brain_embeddings e
             WHERE e.item_id = i.id
               AND e.embedding_model = ${model}
               AND e.embedding_dimensions = ${dimensions}
+              AND e.content_hash = i.content_hash
           )
       )
     RETURNING id
   `);
 
-  return r.rows.length;
+  const sources = await exec.execute(sql`
+    INSERT INTO brain_index_jobs (id, project_id, source_id, reason, status)
+    SELECT gen_random_uuid()::text, p.id, s.id, ${reason}, 'queued'
+    FROM brain_sources s JOIN projects p ON p.id=s.project_id
+    WHERE p.brain_enabled AND s.enabled AND s.chunker_id <> 'native_submission' ${projectClause}
+      AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
+      AND (${reason} <> 'event' OR s.last_error IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM brain_index_jobs j
+        WHERE j.source_id=s.id AND j.status IN ('queued','running')
+      )
+      AND EXISTS (
+        SELECT 1 FROM brain_chunks c WHERE c.source_id=s.id AND NOT EXISTS (
+          SELECT 1 FROM brain_embeddings e WHERE e.chunk_id=c.id AND e.content_hash=c.content_hash
+            AND e.embedding_model=${model} AND e.embedding_dimensions=${dimensions}
+            AND e.chunker_id=s.chunker_id AND e.chunker_version=s.chunker_version
+        )
+      )
+    RETURNING id
+  `);
+  let companyCount = 0;
+
+  if (!projectId) {
+    const companyResult = await exec.execute(sql`
+      INSERT INTO brain_index_jobs (id, project_id, company_id, reason, status)
+      SELECT gen_random_uuid()::text, NULL, c.id, ${reason}, 'queued'
+      FROM companies c
+      WHERE NOT EXISTS (
+        SELECT 1 FROM brain_index_jobs j
+        WHERE j.company_id = c.id
+          AND j.source_id IS NULL
+          AND j.status IN ('queued', 'running')
+      )
+      AND EXISTS (
+        SELECT 1 FROM brain_items i
+        WHERE i.company_id = c.id AND i.status = 'active'
+            AND (${reason} <> 'event' OR NOT EXISTS (
+              SELECT 1 FROM brain_index_jobs failed
+              WHERE failed.company_id = c.id AND failed.source_id IS NULL AND failed.status = 'failed'
+                AND failed.created_at >= i.updated_at
+            ))
+          AND NOT EXISTS (
+            SELECT 1 FROM brain_embeddings e
+            WHERE e.item_id = i.id
+              AND e.embedding_model = ${model}
+              AND e.embedding_dimensions = ${dimensions}
+              AND e.content_hash = i.content_hash
+          )
+      )
+      RETURNING id
+    `);
+
+    companyCount = companyResult.rows.length;
+  }
+
+  return projectResult.rows.length + sources.rows.length + companyCount;
 }
 
 // Public reconcile entry (project brain-enable path): reads the live config and
@@ -134,7 +192,10 @@ async function insertReconcileJobs(
 // Brain is not provisioned.
 export async function reconcileBrainIndexJobs(
   db: SettingsDb,
-  opts: { projectId?: string; reason?: "model_switch" | "manual" } = {},
+  opts: {
+    projectId?: string;
+    reason?: "model_switch" | "manual" | "event";
+  } = {},
 ): Promise<number> {
   if (!(await isBrainSchemaApplied(db))) return 0;
 
@@ -172,7 +233,7 @@ export async function updateBrainSettings(
 
   const apply = async (tx: SettingsTx): Promise<BrainSettings> => {
     const locked = await tx.execute(
-      sql`SELECT embedding_base_url, embedding_model, embedding_dimensions,
+      sql`SELECT ambient_memory_enabled, embedding_base_url, embedding_model, embedding_dimensions,
                  embedding_api_key_ref, distill_base_url, distill_model,
                  distill_api_key_ref
           FROM platform_runtime_settings WHERE id = 'singleton' FOR UPDATE`,
@@ -211,7 +272,8 @@ export async function updateBrainSettings(
 
     await tx.execute(sql`
       UPDATE platform_runtime_settings
-      SET embedding_base_url = ${merged.embeddingBaseUrl},
+      SET ambient_memory_enabled = ${merged.ambientMemoryEnabled ?? true},
+          embedding_base_url = ${merged.embeddingBaseUrl},
           embedding_model = ${merged.embeddingModel},
           embedding_dimensions = ${merged.embeddingDimensions},
           embedding_api_key_ref = ${merged.embeddingApiKeyRef},

@@ -441,6 +441,7 @@ export async function answerScratchQuestion(
       role: "user",
       delivery: "queued",
       viaOperationId: operationKey(questionId),
+      senderUserId: userId,
       content: JSON.stringify({
         question: question.prompt,
         response,

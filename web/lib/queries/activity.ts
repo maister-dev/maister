@@ -21,6 +21,7 @@ import {
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import {
   readableKnowledgeRunIds,
+  runDisclosureGovernedSql,
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
@@ -154,7 +155,7 @@ export async function getActivityFeed(
         id: hitlRequests.id,
         kind: hitlRequests.kind,
         prompt: hitlRequests.prompt,
-        nativeKnowledge: sql<boolean>`${runs.knowledgeAccess} IS NOT NULL OR ${runs.resultContract}->>'nativeContract'='evidence_findings_v1'`,
+        nativeKnowledge: runDisclosureGovernedSql(runs),
         respondedAt: hitlRequests.respondedAt,
         createdAt: hitlRequests.createdAt,
         branch: workspaces.branch,

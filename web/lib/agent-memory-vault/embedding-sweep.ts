@@ -9,12 +9,14 @@ import pino from "pino";
 
 import {
   currentMemoryEmbeddingProfile,
-  memoryEmbeddingsEnabled,
   memoryVectorLiteral,
+  resolveOptionalMemoryEmbeddingProfile,
 } from "./embedding-profile";
 import { reindexLegacyVaultHeads } from "./index-backfill";
 import { lockVault } from "./store";
 
+import { splitForEmbedding } from "@/lib/brain/chunk";
+import { ensureAgentMemoryEmbeddingIndex } from "@/lib/brain/embedding-index";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -154,13 +156,97 @@ async function retryVector(
   );
 }
 
+export function averageAndNormalizeVectors(
+  vectors: readonly (readonly number[])[],
+): number[] {
+  if (vectors.length === 0) {
+    throw new MaisterError(
+      "EMBEDDING_UNAVAILABLE",
+      "Provider returned no embedding vectors",
+    );
+  }
+
+  const dims = vectors[0]!.length;
+
+  if (dims === 0) {
+    throw new MaisterError(
+      "EMBEDDING_UNAVAILABLE",
+      "Provider returned empty embedding vector",
+    );
+  }
+
+  const sums = new Array<number>(dims).fill(0);
+
+  for (const vec of vectors) {
+    if (vec.length !== dims) {
+      throw new MaisterError(
+        "EMBEDDING_UNAVAILABLE",
+        "Provider returned mismatched embedding vector dimensions",
+      );
+    }
+
+    for (let i = 0; i < dims; i++) {
+      const value = vec[i]!;
+
+      if (!Number.isFinite(value)) {
+        throw new MaisterError(
+          "EMBEDDING_UNAVAILABLE",
+          "Provider returned non-finite vector component",
+        );
+      }
+
+      sums[i]! += value;
+    }
+  }
+
+  const count = vectors.length;
+  const mean = new Array<number>(dims);
+  let normSq = 0;
+
+  for (let i = 0; i < dims; i++) {
+    const m = sums[i]! / count;
+
+    mean[i] = m;
+    normSq += m * m;
+  }
+
+  const norm = Math.sqrt(normSq);
+
+  if (!Number.isFinite(norm) || norm === 0) {
+    throw new MaisterError(
+      "EMBEDDING_UNAVAILABLE",
+      "Provider returned a zero-norm memory vector",
+    );
+  }
+
+  return mean.map((value) => value / norm);
+}
+
 export async function runMemoryIndexSweep(
   db: Db,
 ): Promise<{ indexed: number; embedded: number; failed: number }> {
   const indexed = await reindexLegacyVaultHeads(db);
+  const profile = await resolveOptionalMemoryEmbeddingProfile(db);
 
-  if (!memoryEmbeddingsEnabled()) return { indexed, embedded: 0, failed: 0 };
-  const profile = await currentMemoryEmbeddingProfile(db);
+  if (!profile) {
+    log.debug(
+      { indexed },
+      "[AgentMemoryEmbeddingSweep] vector embeddings inactive or unconfigured",
+    );
+
+    return { indexed, embedded: 0, failed: 0 };
+  }
+
+  const indexName = await ensureAgentMemoryEmbeddingIndex(
+    db,
+    profile.model,
+    profile.dimensions,
+  );
+
+  log.info(
+    { indexName, model: profile.model, dimensions: profile.dimensions },
+    "[AgentMemoryEmbeddingSweep] ensured HNSW index",
+  );
 
   await enqueueCurrentHeads(db, profile);
   let embedded = 0;
@@ -171,19 +257,33 @@ export async function runMemoryIndexSweep(
 
     if (!claim) break;
     try {
-      const values = (await profile.client.embed([claim.content]))[0];
+      const segments = splitForEmbedding(claim.content);
+      const inputs = segments.length > 0 ? segments : [claim.content];
+      const vectors = await profile.client.embed(inputs);
 
-      if (!values)
+      if (vectors.length !== inputs.length || vectors.length === 0) {
         throw new MaisterError(
           "EMBEDDING_UNAVAILABLE",
           "Provider returned no note vector",
         );
+      }
+
+      const values =
+        vectors.length === 1
+          ? vectors[0]!
+          : averageAndNormalizeVectors(vectors);
+
       if (await settleVector(db, profile, claim, values)) embedded++;
     } catch (error) {
       await retryVector(db, profile, claim, error);
       failed++;
     }
   }
+
+  log.info(
+    { indexed, embedded, failed },
+    "[AgentMemoryEmbeddingSweep] batch settled",
+  );
 
   return { indexed, embedded, failed };
 }

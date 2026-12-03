@@ -85,7 +85,11 @@ export async function configureKnowledgeReadExecution(
 ): Promise<void> {
   // Fresh/small policy tables can overestimate recursive work and spend seconds
   // compiling authorization branches while holding the consumer Run lock.
-  await tx.execute(sql`SET LOCAL jit=off`);
+  // Ordered iterative HNSW scans can fill the authorized candidate window
+  // beyond the first ef_search batch on a hybrid read.
+  await tx.execute(
+    sql`SELECT set_config('jit', 'off', true), set_config('hnsw.iterative_scan', 'strict_order', true)`,
+  );
   log.debug(
     { principalKind, queryExecutionPolicy: "interpreted" },
     "native knowledge admission avoids policy JIT compilation",

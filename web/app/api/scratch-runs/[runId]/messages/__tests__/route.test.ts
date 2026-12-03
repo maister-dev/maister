@@ -25,6 +25,12 @@ const mocks = vi.hoisted(() => ({
 // These route controls use an in-memory DB seam. Allocator locking, retained
 // history and concurrent sequence claims are covered with real PostgreSQL in
 // run-message-allocation.integration.test.ts and transcript.integration.test.ts.
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  authorizeRunsKnowledgeDisclosure: vi.fn(async () => undefined),
+}));
 vi.mock(
   "@/lib/execution-host/events/run-message-store",
   async (importOriginal) => {
@@ -53,7 +59,7 @@ vi.mock(
 );
 
 type FakeDb = {
-  execute: (query: unknown) => Promise<void>;
+  execute: (query: unknown) => Promise<{ rows: Record<string, unknown>[] }>;
   select: (fields?: unknown) => {
     from: (table: unknown) => {
       where: (predicate: unknown) => {
@@ -99,7 +105,7 @@ function tableName(table: unknown): string | null {
 }
 
 const fakeDb: FakeDb = {
-  execute: async () => undefined,
+  execute: async () => ({ rows: [] }),
   select: () => ({
     from: (table: unknown) => {
       const rows = async () => {

@@ -616,3 +616,8 @@ Long USER disclosure presentation: [workbench contract](../../system-analytics/w
 ## Product workspace (Implemented)
 
 See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.
+
+## Inline injected memory disclosure (Implemented — ADR-234)
+
+- `GET /api/runs/{runId}/transcript?node=` (and standalone run transcript scope) exposes `attemptId` on `RunNodeTranscript` / `TranscriptPageMessage` and attaches live-RBAC `injectedMemory` (`loadInjectedMemoryForViewer`) bound to `(run_id, node_attempt_id)` for Flow runs or `(run_id)` with `node_attempt_id IS NULL` for standalone project/company runs (`authorizePeekRun` handles `projectId === null` company runs cleanly).
+- `NodeTranscriptPanel`, `AgentRunTranscript`, and `RunTranscriptPanel` render the shared collapsed-by-default `<InjectedMemoryDisclosure>` inline with `--memory-*` semantic tokens, live revocation masking, and snapshot feedback (`POST /api/brain/snapshots/{snapshotId}/feedback`) ([ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Implemented).

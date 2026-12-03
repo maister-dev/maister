@@ -44,6 +44,12 @@ export function resumeVariantFor(
   return null;
 }
 
+export function agentPromptDispatchKey(
+  turn: Pick<AgentTurn, "id" | "variant" | "ordinal">,
+): string {
+  return `agent_turn:${turn.variant}:${turn.id}:${turn.ordinal}`;
+}
+
 /** Retain generation-owned input in the caller's placement/admission transaction. */
 export async function admitAgentGenerationTurn(
   tx: Db,

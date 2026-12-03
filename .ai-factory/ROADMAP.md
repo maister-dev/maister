@@ -42,6 +42,8 @@
 
 ### Completed Milestones
 
+- [x] **Memory & Knowledge foundation** — Multilingual retrieval across Brain and private memory, bounded ambient context with per-viewer disclosure, and direct human notes alongside reviewed proposals. [Implementation and acceptance plan](plans/memory_and_knowledge_foundation.md).
+
 - [x] **OIDC / OAuth identity providers** *(Implemented)* — External OIDC and GitHub sign-in, provisioning, role sync, and federated logout alongside credentials auth. [ADR-231](../docs/decisions/adr-231.md).
 
 - [x] **CB0. Structured Company Brain** — Native company/project records, evidence and proposal review, with locally qualified GLM-5.3 retrieval and depth-two reduction on pinned `rah/v1.0.9`. [Contract and qualification evidence](../docs/system-analytics/company-brain.md).
@@ -897,6 +899,7 @@
 | M49. Multi-repo cross-project enablement (merged 2026-08-12)                 | 2026-08-05 |
 | M45. Core-package process qualification — closed as descoped by owner decision; qualification run set NOT performed | 2026-09-10 |
 | M51. See everything: team visibility and personal librarian                  | 2026-09-28 |
+| Memory & Knowledge foundation                                                | 2026-12-03 |
 
 [Reviewed Studio catalog imports](../docs/decisions/adr-221.md) and
 [per-session package capabilities](../docs/decisions/adr-222.md) share a

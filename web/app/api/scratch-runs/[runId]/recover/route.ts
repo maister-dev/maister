@@ -326,12 +326,18 @@ export async function POST(
         reason: "scratch_recover",
         host: placementHost,
       });
-      const queued = await queueScratchRecoverMessageBehind(tx, runId, prompt);
+      const queued = await queueScratchRecoverMessageBehind(
+        tx,
+        runId,
+        prompt,
+        user.id,
+      );
       const message = queued
         ? null
         : await appendScratchMessage(tx, {
             runId,
             role: "user",
+            senderUserId: user.id,
             content: prompt,
             delivery: "prompted",
           });

@@ -278,10 +278,58 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
         proposalId,
       });
 
-      await page.goto(`/knowledge/reviews?${query}`);
+      const detailPath = `/api/inbox/reviews/brain/${proposalId}`;
+      // Opening the selected review's live stream rechecks authority and replaces the original buttons.
+      const rechecked = page
+        .waitForRequest((request) => {
+          const url = new URL(request.url());
+
+          return (
+            url.pathname === "/api/attention/stream" &&
+            url.searchParams.get("reviewKind") === "brain" &&
+            url.searchParams.get("reviewId") === proposalId
+          );
+        })
+        .then(() =>
+          page.waitForRequest(
+            (request) =>
+              request.method() === "GET" &&
+              new URL(request.url()).pathname === detailPath,
+          ),
+        );
+      const [recheck] = await Promise.all([
+        rechecked,
+        page.goto(`/knowledge/reviews?${query}`),
+      ]);
+      const detail = await recheck.response();
+
+      expect(detail?.ok()).toBe(true);
+      expect(await detail!.json()).toMatchObject({
+        id: proposalId,
+        domainState: "pending",
+        allowed: expect.arrayContaining(["accept"]),
+      });
       const selected = page.getByRole("region", { name: title });
 
-      await selected.getByRole("button", { name: "Accept proposal" }).click();
+      const [settled] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === `${detailPath}/decision`,
+        ),
+        selected.getByRole("button", { name: "Accept proposal" }).click(),
+      ]);
+
+      expect(settled.ok()).toBe(true);
+      expect(await settled.json()).toMatchObject({
+        id: proposalId,
+        domainState: "applied",
+        receiptId: expect.any(String),
+        outcome: {
+          type: "catalog_draft",
+          href: `/projects/${projectSlug}/brain/proposals/${proposalId}/draft`,
+        },
+      });
       await selected
         .getByRole("link", { name: "Unpublished catalog draft" })
         .click();
@@ -374,7 +422,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
       .getByRole("link", { name: "Предложить исправление", exact: true })
       .click();
     await page
-      .getByRole("textbox", { name: "Утверждение", exact: true })
+      .getByRole("textbox", { name: /^Утверждение\*?$/u })
       .fill(`${assertion}: corrected`);
     const retained = page.getByRole("checkbox", { name: new RegExp(missing) });
 
@@ -503,7 +551,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
         .getByRole("link", { name: "Предложить исправление", exact: true })
         .click();
       await page
-        .getByRole("textbox", { name: "Утверждение", exact: true })
+        .getByRole("textbox", { name: /^Утверждение\*?$/u })
         .fill(`${assertion}: ${relation}`);
       await reference.fill(witnessId);
       await inspect.click();
@@ -811,15 +859,16 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(page).toHaveURL("/settings/company-grants?limit=1");
   await page.goto("/knowledge");
   await expect(
-    surface.getByRole("heading", { name: "Company Brain", exact: true }),
+    surface.getByRole("heading", { name: "Memory & Knowledge", exact: true }),
   ).toBeVisible();
   await page
     .getByRole("link", { name: "Propose knowledge", exact: true })
     .click();
   await surface.getByLabel("Title", { exact: true }).fill(title);
-  await surface
-    .getByRole("textbox", { name: "Assertion", exact: true })
-    .fill(source);
+  await expect(
+    surface.locator("label").filter({ hasText: /^Assertion$/ }),
+  ).toBeVisible();
+  await surface.getByRole("textbox", { name: /^Assertion\*?$/u }).fill(source);
   await page
     .getByLabel("Source title", { exact: true })
     .fill("Configured maintenance runbook");
@@ -827,13 +876,14 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .getByLabel("Captured source text", { exact: true })
     .fill(source);
   const ownerSelection = surface.getByRole("button", {
-    name: /Ownership$/u,
+    name: /\bOwnership\b/u,
   });
 
   await chooseSelectOption(page, ownerSelection, "Company");
-  await expect(
-    surface.locator('input[type="hidden"][name="owner"]'),
-  ).toHaveValue(/^c:/u);
+  const ownerField = surface.locator('input[type="hidden"][name="owner"]');
+
+  await expect(ownerField).toHaveValue(/^c:/u);
+  const companyOwner = await ownerField.inputValue();
   const originalProposalUrl = await submitKnowledgeProposal(
     page,
     "Submit proposal",
@@ -854,6 +904,15 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     batch.getByRole("button", { name: "Accept selected" }),
   ).toBeEnabled();
   await page.goto(originalProposalUrl);
+  await surface
+    .getByRole("link", { name: "Inspect evidence", exact: true })
+    .click();
+  await expect(surface.getByText(source, { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/knowledge\/witnesses\/[^/]+$/);
+  const witnessUrl = page.url();
+
+  await page.goBack();
+  await expect(page).toHaveURL(originalProposalUrl);
   // Model two independent reviewers so each has its own HTTP/1.1 connection pool.
   const competingReview = await browser.newPage({
     storageState: await context.storageState(),
@@ -866,22 +925,17 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
         .getByRole("main")
         .getByText("Pending review", { exact: true }),
     ).toBeVisible();
-    await page.goto("/knowledge/proposals");
-    await surface.getByRole("link", { name: title, exact: true }).click();
-    await expect(page).toHaveURL(originalProposalUrl);
-
     await expect(
       surface.getByText("Pending review", { exact: true }),
     ).toBeVisible();
-    await page
-      .getByRole("link", { name: "Inspect evidence", exact: true })
+    await page.goto("/knowledge/proposals");
+    await expect(page).toHaveURL("/knowledge/reviews?kind=knowledge");
+    await surface
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("checkbox", { name: title, exact: true }) })
+      .getByRole("link", { name: "View proposal", exact: true })
       .click();
-    await expect(surface.getByText(source, { exact: true })).toBeVisible();
-    await expect(page).toHaveURL(/\/knowledge\/witnesses\/[^/]+$/);
-    await page.goBack();
-    await expect(page).toHaveURL(originalProposalUrl);
-    await page.getByRole("link", { name: "Open reviews in Inbox" }).click();
-    await expect(page).toHaveURL(/\/knowledge\/reviews\?/);
+    await expect(page).toHaveURL((url) => url.searchParams.has("proposalId"));
     const reviewUrl = page.url();
 
     await competingReview.goto(reviewUrl);
@@ -893,19 +947,51 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     await competingSurface
       .getByLabel("Reason (required)", { exact: true })
       .fill("A stale competing decision must preserve the accepted result.");
-    await page
-      .getByRole("button", { name: "Accept proposal", exact: true })
-      .click();
-    await expect(
-      surface.getByRole("link", { name: "Published revision", exact: true }),
-    ).toBeVisible();
+    const proposalId = new URL(originalProposalUrl).pathname.split("/").at(-1)!;
+    const decisionUrl = new URL(
+      `/api/inbox/reviews/knowledge/${proposalId}/decision`,
+      originalProposalUrl,
+    ).href;
+    // Both reviewers act on the pending revision before the live queue refreshes.
+    const releaseReject = Promise.withResolvers<void>();
 
-    await competingSurface
-      .getByRole("button", { name: "Reject proposal", exact: true })
-      .click();
-    await expect(competingSurface.getByRole("alert")).toContainText(
-      "Changed during review",
+    await competingReview.route(
+      decisionUrl,
+      async (route) => {
+        await releaseReject.promise;
+        await route.continue();
+      },
+      { times: 1 },
     );
+    try {
+      const [reject] = await Promise.all([
+        competingReview.waitForRequest(decisionUrl),
+        competingSurface
+          .getByRole("button", { name: "Reject proposal", exact: true })
+          .click(),
+      ]);
+
+      expect(reject.postDataJSON()).toMatchObject({ decision: "reject" });
+      await page
+        .getByRole("button", { name: "Accept without confirming", exact: true })
+        .click();
+      await expect(
+        surface.getByRole("link", { name: "Published revision", exact: true }),
+      ).toBeVisible();
+      const conflict = competingReview.waitForResponse(decisionUrl);
+
+      releaseReject.resolve();
+      expect((await conflict).status()).toBe(409);
+    } finally {
+      releaseReject.resolve();
+    }
+    await expect(
+      competingSurface.getByRole("alert").filter({
+        has: competingReview.getByRole("button", {
+          name: "Reload reviewed version",
+        }),
+      }),
+    ).toContainText("Changed during review");
     await competingSurface
       .getByRole("button", { name: "Reload reviewed version" })
       .click();
@@ -953,7 +1039,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     surface.getByRole("link", { name: title, exact: true }),
   ).toBeVisible();
   const knowledgeFilters = surface.getByRole("region", {
-    name: "Company Brain",
+    name: "Memory & Knowledge",
     exact: true,
   });
 
@@ -982,24 +1068,28 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
       !url.searchParams.has("confirmation") &&
       url.searchParams.get("limit") === "1",
   );
-  await page.goto("/knowledge/proposals?cursor=invalid&limit=1");
+  await page.goto("/knowledge/reviews?kind=knowledge&cursor=invalid");
   await surface.getByRole("link", { name: "First page", exact: true }).click();
-  await expect(page).toHaveURL("/knowledge/proposals?limit=1");
+  await expect(page).toHaveURL(
+    "/knowledge/reviews?kind=knowledge#knowledge-memory",
+  );
+  await page.goto("/knowledge/proposals?status=accepted");
+  await expect(page).toHaveURL(
+    "/knowledge/reviews?kind=knowledge&view=history",
+  );
   const proposalFilters = surface.getByRole("region", {
-    name: "Proposal review",
+    name: "Knowledge & memory",
     exact: true,
   });
 
-  await chooseSelectOption(proposalFilters, "Publication state", {
-    value: "pending",
-  });
+  await proposalFilters
+    .getByRole("link", { name: "Needs my decision", exact: true })
+    .click();
   await expect(page).toHaveURL(
     (url) =>
-      url.searchParams.get("status") === "pending" &&
-      url.searchParams.get("limit") === "1",
+      url.searchParams.get("view") === "pending" &&
+      url.searchParams.get("kind") === "knowledge",
   );
-  await proposalFilters.getByRole("button", { name: "Clear filters" }).click();
-  await expect(page).toHaveURL("/knowledge/proposals?limit=1");
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "ru", url: new URL(recordUrl).origin },
   ]);
@@ -1013,7 +1103,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   const corrected = `${source} Preserve its original version witness.`;
 
   await surface
-    .getByRole("textbox", { name: "Утверждение", exact: true })
+    .getByRole("textbox", { name: /^Утверждение\*?$/u })
     .fill(corrected);
   await submitKnowledgeProposal(page, "Отправить предложение");
 
@@ -1021,18 +1111,15 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     surface.getByText("Ожидает рассмотрения", { exact: true }),
   ).toBeVisible();
   await surface
-    .getByRole("link", { name: "Открыть предложения во входящих", exact: true })
-    .click();
-  await surface
     .getByLabel("Причина (обязательно)", { exact: true })
     .fill(
       "Исправление сохраняет исходный источник и требует отдельного подтверждения.",
     );
   await surface
-    .getByRole("button", { name: "Принять предложение", exact: true })
+    .getByRole("button", { name: "Принять без подтверждения", exact: true })
     .click();
   await surface
-    .getByRole("link", { name: "Опубликованная версия", exact: true })
+    .getByRole("link", { name: "Опубликованная запись", exact: true })
     .click();
   await surface
     .getByRole("link", { name: "Открыть текущую запись", exact: true })
@@ -1090,6 +1177,11 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await page.goto("/settings/company-grants");
   const readGrant = surface
     .getByRole("row")
+    .filter({
+      has: page
+        .locator("td:first-child")
+        .getByText(users.admin.id, { exact: true }),
+    })
     .filter({ has: page.getByRole("cell", { name: /Читать знания/ }) });
 
   await readGrant
@@ -1117,7 +1209,9 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(
     revokedSurface.getByText(corrected, { exact: true }),
   ).toBeHidden();
-  await revokedPage.goto(`/knowledge?q=${encodeURIComponent(title)}`);
+  await revokedPage.goto(
+    `/knowledge?${new URLSearchParams({ owner: companyOwner, q: title })}`,
+  );
   await expect(
     revokedSurface.getByText("Нет доступных знаний по этим фильтрам.", {
       exact: true,
@@ -1126,13 +1220,14 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(
     revokedSurface.getByRole("link", { name: title, exact: true }),
   ).toBeHidden();
-  await revokedPage.goto(`/knowledge/witnesses/${randomUUID()}`);
+  await revokedPage.goto(witnessUrl);
   await expect(
     revokedSurface.getByRole("heading", {
       name: "Знание недоступно",
       exact: true,
     }),
   ).toBeVisible();
+  await expect(revokedSurface.getByText(source, { exact: true })).toBeHidden();
   await revokedPage.close();
 });
 
@@ -1146,11 +1241,7 @@ test("C5-C7 browser cursor recovery preserves Knowledge and Inbox selection", as
   ]);
 
   const cases = [
-    ["/knowledge?q=retained&limit=1", "cursor=one&cursor=two"],
-    [
-      "/knowledge/proposals?status=pending&limit=1",
-      `cursor=${"a".repeat(2049)}`,
-    ],
+    ["/knowledge/reviews?kind=knowledge", `cursor=${"a".repeat(2049)}`],
     ["/knowledge/reviews?view=history&kind=knowledge", "cursor=one&cursor=two"],
     ["/inbox?view=history&kind=brain", `cursor=${"a".repeat(2049)}`],
     ["/knowledge/memory", "cursor=one&cursor=two"],

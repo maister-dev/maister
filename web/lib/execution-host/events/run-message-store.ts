@@ -94,6 +94,7 @@ export type AppendRunMessageInput = {
   supervisorEventId?: string | null;
   projectionToolKey?: string | null;
   viaOperationId?: string | null;
+  senderUserId?: string | null;
   // ADR-182: how a USER row reached the agent (`run_messages_delivery_check`).
   delivery?: "queued" | "prompted" | "steered" | null;
 };
@@ -129,6 +130,7 @@ export async function appendRunMessage(
       supervisorEventId: input.supervisorEventId ?? null,
       projectionToolKey: input.projectionToolKey ?? null,
       viaOperationId: input.viaOperationId ?? null,
+      senderUserId: input.senderUserId ?? null,
       promptDispatchKey,
       delivery: input.delivery ?? null,
     })

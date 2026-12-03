@@ -2,12 +2,17 @@ import "server-only";
 
 import type { SQL } from "drizzle-orm";
 import type { TranscriptMessage } from "@/components/run-transcript/transcript-view";
+import type {
+  InjectedMemoryBlock,
+  TranscriptMemory,
+} from "@/lib/brain/injected-memory-read";
 import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { ContextSnapshot } from "./context-snapshot";
 
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadTranscriptMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
@@ -19,10 +24,14 @@ import {
   readContextSnapshot,
   readCurrentAttemptId,
 } from "@/lib/runs/context-reader";
-import { projectRunTranscript } from "@/lib/runs/run-transcript-projector";
+import {
+  projectRunTranscript,
+} from "@/lib/runs/run-transcript-projector";
 import { readTranscriptStructuredAsks, resolveTranscriptAskReferences } from "@/lib/runs/structured-ask-transcript";
 
 export type TranscriptPageMessage = TranscriptMessage & {
+  attemptId: string | null;
+  injectedMemory?: InjectedMemoryBlock | null;
   preview?: { originalBytes: number; fullContentHref: string };
 };
 export type TranscriptPage = {
@@ -206,6 +215,7 @@ export async function readTranscriptPage(
   const page = await db.transaction(
     (tx) =>
       readWindow(tx, {
+        userId,
         runId,
         node,
         query,
@@ -213,7 +223,7 @@ export async function readTranscriptPage(
         empty,
         contextForCurrentAttempt: runScope && access.run.runKind === "flow",
       }),
-    { isolationLevel: "repeatable read", accessMode: "read only" },
+    { isolationLevel: "repeatable read" },
   );
 
   const messages = await resolveTranscriptAskReferences(db, userId, runId, page.messages);
@@ -294,6 +304,7 @@ async function projectCapturedHead(
 async function readWindow(
   db: ReadDb,
   input: {
+    userId: string;
     runId: string;
     node: string | null;
     query: Record<string, string>;
@@ -302,7 +313,7 @@ async function readWindow(
     contextForCurrentAttempt: boolean;
   },
 ): Promise<TranscriptPage> {
-  const { runId, node, query, limit } = input;
+  const { userId, runId, node, query, limit } = input;
   const attempts = node
     ? await db.execute<{ id: string }>(
         sql`SELECT id FROM node_attempts WHERE run_id=${runId} AND node_id=${node} ORDER BY attempt DESC LIMIT 1`,
@@ -419,19 +430,41 @@ async function readWindow(
     afterCursor: encode(last, "after"),
     window: { before: encode(first, "lower"), after: encode(last, "upper") },
   });
+  const memoryByMessageId = await loadTranscriptMemoryForViewer(
+    db,
+    userId,
+    runId,
+    rows.rows,
+  );
   const admitted: { row: Metadata; preview: boolean }[] = [];
   let messageBytes = 0;
 
-  // Admit in the database's traversal direction. In particular the initial
-  // DESC read spends its budget on the newest records, not the oldest of 100.
+  // Spend the budget in traversal order. Keep an oversized disclosure available
+  // in the Inspector without preventing this message or its cursor from advancing.
   for (const row of rows.rows) {
-    const fullBytes =
-      Buffer.byteLength(JSON.stringify(messageOf(row, ""))) - 2 + row.wireBytes;
     const individualEnvelope = Buffer.byteLength(
       JSON.stringify(pageBoundary(row, row)),
     );
-    const preview = fullBytes + individualEnvelope > TRANSCRIPT_PAGE_BYTES;
-    const size = preview ? PREVIEW_MESSAGE_BYTES : fullBytes;
+    const baseBytes =
+      Buffer.byteLength(JSON.stringify(messageOf(row, ""))) - 2 + row.wireBytes;
+    const block = memoryByMessageId.get(row.id);
+    let blockBytes = block
+      ? Buffer.byteLength(JSON.stringify(block)) -
+        Buffer.byteLength('{"injectedMemory":null}')
+      : 0;
+    if (
+      block &&
+      individualEnvelope +
+        Math.min(PREVIEW_MESSAGE_BYTES, baseBytes) +
+        blockBytes >
+        TRANSCRIPT_PAGE_BYTES
+    ) {
+      memoryByMessageId.delete(row.id);
+      blockBytes = 0;
+    }
+    const preview =
+      individualEnvelope + baseBytes + blockBytes > TRANSCRIPT_PAGE_BYTES;
+    const size = (preview ? PREVIEW_MESSAGE_BYTES : baseBytes) + blockBytes;
     const first = ascending ? (admitted[0]?.row ?? row) : row;
     const last = ascending ? row : (admitted[0]?.row ?? row);
     const responseBytes =
@@ -439,20 +472,18 @@ async function readWindow(
       messageBytes +
       size +
       admitted.length;
-
-    // A cumulative limit is a page boundary, never a reason to replace an
-    // otherwise complete record with an empty or partial preview.
     if (responseBytes > TRANSCRIPT_PAGE_BYTES) break;
     admitted.push({ row, preview });
     messageBytes += size;
   }
-  if (!admitted.length) return envelope;
-  const chronological = ascending ? admitted : admitted.toReversed();
+  const chronological = ascending ? admitted : admitted.reverse();
+  if (!chronological.length) return envelope;
   const messages = await readMessageBodies(
     db,
     runId,
     chronological,
     query.scope === "run" ? "run" : "native",
+    memoryByMessageId,
   );
   const first = chronological[0].row;
   const last = chronological.at(-1)!.row;
@@ -492,8 +523,19 @@ function positionOf(row: Position): Position {
   };
 }
 
-function messageOf(row: Metadata, content: string): TranscriptPageMessage {
-  return { id: row.id, role: row.role, content, createdAt: row.createdAt };
+function messageOf(
+  row: Metadata,
+  content: string,
+  memory: TranscriptMemory = { injectedMemory: null },
+): TranscriptPageMessage {
+  return {
+    id: row.id,
+    role: row.role,
+    content,
+    createdAt: row.createdAt,
+    attemptId: row.nodeAttemptId,
+    ...memory,
+  };
 }
 
 function previewContent(): SQL {
@@ -524,6 +566,7 @@ async function readMessageBodies(
   runId: string,
   records: { row: Metadata; preview: boolean }[],
   scope: "run" | "native",
+  memoryByMessageId: ReadonlyMap<string, TranscriptMemory>,
 ): Promise<TranscriptPageMessage[]> {
   const bodies = await db.execute<{ id: string; content: string }>(
     sql`SELECT m.id,CASE WHEN a.preview THEN ${previewContent()} ELSE m.content END AS content FROM run_messages m JOIN (VALUES ${sql.join(
@@ -570,6 +613,7 @@ async function readMessageBodies(
       measurement
         ? JSON.stringify({ ...JSON.parse(body), ...measurement })
         : body,
+      memoryByMessageId.get(row.id),
     );
 
     const params = new URLSearchParams();

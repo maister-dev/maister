@@ -474,6 +474,7 @@ export async function listBrainSourcesPage(
   projectId: string,
   query: string,
   page: number,
+  readerVisibility: SQL,
 ) {
   const pageSize = 20;
   const filter = query
@@ -482,7 +483,7 @@ export async function listBrainSourcesPage(
   const rows = await readBrainSources(
     db,
     projectId,
-    filter,
+    sql`AND (${readerVisibility}) ${filter}`,
     sql`LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`,
   );
 

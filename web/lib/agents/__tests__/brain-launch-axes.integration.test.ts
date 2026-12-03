@@ -2,7 +2,7 @@
 // persisted to runs.brain_context at launch — the launch writes ONLY the
 // boolean (no recall/embedding call, no snapshot insert; those are
 // consumption-time, T4.2/T4.3). Driven end-to-end through launchAgentRun with
-// tryStartRun stubbed (no supervisor session spawns) against a real Postgres.
+// dispatch held at startAllocatedRun against a real Postgres.
 // The flow-run launch path (web/lib/services/runs.ts) persists the identical
 // `input.brainContext ?? null` passthrough — a field typo there is a compile
 // error under strict TS, its ambient consumption is covered by the T4.3
@@ -39,14 +39,10 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-vi.mock("@/lib/scheduler", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/scheduler")>();
-
-  return {
-    ...actual,
-    tryStartRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
-  };
-});
+vi.mock(
+  import("@/lib/scheduler/start-allocated-run"),
+  () => import("@/test-support/queued-allocated-run"),
+);
 
 let template: PostgresTestDbTemplate;
 let testDatabase: StartedPostgresTestDb | undefined;
@@ -133,7 +129,7 @@ afterEach(async () => {
 
 // A workspace:none agent (no worktree needed), attached+trusted, so
 // launchAgentRun reaches the runs insert without a git worktree.
-async function seedAgent(): Promise<string> {
+async function seedAgent(ambientMemoryEnabled?: boolean): Promise<string> {
   const installedPath = path.join(cacheRoot, `pkg-${randomUUID().slice(0, 8)}`);
 
   await mkdir(path.join(installedPath, "maister-agents"), { recursive: true });
@@ -147,7 +143,7 @@ mode: session
 triggers:
   - manual
 risk_tier: read_only
----
+${ambientMemoryEnabled === undefined ? "" : `ambient_memory_enabled: ${ambientMemoryEnabled}\n`}---
 Classify the task.
 `,
     "utf8",
@@ -209,10 +205,11 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
 
     if ("deduped" in result) throw new Error("unexpected dedup");
 
+    expect(result.status).toBe("Pending");
     expect(await runBrainContext(result.runId)).toBe(true);
   });
 
-  it("persists NULL (inherit) when the launch omits the option", async () => {
+  it("snapshots the resolved ambient memory default (true) when the launch omits the option", async () => {
     const agentId = await seedAgent();
 
     const result = await launchAgentRun({
@@ -224,9 +221,30 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
 
     if ("deduped" in result) throw new Error("unexpected dedup");
 
-    // null = inherit the flow/agent default at ambient-inject time (defaults
-    // OFF in Sub-project A) — NOT false, so a later default flip is honored.
-    expect(await runBrainContext(result.runId)).toBeNull();
+    expect(result.status).toBe("Pending");
+    expect(await runBrainContext(result.runId)).toBe(true);
+  });
+
+  it("uses the pinned definition default and gives an explicit launch override precedence", async () => {
+    const agentId = await seedAgent(false);
+    const inherited = await launchAgentRun({
+      agentId,
+      projectId,
+      trigger: { source: "manual" },
+      db,
+    });
+    const overridden = await launchAgentRun({
+      agentId,
+      projectId,
+      trigger: { source: "manual" },
+      brainContext: true,
+      db,
+    });
+
+    if ("deduped" in inherited || "deduped" in overridden)
+      throw new Error("unexpected dedup");
+    expect(await runBrainContext(inherited.runId)).toBe(false);
+    expect(await runBrainContext(overridden.runId)).toBe(true);
   });
 });
 

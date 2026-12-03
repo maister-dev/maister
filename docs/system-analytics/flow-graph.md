@@ -501,7 +501,7 @@ IDs; their canonical events and metadata live in Postgres. Repository-owned
   wave).
 - `brain` (optional — ADR-122, Implemented) = the ambient Project-Brain top-K
   projection, present only when the run opted into Brain context
-  (`runs.brain_context`) and the project's Brain is enabled. Absent = no ambient.
+  (`runs.brain_context`) and the project's Brain is enabled on the non-native transport. Native graphs keep governed facts out of this shared file. Each native agent attempt receives its authorized ambient facts in its prompt.
 
 The `nodes`/`gates`/`promoted` fields are a **pure projection** of `node_attempts`
 + `gate_results` + `task.prompt`, rebuilt by `buildRunContext(...)` and rewritten

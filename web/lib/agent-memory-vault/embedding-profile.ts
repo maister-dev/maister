@@ -8,18 +8,25 @@ import { sql } from "drizzle-orm";
 
 import { toVectorLiteral } from "@/lib/brain/codec";
 import { makeEmbeddingClient } from "@/lib/brain/openai-compatible";
-import { getBrainSettings } from "@/lib/brain/settings";
+import { getBrainSettings, isEmbeddingConfigured } from "@/lib/brain/settings";
 import { MaisterError } from "@/lib/errors";
 
-export function memoryEmbeddingsEnabled(): boolean {
+export type MemoryEmbeddingEnvMode = "disabled" | "auto" | "required";
+
+export function memoryEmbeddingsMode(): MemoryEmbeddingEnvMode {
   const value = process.env.MAISTER_AGENT_MEMORY_VECTOR_ENABLED;
 
-  if (value === undefined || value === "0") return false;
-  if (value === "1") return true;
+  if (value === "0") return "disabled";
+  if (value === undefined || value === "auto") return "auto";
+  if (value === "1") return "required";
   throw new MaisterError(
     "CONFIG",
-    "MAISTER_AGENT_MEMORY_VECTOR_ENABLED must be 0 or 1",
+    "MAISTER_AGENT_MEMORY_VECTOR_ENABLED must be 0, 1, or auto",
   );
+}
+
+export function memoryEmbeddingsEnabled(): boolean {
+  return memoryEmbeddingsMode() !== "disabled";
 }
 
 export function memoryVectorLiteral(values: readonly number[]): string {
@@ -87,4 +94,23 @@ export async function currentMemoryEmbeddingProfile(db: Db) {
     dimensions: client.dimensions,
     generation,
   };
+}
+
+export async function resolveOptionalMemoryEmbeddingProfile(db: Db) {
+  const mode = memoryEmbeddingsMode();
+
+  if (mode === "disabled") return null;
+  if (mode === "required") return currentMemoryEmbeddingProfile(db);
+
+  const available = await db.execute<{ ready: boolean }>(sql`
+    SELECT to_regclass('agent_memory_embeddings') IS NOT NULL AS ready
+  `);
+
+  if (available.rows[0]?.ready !== true) return null;
+
+  const settings = await getBrainSettings(db);
+
+  if (!isEmbeddingConfigured(settings)) return null;
+
+  return currentMemoryEmbeddingProfile(db);
 }

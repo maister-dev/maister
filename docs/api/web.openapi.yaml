@@ -8347,7 +8347,7 @@ paths:
       summary: Implemented — launch a manual scratch workspace
       description: |
         Requires project membership at `member` or above
-        (`requireProjectAction("launchRun")`). *(Implemented — ADR-233)* Accepts
+        (`requireProjectAction("launchRun")`). *(Implemented — ADR-236)* Accepts
         optional `visibility` (`'private' | 'project'`, defaulting to
         `'private'`, or `'project'` when `linkedTaskId` is set; combining
         `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
@@ -8467,7 +8467,7 @@ paths:
         Each page includes its messages' attachments and run-level attachments.
         Omit all paging parameters to read the full conversation.
         Requires project membership at `viewer` or above (`readScratchRun`).
-        *(Implemented — ADR-233)* When `visibility = "private"`, only the author
+        *(Implemented — ADR-236)* When `visibility = "private"`, only the author
         (`created_by_user_id`) retaining active `readScratchRun` may read; all
         non-authors including global administrators receive `404`
         `RunUnavailable` (`PRECONDITION { reason: "run_unavailable" }`).
@@ -8580,7 +8580,7 @@ paths:
   /api/scratch-runs/{runId}/visibility:
     patch:
       tags: [scratch-runs]
-      summary: (Implemented — ADR-233) Update per-conversation visibility
+      summary: (Implemented — ADR-236) Update per-conversation visibility
       description: |
         Requires a same-origin session. Author-only governance route (`authorizeProjectScratchRun` with
         `operateScratchRun` plus `created_by_user_id === viewer.id`). Acquires
@@ -8642,7 +8642,7 @@ paths:
   /api/scratch-runs/{runId}/link-task:
     post:
       tags: [scratch-runs]
-      summary: (Implemented — ADR-233) Link a scratch run to a project task and promote visibility
+      summary: (Implemented — ADR-236) Link a scratch run to a project task and promote visibility
       description: |
         Requires a same-origin session and `authorizeProjectScratchRun(operateScratchRun)`. It verifies
         `taskId` belongs to `run.projectId`. Acquires `lockScratchRunRows(tx, runId)`,
@@ -8705,7 +8705,7 @@ paths:
       summary: Implemented — send a scratch dialog message
       description: |
         Requires project membership at `member` or above (`operateScratchRun`;
-        *(Implemented — ADR-233)* author-only when `visibility = "private"`,
+        *(Implemented — ADR-236)* author-only when `visibility = "private"`,
         returning `404 RunUnavailable` to non-authors including global
         admins). The route appends the
         next user message under the run and `scratch_runs` row locks. Two arms
@@ -8801,7 +8801,7 @@ paths:
         `available_commands_update` snapshot captured for the run's live session
         (last-write-wins), for the running-scratch composer's autocomplete.
         Requires project membership at `viewer` or above (`readScratchRun`;
-        *(Implemented — ADR-233)* author-only when `visibility = "private"`,
+        *(Implemented — ADR-236)* author-only when `visibility = "private"`,
         returning `404 RunUnavailable` to non-authors including global
         admins). `runId` is the URL
         param; the supervisor session is resolved from server state (the run
@@ -8845,7 +8845,7 @@ paths:
         The route reads the run id from the path, requires an active session
         and `operateScratchRun` project membership (or the launching creator
         for a project-less local-package assistant, without requiring its edit
-        lock; *(Implemented — ADR-233)* `private` project-scoped scratches are
+        lock; *(Implemented — ADR-236)* `private` project-scoped scratches are
         author-only, returning `404 RunUnavailable` to non-authors including
         global admins), then delegates to the scratch lifecycle owner. An existing terminal dialog returns its
         current state without another supervisor deletion. A successful stop
@@ -8965,7 +8965,7 @@ paths:
         owned worktree, records durable disposition, and transitions the run to
         `Abandoned`. The body is empty; run/project/path/session identity is
         server-derived. A project run requires `operateScratchRun` (*(Designed —
-        ADR-233)* author-only when `visibility = "private"`, returning `404
+        ADR-236)* author-only when `visibility = "private"`, returning `404
         RunUnavailable` to non-authors including global admins); a
         project-less local-package assistant run requires its launching user,
         without an active edit lock for Discard. Each terminal status write
@@ -9032,7 +9032,7 @@ paths:
       summary: Implemented — recover a scratch supervisor session
       description: |
         Requires project membership at `member` or above
-        (`operateScratchRun`; *(Implemented — ADR-233)* author-only when
+        (`operateScratchRun`; *(Implemented — ADR-236)* author-only when
         `visibility = "private"`, returning `404 RunUnavailable` to non-authors
         including global admins); a project-less local-package assistant run
         instead requires its launching user holding the live edit lock
@@ -21784,7 +21784,7 @@ paths:
   /api/admin/execution-host/slots/{runId}/stop:
     post:
       tags: [admin]
-      summary: (Implemented — ADR-233) Operationally stop an active execution slot as global admin
+      summary: (Implemented — ADR-236) Operationally stop an active execution slot as global admin
       description: |
         Requires a same-origin global administrator session. Company Run cancellation also requires the current Company action authority and is recorded by the native cancellation owner before host teardown. Stops an
         active run slot (`Pending`, `Running`, `NeedsInput`, `NeedsInputIdle`,
@@ -22185,7 +22185,7 @@ paths:
         required in addition to the existing project/content grant. An unavailable
         source or incomplete capture returns a safe 409 PRECONDITION before content;
         revocation terminates the affected channel and cancels upstream reads without
-        retaining DB locks. *(Implemented — ADR-233)* Project-scoped `private` scratch
+        retaining DB locks. *(Implemented — ADR-236)* Project-scoped `private` scratch
         runs fail closed with `404` (`run_unavailable`) for non-authors including
         global admins and close on mid-stream `project -> private` transition.
       operationId: subscribeRunPeek
@@ -23246,6 +23246,175 @@ paths:
             minimum: 1
             maximum: 2147483647
           description: Exact accepted revision; absent selects current authorized head.
+    patch:
+      operationId: knowledgeUpdateDirect
+      summary: Direct human edit of an accessible record (Implemented — ADR-235)
+      description: Requires an active human session. A bearer credential alone receives 401 UNAUTHENTICATED. A signed-in user without edit authority receives 403 UNAUTHORIZED.
+        Derives owner strictly from server state (brain_items FOR UPDATE), enforces live edit grant and
+        current_revision === expectedRevision CAS (409 stale_record_revision), writes provenance=human_direct.
+      x-implementation-status: Implemented
+      x-required-scope: knowledge:write
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          description: URL selector resolved and authorized against server state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DirectKnowledgeUpdateInput"
+      responses:
+        "200":
+          description: Updated record at new revision or idempotent exact replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "409":
+          $ref: "#/components/responses/CBFailure"
+        "413":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
+  /api/knowledge/records:
+    post:
+      operationId: knowledgeCreateDirect
+      summary: Direct human creation of a knowledge record (Implemented — ADR-235)
+      description: Requires an active human session. A bearer credential alone receives 401 UNAUTHENTICATED. A signed-in user without edit authority receives 403 UNAUTHORIZED.
+        Derives singleton companyId server-side, verifies live domain edit authority inside transaction,
+        writes provenance=human_direct and source_restrictions=[], and maps duplicate content_hash (23505) to 409 CONFLICT.
+      x-implementation-status: Implemented
+      x-required-scope: knowledge:write
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DirectKnowledgeCreateInput"
+      responses:
+        "200":
+          description: Exact content-guarded replay returns the currently accessible prior record without repeating
+            work; state remains explicit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "201":
+          description: Created direct record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "409":
+          $ref: "#/components/responses/CBFailure"
+        "413":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
+  /api/knowledge/{recordId}/freshness:
+    post:
+      operationId: knowledgeUpdateFreshness
+      summary: Non-destructively mark a record stale or current (Implemented — ADR-235)
+      description: Appends an immutable override to brain_freshness_overrides keyed to (record_id, record_revision)
+        without bumping current_revision, preserving Verified confirmations, evidence, and conflicts.
+      x-implementation-status: Implemented
+      x-required-scope: knowledge:write
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeFreshnessInput"
+      responses:
+        "200":
+          description: Record with updated projected freshnessState.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBKnowledgeRecord"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "409":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
+  /api/knowledge/status:
+    get:
+      operationId: knowledgeStatusGet
+      summary: Inspect retrieval mode, authorized counts, and indexing freshness (Implemented — ADR-236, ADR-235)
+      description: Returns the configured retrieval mode, authorized item and chunk counts, and lastIndexedAt
+        strictly scoped to owners on which the session caller holds current knowledge:read.
+      x-implementation-status: Implemented
+      x-required-scope: knowledge:read
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: projectId
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: Authorized retrieval status summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeStatusResponse"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
   /api/knowledge/{recordId}/evidence:
     get:
       operationId: knowledgeEvidence
@@ -25548,6 +25717,48 @@ paths:
           in: query
           schema: {type: integer, minimum: 1, maximum: 2147483647}
           description: Exact accepted revision. The record head must still match the authorized conflict cursor.
+  /api/knowledge/witnesses:
+    get:
+      operationId: listKnowledgeWitnesses
+      summary: Find accessible evidence for the knowledge witness picker
+      description: Returns recent witness summaries after checking live owner and source permissions.
+      x-implementation-status: Implemented
+      x-required-scope: knowledge:read
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: owner
+          in: query
+          description: Project or company selector, prefixed with p or c and a colon.
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 256 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Most recently captured authorized matching witnesses first. The limit counts readable witnesses after checking their source permissions.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: "#/components/schemas/CBEvidenceWitnessSummary" }
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "503":
+          $ref: "#/components/responses/CBFailure"
   /api/knowledge/witnesses/{witnessId}:
     get:
       operationId: knowledgeWitnessGet
@@ -25819,7 +26030,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Required unless a tag is supplied in lexical mode.
+          description: A text query defaults to hybrid retrieval and uses lexical results when embeddings are unavailable. Supply a tag alone with mode omitted or lexical.
           schema:
             type: string
             minLength: 1
@@ -25837,6 +26048,7 @@ paths:
           schema:
             type: string
             enum:
+              - hybrid
               - lexical
               - vector
         - name: cursor
@@ -26374,7 +26586,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Required unless a tag is supplied in lexical mode.
+          description: A text query defaults to hybrid retrieval and uses lexical results when embeddings are unavailable. Supply a tag alone with mode omitted or lexical.
           schema:
             type: string
             minLength: 1
@@ -26392,6 +26604,7 @@ paths:
           schema:
             type: string
             enum:
+              - hybrid
               - lexical
               - vector
         - name: cursor
@@ -27106,7 +27319,7 @@ paths:
       summary: Create or attach reviewed Product material
       description: |
         Requires an active session, createTask or editTask, and current Run and source disclosure before every commit or replay.
-        (Implemented — ADR-233) When `runId` identifies a scratch run, enforces `authorizeProjectScratchRun` BEFORE idempotency receipt lookup (`404 RunUnavailable` for non-authors on `private` scratches), acquires `projects FOR NO KEY UPDATE` (if `create`) → `lockProjectWriteGrant` → `runs FOR NO KEY UPDATE NOWAIT` → `scratch_runs FOR UPDATE NOWAIT` (`55P03` maps to `409 run_write_busy`), atomically promotes `private -> project`, and sets `scratch_runs.linked_task_id` only if currently `NULL` in the same transaction.
+        (Implemented — ADR-236) When `runId` identifies a scratch run, enforces `authorizeProjectScratchRun` BEFORE idempotency receipt lookup (`404 RunUnavailable` for non-authors on `private` scratches), acquires `projects FOR NO KEY UPDATE` (if `create`) → `lockProjectWriteGrant` → `runs FOR NO KEY UPDATE NOWAIT` → `scratch_runs FOR UPDATE NOWAIT` (`55P03` maps to `409 run_write_busy`), atomically promotes `private -> project`, and sets `scratch_runs.linked_task_id` only if currently `NULL` in the same transaction.
       parameters:
         - name: slug
           in: path
@@ -28644,6 +28857,79 @@ paths:
                 details:
                   reason: invalid_value
 
+  /api/runs/{runId}/memory-context:
+    get:
+      tags: [runs]
+      operationId: getRunMemoryContext
+      summary: Inspect live-RBAC re-evaluated injected memory blocks for a run (Implemented — ADR-234)
+      description: Checks current access to the owning project, company assignment or personal scratch run,
+        then checks current source permissions for each captured item and masks revoked or redacted entries.
+      x-implementation-status: Implemented
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: Live-RBAC masked memory context blocks for the run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunMemoryContextResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Precondition"
+
+  /api/brain/snapshots/{snapshotId}/feedback:
+    post:
+      operationId: submitBrainSnapshotFeedback
+      summary: Record inline dismissal or usefulness feedback on a snapshot item (Implemented — ADR-234)
+      description: Derives owning run/turn/conversation from server-state brain_snapshots, authorizes the caller
+        on that owner, and verifies itemKey exists in snapshot.returned_items.
+      x-implementation-status: Implemented
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: snapshotId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotFeedbackInput"
+      responses:
+        "200":
+          description: Authorized feedback receipt. Dismissal is stored on the snapshot. Usefulness feedback is logged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotFeedbackResponse"
+        "400":
+          $ref: "#/components/responses/CBFailure"
+        "401":
+          $ref: "#/components/responses/CBFailure"
+        "403":
+          $ref: "#/components/responses/CBFailure"
+        "404":
+          $ref: "#/components/responses/CBFailure"
+
 components:
   securitySchemes:
     cbHelperCredential:
@@ -28948,7 +29234,7 @@ components:
           schema: { $ref: "#/components/schemas/NotFoundBody" }
     RunUnavailable:
       description: |
-        (Implemented — ADR-233) Run is missing, inaccessible, or a `private`
+        (Implemented — ADR-236) Run is missing, inaccessible, or a `private`
         project-scoped scratch run addressed by any non-author (including
         global administrators). Fails closed without revealing existence
         (`PRECONDITION` with `details.reason = "run_unavailable"`).
@@ -28961,7 +29247,7 @@ components:
             details: { reason: run_unavailable }
     RunOrResourceNotFound:
       description: |
-        (Implemented — ADR-233) Resource not found (`NotFoundBody`) OR a `private`
+        (Implemented — ADR-236) Resource not found (`NotFoundBody`) OR a `private`
         project-scoped scratch run / unavailable run concealed as `404`
         (`MaisterErrorBody` with `code: PRECONDITION` and
         `details.reason: "run_unavailable"`).
@@ -30036,6 +30322,7 @@ components:
         author: { type: string, nullable: true }
         domainState: { type: string }
         outcomeAvailable: { type: boolean }
+        canAcceptAndConfirm: { type: boolean }
     HumanKnowledgeReviewPage:
       type: object
       additionalProperties: false
@@ -30113,6 +30400,7 @@ components:
             summary: { type: string }
             sourceRevisionId: { type: string, nullable: true }
             nextCursor: { type: string, nullable: true }
+            canAcceptAndConfirm: { type: boolean }
         - type: object
           additionalProperties: false
           required:
@@ -30258,6 +30546,11 @@ components:
       type: object
       additionalProperties: false
       required: [ expectedVersion, requestKey, decision ]
+      not:
+        required: [acceptAndConfirm]
+        properties:
+          decision: { enum: [reject] }
+          acceptAndConfirm: { enum: [true] }
       properties:
         expectedVersion: { type: string, minLength: 1, maxLength: 128 }
         requestKey: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]{8,128}$" }
@@ -30271,6 +30564,21 @@ components:
             maxLength: 2000,
             description: Required for rejection and for native knowledge.
           }
+        acceptAndConfirm:
+          type: boolean
+          description: True only when accepting a structured knowledge proposal.
+        confirmWitnessIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 64
+        confirmReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
     HumanKnowledgeDecisionReceipt:
       type: object
       additionalProperties: false
@@ -30285,6 +30593,18 @@ components:
         outcome: { $ref: "#/components/schemas/HumanKnowledgeOutcome" }
         receiptId: { type: string, minLength: 1, maxLength: 192 }
         replayed: { type: boolean }
+        confirmationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        confirmationStatus:
+          type: string
+          enum:
+            - confirmed
+            - revoked
+            - null
+          nullable: true
     HumanKnowledgeVaultLocation:
       type: object
       additionalProperties: false
@@ -31152,6 +31472,13 @@ components:
               - expectedVersion
               - decision
               - requestKey
+            allOf:
+              - anyOf:
+                  - properties: { kind: { enum: [brain, vault] } }
+                  - required: [reason]
+              - anyOf:
+                  - properties: { acceptAndConfirm: { enum: [false] } }
+                  - properties: { kind: { enum: [knowledge] }, decision: { enum: [accept] } }
             properties:
               kind:
                 type: string
@@ -31181,7 +31508,18 @@ components:
                 type: string
                 minLength: 1
                 maxLength: 2000
-                description: Required for knowledge reviews and optional for Brain reviews.
+                description: Required for structured knowledge reviews.
+              acceptAndConfirm:
+                type: boolean
+              confirmWitnessIds:
+                type: array
+                maxItems: 64
+                items: { type: string, minLength: 1, maxLength: 128 }
+              confirmReason:
+                type: string
+                minLength: 1
+                maxLength: 2000
+                pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
           minItems: 1
           maxItems: 50
     AgentVaultReviewResults:
@@ -32955,6 +33293,17 @@ components:
           enum: [user, assistant, tool, system]
         content: { type: string }
         createdAt: { type: string }
+        attemptId: { type: string, nullable: true }
+        additionalInjectedMemory:
+          type: array
+          description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
+          items: { $ref: "#/components/schemas/InjectedMemoryBlock" }
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         preview:
           type: object
           additionalProperties: false
@@ -36168,6 +36517,10 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        ambientMemoryEnabled:
+          type: boolean
+          nullable: true
+          description: Project ambient-memory default. Null inherits the platform default. The platform switch can disable all ambient injection.
         autonomousCompletion:
           type: object
           additionalProperties: false
@@ -38187,7 +38540,7 @@ components:
           type: string
           enum: [private, project]
           description: |
-            (Implemented — ADR-233) Per-conversation visibility mode. Defaults to
+            (Implemented — ADR-236) Per-conversation visibility mode. Defaults to
             `project` when `linkedTaskId` is set, otherwise `private`. Explicit
             `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
             (`linked_task_requires_project_visibility`). Hashed into `launchDigest`
@@ -38346,6 +38699,12 @@ components:
             injected into a running turn; `prompted` — sent as its own turn.
             Null for rows written before the steering contract and for
             non-user rows.
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
     ScratchRun:
       type: object
       required:
@@ -38406,28 +38765,28 @@ components:
         visibility:
           type: string
           enum: [private, project]
-          description: (Implemented — ADR-233) Per-conversation visibility mode.
+          description: (Implemented — ADR-236) Per-conversation visibility mode.
         visibilityChangedAt:
           type: string
           format: date-time
           nullable: true
-          description: (Implemented — ADR-233) Timestamp of the latest visibility change.
+          description: (Implemented — ADR-236) Timestamp of the latest visibility change.
         visibilityChangedBy:
           type: string
           format: uuid
           nullable: true
-          description: (Implemented — ADR-233) User ID that performed the latest visibility change.
+          description: (Implemented — ADR-236) User ID that performed the latest visibility change.
         isOwn:
           type: boolean
-          description: (Implemented — ADR-233) True when the authenticated viewer is `created_by_user_id`.
+          description: (Implemented — ADR-236) True when the authenticated viewer is `created_by_user_id`.
         authorName:
           type: string
           nullable: true
-          description: (Implemented — ADR-233) Author display name for rail/header provenance.
+          description: (Implemented — ADR-236) Author display name for rail/header provenance.
         authorInitials:
           type: string
           nullable: true
-          description: (Implemented — ADR-233) Author initials for rail/header provenance.
+          description: (Implemented — ADR-236) Author initials for rail/header provenance.
     ScratchRunResponse:
       type: object
       required: [runId, dialogUrl, status]
@@ -38476,7 +38835,7 @@ components:
       additionalProperties: false
       required: [ok, runId, runStatus, supervisorStopped]
       description: |
-        (Implemented — ADR-233) Strictly anonymized operational stop response;
+        (Implemented — ADR-236) Strictly anonymized operational stop response;
         carries zero private prompt, title, branch, or diff fields.
       properties:
         ok: { type: boolean, enum: [true] }
@@ -38733,15 +39092,15 @@ components:
             createdByDisplayName: { type: string, nullable: true }
             isOwn:
               type: boolean
-              description: (Implemented — ADR-233) True when the authenticated viewer is `created_by_user_id`.
+              description: (Implemented — ADR-236) True when the authenticated viewer is `created_by_user_id`.
             authorName:
               type: string
               nullable: true
-              description: (Implemented — ADR-233) Author display name.
+              description: (Implemented — ADR-236) Author display name.
             authorInitials:
               type: string
               nullable: true
-              description: (Implemented — ADR-233) Author initials.
+              description: (Implemented — ADR-236) Author initials.
             status:
               type: string
               enum:
@@ -38786,7 +39145,7 @@ components:
             visibility:
               type: string
               enum: [private, project]
-              description: (Implemented — ADR-233) Per-conversation visibility mode.
+              description: (Implemented — ADR-236) Per-conversation visibility mode.
             visibilityChangedAt: { type: string, format: date-time, nullable: true }
             visibilityChangedBy: { type: string, format: uuid, nullable: true }
             baseBranch: { type: string }
@@ -39446,6 +39805,17 @@ components:
         role: { type: string, enum: [user, assistant, tool, system] }
         content: { type: string }
         createdAt: { type: string, format: date-time }
+        attemptId: { type: string, nullable: true }
+        additionalInjectedMemory:
+          type: array
+          description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
+          items: { $ref: "#/components/schemas/InjectedMemoryBlock" }
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         structuredAsk:
           $ref: "#/components/schemas/TranscriptStructuredAsk"
     StructuredAskLookupLabels:
@@ -43983,13 +44353,16 @@ components:
       type: object
       description: |
         (ADR-122/128) Platform Project-Brain embedding + distillation config on the
-        singleton `platform_runtime_settings` row. All fields nullable; API keys
+        singleton `platform_runtime_settings` row, including the ambient-memory switch. Provider fields are nullable. API keys
         are `env:NAME` references only (never the secrets). Project autonomy
         policy is stored per project, not on this platform singleton. GET returns
         the current values; PATCH sets them (a `null` value clears nullable
         fields).
       additionalProperties: false
       properties:
+        ambientMemoryEnabled:
+          type: boolean
+          description: Installation-wide ambient-memory switch. False disables injection for every run and turn.
         embeddingBaseUrl:
           type: string
           format: uri
@@ -44794,6 +45167,12 @@ components:
           description: |
             (`LMM-12`) The memory items the reply's context snapshot used; empty
             for every message that is not a librarian reply.
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         createdAt: { type: string, format: date-time }
 
     LibrarianMessagePage:
@@ -45768,6 +46147,18 @@ components:
             - duplicate
         duplicate:
           type: boolean
+        confirmationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        confirmationStatus:
+          type: string
+          enum:
+            - confirmed
+            - revoked
+            - null
+          nullable: true
     CBKnowledgePage:
       type: object
       additionalProperties: false
@@ -45785,6 +46176,11 @@ components:
           minLength: 1
           maxLength: 2048
           nullable: true
+        retrievalMode:
+          type: string
+          enum:
+            - hybrid
+            - lexical-only
     CBKnowledgeRecord:
       type: object
       additionalProperties: false
@@ -45823,6 +46219,15 @@ components:
           type: string
           minLength: 1
           maxLength: 256
+        editReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Rationale retained with this exact human edit, when available.
+        tags:
+          type: array
+          items: { type: string }
+          description: Editable tags on the current head. Historical exact revisions omit this field.
         assertion:
           type: string
           minLength: 1
@@ -46401,6 +46806,11 @@ components:
         - decision
         - reason
         - idempotencyKey
+      not:
+        required: [acceptAndConfirm]
+        properties:
+          decision: { enum: [reject] }
+          acceptAndConfirm: { enum: [true] }
       properties:
         expectedRevision:
           type: integer
@@ -46421,6 +46831,20 @@ components:
           minLength: 8
           maxLength: 128
           pattern: ^[A-Za-z0-9._:-]+$
+        acceptAndConfirm:
+          type: boolean
+        confirmWitnessIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 64
+        confirmReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
     CBConfirmationInput:
       type: object
       additionalProperties: false
@@ -51760,6 +52184,15 @@ components:
         freshnessState: {type: string, enum: [current, stale, unknown]}
         conflict: {$ref: "#/components/schemas/CBKnowledgeRecord/properties/conflict"}
         updatedAt: {type: string, format: date-time}
+        snippet:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [text, match]
+            properties:
+              text: {type: string}
+              match: {type: boolean}
     CBEvidenceWitnessSummary:
       type: object
       additionalProperties: false
@@ -52882,6 +53315,9 @@ components:
       additionalProperties: false
       required: [id, slug, name, description, status, scopeGeneration, revision, ownerFrozen, projects, members, references, canEdit, canManageMembers]
       properties:
+        ambientCompanyKnowledgeEnabled:
+          type: boolean
+          description: Allow authorized company knowledge in this Space's ambient discussion context.
         id: { type: string, format: uuid }
         slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$" }
         name: { type: string, minLength: 1, maxLength: 120 }
@@ -52932,6 +53368,9 @@ components:
       additionalProperties: false
       required: [action, name]
       properties:
+        ambientCompanyKnowledgeEnabled:
+          type: boolean
+          description: Allow authorized company knowledge in this Space's ambient discussion context.
         action: { type: string, enum: [rename] }
         name: { type: string, minLength: 1, maxLength: 120, pattern: "\\S" }
         description: { type: string, maxLength: 4000 }
@@ -53148,7 +53587,7 @@ components:
       additionalProperties: false
       required: [sourceKind, sourceId, available]
       properties:
-        sourceKind: { type: string, enum: [board, repo_file, brain, artifact, discussion, reference] }
+        sourceKind: { type: string, enum: [board, repo_file, brain, company_knowledge, artifact, discussion, reference] }
         projectId: { type: string, format: uuid, nullable: true }
         sourceId: { type: string, minLength: 1, maxLength: 256 }
         sourceRevision: { type: string, nullable: true, maxLength: 128 }
@@ -53172,6 +53611,12 @@ components:
           type: array
           maxItems: 40
           items: { $ref: "#/components/schemas/SpaceDiscussionCitation" }
+        injectedMemory:
+          oneOf:
+            - $ref: "#/components/schemas/InjectedMemoryBlock"
+            - type: object
+              nullable: true
+              enum: [null]
         createdAt: { type: string, format: date-time }
         askResponseToId: { type: string, format: uuid }
         structuredAsk:
@@ -53851,3 +54296,225 @@ components:
         observedRef: { type: string, minLength: 1, maxLength: 256 }
         recordedAt: { type: string, format: date-time }
         replayed: { type: boolean }
+    DirectKnowledgeCreateInput:
+      type: object
+      additionalProperties: false
+      required: [owner, kind, title, content, idempotencyKey]
+      properties:
+        owner:
+          $ref: "#/components/schemas/CBOwner"
+        kind:
+          type: string
+          enum: [assertion, observation, decision, procedure, lesson, state_fact, direction]
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        content:
+          type: string
+          minLength: 1
+          maxLength: 32000
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        basis:
+          type: string
+          enum: [observed, inferred, unknown]
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+    DirectKnowledgeUpdateInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, title, content, reason, idempotencyKey]
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        content:
+          type: string
+          minLength: 1
+          maxLength: 32000
+          pattern: '^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+    KnowledgeFreshnessInput:
+      type: object
+      additionalProperties: false
+      required: [state, expectedRevision, reason, idempotencyKey]
+      properties:
+        state:
+          type: string
+          enum: [stale, current]
+        expectedRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+    KnowledgeStatusResponse:
+      type: object
+      additionalProperties: false
+      required: [retrievalMode, indexedCount, chunkCount, lastIndexedAt, embeddingModel, embeddingDimensions]
+      properties:
+        retrievalMode:
+          type: string
+          enum: [hybrid, lexical-only]
+        indexedCount:
+          type: integer
+          minimum: 0
+        chunkCount:
+          type: integer
+          minimum: 0
+        lastIndexedAt:
+          type: string
+          format: date-time
+          nullable: true
+        embeddingModel:
+          type: string
+          nullable: true
+        embeddingDimensions:
+          type: integer
+          nullable: true
+    InjectedMemoryItem:
+      oneOf:
+        - $ref: "#/components/schemas/MaskedInjectedMemoryItem"
+        - $ref: "#/components/schemas/VisibleInjectedMemoryItem"
+    InjectedMemoryScope:
+      type: string
+      enum: [personal, project, company, vault]
+    MaskedInjectedMemoryItem:
+      type: object
+      additionalProperties: false
+      required: [itemKey, scope, masked, maskReason, canMarkStale, canEdit, canForget, canDismiss]
+      properties:
+        itemKey: { type: string, description: "Display key local to this block, without source identifiers." }
+        scope: { $ref: "#/components/schemas/InjectedMemoryScope" }
+        masked: { type: boolean, enum: [true] }
+        maskReason: { type: string }
+        canMarkStale: { type: boolean, enum: [false] }
+        canEdit: { type: boolean, enum: [false] }
+        canForget: { type: boolean, enum: [false] }
+        canDismiss: { type: boolean, enum: [false] }
+    VisibleInjectedMemoryItem:
+      type: object
+      additionalProperties: false
+      required: [itemKey, scope, masked, title, excerpt, statusBadge, sourceHref, recordId, recordRevision, canMarkStale, canEdit, canForget, canDismiss]
+      properties:
+        itemKey: { type: string }
+        scope: { $ref: "#/components/schemas/InjectedMemoryScope" }
+        masked: { type: boolean, enum: [false] }
+        title: { type: string }
+        capturedText:
+          type: boolean
+          enum: [false]
+          description: False when the original excerpt was never retained. The excerpt is then empty.
+        excerpt:
+          type: string
+          description: Bounded authorized text from this delivery. A path-only vault manifest entry has an empty excerpt.
+        statusBadge: { type: string, enum: [note, active, verified, stale, null], nullable: true }
+        sourceHref: { type: string, nullable: true }
+        recordId: { type: string, nullable: true }
+        recordRevision: { type: integer, nullable: true }
+        canMarkStale: { type: boolean }
+        canEdit: { type: boolean }
+        canForget: { type: boolean }
+        canDismiss: { type: boolean }
+    InjectedMemoryBlock:
+      type: object
+      additionalProperties: false
+      required: [snapshotId, evidenceKind, surface, nodeAttemptId, retrievalMode, totalFacts, renderedChars, scopeCounts, items]
+      properties:
+        snapshotId: { type: string }
+        evidenceKind:
+          type: string
+          enum: [ambient, explicit_lookup, vault_manifest]
+          description: How the material became available to the agent.
+        originalMessageUnrecorded:
+          type: boolean
+          enum: [true]
+          description: The Inspector has a historical ambient delivery or applied vault manifest with no recorded prompt message.
+        surface:
+          type: string
+          enum: [flow, scratch, agent, company_agent, company_flow, librarian, space_discussion, explicit]
+        nodeAttemptId: { type: string, nullable: true }
+        retrievalMode:
+          type: string
+          enum: [hybrid, lexical-only]
+        totalFacts: { type: integer, minimum: 0 }
+        renderedChars: { type: integer, minimum: 0 }
+        scopeCounts:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/InjectedMemoryItem" }
+    RunMemoryContextResponse:
+      type: object
+      additionalProperties: false
+      required: [runId, blocks, agentMemoryHash]
+      properties:
+        runId: { type: string }
+        blocks:
+          type: array
+          items: { $ref: "#/components/schemas/InjectedMemoryBlock" }
+        agentMemoryHash: { type: string, nullable: true }
+    SnapshotFeedbackInput:
+      type: object
+      additionalProperties: false
+      required: [itemKey, action]
+      properties:
+        itemKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        action:
+          type: string
+          enum: [dismiss, useful]
+    SnapshotFeedbackResponse:
+      type: object
+      additionalProperties: false
+      required: [snapshotId, itemKey, action]
+      properties:
+        snapshotId: { type: string }
+        itemKey: { type: string }
+        action:
+          type: string
+          enum: [dismiss, useful]

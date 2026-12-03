@@ -24,6 +24,11 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { isMaisterError } from "@/lib/errors";
+import {
+  readableKnowledgeRunIds,
+  runDisclosureGovernedSql,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { NON_ATTENTION_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { asProjectRunKind } from "@/lib/runs/run-kind-invariants";
 import { getDb } from "@/lib/db/client";
@@ -492,20 +497,53 @@ export async function getActivityPulse(
     ),
   );
 
+  const visibleIds = new Set([
+    ...snapshots.map((run) => run.runId),
+    ...happenedItems.flatMap((event) => (event.runId ? [event.runId] : [])),
+    ...needsYou.map((need) => need.runId),
+    ...promotable.map((run) => run.runId),
+  ]);
+  if (visibleIds.size) {
+    const governed = await client
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(inArray(runs.id, [...visibleIds]), runDisclosureGovernedSql(runs)),
+      );
+    const governedIds = governed.map((run) => run.id);
+    for (const id of governedIds) visibleIds.delete(id);
+    if (governedIds.length && input.recipient) {
+      try {
+        for (const id of await readableKnowledgeRunIds(
+          client,
+          input.recipient,
+          governedIds,
+        ))
+          visibleIds.add(id);
+      } catch (error) {
+        // A project activity credential can lack knowledge scopes.
+        if (!isMaisterError(error) || error.code !== "UNAUTHORIZED")
+          throw error;
+      }
+    }
+  }
+
   return {
     happened: {
-      items: happenedItems,
+      items: happenedItems.filter(
+        (event) => !event.runId || visibleIds.has(event.runId),
+      ),
       nextCursor,
       hasMore: happenedHasMore,
     },
     now: {
       generatedAt: now,
-      runs: snapshots,
+      runs: snapshots.filter((run) => visibleIds.has(run.runId)),
     },
     needsYou: {
       generatedAt: now,
-      items: needsYou,
-      promotable,
+      items: needsYou.filter((need) => visibleIds.has(need.runId)),
+      promotable: promotable.filter((run) => visibleIds.has(run.runId)),
     },
     agents: {
       generatedAt: now,

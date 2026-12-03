@@ -11,6 +11,7 @@ import {
   type BrainTestDb,
 } from "./helpers";
 
+import { sha256 } from "@/lib/brain/codec";
 import { embeddingIndexName } from "@/lib/brain/embedding-index";
 import { recall } from "@/lib/brain/recall";
 import { retain } from "@/lib/brain/retain";
@@ -207,6 +208,38 @@ describe("reindex worker (T5.5)", () => {
 
     expect(await indexExists("brain_embeddings_generation_uq")).toBe(true);
     expect(await embCount("model-b", 1536)).toBe(3); // exactly one per item
+  });
+
+  it("does not replace a corrected embedding when the older network response arrives last", async () => {
+    await seedOldGenItems(["forest"]);
+    await enqueueJob();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const slow = {
+      ...modelB,
+      embed: async (texts: string[]) => {
+        entered.resolve();
+        await release.promise;
+        return modelB.embed(texts);
+      },
+    };
+    const stale = runBrainReindexSweep({ db: ctx.db, client: slow });
+    try {
+      await entered.promise;
+      await ctx.db.execute(sql`
+        UPDATE brain_items SET content='ocean', content_hash=${sha256("ocean")}
+        WHERE project_id=${projectId}
+      `);
+      await runBrainReindexSweep({ db: ctx.db, client: modelB });
+    } finally {
+      release.resolve();
+      await stale;
+    }
+    const rows = await ctx.db.execute(sql`
+      SELECT e.content_hash FROM brain_embeddings e JOIN brain_items i ON i.id=e.item_id
+      WHERE i.project_id=${projectId} AND e.embedding_model=${modelB.model}
+    `);
+    expect(rows.rows).toEqual([{ content_hash: sha256("ocean") }]);
   });
 
   it("no pending jobs → a no-op tick", async () => {

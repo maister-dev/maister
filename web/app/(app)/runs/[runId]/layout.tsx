@@ -151,6 +151,7 @@ import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import {
   authorizeProjectScratchRun,
   isRunUnavailableError,
@@ -2066,6 +2067,54 @@ export default async function RunDetailLayout({
     throw error;
   }
 
+  let initialMemoryContext: Awaited<
+    ReturnType<typeof loadRunInjectedMemoryForViewer>
+  > | null = null;
+
+  try {
+    initialMemoryContext = await loadRunInjectedMemoryForViewer(
+      getDb(),
+      user.id,
+      detail.runId,
+    );
+    const totalFacts = initialMemoryContext.blocks.reduce(
+      (sum, block) => sum + block.totalFacts,
+      0,
+    );
+    const maskedCount = initialMemoryContext.blocks.reduce(
+      (sum, block) => sum + block.items.filter((item) => item.masked).length,
+      0,
+    );
+
+    log.debug(
+      {
+        runId: detail.runId,
+        blockCount: initialMemoryContext.blocks.length,
+        totalFacts,
+        maskedCount,
+      },
+      "[RunLayout.memorySummary] loaded run memory summary",
+    );
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      (error.code === "PRECONDITION" ||
+        error.code === "UNAUTHORIZED" ||
+        error.code === "UNAUTHENTICATED")
+    ) {
+      log.debug(
+        {
+          runId: detail.runId,
+          code: error.code,
+          reason: error.details?.reason,
+        },
+        "[RunLayout.memorySummary] memory summary unavailable",
+      );
+    } else {
+      throw error;
+    }
+  }
+
   return (
     <RunPeekController
       key={detail.runId}
@@ -2146,6 +2195,7 @@ export default async function RunDetailLayout({
               facts={inspectorFacts}
               flowExtras={flowInspectorExtras}
               flowSummary={flowSummary}
+              initialMemoryContext={initialMemoryContext}
               labels={inspectorLabels}
               liveCost={{ initial: costSummary, labels: costLabels, locale }}
               liveWallClock={{

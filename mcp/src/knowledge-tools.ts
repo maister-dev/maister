@@ -87,6 +87,18 @@ export function parseKnowledgeToolArguments(
   name: KnowledgeToolName,
   input: Record<string, unknown>,
 ): Record<string, unknown> | null {
+  const schema = schemas[name];
+
+  // JSON Schema composition must still honor closed outer arguments. The
+  // runtime converter can preserve extra keys from an intersected branch.
+  if (
+    "properties" in schema &&
+    "additionalProperties" in schema &&
+    schema.additionalProperties === false &&
+    Object.keys(input).some((key) => !Object.hasOwn(schema.properties, key))
+  )
+    return null;
+
   const parsed = validators[name].safeParse(input);
 
   return parsed.success ? (parsed.data as Record<string, unknown>) : null;

@@ -1251,9 +1251,12 @@ it("IT-CBX-02 the built MCP publishes nested native schemas and calls the real H
     assertContract("CBKnowledgePage", workflow.revokedSearch);
     expect(workflow.revokedSearch).toEqual({ items: [], nextCursor: null });
     expect(result.malformed).toHaveLength(8);
-    for (const invalid of result.malformed) {
+    for (const [index, invalid] of result.malformed.entries()) {
       expect(invalid.isError).toBe(true);
-      expect(JSON.parse(invalid.content[0].text)).toMatchObject({
+      expect(
+        JSON.parse(invalid.content[0].text),
+        `Malformed MCP case ${index}`,
+      ).toMatchObject({
         code: "CONFIG",
         details: { reason: "knowledge_tool_input_invalid" },
       });

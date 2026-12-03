@@ -57,6 +57,7 @@ import {
 import { gcAgeDays, gcWarningDays } from "@/lib/instance-config";
 import {
   readableKnowledgeRunIds,
+  runDisclosureGovernedSql,
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
 import {
@@ -521,7 +522,7 @@ export async function getPortfolio(
         projectId: assignments.projectId,
         runId: runs.id,
         prompt: assignments.title,
-        nativeKnowledge: sql<boolean>`${runs.knowledgeAccess} IS NOT NULL OR ${runs.resultContract}->>'nativeContract'='evidence_findings_v1'`,
+        nativeKnowledge: runDisclosureGovernedSql(runs),
         capabilityAgent: activeSessionCapabilityAgent(runs.id),
         runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
         branch: workspaces.branch,
@@ -548,7 +549,7 @@ export async function getPortfolio(
         runId: runs.id,
         kind: hitlRequests.kind,
         prompt: hitlRequests.prompt,
-        nativeKnowledge: sql<boolean>`${runs.knowledgeAccess} IS NOT NULL OR ${runs.resultContract}->>'nativeContract'='evidence_findings_v1'`,
+        nativeKnowledge: runDisclosureGovernedSql(runs),
         storedResponse: hitlRequests.response,
         capabilityAgent: activeSessionCapabilityAgent(runs.id),
         runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
@@ -1418,7 +1419,7 @@ export async function getCrossProjectHitlInbox(
     .select({
       hitlRequestId: hitlRequests.id,
       runId: hitlRequests.runId,
-      nativeKnowledge: sql<boolean>`${runs.knowledgeAccess} IS NOT NULL OR ${runs.resultContract}->>'nativeContract'='evidence_findings_v1'`,
+      nativeKnowledge: runDisclosureGovernedSql(runs),
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,

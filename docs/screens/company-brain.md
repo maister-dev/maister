@@ -156,6 +156,9 @@ shared route skeleton and error boundary.
 ## Linked artifacts
 
 - [ADR-202](../decisions.md#adr-202)
+- [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Implemented)
+- [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) (Implemented)
+- [ADR-235](../decisions.md#adr-235-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Implemented)
 - [HTTP contract](../api/web.openapi.yaml)
 - [Public guide](../../site-docs/guides/company-brain.md)
 - `web/e2e/company-brain.spec.ts` — native browser/session qualification;
@@ -164,3 +167,11 @@ shared route skeleton and error boundary.
 ## Proposal review (Implemented)
 
 Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group (filter tabs use shared `Tabs mode="nav"` with active highlight and `kind`-aware clear; `KnowledgeHeader` delegates to shared `PageHeader` and every `/knowledge*` route exports `generateMetadata`).
+
+## Unified Memory and Knowledge UX and two-track controls (Implemented — ADR-236, ADR-234, ADR-235)
+
+- **Navigation & IA:** Left-rail and page header rename to **"Memory & Knowledge"** (`Память и знания`), registered in `PRODUCT_RAIL_SECTION_IDS` with a pending review counter badge, active-state HeroUI tabs (`Browse & Search` `/knowledge`, `Reviews` `/knowledge/reviews`, `Agent Memory` `/knowledge/memory`), and `/knowledge/proposals` redirecting/aliasing seamlessly to `/knowledge/reviews?kind=knowledge` (Implemented).
+- **Browse & Search (`/knowledge`):** `<KnowledgeOwner>` resolves human-readable Project/Company names (zero raw owner UUIDs); `<BrainStatusStrip>` displays active `Hybrid` vs `Lexical-only` mode (`GET /api/knowledge/status`), authorized counts, last indexed timestamp, and one-click `Reindex now` (`router.refresh()` + toast); search results render safe highlighted `<mark>` snippets from `CBKnowledgeSummary.snippet` (never `dangerouslySetInnerHTML`) and plain-language badges (`Note`, `Active`, `Verified`, `Stale`); the available owner and kind choices reflect current direct-edit authority. Authorized human editors get an **"Add note"** CTA opening `<DirectKnowledgeEditor>` (`POST /api/knowledge/records`) (Implemented).
+- **Record detail (`/knowledge/{recordId}`):** Add and Edit keep the dialog open while saving, including when Escape, Cancel or the backdrop is used. A failed save keeps the draft and its request key for retry. Editing starts with the current tags. Clearing the field removes the tags. Exact edited revisions expose the retained change reason. Authorized human editors see direct **Edit** (`PATCH /api/knowledge/{recordId}`) and one-click **Mark stale / Mark current** (`POST /api/knowledge/{recordId}/freshness`) without creating a proposal or breaking `Verified` receipts; cryptographic SHA-256 digests, policy versions, and `source_acl_key` sit inside a collapsed `<details>` **"Verification details"** disclosure (Implemented).
+- **Proposals & Reviews (`/knowledge/proposals/new`, `/knowledge/reviews`, `/knowledge/proposals/{proposalId}`):** `<KnowledgeProposalForm>` enforces visible `<label>`s and placeholders plus a **Witness Picker** that shows the newest matching evidence the author can read. Its limit counts eligible witnesses after checking the owner and all required source permissions; `<ProposalReviews>` and `/knowledge/proposals/{proposalId}` share `<KnowledgeProposalDecisionBar>` offering inline **"Accept & Confirm"** (`acceptAndConfirm: true` ONLY when `canAcceptAndConfirm === true`), "Accept without confirming", and "Reject". Both review surfaces submit the available supporting witness IDs for atomic confirmation.
+- **Agent & Personal Memory (`/knowledge/memory`):** Adds an **"Open Personal Memory"** CTA opening `<LibrarianMemoryDialog>` alongside vault browsing (Implemented).

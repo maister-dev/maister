@@ -85,6 +85,7 @@ const subjectSchema = z
     projectSlug: z.string().min(1).optional(),
     taskIds: z.array(z.string().guid()).max(20).optional(),
     runId: z.string().guid().optional(),
+    includeWorkspaceKnowledge: z.boolean().optional(),
   })
   .strict();
 

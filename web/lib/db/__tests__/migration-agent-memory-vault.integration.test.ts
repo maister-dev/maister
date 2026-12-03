@@ -339,7 +339,7 @@ it("AV-10 upgrades the optional cache over a seeded pre-vault Brain ledger", asy
     expect(
       (
         await fixture.pool.query(
-          "SELECT to_jsonb(item) AS retained FROM brain_items item WHERE id=$1",
+          "SELECT to_jsonb(item) - ARRAY['tsv_multi', 'trgm_title', 'trgm_body'] AS retained FROM brain_items item WHERE id=$1",
           [itemId],
         )
       ).rows,

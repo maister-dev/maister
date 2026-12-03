@@ -104,6 +104,7 @@ async function authorizeStagedReferences(
   db: Db,
   staged: MemoryInjection,
   projectId: string | null,
+  recipientAttemptId: string | null = staged.nodeAttemptId,
 ) {
   const { runId } = staged;
   const native = await usesNativeKnowledgeTransport(db, runId);
@@ -113,7 +114,7 @@ async function authorizeStagedReferences(
     const principal = await resolveRunKnowledgePrincipal(
       db,
       runId,
-      staged.nodeAttemptId ?? undefined,
+      recipientAttemptId ?? undefined,
     );
 
     await authorizeSourceRestrictions(db, principal, references);
@@ -483,8 +484,9 @@ async function stageVaultSession(
 export async function assertMemorySessionSources(
   db: Db,
   runId: string,
-  sessionKey?: string,
+  options: { sessionKey?: string; recipientAttemptId?: string } = {},
 ): Promise<void> {
+  const { sessionKey, recipientAttemptId } = options;
   const rows = await db
     .select({ injection: injections, owner: agentMemoryVaults })
     .from(injections)
@@ -517,7 +519,12 @@ export async function assertMemorySessionSources(
         "PRECONDITION",
         "Memory session attachment is unavailable",
       );
-    await authorizeStagedReferences(db, injection, owner.projectId);
+    await authorizeStagedReferences(
+      db,
+      injection,
+      owner.projectId,
+      recipientAttemptId,
+    );
   }
 }
 

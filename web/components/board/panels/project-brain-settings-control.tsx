@@ -18,9 +18,7 @@ type Props = {
   projectionFlowId: string | null;
   autonomyDefaults: BrainAutonomyPolicy;
   flows: Array<{ id: string; ref: string }>;
-  // Whether the platform embedding provider + distillation model are configured.
-  // Enabling with this false returns CONFIG (the enable-gate) — surfaced inline.
-  platformConfigured: boolean;
+  ambientMemoryEnabled?: boolean | null;
 };
 
 type AutonomyDecision = "manual" | "auto_draft";
@@ -107,10 +105,6 @@ async function patchJson(url: string, body: unknown): Promise<void> {
   }
 }
 
-// Per-project Project Brain toggle (ADR-122). Enabling is gated: the platform
-// embedding provider AND distillation model must be configured; dedicated
-// distillation provider fields are optional overrides. Otherwise the PATCH
-// returns CONFIG (422) and nothing is persisted — the message renders inline.
 export function ProjectBrainSettingsControl({
   projectSlug,
   brainEnabled,
@@ -119,7 +113,7 @@ export function ProjectBrainSettingsControl({
   projectionFlowId,
   autonomyDefaults,
   flows,
-  platformConfigured,
+  ambientMemoryEnabled = null,
 }: Props): ReactElement {
   const t = useTranslations("settings");
   const labelId = useId();
@@ -127,6 +121,8 @@ export function ProjectBrainSettingsControl({
   const homeId = useId();
   const projectionId = useId();
   const autonomyId = useId();
+  const [ambient, setAmbient] = useState(ambientMemoryEnabled);
+  const [savedAmbient, setSavedAmbient] = useState(ambientMemoryEnabled);
   const [enabled, setEnabled] = useState(brainEnabled);
   const [savedEnabled, setSavedEnabled] = useState(brainEnabled);
   const [profile, setProfile] = useState<BrainIndexingProfile>(indexingProfile);
@@ -156,6 +152,7 @@ export function ProjectBrainSettingsControl({
   const currentHomeKey = homeKey(currentHomeResolution);
   const currentPolicyKey = policyKey(policy);
   const changed =
+    ambient !== savedAmbient ||
     enabled !== savedEnabled ||
     profile !== savedProfile ||
     currentHomeKey !== savedHomeKey ||
@@ -208,6 +205,7 @@ export function ProjectBrainSettingsControl({
     try {
       const body: Record<string, unknown> = {};
 
+      if (ambient !== savedAmbient) body.ambientMemoryEnabled = ambient;
       if (enabled !== savedEnabled) body.brainEnabled = enabled;
       if (profile !== savedProfile) body.brainIndexingProfile = profile;
       if (currentHomeKey !== savedHomeKey) {
@@ -225,6 +223,7 @@ export function ProjectBrainSettingsControl({
         `/api/projects/${encodeURIComponent(projectSlug)}/settings`,
         body,
       );
+      setSavedAmbient(ambient);
       setSavedEnabled(enabled);
       setSavedProfile(profile);
       setSavedHomeKey(currentHomeKey);
@@ -269,6 +268,20 @@ export function ProjectBrainSettingsControl({
             }}
           />
         </div>
+        <SelectField
+          label={t("brainAmbientLabel")}
+          options={[
+            { value: "inherit", label: t("brainAmbientInherit") },
+            { value: "on", label: t("brainEnabledOn") },
+            { value: "off", label: t("brainEnabledOff") },
+          ]}
+          size="sm"
+          value={ambient === null ? "inherit" : ambient ? "on" : "off"}
+          onChange={(value) => {
+            setShowSaved(false);
+            setAmbient(value === "inherit" ? null : value === "on");
+          }}
+        />
         <div className="flex min-w-[220px] flex-col gap-1.5">
           <span className={FIELD_LABEL_CLASS} id={profileId}>
             {t("brainIndexingProfile")}
@@ -389,11 +402,7 @@ export function ProjectBrainSettingsControl({
           </span>
         ) : null}
       </div>
-      {!platformConfigured ? (
-        <p className="m-0 mt-2 font-mono text-[10px] leading-[1.5] text-mute">
-          {t("brainNotConfigured")}
-        </p>
-      ) : null}
+
       {error ? (
         <p
           className="m-0 mt-2 text-[12px] leading-[1.45] text-red-700"

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { SqlDatabase, SqlTransaction } from "@/lib/db/sql-types";
 import type { BrainSourceRef } from "@/lib/brain/schema";
 import type {
   BrainIndexJobReason,
@@ -8,11 +9,37 @@ import type {
 
 import { sql, type SQL } from "drizzle-orm";
 
+import { toVectorLiteral } from "@/lib/brain/codec";
+import { configureKnowledgeReadExecution } from "@/lib/brain/knowledge-disclosure";
+import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
+import {
+  knowledgeOwnerActionPolicy,
+  knowledgeReadPolicyCte,
+  knowledgeSourceRestrictionsReadable,
+} from "@/lib/brain/knowledge-query-policy";
+import { isBrainSchemaApplied } from "@/lib/brain/guard";
+import {
+  buildFtsMatchPredicateSql,
+  buildFtsRankSql,
+  buildMultilingualTsQuerySql,
+  buildSafeHighlightSnippet,
+  buildTrigramPredicateSql,
+  buildTrigramRankSql,
+  fuseRrfRankings,
+  normalizeSearchQuery,
+  tryEmbedQueryWithFallback,
+  type EmbedQueryFallbackResult,
+  type HighlightSnippetSegment,
+  type HybridLegName,
+  type RetrievalMode,
+  type RrfLegCandidate,
+  type RrfLegInput,
+} from "@/lib/brain/hybrid-search";
+import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
+import { getBrainSettings, isEmbeddingConfigured } from "@/lib/brain/settings";
 import { listBrainSourcesPage, type BrainSourceDto } from "@/lib/brain/sources";
 
-export type BrainUiDb = {
-  execute(query: SQL): Promise<{ rows: Array<Record<string, unknown>> }>;
-};
+export type BrainUiDb = SqlDatabase;
 
 export interface BrainMemorySearchRow {
   id: string;
@@ -22,6 +49,7 @@ export interface BrainMemorySearchRow {
   preview: string;
   confidence: number;
   pointer: BrainSourceRef | null;
+  snippet?: HighlightSnippetSegment[];
 }
 
 export interface ProjectBrainPanelData {
@@ -30,6 +58,16 @@ export interface ProjectBrainPanelData {
   sources: BrainSourceDto[];
   hasMoreSources: boolean;
   selectedMemory: BrainMemorySearchRow | null;
+  retrievalMode?: RetrievalMode;
+}
+
+export interface BrainHealthStatus {
+  retrievalMode: RetrievalMode;
+  indexedCount: number;
+  chunkCount: number;
+  lastIndexedAt: string | null;
+  embeddingModel: string | null;
+  embeddingDimensions: number | null;
 }
 
 export interface BrainIndexPanelJobRow {
@@ -79,28 +117,6 @@ type BrainIndexJobDbRow = {
   status: BrainIndexJobStatus;
 };
 
-function searchRankSql(args: {
-  title: SQL;
-  content: SQL;
-  tsv: SQL;
-  path?: SQL;
-  query: string;
-  like: string;
-}): SQL {
-  const pathRank =
-    args.path === undefined
-      ? sql`0`
-      : sql`CASE WHEN ${args.path} ILIKE ${args.like} THEN 60 ELSE 0 END`;
-
-  return sql`GREATEST(
-    CASE WHEN lower(${args.title}) = lower(${args.query}) THEN 100 ELSE 0 END,
-    CASE WHEN ${args.title} ILIKE ${args.like} THEN 80 ELSE 0 END,
-    ${pathRank},
-    CASE WHEN ${args.content} ILIKE ${args.like} THEN 40 ELSE 0 END,
-    LEAST(COALESCE(ts_rank(${args.tsv}, plainto_tsquery('english', ${args.query})), 0) * 10, 10)
-  )`;
-}
-
 function previewOf(content: unknown): string {
   const value = String(content ?? "");
 
@@ -122,67 +138,84 @@ function coerceCount(value: number | string | null | undefined): number {
   return 0;
 }
 
-function toMemoryRow(row: Record<string, unknown>): BrainMemorySearchRow {
+function toDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+
+  return new Date(String(value));
+}
+
+function toMemoryRow(
+  row: Record<string, unknown>,
+  queryText?: string,
+): BrainMemorySearchRow {
+  const content = String(row.content ?? "");
+  const snippet =
+    queryText && queryText.trim().length > 0
+      ? buildSafeHighlightSnippet(content, queryText, 240)
+      : undefined;
+
   return {
     id: String(row.id),
     tier: row.tier as "owned" | "indexed",
     kind: String(row.kind),
     title: String(row.title),
-    preview: previewOf(row.content),
+    preview: previewOf(content),
     confidence: Number(row.confidence ?? 0),
     pointer: pointerOf(row.pointer),
+    ...(snippet && snippet.length > 0 ? { snippet } : {}),
   };
 }
 
-async function listMemoryRows(
-  db: BrainUiDb,
-  projectId: string,
-  query: string,
-): Promise<BrainMemorySearchRow[]> {
-  const trimmed = query.trim();
-  const like = `%${trimmed}%`;
-  const ownedRank = searchRankSql({
-    title: sql`i.title`,
-    content: sql`i.content`,
-    tsv: sql`i.tsv`,
-    query: trimmed,
-    like,
-  });
-  const indexedRank = searchRankSql({
-    title: sql`c.title`,
-    content: sql`c.content`,
-    tsv: sql`c.tsv`,
-    path: sql`c.path`,
-    query: trimmed,
-    like,
-  });
-  const ownedWhere =
-    trimmed.length === 0
-      ? sql``
-      : sql`AND (i.tsv @@ plainto_tsquery('english', ${trimmed})
-             OR i.title ILIKE ${like}
-             OR i.content ILIKE ${like})`;
-  const indexedWhere =
-    trimmed.length === 0
-      ? sql``
-      : sql`AND (c.tsv @@ plainto_tsquery('english', ${trimmed})
-             OR c.title ILIKE ${like}
-             OR c.content ILIKE ${like}
-             OR c.path ILIKE ${like})`;
+type ProjectBrainReader = Readonly<{ projectId: string; userId: string }>;
+type ProjectMemoryVisibility = Readonly<{
+  owner: SQL;
+  owned: SQL;
+  source: SQL;
+}>;
 
+async function projectMemoryVisibility(
+  db: SqlTransaction,
+  { projectId, userId }: ProjectBrainReader,
+): Promise<ProjectMemoryVisibility> {
+  await configureKnowledgeReadExecution(db, "user");
+  const reader = await resolveKnowledgePrincipal(
+    db,
+    { kind: "user", userId },
+    "knowledge:read",
+  );
+  const policy = knowledgeReadPolicyCte(
+    reader,
+    sql`i.project_id = ${projectId} AND i.status = 'active' AND (i.expires_at IS NULL OR i.expires_at > now())`,
+  );
+  const owner = knowledgeOwnerActionPolicy(
+    reader,
+    sql`${projectId}::text`,
+    sql`NULL::text`,
+    "knowledge:read",
+  );
+
+  return {
+    owner,
+    owned: sql`i.id IN (${policy} SELECT id FROM knowledge_readable_records)`,
+    source: sql`s.project_id = ${projectId} AND s.chunker_id <> 'native_submission'
+      AND (${owner})
+      AND (${knowledgeSourceRestrictionsReadable(reader, sql`s.source_restrictions`)})`,
+  };
+}
+
+async function listRecentMemoryRows(
+  db: SqlTransaction,
+  visibility: ProjectMemoryVisibility,
+): Promise<BrainMemorySearchRow[]> {
   const rows = await db.execute(sql`
     WITH owned AS (
       SELECT i.id, 'owned' AS tier, i.kind, i.title, i.content,
              i.confidence::float8 AS confidence,
              i.source_ref AS pointer,
-             i.updated_at AS touched_at,
-             ${ownedRank}::float8 AS search_rank
+             i.updated_at AS touched_at
       FROM brain_items i
-      WHERE i.project_id = ${projectId}
-        AND i.status = 'active' AND i.visibility = 'owner_grants' AND (i.source_restrictions IS NULL OR i.source_restrictions='[]'::jsonb)
-        AND (i.expires_at IS NULL OR i.expires_at > now())
-        ${ownedWhere}
-      ORDER BY search_rank DESC, i.updated_at DESC
+      WHERE ${visibility.owned}
+      ORDER BY i.updated_at DESC, i.id DESC
       LIMIT 8
     ),
     indexed AS (
@@ -193,13 +226,12 @@ async function listMemoryRows(
                'stableId', c.stable_id,
                'sourceRange', c.source_range
              ) AS pointer,
-             c.updated_at AS touched_at,
-             ${indexedRank}::float8 AS search_rank
+             c.updated_at AS touched_at
       FROM brain_chunks c
-      JOIN brain_sources s ON s.id = c.source_id AND s.enabled = true AND s.chunker_id <> 'native_submission' AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
-      WHERE c.project_id = ${projectId}
-        ${indexedWhere}
-      ORDER BY search_rank DESC, c.updated_at DESC
+      JOIN brain_sources s ON s.id = c.source_id
+        AND s.enabled = true
+      WHERE ${visibility.source}
+      ORDER BY c.updated_at DESC, c.id DESC
       LIMIT 8
     )
     SELECT id, tier, kind, title, content, confidence, pointer
@@ -208,27 +240,260 @@ async function listMemoryRows(
       UNION ALL
       SELECT * FROM indexed
     ) hits
-    ORDER BY search_rank DESC, confidence DESC, touched_at DESC
+    ORDER BY touched_at DESC, id DESC
     LIMIT 12
   `);
 
-  return rows.rows.map(toMemoryRow);
+  return rows.rows.map((row) => toMemoryRow(row));
+}
+
+async function listMemoryRows(
+  db: SqlTransaction,
+  visibility: ProjectMemoryVisibility,
+  query: string,
+  embedResult: EmbedQueryFallbackResult | null,
+): Promise<{ rows: BrainMemorySearchRow[]; retrievalMode: RetrievalMode }> {
+  const trimmed = query.trim();
+
+  if (embedResult === null) {
+    const rows = await listRecentMemoryRows(db, visibility);
+    const settings = await getBrainSettings(db);
+
+    return {
+      rows,
+      retrievalMode: isEmbeddingConfigured(settings)
+        ? "hybrid"
+        : "lexical-only",
+    };
+  }
+
+  const normalized = normalizeSearchQuery(trimmed);
+  const tsQuery = buildMultilingualTsQuerySql(normalized);
+
+  if (embedResult.mode === "lexical-only" && normalized.isEmpty) {
+    return { rows: [], retrievalMode: "lexical-only" };
+  }
+
+  const rowMap = new Map<string, Record<string, unknown>>();
+  const legs: RrfLegInput[] = [];
+  const activeLegs: HybridLegName[] = [];
+  const legLimit = 24;
+
+  const ownedFilter = visibility.owned;
+  const indexedFilter = sql`s.enabled AND (${visibility.source})`;
+
+  if (embedResult.mode === "hybrid") {
+    activeLegs.push("vector");
+    const nRaw = sql.raw(String(embedResult.dimensions));
+    const modelLit = sql.raw(`'${embedResult.model.replace(/'/g, "''")}'`);
+    const queryVec = toVectorLiteral(embedResult.vector);
+
+    const vecOwned = await db.execute(sql`
+        WITH knn AS (
+          SELECT item_id,
+                 (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw}) AS dist
+          FROM brain_embeddings
+          WHERE item_id IS NOT NULL
+            AND embedding_model = ${modelLit}
+            AND embedding_dimensions = ${nRaw}
+            AND EXISTS (
+              SELECT 1 FROM brain_items i
+              WHERE i.id = brain_embeddings.item_id
+                AND i.content_hash = brain_embeddings.content_hash
+                AND ${ownedFilter}
+            )
+          ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})
+          LIMIT ${legLimit}
+        ),
+        vec AS (SELECT item_id, MIN(dist) AS dist FROM knn GROUP BY item_id)
+        SELECT i.id, 'owned' AS tier, i.kind, i.title, i.content,
+               i.confidence::float8 AS confidence,
+               i.source_ref AS pointer,
+               i.updated_at AS touched_at,
+               (1.0 - v.dist)::float8 AS leg_score
+        FROM vec v
+        JOIN brain_items i ON i.id = v.item_id
+        WHERE ${ownedFilter}
+        ORDER BY v.dist ASC, i.updated_at DESC, i.id DESC
+      `);
+    const vecIndexed = await db.execute(sql`
+        WITH knn AS (
+          SELECT chunk_id,
+                 (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw}) AS dist
+          FROM brain_embeddings
+          WHERE chunk_id IS NOT NULL
+            AND embedding_model = ${modelLit}
+            AND embedding_dimensions = ${nRaw}
+            AND EXISTS (
+              SELECT 1 FROM brain_chunks c
+              JOIN brain_sources s ON s.id = c.source_id
+              WHERE c.id = brain_embeddings.chunk_id
+                AND ${indexedFilter}
+            )
+          ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})
+          LIMIT ${legLimit}
+        ),
+        vec AS (SELECT chunk_id, MIN(dist) AS dist FROM knn GROUP BY chunk_id)
+        SELECT c.id, 'indexed' AS tier, c.kind, c.title, c.content,
+               1::float8 AS confidence,
+               jsonb_build_object(
+                 'sourcePath', c.path,
+                 'stableId', c.stable_id,
+                 'sourceRange', c.source_range
+               ) AS pointer,
+               c.updated_at AS touched_at,
+               (1.0 - v.dist)::float8 AS leg_score
+        FROM vec v
+        JOIN brain_chunks c ON c.id = v.chunk_id
+        JOIN brain_sources s ON s.id = c.source_id
+        WHERE ${indexedFilter}
+        ORDER BY v.dist ASC, c.updated_at DESC, c.id DESC
+      `);
+
+    const combinedVec = [...vecOwned.rows, ...vecIndexed.rows].sort(
+      (a, b) => Number(b.leg_score) - Number(a.leg_score),
+    );
+    const items: RrfLegCandidate[] = combinedVec.slice(0, legLimit).map((r) => {
+      const key = `${String(r.tier)}:${String(r.id)}`;
+
+      rowMap.set(key, r);
+
+      return {
+        id: key,
+        createdAt: toDate(r.touched_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "vector", items });
+  }
+
+  if (tsQuery !== null) {
+    activeLegs.push("fts");
+    const ftsOwned = await db.execute(sql`
+        SELECT i.id, 'owned' AS tier, i.kind, i.title, i.content,
+               i.confidence::float8 AS confidence,
+               i.source_ref AS pointer,
+               i.updated_at AS touched_at,
+               (${buildFtsRankSql(sql`i.tsv_multi`, tsQuery)})::float8 AS leg_score
+        FROM brain_items i
+        WHERE ${ownedFilter}
+          AND ${buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery)}
+        ORDER BY leg_score DESC, i.updated_at DESC, i.id DESC
+        LIMIT ${legLimit}
+      `);
+    const ftsIndexed = await db.execute(sql`
+        SELECT c.id, 'indexed' AS tier, c.kind, c.title, c.content,
+               1::float8 AS confidence,
+               jsonb_build_object(
+                 'sourcePath', c.path,
+                 'stableId', c.stable_id,
+                 'sourceRange', c.source_range
+               ) AS pointer,
+               c.updated_at AS touched_at,
+               (${buildFtsRankSql(sql`c.tsv_multi`, tsQuery)})::float8 AS leg_score
+        FROM brain_chunks c
+        JOIN brain_sources s ON s.id = c.source_id
+        WHERE ${indexedFilter}
+          AND ${buildFtsMatchPredicateSql(sql`c.tsv_multi`, tsQuery)}
+        ORDER BY leg_score DESC, c.updated_at DESC, c.id DESC
+        LIMIT ${legLimit}
+      `);
+
+    const combinedFts = [...ftsOwned.rows, ...ftsIndexed.rows].sort(
+      (a, b) => Number(b.leg_score) - Number(a.leg_score),
+    );
+    const items: RrfLegCandidate[] = combinedFts.slice(0, legLimit).map((r) => {
+      const key = `${String(r.tier)}:${String(r.id)}`;
+
+      if (!rowMap.has(key)) rowMap.set(key, r);
+
+      return {
+        id: key,
+        createdAt: toDate(r.touched_at),
+        legScore: Number(r.leg_score),
+      };
+    });
+
+    legs.push({ leg: "fts", items });
+  }
+
+  if (!normalized.isEmpty) {
+    activeLegs.push("trigram");
+    const trgmOwned = await db.execute(sql`
+        SELECT i.id, 'owned' AS tier, i.kind, i.title, i.content,
+               i.confidence::float8 AS confidence,
+               i.source_ref AS pointer,
+               i.updated_at AS touched_at,
+               (${buildTrigramRankSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)})::float8 AS leg_score
+        FROM brain_items i
+        WHERE ${ownedFilter}
+          AND ${buildTrigramPredicateSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}
+        ORDER BY leg_score DESC, i.updated_at DESC, i.id DESC
+        LIMIT ${legLimit}
+      `);
+    const trgmIndexed = await db.execute(sql`
+        SELECT c.id, 'indexed' AS tier, c.kind, c.title, c.content,
+               1::float8 AS confidence,
+               jsonb_build_object(
+                 'sourcePath', c.path,
+                 'stableId', c.stable_id,
+                 'sourceRange', c.source_range
+               ) AS pointer,
+               c.updated_at AS touched_at,
+               (${buildTrigramRankSql([sql`c.trgm_title`, sql`c.trgm_body`], normalized.trigramQuery)})::float8 AS leg_score
+        FROM brain_chunks c
+        JOIN brain_sources s ON s.id = c.source_id
+        WHERE ${indexedFilter}
+          AND ${buildTrigramPredicateSql([sql`c.trgm_title`, sql`c.trgm_body`], normalized.trigramQuery)}
+        ORDER BY leg_score DESC, c.updated_at DESC, c.id DESC
+        LIMIT ${legLimit}
+      `);
+
+    const combinedTrgm = [...trgmOwned.rows, ...trgmIndexed.rows].sort(
+      (a, b) => Number(b.leg_score) - Number(a.leg_score),
+    );
+    const items: RrfLegCandidate[] = combinedTrgm
+      .slice(0, legLimit)
+      .map((r) => {
+        const key = `${String(r.tier)}:${String(r.id)}`;
+
+        if (!rowMap.has(key)) rowMap.set(key, r);
+
+        return {
+          id: key,
+          createdAt: toDate(r.touched_at),
+          legScore: Number(r.leg_score),
+        };
+      });
+
+    legs.push({ leg: "trigram", items });
+  }
+
+  const fused = fuseRrfRankings(legs, { activeLegs }).slice(0, 12);
+
+  return {
+    rows: fused.map((hit) => toMemoryRow(rowMap.get(hit.id)!, trimmed)),
+    retrievalMode: embedResult.mode,
+  };
 }
 
 async function loadIndexStatus(
-  db: BrainUiDb,
+  db: SqlTransaction,
   projectId: string,
+  visibility: ProjectMemoryVisibility,
 ): Promise<BrainIndexPanelStatus> {
-  const [summary, jobs] = await Promise.all([
-    db.execute(sql`
+  const summary = await db.execute(sql`
       WITH job_counts AS (
         SELECT
           count(*) FILTER (WHERE status = 'queued')::int AS queued,
           count(*) FILTER (WHERE status = 'running')::int AS running,
           count(*) FILTER (WHERE status = 'failed')::int AS failed,
           count(*) FILTER (WHERE status = 'completed')::int AS completed
-        FROM brain_index_jobs
-        WHERE project_id = ${projectId}
+        FROM brain_index_jobs j
+        WHERE j.project_id = ${projectId} AND (${visibility.owner}) AND (j.source_id IS NULL OR EXISTS (
+          SELECT 1 FROM brain_sources s WHERE s.id=j.source_id AND (${visibility.source})
+        ))
       ),
       source_summary AS (
         SELECT
@@ -236,15 +501,15 @@ async function loadIndexStatus(
           count(*) FILTER (WHERE enabled = true)::int AS enabled_source_count,
           count(*) FILTER (WHERE last_error IS NOT NULL)::int AS failed_source_count,
           max(last_indexed_at) AS latest_source_indexed_at
-        FROM brain_sources
-        WHERE project_id = ${projectId} AND chunker_id <> 'native_submission' AND (source_restrictions IS NULL OR source_restrictions='[]'::jsonb)
+        FROM brain_sources s
+        WHERE ${visibility.source}
       ),
       chunk_summary AS (
         SELECT
           count(DISTINCT c.path)::int AS indexed_file_count,
           count(c.id)::int AS indexed_chunk_count
         FROM brain_chunks c
-        JOIN brain_sources s ON s.id = c.source_id AND s.enabled = true AND s.chunker_id <> 'native_submission' AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
+        JOIN brain_sources s ON s.id = c.source_id AND s.enabled AND (${visibility.source})
         WHERE c.project_id = ${projectId}
       )
       SELECT
@@ -261,8 +526,8 @@ async function loadIndexStatus(
       FROM job_counts
       CROSS JOIN source_summary
       CROSS JOIN chunk_summary
-    `),
-    db.execute(sql`
+    `);
+  const jobs = await db.execute(sql`
       SELECT
         j.id,
         j.source_id,
@@ -273,7 +538,7 @@ async function loadIndexStatus(
         j.created_at
       FROM brain_index_jobs j
       LEFT JOIN brain_sources s ON s.id = j.source_id
-      WHERE j.project_id = ${projectId}
+      WHERE j.project_id = ${projectId} AND (${visibility.owner}) AND (j.source_id IS NULL OR (${visibility.source}))
         AND j.status IN ('running', 'queued', 'failed')
       ORDER BY
         CASE j.status
@@ -284,8 +549,7 @@ async function loadIndexStatus(
         j.created_at DESC,
         j.id ASC
       LIMIT 8
-    `),
-  ]);
+    `);
   const row = (summary.rows[0] ?? {}) as BrainIndexSummaryDbRow;
 
   return {
@@ -317,40 +581,106 @@ function toBrainIndexPanelJob(row: BrainIndexJobDbRow): BrainIndexPanelJobRow {
   };
 }
 
+export async function loadBrainHealthStatus(
+  db: BrainUiDb,
+  reader: ProjectBrainReader,
+): Promise<BrainHealthStatus> {
+  if (!(await isBrainSchemaApplied(db))) {
+    return {
+      retrievalMode: "lexical-only",
+      indexedCount: 0,
+      chunkCount: 0,
+      lastIndexedAt: null,
+      embeddingModel: null,
+      embeddingDimensions: null,
+    };
+  }
+
+  return db.transaction(async (tx) => {
+    const settings = await getBrainSettings(tx);
+    const configured = isEmbeddingConfigured(settings);
+    const visibility = await projectMemoryVisibility(tx, reader);
+    const stats = await tx.execute(sql`
+    SELECT
+      (SELECT count(*)::int FROM brain_items i WHERE ${visibility.owned}) AS indexed_count,
+      (SELECT count(*)::int FROM brain_chunks c JOIN brain_sources s ON s.id=c.source_id
+       WHERE s.enabled AND (${visibility.source})) AS chunk_count,
+      GREATEST(
+        (SELECT max(i.updated_at) FROM brain_items i WHERE ${visibility.owned}),
+        (SELECT max(s.last_indexed_at) FROM brain_sources s WHERE s.enabled AND (${visibility.source}))
+      ) AS last_indexed_at
+  `);
+    const row = stats.rows[0] ?? {};
+    const lastIndexedRaw = row.last_indexed_at;
+    const lastIndexedAt =
+      lastIndexedRaw instanceof Date
+        ? lastIndexedRaw.toISOString()
+        : typeof lastIndexedRaw === "string"
+          ? new Date(lastIndexedRaw).toISOString()
+          : null;
+
+    return {
+      retrievalMode: configured ? "hybrid" : "lexical-only",
+      indexedCount: coerceCount(row.indexed_count as number | string | null),
+      chunkCount: coerceCount(row.chunk_count as number | string | null),
+      lastIndexedAt,
+      embeddingModel: configured ? settings.embeddingModel : null,
+      embeddingDimensions: configured ? settings.embeddingDimensions : null,
+    };
+  });
+}
+
 export async function loadProjectBrainPanelData(
   db: BrainUiDb,
-  projectId: string,
+  reader: ProjectBrainReader,
   query: string,
   sourceQuery = "",
   sourcePage = 1,
   selectedMemoryId?: string,
 ): Promise<ProjectBrainPanelData> {
+  const { projectId } = reader;
   const trimmedQuery = query.trim();
-  const [indexStatus, memory, sourceResult, selected] = await Promise.all([
-    loadIndexStatus(db, projectId),
+  const embedding =
     trimmedQuery.length > 0
-      ? listMemoryRows(db, projectId, trimmedQuery)
-      : Promise.resolve([]),
-    listBrainSourcesPage(db, projectId, sourceQuery, sourcePage),
-    selectedMemoryId
-      ? db.execute(sql`
-      SELECT id, 'owned' AS tier, kind, title, content, confidence::float8 AS confidence, source_ref AS pointer
-      FROM brain_items
-      WHERE id=${selectedMemoryId} AND project_id=${projectId}
-        AND status='active' AND visibility='owner_grants'
-        AND (source_restrictions IS NULL OR source_restrictions='[]'::jsonb)
-        AND (expires_at IS NULL OR expires_at > now())
-    `)
-      : null,
-  ]);
+      ? await tryEmbedQueryWithFallback(trimmedQuery, {
+          circuitBreakerKey: "ui-queries",
+          getClient: () => getBrainEmbeddingClient(db),
+        })
+      : null;
 
-  const row = selected?.rows[0];
+  return db.transaction(async (tx) => {
+    const visibility = await projectMemoryVisibility(tx, reader);
+    const indexStatus = await loadIndexStatus(tx, projectId, visibility);
+    const memoryResult = await listMemoryRows(
+      tx,
+      visibility,
+      trimmedQuery,
+      embedding,
+    );
+    const sourceResult = await listBrainSourcesPage(
+      tx,
+      projectId,
+      sourceQuery,
+      sourcePage,
+      visibility.source,
+    );
+    const selected = selectedMemoryId
+      ? await tx.execute(sql`
+        SELECT id, 'owned' AS tier, kind, title, content, confidence::float8 AS confidence, source_ref AS pointer
+        FROM brain_items i
+        WHERE i.id=${selectedMemoryId} AND (${visibility.owned})
+      `)
+      : null;
 
-  return {
-    indexStatus,
-    memory,
-    sources: sourceResult.sources,
-    hasMoreSources: sourceResult.hasNext,
-    selectedMemory: row ? toMemoryRow(row) : null,
-  };
+    const row = selected?.rows[0];
+
+    return {
+      indexStatus,
+      memory: memoryResult.rows,
+      retrievalMode: memoryResult.retrievalMode,
+      sources: sourceResult.sources,
+      hasMoreSources: sourceResult.hasNext,
+      selectedMemory: row ? toMemoryRow(row, trimmedQuery) : null,
+    };
+  });
 }

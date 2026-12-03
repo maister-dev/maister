@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
+import { KnowledgeProposalDecisionBar } from "@/components/brain/knowledge-proposal-decision-bar";
 import {
   KnowledgeActor,
   KnowledgeDate,
@@ -32,20 +33,15 @@ export default async function KnowledgeProposalPage({
 }): Promise<ReactElement> {
   const user = await requireActiveSession();
   const t = await getTranslations("knowledge");
-  const tReviews = await getTranslations("inbox.reviews");
   const { proposalId } = await params;
   const principal = { kind: "user" as const, userId: user.id };
   const db = getDb();
 
   const view = await knowledgeReferenceView(async () => {
-    const { proposal, canReview } = await inspectKnowledgeProposal(
-      db,
-      principal,
-      proposalId,
-      {
+    const { proposal, canReview, canAcceptAndConfirm } =
+      await inspectKnowledgeProposal(db, principal, proposalId, {
         historyRead: true,
-      },
-    );
+      });
     const { content } = proposal;
 
     const revisions =
@@ -63,11 +59,25 @@ export default async function KnowledgeProposalPage({
           })
         : null;
 
-    return { proposal, content, canReview, revisions };
+    return {
+      proposal,
+      content,
+      canReview,
+      canAcceptAndConfirm,
+      revisions,
+    };
   });
 
   if (view.state === "unavailable") return <KnowledgeUnavailable />;
-  const { proposal, content, canReview, revisions } = view.value;
+  const { proposal, content, canReview, canAcceptAndConfirm, revisions } =
+    view.value;
+  const supportingWitnessIds = proposal.evidence.flatMap((entry) =>
+    entry.relation === "supports" &&
+    "witness" in entry &&
+    entry.witness.availability === "available"
+      ? [entry.witness.id]
+      : [],
+  );
 
   return (
     <>
@@ -160,11 +170,17 @@ export default async function KnowledgeProposalPage({
           {proposal.status === "pending" ? (
             <section className={knowledgePanelClass}>
               {canReview ? (
-                <Link
-                  href={`/knowledge/reviews?${new URLSearchParams({ proposalKind: "knowledge", proposalId: proposal.id })}#knowledge-memory`}
-                >
-                  {tReviews("link")}
-                </Link>
+                <KnowledgeProposalDecisionBar
+                  canAccept
+                  canReject
+                  requireReasonForAccept
+                  canAcceptAndConfirm={canAcceptAndConfirm}
+                  standalone={{
+                    proposalId: proposal.id,
+                    expectedRevision: proposal.revision,
+                    confirmWitnessIds: supportingWitnessIds,
+                  }}
+                />
               ) : (
                 <p className="text-sm text-mute">{t("reviewUnavailable")}</p>
               )}

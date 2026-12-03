@@ -460,3 +460,27 @@ Migrations `0421`–`0422` place shared and unbound Product discussions and thei
 ### Private question note (Designed)
 
 See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).
+
+## Multilingual memory indexes and ambient snapshots (Implemented — ADR-236, ADR-234)
+
+Main migration `0441_ambient_memory_defaults` adds GIN multilingual FTS and `pg_trgm` indexes on `librarian_memory_item_revisions`, and Brain migration `0015_ambient_snapshots_and_direct_authoring` links `brain_snapshots.librarian_turn_id` (`ON DELETE CASCADE`) for ambient workspace recall disclosure (Implemented).
+
+```mermaid
+erDiagram
+    LIBRARIAN_MEMORY_ITEMS ||--o{ LIBRARIAN_MEMORY_ITEM_REVISIONS : "indexed via 0441 GIN FTS + pg_trgm"
+    LIBRARIAN_TURNS ||--o{ BRAIN_SNAPSHOTS : "librarian_turn_id (CASCADE, 0015)"
+    LIBRARIAN_MEMORY_ITEM_REVISIONS {
+        text item_id PK
+        integer revision PK
+        text content "0441 GIN maister_build_multilingual_tsv + gin_trgm_ops"
+    }
+    BRAIN_SNAPSHOTS {
+        text id PK
+        text surface "librarian"
+        text librarian_turn_id FK "NULLABLE -> librarian_turns(id) CASCADE"
+        text retrieval_mode "hybrid|lexical-only"
+    }
+```
+
+- **Main `0441` (`librarian_memory_item_revisions`):** Adds GIN `maister_build_multilingual_tsv('', content, '', '')` and GIN `gin_trgm_ops` (`left(content, 4000)`) indexes so Personal Librarian memory retrieval ranks RU/EN/code/typo queries alongside Brain facts without schema-changing `librarian_memory_item_revisions` columns.
+- **Brain `0015` (`brain_snapshots.librarian_turn_id`):** Links ambient librarian recall snapshots directly to `librarian_turns(id)` with `ON DELETE CASCADE` and partial unique dedup per turn, supporting live-RBAC inline `<InjectedMemoryDisclosure>` rendering on `authorKind === "librarian"` messages. See [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) and [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).

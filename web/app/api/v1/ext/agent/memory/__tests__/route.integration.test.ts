@@ -78,6 +78,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await testDatabase?.stop();
   await rm(root, { force: true, recursive: true });
 });
@@ -227,6 +228,7 @@ it("AV-04/15 binds commands to the credential's current run and holds external w
 
   expect(get.headers.get("Cache-Control")).toBe("private, no-store");
   expect(head).toMatchObject({ kind: "note", content: "retained" });
+  vi.stubEnv("AUTH_SECRET", "vault-route-pagination-test");
   const search = await import("../search/route");
   const searchRequest = (query: string) =>
     new NextRequest(
@@ -243,6 +245,44 @@ it("AV-04/15 binds commands to the credential's current run and holds external w
   expect(
     (await search.GET(searchRequest("q=retain&vaultId=another"))).status,
   ).toBe(422);
+  for (let ordinal = 0; ordinal < 51; ordinal++) {
+    const number = String(ordinal).padStart(2, "0");
+    const created = await send({
+      ...patches,
+      path: `/memories/notes/paged-${number}.md`,
+      file_text: `pagedvaultmarker ${ordinal === 50 ? "filler ".repeat(650) + "xylophonic" : ""}`,
+      requestKey: `paged-search-${number}`,
+    });
+
+    expect(created.status).toBe(200);
+  }
+  for (const mode of ["lexical", "hybrid"]) {
+    const late = await search.GET(searchRequest(`q=xylophonic&mode=${mode}`));
+
+    const lateBody = await late.json();
+    expect(late.status, JSON.stringify(lateBody)).toBe(200);
+    expect(lateBody.hits).toMatchObject([
+      { path: "/memories/notes/paged-50.md" },
+    ]);
+  }
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({ q: "pagedvaultmarker", limit: "1" });
+    if (cursor) query.set("cursor", cursor);
+    const response = await search.GET(searchRequest(query.toString()));
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    const page = body as {
+      hits: Array<{ path: string }>;
+      nextCursor: string | null;
+    };
+    expect(page.hits).toHaveLength(1);
+    expect(seen.has(page.hits[0]!.path)).toBe(false);
+    seen.add(page.hits[0]!.path);
+    cursor = page.nextCursor;
+  } while (cursor);
+  expect(seen.size).toBe(51);
   const legacy = await GET(getRequest());
 
   expect(await legacy.json()).toMatchObject({

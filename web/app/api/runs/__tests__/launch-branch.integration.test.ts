@@ -564,8 +564,23 @@ describe("canonical engine consumer contracts retained from the generic launcher
       },
     };
 
-    for (const brainContext of [undefined, true] as const) {
+    for (const { brainContext, manifestDefault, expected } of [
+      { brainContext: undefined, manifestDefault: undefined, expected: true },
+      { brainContext: undefined, manifestDefault: false, expected: false },
+      { brainContext: true, manifestDefault: false, expected: true },
+    ] as const) {
       const item = await configuredEngineCase("policy");
+      if (manifestDefault !== undefined) {
+        await db
+          .update(schema.flowRevisions)
+          .set({
+            manifest: {
+              ...instructManifest,
+              ambient_memory_enabled: manifestDefault,
+            },
+          })
+          .where(eq(schema.flowRevisions.id, `rev-${item.projectId}`));
+      }
       const launched = await launchQualifiedEngineRun(
         {
           taskId: item.taskId,
@@ -580,7 +595,7 @@ describe("canonical engine consumer contracts retained from the generic launcher
         .where(eq(schema.runs.id, launched.runId));
 
       expect(run.executionPolicy).toEqual({ preset: "supervised" });
-      expect(run.brainContext).toBe(brainContext ?? null);
+      expect(run.brainContext).toBe(expected);
     }
     const denied = await configuredEngineCase("policy-denied");
 

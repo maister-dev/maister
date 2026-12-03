@@ -1,14 +1,18 @@
 import "server-only";
 
+import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { peekQuery, peekResponse, parsePeekRunId } from "@/lib/runs/peek-http";
+import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { loadTranscriptMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { getRunDetail } from "@/lib/queries/run";
@@ -53,9 +57,14 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
+    const status =
+      err.code === "PRECONDITION" && err.details?.reason === "run_unavailable"
+        ? 404
+        : httpStatusForCode(err.code);
+
     return NextResponse.json(
       { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      { status },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -139,15 +148,14 @@ export async function GET(
     const detail = await getRunDetail(runId);
 
     if (
-      !detail ||
-      (detail as { runKind?: string }).runKind === "librarian" ||
-      (detail as { runKind?: string }).runKind === "space_librarian"
+      (detail as { runKind?: string } | null)?.runKind === "librarian" ||
+      (detail as { runKind?: string } | null)?.runKind === "space_librarian"
     ) {
       throw unavailableScratchRun();
     }
 
     const authorizeScratchRead =
-      detail.runKind === "scratch"
+      detail?.runKind === "scratch"
         ? () =>
             authorizeProjectScratchRun(
               getDb(),
@@ -160,9 +168,53 @@ export async function GET(
 
     if (authorizeScratchRead) {
       await authorizeScratchRead();
-    } else {
+    } else if (detail?.projectId) {
       await requireProjectAction(detail.projectId, "readRepoFiles");
+    } else if (detail && detail.projectId === null) {
+      const access = await authorizePeekRun(user.id, runId);
+
+      if (!access.canReadTranscript) {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Transcript requires repository read access",
+        );
+      }
+    } else {
+      const db = getDb();
+
+      if (typeof (db as { select?: unknown })?.select !== "function") {
+        throw unavailableScratchRun();
+      }
+
+      const [companyRun] = await db
+        .select({
+          id: runs.id,
+          runKind: runs.runKind,
+          companyId: runs.companyId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .limit(1);
+
+      if (
+        !companyRun ||
+        !companyRun.companyId ||
+        companyRun.runKind === "librarian" ||
+        companyRun.runKind === "space_librarian"
+      ) {
+        throw unavailableScratchRun();
+      }
+
+      const access = await authorizePeekRun(user.id, runId);
+
+      if (!access.canReadTranscript) {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Transcript requires repository read access",
+        );
+      }
     }
+    const hasCompanyOwner = !detail?.projectId;
     const recipient = { kind: "user" as const, userId: user.id };
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
@@ -174,11 +226,32 @@ export async function GET(
     if (!nodeId) {
       const transcript = await getAgentRunTranscript(runId);
 
+      const withAttemptId = transcript.messages.map((m) => ({
+        ...m,
+        attemptId: m.attemptId ?? null,
+      }));
+      const memoryByMessageId = await getDb().transaction((tx) =>
+        loadTranscriptMemoryForViewer(tx, user.id, runId, withAttemptId),
+      );
+
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
       await authorizeScratchRead?.();
 
+      log.debug(
+        {
+          runId,
+          scope: "agent",
+          hasCompanyOwner,
+          messagesWithMemory: memoryByMessageId.size,
+        },
+        "[TranscriptRoute.get] loaded whole-run transcript",
+      );
+
       return NextResponse.json({
-        messages: transcript.messages,
+        messages: withAttemptId.map((m) => ({
+          ...m,
+          ...(memoryByMessageId.get(m.id) ?? { injectedMemory: null }),
+        })),
         usage: transcript.usage,
       });
     }
@@ -209,13 +282,35 @@ export async function GET(
     await projectRunTranscript(runId);
     const transcript = await getRunNodeTranscript(runId, nodeId);
 
+    const rawMessages = transcript?.messages ?? [];
+    const withAttemptId = rawMessages.map((m) => ({
+      ...m,
+      attemptId: m.attemptId ?? transcript?.attemptId ?? null,
+    }));
+    const memoryByMessageId = await getDb().transaction((tx) =>
+      loadTranscriptMemoryForViewer(tx, user.id, runId, withAttemptId),
+    );
+
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
     await authorizeScratchRead?.();
+
+    log.debug(
+      {
+        runId,
+        scope: "node",
+        hasCompanyOwner,
+        messagesWithMemory: memoryByMessageId.size,
+      },
+      "[TranscriptRoute.get] loaded node transcript",
+    );
 
     return NextResponse.json({
       compatible: true,
       incompatibility: null,
-      messages: transcript?.messages ?? [],
+      messages: withAttemptId.map((m) => ({
+        ...m,
+        ...(memoryByMessageId.get(m.id) ?? { injectedMemory: null }),
+      })),
       usage: transcript?.usage ?? null,
     });
   } catch (err) {

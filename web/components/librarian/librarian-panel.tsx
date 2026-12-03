@@ -43,8 +43,14 @@ import {
 
 import { LibrarianQuestion } from "./librarian-question";
 
+import {
+  PersonalMemoryForgetDialog,
+  useConversationMemoryDisclosure,
+  type PersonalMemoryForgetTarget,
+} from "@/components/brain/injected-memory-disclosure";
 import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { fieldRecipe } from "@/components/ui/primitives";
 import { useLibrarian } from "@/components/librarian/librarian-provider";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
@@ -316,6 +322,9 @@ function SpaceDiscussionLibrarianPanel({
   const t = useTranslations("librarian");
   const tSpaces = useTranslations("spaces");
   const [personalMode, setPersonalMode] = useState(false);
+  const renderMemoryDisclosure = useConversationMemoryDisclosure(
+    librarian.ownerId,
+  );
   const {
     mode,
     modal,
@@ -327,14 +336,12 @@ function SpaceDiscussionLibrarianPanel({
     panelRef,
     composerRef,
   } = usePanelPresentation(!personalMode);
-
   const thread = useSpaceDiscussion({
     discussionId,
     viewerId: librarian.ownerId,
     enabled: open && !personalMode,
     streamEnabled: pathname !== `/product/discussions/${discussionId}`,
   });
-
   const listRef = useRef<HTMLDivElement>(null);
   const lastMsgId = thread.messages.at(-1)?.id ?? null;
 
@@ -545,10 +552,12 @@ function SpaceDiscussionLibrarianPanel({
                       ))}
                     </div>
                   ) : null}
+                  {!message.restricted && message.role === "assistant"
+                    ? renderMemoryDisclosure(message.injectedMemory, "mt-2")
+                    : null}
                 </article>
               ))
             )}
-
             {activeTurn ? (
               <div
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-line bg-amber-soft/70 px-3 py-2 text-xs text-ink"
@@ -970,6 +979,17 @@ function LibrarianPanelBody({
   const [readingOlder, setReadingOlder] = useState(false);
   const [appliedAccess, setAppliedAccess] = useState(-1);
   const [reconcileTick, setReconcileTick] = useState(0);
+  const [forgetTarget, setForgetTarget] =
+    useState<PersonalMemoryForgetTarget | null>(null);
+
+  function reconcileCuration(): void {
+    refreshIdRef.current++;
+    setReconcileTick((tick) => tick + 1);
+  }
+  const renderMemoryDisclosure = useConversationMemoryDisclosure(ownerId, {
+    onRequestForget: setForgetTarget,
+    onCurated: reconcileCuration,
+  });
   const generation = useRef<number | null>(null);
   const currentSegment = useRef<string | null>(null);
   const accessVersion = useRef(accessTick);
@@ -977,6 +997,8 @@ function LibrarianPanelBody({
   const [loadFailed, setLoadFailed] = useState(false);
   const [draft, setDraft] = useState("");
   const [subject, setSubject] = useState<LibrarianSubject | null>(null);
+  const [includeWorkspaceKnowledge, setIncludeWorkspaceKnowledge] =
+    useState(true);
   const [sending, setSending] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
@@ -1187,6 +1209,10 @@ function LibrarianPanelBody({
                 ? systemText(t, message.body)
                 : (message.body ?? ""),
           createdAt: message.createdAt,
+          injectedMemory:
+            !message.masked && message.authorKind === "librarian"
+              ? (message.injectedMemory ?? null)
+              : null,
         })),
     [messages, t],
   );
@@ -1221,7 +1247,6 @@ function LibrarianPanelBody({
       setShowJump(true);
     }
   }, [lastMessageId]);
-
   function onListScroll(): void {
     const list = listRef.current;
 
@@ -1232,7 +1257,6 @@ function LibrarianPanelBody({
       STICK_THRESHOLD_PX;
     if (stickRef.current) setShowJump(false);
   }
-
   function jumpToLatest(): void {
     const list = listRef.current;
 
@@ -1241,7 +1265,6 @@ function LibrarianPanelBody({
     stickRef.current = true;
     setShowJump(false);
   }
-
   // The read cursor follows what the owner has actually been shown.
   const lastSeq = view?.conversation.lastSeq ?? null;
   const readThrough = view?.conversation.readThroughSeq ?? null;
@@ -1255,7 +1278,6 @@ function LibrarianPanelBody({
       body: JSON.stringify({ seq: lastSeq }),
     }).catch(() => undefined);
   }, [open, lastSeq, readThrough, showJump]);
-
   useModalA11y(panelRef, closePanel, open && modal);
 
   // LUI-05: opening focuses the composer (after the modal hook's own initial
@@ -1301,6 +1323,10 @@ function LibrarianPanelBody({
   async function send(): Promise<void> {
     if (sendBlock) return;
     const body = draft.trim();
+    const outboundSubject = effectiveLibrarianSubject(
+      subject,
+      includeWorkspaceKnowledge,
+    );
 
     pendingClientIdRef.current ??= crypto.randomUUID();
     setSending(true);
@@ -1312,7 +1338,7 @@ function LibrarianPanelBody({
         body: JSON.stringify({
           clientMessageId: pendingClientIdRef.current,
           body,
-          ...(subject ? { subject } : {}),
+          ...(outboundSubject ? { subject: outboundSubject } : {}),
         }),
       });
 
@@ -1333,7 +1359,6 @@ function LibrarianPanelBody({
       setSending(false);
     }
   }
-
   async function stopResponse(): Promise<void> {
     setErrorKey(null);
     const response = await fetch("/api/librarian/turns/current/stop", {
@@ -1343,7 +1368,6 @@ function LibrarianPanelBody({
     if (!response || !response.ok) setErrorKey("errorStop");
     await refresh();
   }
-
   async function withdraw(messageId: string): Promise<void> {
     setErrorKey(null);
     const response = await fetch(
@@ -1354,7 +1378,6 @@ function LibrarianPanelBody({
     if (!response || !response.ok) setErrorKey("errorWithdraw");
     await refresh();
   }
-
   async function decideCard(
     card: LibrarianCardView,
     decision: "accept" | "reject",
@@ -1387,7 +1410,6 @@ function LibrarianPanelBody({
       setBusyCardId(null);
     }
   }
-
   async function explainUpdate(updateId: string): Promise<void> {
     setBusyUpdateId(updateId);
     setErrorKey(null);
@@ -1405,7 +1427,6 @@ function LibrarianPanelBody({
       setBusyUpdateId(null);
     }
   }
-
   const availability = view?.availability.state ?? null;
   const panelClass = clsx(
     "flex-col border-line bg-paper text-ink",
@@ -1579,9 +1600,13 @@ function LibrarianPanelBody({
                 {t("attachPage")}
               </Button>
             ) : null}
+            <WorkspaceKnowledgeToggle
+              checked={includeWorkspaceKnowledge}
+              label={t("includeWorkspaceKnowledge")}
+              onChange={setIncludeWorkspaceKnowledge}
+            />
           </div>
         </header>
-
         {availability && availability !== "ready" ? (
           <p
             className="m-0 border-b border-line bg-amber-soft px-4 py-2 text-[12px] leading-[1.45] text-amber"
@@ -1596,7 +1621,6 @@ function LibrarianPanelBody({
             {t("errorLoad")}
           </p>
         ) : null}
-
         <div className="relative min-h-0 flex-1">
           <div
             ref={listRef}
@@ -1639,7 +1663,6 @@ function LibrarianPanelBody({
                   const usedIds =
                     messages.find((message) => message.id === messageId)
                       ?.usedMemoryItemIds ?? [];
-
                   const receipts =
                     appliedAccess === accessTick
                       ? (attachments[messageId] ?? [])
@@ -1742,6 +1765,12 @@ function LibrarianPanelBody({
                     </article>
                   ) : null;
                 }}
+                renderMessageFooter={(message) =>
+                  renderMemoryDisclosure(
+                    message.injectedMemory,
+                    "mt-2 max-w-[88%]",
+                  )
+                }
                 running={responding}
                 userLabel={t("you")}
               />
@@ -1779,7 +1808,6 @@ function LibrarianPanelBody({
             </Button>
           ) : null}
         </div>
-
         {view && appliedAccess === accessTick ? (
           <LibrarianWork
             key={`${ownerId}:${view.conversation.historyGeneration}:${accessTick}`}
@@ -1791,7 +1819,6 @@ function LibrarianPanelBody({
             onDecide={(card, decision) => void decideCard(card, decision)}
           />
         ) : null}
-
         {view && view.queuedMessages.length > 0 ? (
           <ul
             aria-label={t("queuedLabel")}
@@ -1820,7 +1847,6 @@ function LibrarianPanelBody({
             ))}
           </ul>
         ) : null}
-
         <form
           className="sticky bottom-0 border-t border-line bg-paper px-4 py-3"
           onSubmit={(event) => {
@@ -2010,10 +2036,50 @@ function LibrarianPanelBody({
           </div>
         </ConfirmDialog>
       ) : null}
+      {open && forgetTarget ? (
+        <PersonalMemoryForgetDialog
+          target={forgetTarget}
+          onClose={() => setForgetTarget(null)}
+          onCurated={reconcileCuration}
+        />
+      ) : null}
       <LibrarianMemoryDialog
         open={memoryOpen}
         onClose={() => setMemoryOpen(false)}
       />
     </>
+  );
+}
+
+function effectiveLibrarianSubject(
+  subject: LibrarianSubject | null,
+  includeWorkspaceKnowledge: boolean,
+): LibrarianSubject | null {
+  if (!subject && includeWorkspaceKnowledge) return null;
+
+  return {
+    ...(subject ?? {}),
+    ...(includeWorkspaceKnowledge ? {} : { includeWorkspaceKnowledge: false }),
+  };
+}
+
+function WorkspaceKnowledgeToggle({
+  checked,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}): ReactElement {
+  return (
+    <CheckboxField
+      isSelected={checked}
+      labelClassName="cursor-pointer text-[11px] font-normal text-mute"
+      testId="librarian-include-workspace-knowledge"
+      onChange={onChange}
+    >
+      {label}
+    </CheckboxField>
   );
 }

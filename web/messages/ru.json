@@ -466,7 +466,7 @@
     "switchProjects": "Проекты",
     "switchLabel": "Главный экран",
     "incoming": "Входящие задачи",
-    "knowledge": "Знания"
+    "knowledge": "Память и знания"
   },
   "studio": {
     "catalog": {
@@ -2525,6 +2525,7 @@
       "reset": "Сбросить к умолчаниям",
       "saved": "Сохранено"
     },
+    "brainAmbientMemoryEnabled": "Автоматически использовать память на платформе",
     "brainTitle": "Провайдеры Мозга проекта",
     "brainHint": "Провайдеры эмбеддингов и дистилляции для памяти проектов. API-ключи хранятся как ссылки env:NAME, никогда как сами значения. Смена модели или размерности эмбеддингов запускает недеструктивную переиндексацию — не миграцию схемы.",
     "brainEmbeddingSection": "Эмбеддинги",
@@ -2560,7 +2561,8 @@
     "brainProjectionFlow": "Флоу проекции",
     "brainProjectionFlowNone": "Нет",
     "brainProjectSaved": "Сохранено",
-    "brainNotConfigured": "Сначала настройте провайдер эмбеддингов и модель дистилляции платформы (админ-настройки), затем включайте.",
+    "brainAmbientLabel": "Контекст памяти для новых запусков",
+    "brainAmbientInherit": "По настройке платформы",
     "evaluationLabTitle": "Лаборатория оценки",
     "evaluationLabSub": "Методологии, панели судей и профили оценки для воспроизводимых оценок Исследований.",
     "fieldDescription": "Описание",
@@ -2672,7 +2674,11 @@
     "rejectReason": "Причина",
     "reviewInInbox": "Открыть проверку во входящих",
     "emptyProposals": "Предложений нет.",
-    "structuredKnowledge": "Структурированные записи знаний"
+    "structuredKnowledge": "Структурированные записи знаний",
+    "recentRecordsTitle": "Недавняя память и проиндексированные источники",
+    "enableBrainTitle": "Индексация Project Brain отключена",
+    "enableBrainBody": "Включите Project Brain для индексации источников и автоматического контекста памяти.",
+    "enableBrain": "Включить Project Brain"
   },
   "newtask": {
     "title": "Новая задача",
@@ -3086,6 +3092,11 @@
     "closeAndSync": "Закрыть и синхронизироваться"
   },
   "run": {
+    "memorySummary": {
+      "title": "Контекст памяти",
+      "attemptHeading": "Попытка {attemptId}",
+      "legacyHashNote": "Хэш памяти агента (устар.): {hash}"
+    },
     "humanDecisionHistory": {
       "title": "Решения участников",
       "empty": "В этом запуске пока нет решений с указанием автора.",
@@ -7382,7 +7393,8 @@
     "memoryProjectSlug": "Идентификатор проекта",
     "memorySave": "Сохранить",
     "memoryCancelEdit": "Отменить изменение",
-    "memoryError": "Не удалось изменить память. Проверьте текущее состояние и попробуйте ещё раз."
+    "memoryError": "Не удалось изменить память. Проверьте текущее состояние и попробуйте ещё раз.",
+    "includeWorkspaceKnowledge": "Учитывать знания пространства"
   },
   "operationalAgents": {
     "title": "Результат операции",
@@ -8297,7 +8309,8 @@
     "reviewWorkspace": "На рассмотрении",
     "agentMemory": "Память агентов",
     "inboxLink": "Открыть входящие",
-    "title": "Мозг компании",
+    "title": "Память и знания",
+    "browseSearch": "Обзор и поиск",
     "eyebrow": "Знания и доказательства",
     "subtitle": "Проверяйте утверждения, источники и решения рецензентов. Владение и доступ задаются отдельно.",
     "navigation": "Навигация по знаниям",
@@ -8508,7 +8521,126 @@
     "evidenceDiagnostic": {
       "record_evidence_missing": "Сохранённое доказательство недоступно; метаданные источника не восстанавливались.",
       "proposal_source_capture_missing": "Сохранённый снимок источника предложения сейчас недоступен."
-    }
+    },
+    "disclosure": {
+      "lookupHeader": "Поиск инструментом · {count, plural, one {# результат} few {# результата} many {# результатов} other {# результата}}",
+      "originalMessageUnrecorded": "Исходное сообщение в переписке не сохранено.",
+      "originalTextUnrecorded": "Исходный текст не сохранён.",
+      "headerLabel": "Контекст памяти · {count, plural, one {# факт} few {# факта} many {# фактов} other {# факта}}",
+      "modeHybrid": "Гибридный",
+      "modeLexical": "Лексический",
+      "scope": {
+        "personal": "Личная",
+        "project": "Проект",
+        "company": "Компания",
+        "vault": "Хранилище"
+      },
+      "badge": {
+        "note": "Заметка",
+        "active": "Активно",
+        "verified": "Проверено",
+        "stale": "Устарело"
+      },
+      "maskedTitle": "Скрытый элемент памяти",
+      "maskedBody": "Скрыто текущими правами доступа ({reason}).",
+      "maskReason": {
+        "company_access_revoked": "доступ компании отозван",
+        "project_access_revoked": "доступ к проекту отозван",
+        "personal_memory_forgotten": "забытая личная память",
+        "personal_memory_unavailable": "личная память недоступна",
+        "vault_revision_redacted": "версия в хранилище отредактирована",
+        "vault_access_revoked": "доступ к хранилищу отозван",
+        "record_unavailable": "запись недоступна",
+        "access_revoked": "доступ отозван"
+      },
+      "openSource": "Открыть источник",
+      "markStale": "Отметить устаревшим",
+      "markingStale": "Отмечается…",
+      "markedStale": "Отмечено как устаревшее.",
+      "edit": "Изменить",
+      "forget": "Забыть",
+      "forgetConfirmBody": "Забыть эту личную запись и исключить её из будущего контекста во всех разговорах?",
+      "forgetting": "Удаляется…",
+      "forgotten": "Личная память забыта.",
+      "dismiss": "Скрыть",
+      "dismissing": "Скрывается…",
+      "dismissed": "Скрыто из этого шага.",
+      "actionError": "Не удалось обновить элемент памяти."
+    },
+    "statusStrip": {
+      "modeHybrid": "Гибридный поиск (вектор + текст)",
+      "modeLexical": "Только текстовый поиск",
+      "indexedRecords": "{count, number} записей",
+      "indexedChunks": "{count, number} фрагментов",
+      "lastIndexedLabel": "Последняя индексация",
+      "neverIndexed": "Ещё не индексировалось",
+      "reindexNow": "Переиндексировать",
+      "reindexing": "Переиндексация…",
+      "noEnabledSources": "Нет включённых источников для переиндексации.",
+      "reindexStarted": "Запрос на переиндексацию поставлен в очередь.",
+      "openSettings": "Настроить эмбеддинги",
+      "errorAccess": "Текущие права не разрешают переиндексацию.",
+      "errorConflict": "Переиндексация уже идёт или настройки изменились.",
+      "errorUnavailable": "Сервис индексации или эмбеддингов недоступен.",
+      "errorFailed": "Не удалось запустить переиндексацию."
+    },
+    "directEditor": {
+      "createHeading": "Добавить запись знаний",
+      "editHeading": "Редактировать запись знаний",
+      "ownerLabel": "Владелец",
+      "ownerPlaceholder": "Выберите владельца",
+      "kindLabel": "Вид",
+      "titleLabel": "Название",
+      "titlePlaceholder": "Краткое название",
+      "contentLabel": "Содержание",
+      "contentPlaceholder": "Введите текст заметки или процедуры…",
+      "basisLabel": "Основание",
+      "tagsLabel": "Теги (через запятую)",
+      "tagsPlaceholder": "postgres, миграции, ops",
+      "reasonLabel": "Причина изменения",
+      "reasonPlaceholder": "Почему обновляется эта запись?",
+      "submitCreate": "Сохранить заметку",
+      "submitEdit": "Сохранить изменения",
+      "saving": "Сохранение…",
+      "createdToast": "Запись знаний сохранена.",
+      "updatedToast": "Запись знаний обновлена.",
+      "validationOwner": "Выберите владельца перед сохранением.",
+      "validationTitle": "Укажите название.",
+      "validationContent": "Введите содержание.",
+      "validationReason": "Укажите причину изменения при редактировании.",
+      "errorStaleRevision": "Запись изменилась. Обновите страницу и проверьте последнюю редакцию перед сохранением.",
+      "errorDuplicateContent": "Активная запись с таким же содержанием уже существует.",
+      "errorHumanOnly": "Прямое редактирование знаний доступно только авторизованным пользователям.",
+      "errorIdempotencyMismatch": "Ключ сохранения уже использован для другого содержимого. Повторите попытку."
+    },
+    "addNote": "Добавить заметку",
+    "editRecord": "Редактировать",
+    "markStale": "Отметить устаревшим",
+    "markCurrent": "Отметить актуальным",
+    "markedCurrent": "Отмечено как актуальное.",
+    "openPersonalMemory": "Открыть личную память",
+    "verificationDetails": "Детали верификации",
+    "confirmationDecisionId": "Идентификатор подтверждения",
+    "acceptAndConfirm": "Принять и подтвердить",
+    "acceptWithoutConfirming": "Принять без подтверждения",
+    "acceptedAndConfirmedToast": "Предложение принято и подтверждено.",
+    "acceptedToast": "Предложение принято.",
+    "rejectedToast": "Предложение отклонено.",
+    "decisionReasonPlaceholder": "Укажите обоснование решения…",
+    "titlePlaceholder": "Краткий заголовок",
+    "assertionPlaceholder": "Сформулируйте утверждение или правило…",
+    "witnessReferencePlaceholder": "Вставьте точный ID свидетельства или выберите выше",
+    "sourceTitlePlaceholder": "Название сохранённого источника",
+    "sourceTextPlaceholder": "Вставьте подтверждающий текст источника…",
+    "missingReasonPlaceholder": "Объясните, почему отсутствует подтверждение…",
+    "limitationsPlaceholder": "Укажите ограничения или оговорки…",
+    "witnessPickerSearchLabel": "Поиск недавних свидетельств",
+    "witnessPickerSearchPlaceholder": "Фильтр по ID, селектору или версии…",
+    "witnessPickerBrowse": "Найти свидетельства",
+    "witnessPickerResultsLabel": "Найденные свидетельства",
+    "witnessPickerEmpty": "Доступные свидетельства не найдены.",
+    "witnessPickerError": "Не удалось загрузить свидетельства.",
+    "enableBrainSuccess": "Project Brain включён."
   },
   "findings": {
     "title": "Выводы со ссылками на доказательства",
@@ -8739,6 +8871,7 @@
     "cancel": "Отмена",
     "manageSpace": "Управление пространством",
     "renameTitle": "Параметры пространства",
+    "ambientCompanyKnowledgeEnabled": "Учитывать знания компании в ответах Библиотекаря пространства",
     "renameSave": "Сохранить параметры",
     "saving": "Сохранение…",
     "projectsTitle": "Подключённые проекты",

@@ -3060,6 +3060,20 @@
       "when": 1796294369405,
       "tag": "0440_scratch_run_visibility",
       "breakpoints": true
+    },
+    {
+      "idx": 441,
+      "version": "7",
+      "when": 1796307678263,
+      "tag": "0441_ambient_memory_defaults",
+      "breakpoints": true
+    },
+    {
+      "idx": 442,
+      "version": "7",
+      "when": 1796308091584,
+      "tag": "0442_scratch_ambient_sources",
+      "breakpoints": true
     }
   ]
 }

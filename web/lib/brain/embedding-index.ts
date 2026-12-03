@@ -32,6 +32,19 @@ export function embeddingIndexName(model: string, dimensions: number): string {
   return `brain_embeddings_hnsw_${slug}_${dimensions}`;
 }
 
+export function agentMemoryEmbeddingIndexName(
+  model: string,
+  dimensions: number,
+): string {
+  const slug = model
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 24);
+
+  return `agent_memory_embeddings_hnsw_${slug}_${dimensions}`;
+}
+
 // Idempotently create the HNSW expression index for one embedding generation.
 // Returns the index name (for logging / test assertion).
 export async function ensureEmbeddingIndex(
@@ -65,6 +78,39 @@ export async function ensureEmbeddingIndex(
       `CREATE INDEX IF NOT EXISTS "${indexName}" ON "brain_embeddings" ` +
         `USING hnsw ((vector::vector(${dimensions})) vector_cosine_ops) ` +
         `WHERE embedding_model = '${modelLiteral}' AND embedding_dimensions = ${dimensions}`,
+    ),
+  );
+
+  return indexName;
+}
+
+export async function ensureAgentMemoryEmbeddingIndex(
+  db: Executor,
+  model: string,
+  dimensions: number,
+): Promise<string> {
+  if (!model || !model.trim()) {
+    throw new MaisterError(
+      "CONFIG",
+      "embedding model is required to build the HNSW index",
+    );
+  }
+
+  if (!Number.isInteger(dimensions) || dimensions < 1) {
+    throw new MaisterError(
+      "CONFIG",
+      `embedding dimensions must be a positive integer (got ${dimensions})`,
+    );
+  }
+
+  const indexName = agentMemoryEmbeddingIndexName(model, dimensions);
+  const modelLiteral = model.replace(/'/g, "''");
+
+  await db.execute(
+    sql.raw(
+      `CREATE INDEX IF NOT EXISTS "${indexName}" ON "agent_memory_embeddings" ` +
+        `USING hnsw ((vector::vector(${dimensions})) vector_cosine_ops) ` +
+        `WHERE model = '${modelLiteral}' AND dimensions = ${dimensions} AND state = 'ready'`,
     ),
   );
 

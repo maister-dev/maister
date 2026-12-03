@@ -8,6 +8,7 @@ import type { KnowledgePrincipal } from "./knowledge-types";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
+import { authorizeScratchAmbientSources } from "./scratch-ambient-sources";
 import { assertNativeWorkspaceMode } from "./knowledge-workspace-policy";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
@@ -56,7 +57,7 @@ export function runDisclosureGovernedSql(refs: {
 }): ReturnType<typeof sql<boolean>> {
   return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)} OR EXISTS (
     SELECT 1 FROM scratch_runs product_followup WHERE product_followup.run_id=${refs.id}
-      AND product_followup.product_source IS NOT NULL), false)`;
+      AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL)), false)`;
 }
 
 async function vaultRunRestrictions(
@@ -136,6 +137,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       SELECT source.refused, runs.id, runs.project_id,
         ${runKnowledgeEnrolledSql(sql`runs.knowledge_access`, sql`runs.result_contract`)} AS enrolled,
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
+        source_scratch.ambient_sources AS scratch_sources,
         (source.is_source AND
           ${scratchRunVisibleSql(scratchSourceViewerSql(recipient), { scratchRuns: "source_scratch" })} IS NOT TRUE) AS scratch_source_refused
         FROM classified_sources source LEFT JOIN runs ON runs.id=source.id
@@ -164,7 +166,10 @@ export async function authorizeRunsKnowledgeDisclosure(
     (row) => row.has_vault === true && row.enrolled !== true,
   );
 
-  if (!governed.length && !privateRuns.length) return;
+  const scratchRuns = classifications.filter(
+    (row) => row.scratch_sources != null,
+  );
+  if (!governed.length && !privateRuns.length && !scratchRuns.length) return;
   if (!recipient)
     throw new MaisterError(
       "CONFIG",
@@ -193,6 +198,17 @@ export async function authorizeRunsKnowledgeDisclosure(
   );
   const disclosed: KnowledgeAccessRestriction[] = [];
   let sourceChecks = 0;
+
+  for (const row of scratchRuns) {
+    const access = await authorizeScratchAmbientSources(
+      tx,
+      recipient,
+      row.scratch_sources,
+      baseline,
+    );
+    sourceChecks += access.visited.length;
+    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+  }
 
   for (const row of privateRuns) {
     const access = await authorizeSourceRestrictions(
@@ -262,7 +278,7 @@ export async function readableKnowledgeRunIds(
       const rows = (
         await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
-        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND follow.product_source IS NOT NULL) AS product_followup FROM runs
+        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND (follow.product_source IS NOT NULL OR follow.ambient_sources IS NOT NULL)) AS product_followup FROM runs
         WHERE id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,
@@ -408,7 +424,7 @@ export async function protectRunKnowledgeStream(
   try {
     const [run] = (
       await db.execute(sql`
-        SELECT ${runDisclosureGovernedSql({
+        SELECT runs.run_kind='scratch' OR ${runDisclosureGovernedSql({
           id: sql`runs.id`,
           knowledgeAccess: sql`runs.knowledge_access`,
           resultContract: sql`runs.result_contract`,

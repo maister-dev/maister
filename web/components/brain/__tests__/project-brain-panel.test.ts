@@ -8,7 +8,18 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams("tab=brain"),
 }));
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key,
+}));
+vi.mock("next-intl/server", () => ({
+  getTranslations: async () => (key: string) => key,
+  getFormatter: async () => ({ dateTime: (d: Date) => d.toISOString() }),
+}));
+vi.mock("@/components/feedback/feedback-provider", () => ({
+  useFeedback: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
 
 import {
   ProjectBrainPanel,
@@ -85,12 +96,27 @@ const labels: ProjectBrainPanelLabels = {
   memoryUnavailable: "Memory unavailable",
 };
 
-function render(query = "decision"): string {
+function render(
+  query = "decision",
+  extraProps: {
+    brainEnabled?: boolean;
+    healthStatus?: {
+      retrievalMode: "hybrid" | "lexical-only";
+      indexedCount: number;
+      chunkCount: number;
+      lastIndexedAt: string | null;
+      embeddingModel: string | null;
+      embeddingDimensions: number | null;
+    };
+  } = {},
+): string {
   return renderToStaticMarkup(
     createElement(ProjectBrainPanel, {
       slug: "demo",
       query,
       labels,
+      brainEnabled: extraProps.brainEnabled,
+      healthStatus: extraProps.healthStatus,
       indexStatus: {
         activeJobs: [
           {
@@ -123,6 +149,11 @@ function render(query = "decision"): string {
           preview: "Projection goes through normal task promotion.",
           confidence: 0.73,
           pointer: null,
+          snippet: [
+            { text: "Projection goes through normal ", match: false },
+            { text: "decision", match: true },
+            { text: " promotion.", match: false },
+          ],
         },
         {
           id: "chunk-1",
@@ -202,11 +233,30 @@ describe("ProjectBrainPanel", () => {
     expect(html).not.toContain("Brain rule");
   });
 
-  it("shows the search prompt instead of memory results for an empty query", () => {
+  it("renders recent items by default without a search-only blank wall when query is empty", () => {
     const html = render("");
 
-    expect(html).toContain("Search first");
-    expect(html).not.toContain("Use task projection");
-    expect(html).not.toContain("Brain proposals produce authored drafts.");
+    expect(html).not.toContain("Search first");
+    expect(html).toContain("Use task projection");
+    expect(html).toContain("Brain proposals produce authored drafts.");
+  });
+
+  it("renders highlighted <mark> snippets, BrainStatusStrip, and enable Brain CTA when brainEnabled is false", () => {
+    const html = render("decision", {
+      brainEnabled: false,
+      healthStatus: {
+        retrievalMode: "lexical-only",
+        indexedCount: 2,
+        chunkCount: 3,
+        lastIndexedAt: "2026-07-03T00:00:00.000Z",
+        embeddingModel: null,
+        embeddingDimensions: null,
+      },
+    });
+
+    expect(html).toContain("<mark");
+    expect(html).toContain(">decision</mark>");
+    expect(html).toContain('data-testid="brain-status-strip"');
+    expect(html).toContain('data-testid="brain-enable-cta"');
   });
 });

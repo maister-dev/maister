@@ -24,6 +24,7 @@ import { FilterBar } from "@/components/filters/filter-bar";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SelectField } from "@/components/ui/select-field";
 import { ClearFiltersButton } from "@/components/filters/clear-filters-button";
+import { KnowledgeProposalDecisionBar } from "@/components/brain/knowledge-proposal-decision-bar";
 import { ProposalReviewDetails } from "@/components/inbox/proposal-review-details";
 import { Tabs } from "@/components/navigation/tabs";
 import { Button } from "@/components/ui/button";
@@ -267,7 +268,10 @@ function ReviewPreview({
     }
   }
 
-  function decide(decision: "accept" | "reject") {
+  function decide(
+    decision: "accept" | "reject",
+    options?: { acceptAndConfirm?: boolean },
+  ) {
     if (!detail?.allowed.includes(decision)) return;
     const trimmed = reason.trim();
 
@@ -278,6 +282,14 @@ function ReviewPreview({
         decision,
         requestKey: crypto.randomUUID(),
         ...(trimmed && { reason: trimmed }),
+        ...(decision === "accept" &&
+        options?.acceptAndConfirm &&
+        kind === "knowledge"
+          ? {
+              acceptAndConfirm: true,
+              confirmReason: trimmed,
+            }
+          : {}),
       }),
     );
   }
@@ -355,40 +367,23 @@ function ReviewPreview({
         </div>
       ) : null}
       {pending && detail && detail.allowed.length ? (
-        <div className="space-y-2">
-          <TextField
-            disabled={submitting || command !== null}
-            label={t(
-              kind === "knowledge" ? "requiredReason" : "decisionReason",
-            )}
-            maxLength={2000}
-            value={reason}
-            onChange={setReason}
-          />
-          <div className="flex flex-wrap gap-2">
-            {detail.allowed.includes("accept") ? (
-              <Button
-                isDisabled={
-                  actionsDisabled || (kind === "knowledge" && !reason.trim())
-                }
-                size="sm"
-                onPress={() => decide("accept")}
-              >
-                {t("acceptReviewed")}
-              </Button>
-            ) : null}
-            {detail.allowed.includes("reject") ? (
-              <Button
-                isDisabled={actionsDisabled || !reason.trim()}
-                size="sm"
-                variant="danger"
-                onPress={() => decide("reject")}
-              >
-                {t("rejectReviewed")}
-              </Button>
-            ) : null}
-          </div>
-        </div>
+        <KnowledgeProposalDecisionBar
+          canAccept={detail.allowed.includes("accept")}
+          canAcceptAndConfirm={
+            detail.kind === "knowledge" && detail.canAcceptAndConfirm === true
+          }
+          canReject={detail.allowed.includes("reject")}
+          disabled={actionsDisabled}
+          reason={reason}
+          reasonLabel={t(
+            kind === "knowledge" ? "requiredReason" : "decisionReason",
+          )}
+          requireReasonForAccept={kind === "knowledge"}
+          onDecision={({ decision, acceptAndConfirm }) =>
+            decide(decision, { acceptAndConfirm })
+          }
+          onReasonChange={setReason}
+        />
       ) : null}
       {failure ? (
         <div className="flex flex-wrap items-center gap-2" role="alert">

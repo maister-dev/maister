@@ -42,6 +42,7 @@ import { knowledgeRevisionReadPolicyCte } from "./knowledge-query-policy";
 import { knowledgeConflictEdges } from "./knowledge-conflict-query";
 
 import {
+  isSpaceCompanyKnowledgeEnabled,
   lockSpaceKnowledgeRead,
   recordSpaceKnowledgeRead,
 } from "@/lib/spaces/knowledge-disclosure";
@@ -82,12 +83,24 @@ export async function getKnowledgeRecord(
       await resolveKnowledgePrincipal(tx, principal, "knowledge:read");
       if (selected) {
         const { rows } = await tx.execute(
-          sql`SELECT project_id FROM brain_items WHERE id=${selector.recordId}`,
+          sql`SELECT project_id, company_id FROM brain_items WHERE id=${selector.recordId}`,
         );
         const projectId = rows[0]?.project_id;
+        const companyId = rows[0]?.company_id;
 
-        if (typeof projectId !== "string" || !selected.includes(projectId))
+        if (typeof projectId === "string") {
+          if (!selected.includes(projectId))
+            throw unavailableKnowledgeReference();
+        } else if (
+          projectId === null &&
+          typeof companyId === "string" &&
+          spaceRead
+        ) {
+          if (!(await isSpaceCompanyKnowledgeEnabled(tx, spaceRead.turnId)))
+            throw unavailableKnowledgeReference();
+        } else {
           throw unavailableKnowledgeReference();
+        }
       }
       const result = await readKnowledgeRecord(tx, principal, selector);
 
@@ -150,8 +163,10 @@ export async function readKnowledgeRecord(
   const row = (
     await tx.execute(sql`
     SELECT i.id,i.project_id,i.company_id,i.status,i.visibility,i.updated_at,
+      CASE WHEN r.revision=i.current_revision THEN i.tags END AS tags,c.edit_reason,
       r.revision,r.title,r.assertion,r.kind,r.basis,r.attribution,r.freshness,r.limitations,r.missing_evidence,r.source_restrictions,r.provenance
-    FROM brain_items i JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=${revision} WHERE i.id=${selector.recordId}
+    FROM brain_items i JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=${revision}
+    LEFT JOIN brain_record_changes c ON c.record_id=r.record_id AND c.accepted_revision=r.revision WHERE i.id=${selector.recordId}
   `)
   ).rows[0];
 
@@ -203,11 +218,18 @@ export async function readKnowledgeRecord(
   ];
 
   const fresh = row.freshness as KnowledgeRecordDto["freshness"];
+  const freshnessOverride = (
+    await tx.execute(
+      sql`SELECT state FROM brain_freshness_overrides WHERE record_id=${selector.recordId} AND record_revision=${revision} ORDER BY override_sequence DESC LIMIT 1`,
+    )
+  ).rows[0];
   const parsed = knowledgeRecordSchema.safeParse({
     id: row.id,
     owner: knowledgeOwner(row),
     revision,
     title: row.title,
+    ...(row.tags != null && { tags: row.tags }),
+    ...(row.edit_reason != null && { editReason: row.edit_reason }),
     assertion,
     assertionTruncated,
     kind: row.kind,
@@ -220,6 +242,9 @@ export async function readKnowledgeRecord(
     attribution: row.attribution,
     freshness: {
       ...fresh,
+      ...(typeof freshnessOverride?.state === "string"
+        ? { state: freshnessOverride.state }
+        : {}),
       observedAt: knowledgeTimestamp(fresh.observedAt),
       sourceAt: knowledgeTimestamp(fresh.sourceAt),
       capturedAt: knowledgeTimestamp(fresh.capturedAt),
@@ -387,6 +412,7 @@ function retainedLimitations(
     );
   if (
     provenance !== "submitted" &&
+    provenance !== "human_direct" &&
     provenance !== "legacy_migration" &&
     provenance !== "legacy_writer"
   )

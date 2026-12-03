@@ -131,7 +131,7 @@ export function buildRunContext(args: BuildRunContextArgs): RunContextFile {
     nodes,
     gates,
     promoted,
-    ...(args.brain ? { brain: args.brain } : {}),
+    ...(args.brain && !usesStructuredKnowledgeContext(args) ? { brain: args.brain } : {}),
   };
 }
 

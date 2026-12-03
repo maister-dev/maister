@@ -56,6 +56,7 @@ import {
   loadCronLaunchEvidence,
   liveAgentScheduleId,
 } from "@/lib/agents/scheduled-request-store";
+import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import {
   assertPreparedTasklessAgentFlowCarrierAdmission,
@@ -164,12 +165,21 @@ import { hostForSelection } from "@/lib/execution-host/resolver";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { assertBoundTaskLaunchHost, assertProjectExecutionHost } from "@/lib/execution-host/project-preference";
-import { captureWorkspaceBundles, captureWorkspaceFlowAssets } from "@/lib/execution-host/workspace-input-capture";
+import {
+  assertBoundTaskLaunchHost,
+  assertProjectExecutionHost,
+} from "@/lib/execution-host/project-preference";
+import {
+  captureWorkspaceBundles,
+  captureWorkspaceFlowAssets,
+} from "@/lib/execution-host/workspace-input-capture";
 import { captureAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { captureAddressedFlowContexts } from "@/lib/context-mounts/addressed-capture";
-import { addressedFlowUsesPackageAssets, captureAddressedFlowWorkloads } from "@/lib/flows/addressed-workload-input";
+import {
+  addressedFlowUsesPackageAssets,
+  captureAddressedFlowWorkloads,
+} from "@/lib/flows/addressed-workload-input";
 import {
   observeSelectedWorkspaceRevision,
   reserveHostWorkspace,
@@ -993,10 +1003,17 @@ async function* executeFlowLaunch(
     : project.defaultExecutionHostId;
   const placementHost = placementHostId
     ? await hostForSelection(hostDb, placementHostId)
-    : await localHost({ db: hostDb, force: configuredSelectedExecutionEndpoint() !== null });
+    : await localHost({
+        db: hostDb,
+        force: configuredSelectedExecutionEndpoint() !== null,
+      });
   const placementTransport = transportForExecutionHost(placementHost);
+
   if (!accepted) assertProjectExecutionHost(project, placementHost);
-  assertBoundTaskLaunchHost(accepted?.intent.effectiveExecutionHostId, placementHost);
+  assertBoundTaskLaunchHost(
+    accepted?.intent.effectiveExecutionHostId,
+    placementHost,
+  );
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
 
@@ -1210,7 +1227,12 @@ async function* executeFlowLaunch(
       ? { ...storedRevision, installedPath: accepted.flowAssetsPath }
       : storedRevision;
 
-    assertFlowLaunchable(flow.flowRefId, flow, revision ?? null, hostPreparesWorkspace ? "selectedHost" : "manager");
+    assertFlowLaunchable(
+      flow.flowRefId,
+      flow,
+      revision ?? null,
+      hostPreparesWorkspace ? "selectedHost" : "manager",
+    );
     const projectFlowDefaultRunnerId = await requireReadyDeclaredFlowRunner(
       _db,
       flow.id,
@@ -1236,11 +1258,17 @@ async function* executeFlowLaunch(
     const unsupportedNode = hostPreparesWorkspace
       ? manifest.nodes.find((node) => node.type === "consensus")
       : undefined;
+
     if (unsupportedNode)
       throw new MaisterError(
         "PRECONDITION",
         "Consensus requires a manager-local workspace. Choose the local execution host or remove the consensus node.",
-        { details: { reason: "workspace_protocol_unsupported", nodeId: unsupportedNode.id } },
+        {
+          details: {
+            reason: "workspace_protocol_unsupported",
+            nodeId: unsupportedNode.id,
+          },
+        },
       );
 
     const flowPublicationGrant =
@@ -1749,8 +1777,15 @@ async function* executeFlowLaunch(
     const requestedBaseCommit =
       input.baseCommit ?? taskAdmission.baseCommit ?? undefined;
     let baseCommit: string;
+
     if (hostPreparesWorkspace) {
-      baseCommit = requestedBaseCommit ?? await observeSelectedWorkspaceRevision(project.id, base, placementTransport);
+      baseCommit =
+        requestedBaseCommit ??
+        (await observeSelectedWorkspaceRevision(
+          project.id,
+          base,
+          placementTransport,
+        ));
     } else {
       // Refresh origin (read-only: updates remote-tracking refs, never the working
       // tree) so the branch allow-list and the base commit reflect the freshest
@@ -1978,8 +2013,8 @@ async function* executeFlowLaunch(
               )
               .map((r) => r.capabilityRefId),
           });
-      const resolvedCapabilitySet =
-        accepted?.settings.resolvedCapabilitySet ?? {
+      const resolvedCapabilitySet = accepted?.settings
+        .resolvedCapabilitySet ?? {
         ...buildResolvedCapabilitySet({
           records: includeCapturedPlatformMcpTargets(snapshotRecords, delivery),
           flowRevisionId: revision.id,
@@ -2066,53 +2101,81 @@ async function* executeFlowLaunch(
           }),
         );
 
-      const setupRevisionId = hostPreparesWorkspace &&
+      const setupRevisionId =
+        hostPreparesWorkspace &&
         (revision.setupStatus === "done" || revision.setupStatus === "pending")
-        ? revision.id : undefined;
-      const flowAssets = hostPreparesWorkspace &&
+          ? revision.id
+          : undefined;
+      const flowAssets =
+        hostPreparesWorkspace &&
         (setupRevisionId || addressedFlowUsesPackageAssets(compiled))
-        ? await captureWorkspaceFlowAssets(revision.installedPath)
-        : [];
-      if (setupRevisionId && (revision.execTrust !== "trusted" ||
-        !flowAssets.some(({ path }) => path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh")))
+          ? await captureWorkspaceFlowAssets(revision.installedPath)
+          : [];
+
+      if (
+        setupRevisionId &&
+        (revision.execTrust !== "trusted" ||
+          !flowAssets.some(
+            ({ path }) => path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh",
+          ))
+      )
         throw new MaisterError(
           "PRECONDITION",
           "Selected supervisor setup requires a trusted, frozen Flow setup.sh",
           { details: { reason: "workspace_setup_unavailable" } },
         );
-      const [parentCapture] = hostPreparesWorkspace && input.parentRunId
-        ? await (_db as ExecutionDb).select({ knowledgeAccess: runs.knowledgeAccess })
-            .from(runs).where(eq(runs.id, input.parentRunId))
-        : [];
-      const personaScope = input.specialistAssignment ||
-        usesStructuredKnowledgeContext({ resultContract, knowledgeAccess: parentCapture?.knowledgeAccess })
-        ? "structured" : "ordinary";
+      const [parentCapture] =
+        hostPreparesWorkspace && input.parentRunId
+          ? await (_db as ExecutionDb)
+              .select({ knowledgeAccess: runs.knowledgeAccess })
+              .from(runs)
+              .where(eq(runs.id, input.parentRunId))
+          : [];
+      const personaScope =
+        input.specialistAssignment ||
+        usesStructuredKnowledgeContext({
+          resultContract,
+          knowledgeAccess: parentCapture?.knowledgeAccess,
+        })
+          ? "structured"
+          : "ordinary";
       const workspaceInputs = hostPreparesWorkspace
         ? [
-            ...captureAddressedFlowWorkloads(compiled, manifest.requirements, setupRevisionId),
-            ...flowAssets,
-            ...await captureAddressedFlowPersonas(
-              _db as ExecutionDb, project.id, compiled, agentId ?? null, personaScope,
+            ...captureAddressedFlowWorkloads(
+              compiled,
+              manifest.requirements,
+              setupRevisionId,
             ),
-            ...await captureAddressedFlowContexts(
+            ...flowAssets,
+            ...(await captureAddressedFlowPersonas(
+              _db as ExecutionDb,
+              project.id,
+              compiled,
+              agentId ?? null,
+              personaScope,
+            )),
+            ...(await captureAddressedFlowContexts(
               _db as ExecutionDb,
               Array.from(compiled.nodes.values(), (node) => ({
                 stepId: node.id,
-                repositories: capabilityBearingSettings(node.nodeType, node.settings)
-                  ?.context_repos,
+                repositories: capabilityBearingSettings(
+                  node.nodeType,
+                  node.settings,
+                )?.context_repos,
               })),
               agentId ? null : ctx.actorUserId,
               placementTransport,
-            ),
-            ...await captureWorkspaceBundles(_db as ExecutionDb, {
+            )),
+            ...(await captureWorkspaceBundles(_db as ExecutionDb, {
               projectId: project.id,
               runId,
               intentId: accepted?.intent.id,
               acceptedBundles: accepted?.settings.capabilityBundles,
               delivery: resolvedCapabilitySet.delivery,
-            }),
+            })),
           ]
         : [];
+
       await _db.transaction(async (tx: any) => {
         await accepted?.beginBinding(tx);
         if (input.specialistAssignment && !agentId)
@@ -2216,6 +2279,11 @@ async function* executeFlowLaunch(
               { kind: "project_context", projectId: project.id },
             ],
           }));
+        const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
+          projectId: project.id,
+          flowOrAgentDefault: manifest.ambient_memory_enabled,
+          runOverride: input.brainContext ?? null,
+        });
         const insertedRun = await tx
           .insert(runs)
           .values({
@@ -2289,9 +2357,8 @@ async function* executeFlowLaunch(
             // ADR-121 (INV-9): auto-drain origin marker, set ONLY for runs minted
             // by the unified admission funnel.
             queueAdmittedAt: input.queueAdmitted ? new Date() : null,
-            // ADR-122 (T5.3): persist the launch-time ambient-brain decision.
-            // null = inherit the flow default at ambient-inject time (T4.3).
-            brainContext: input.brainContext ?? null,
+            // ADR-234: resolve & snapshot launch-time ambient-brain decision.
+            brainContext: resolvedBrainContext,
             // ADR-163: run-tree linkage + the launch-time delegation snapshot
             // for a delegated flow child. All four are written in THIS insert,
             // so a child is never briefly parentless; every terminal and
@@ -2478,6 +2545,7 @@ async function* executeFlowLaunch(
           targetBranch: target,
           promotionMode,
         };
+
         if (hostPreparesWorkspace) {
           await reserveHostWorkspace(
             tx as ExecutionDb,
@@ -2487,14 +2555,20 @@ async function* executeFlowLaunch(
               mode: "ownWorktree",
               repositoryId: project.id,
               commit: baseCommit,
-              inputDigest: accepted?.intent.inputDigest ?? contentDigest({
-                runId, baseCommit, resolvedCapabilitySet,
-              }),
+              inputDigest:
+                accepted?.intent.inputDigest ??
+                contentDigest({
+                  runId,
+                  baseCommit,
+                  resolvedCapabilitySet,
+                }),
             },
             workspaceInputs,
             {
               requirementProbeCount: manifest.requirements?.length ?? 0,
-              ...(setupRevisionId ? { flowSetupRevisionId: setupRevisionId } : {}),
+              ...(setupRevisionId
+                ? { flowSetupRevisionId: setupRevisionId }
+                : {}),
             },
           );
         } else {

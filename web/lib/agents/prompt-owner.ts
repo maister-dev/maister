@@ -66,6 +66,8 @@ import {
 } from "@/lib/db/schema";
 import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
 import { steerTurnIdOfRequeueKey } from "@/lib/execution-host/steer-settlement";
+import { agentPromptDispatchKey } from "./generation-turn";
+
 import { boundPromptBody, eventHorizon } from "@/lib/flows/graph/prompt-record";
 import {
   ADMISSIBLE_PROMPT_INCARNATION_STATES,
@@ -330,7 +332,7 @@ async function recordAgentPrompt(
     nodeAttemptId: null,
     role: "user",
     content: bounded.content,
-    promptDispatchKey: `agent_turn:${turn.variant}:${turn.id}:${turn.ordinal}`,
+    promptDispatchKey: agentPromptDispatchKey(turn),
     supervisorEventId: await eventHorizon(tx, turn.runId),
     delivery: "prompted",
   });

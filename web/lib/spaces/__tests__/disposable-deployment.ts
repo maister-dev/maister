@@ -118,17 +118,12 @@ export async function startDisposableDeployment(repo: string) {
       MAISTER_DEFAULT_PACKAGE_SOURCES: "",
     };
 
-    for (const args of [
-      [
-        "--import",
-        "tsx",
-        "--import",
-        "./scripts/_register-shim.mjs",
-        "lib/db/migrate.ts",
-      ],
-      ["--import", "tsx", "lib/db/migrate-brain.ts"],
-    ]) {
-      await exec(process.execPath, args, { cwd: web, env, timeout: 45_000 });
+    for (const script of ["lib/db/migrate.ts", "lib/db/migrate-brain.ts"]) {
+      await exec(
+        process.execPath,
+        ["--import", "tsx", "--import", "./scripts/_register-shim.mjs", script],
+        { cwd: web, env, timeout: 45_000 },
+      );
     }
     const log = await open(logPath, "a");
     const processWeb = spawn(

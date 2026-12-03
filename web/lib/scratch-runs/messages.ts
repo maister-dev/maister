@@ -46,6 +46,7 @@ export async function appendScratchMessage(
     delivery?: "queued" | "prompted" | "steered";
     steerCommandId?: string;
     viaOperationId?: string;
+    senderUserId?: string | null;
   },
 ): Promise<{ id: string; sequence: number }> {
   const state = await lockTranscriptState(tx, input.runId, null);
@@ -67,6 +68,7 @@ export async function appendScratchMessage(
     delivery: input.delivery ?? null,
     steerCommandId: input.steerCommandId ?? null,
     viaOperationId: input.viaOperationId ?? null,
+    senderUserId: input.senderUserId ?? null,
   });
   const duringTurn =
     input.delivery === "steered" || input.delivery === "queued";

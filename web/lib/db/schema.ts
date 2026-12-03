@@ -675,6 +675,7 @@ export const projects = pgTable(
     // unless platform embedding + distill config are set (a project can never be
     // enabled into an unharvest-able state).
     brainEnabled: boolean("brain_enabled").notNull().default(false),
+    ambientMemoryEnabled: boolean("ambient_memory_enabled"),
     taskKey: text("task_key").notNull().unique(),
     nextTaskNumber: integer("next_task_number").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
@@ -802,6 +803,9 @@ export const platformRuntimeSettings = pgTable(
       (): AnyPgColumn => platformAcpRunners.id,
       { onDelete: "set null" },
     ),
+    ambientMemoryEnabled: boolean("ambient_memory_enabled")
+      .notNull()
+      .default(true),
     workspaceIntegrityMaxSizeMiB: integer("workspace_integrity_max_size_mib"),
     workspaceIntegrityMaxDurationSeconds: integer(
       "workspace_integrity_max_duration_seconds",
@@ -6927,6 +6931,10 @@ export type ScratchAdapterLaunch = {
   postArgs?: string[];
 };
 
+export type ScratchAmbientSource =
+  | { tier: "owned"; recordId: string; revision: number }
+  | { tier: "indexed"; projectId: string; chunkId: string };
+
 export const scratchRuns = pgTable(
   "scratch_runs",
   {
@@ -6945,6 +6953,10 @@ export const scratchRuns = pgTable(
       { onDelete: "cascade" },
     ),
     name: text("name"),
+    ambientSources:
+      jsonb("ambient_sources").$type<
+        readonly (ScratchAmbientSource | null)[]
+      >(),
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
@@ -7095,6 +7107,9 @@ export const runMessages = pgTable(
       onDelete: "cascade",
     }),
     sequence: integer("sequence").notNull(),
+    senderUserId: text("sender_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     role: text("role", {
       enum: ["user", "assistant", "tool", "system"],
     }).notNull(),
@@ -14742,6 +14757,8 @@ export const agentMemoryNoteIndex = pgTable(
     headings: jsonb("headings").$type<string[]>().notNull(),
     state: text("state", { enum: ["ready", "repair"] }).notNull(),
     document: tsvector("document").notNull(),
+    // 4000-char prefix indexed by 0441 GIN FTS/trigram expression indexes (which live in SQL because @dbml/core rejects expression indexes).
+    bodySnippet: text("body_snippet"),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.vaultId, t.noteId] }),
@@ -15057,6 +15074,9 @@ export const spaces = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    ambientCompanyKnowledgeEnabled: boolean("ambient_company_knowledge_enabled")
+      .notNull()
+      .default(true),
     createdByUserId: text("created_by_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
@@ -15678,7 +15698,7 @@ export const spaceDiscussionTurnSources = pgTable(
     turnIdx: index("space_discussion_turn_sources_turn_idx").on(t.turnId),
     sourceKindCheck: check(
       "space_discussion_turn_sources_kind_check",
-      sql`${t.sourceKind} IN ('board','repo_file','brain','artifact','discussion','reference')`,
+      sql`${t.sourceKind} IN ('board','repo_file','brain','company_knowledge','artifact','discussion','reference')`,
     ),
     shapeCheck: check(
       "space_discussion_turn_sources_shape_check",
