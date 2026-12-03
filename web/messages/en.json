@@ -1516,7 +1516,7 @@
     "launchScratch": "Scratch run",
     "startScratchInProject": "Start scratch workspace in {project}",
     "launchHint": "From backlog · ad-hoc · resume idle",
-    "launchUnavailableHint": "Launches pause until the supervisor is ready.",
+    "launchUnavailableHint": "Launches assigned to the default supervisor wait until it is ready.",
     "newProject": "New project",
     "newProjectSub": "connect a repo · scaffold a new one",
     "emptyTitle": "No projects yet.",

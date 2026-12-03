@@ -10,14 +10,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { parseArgs, promisify } from "node:util";
-import { chromium, expect, type Browser } from "@playwright/test";
+import { chromium, expect, type Browser, type Page } from "@playwright/test";
 
 import { seedAdmin, WORKER_ADMIN } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  approveInstalledHost, pollingTaskTitle, prepareInstalledRun, startQueuedInstalledRun,
-  submitInstalledRun, verifyInstalledRun, verifyInstalledRunDiff,
+  approveInstalledHost, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, readInstalledHostArtifact, seedBusyHostTasks, seedUngrantedProjectTask,
+  startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
 } from "./stage-d-installed-run";
+import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 
 const exec = promisify(execFile);
 const hostname = "maister-stage-d.example.test";
@@ -25,7 +26,11 @@ const origin = `https://${hostname}`;
 const hostKey = `eh_${randomUUID().replaceAll("-", "")}`;
 const bootId = randomUUID();
 const storeId = randomUUID();
-const { values } = parseArgs({ options: { "release-dir": { type: "string" } } });
+const { values } = parseArgs({ options: {
+  "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
+} });
+assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
+assert(!values["previous-release-dir"] || values["third-host"], "An in-place upgrade requires the three-supervisor case");
 
 async function listen(server: Server, address: string | 0): Promise<void> {
   if (address === 0) server.listen(0, "127.0.0.1");
@@ -190,25 +195,14 @@ try {
   await page.locator('form button[type="submit"]').click();
   await page.waitForURL((url) => url.pathname !== "/login");
   const projectId = installed?.fixture.projectId;
-  const pending = projectId ? await startQueuedInstalledRun(page, projectId) : null;
   const settingsContext = await browser.newContext({
     ignoreHTTPSErrors: true, baseURL: origin, storageState: await context.storageState(),
   });
   const settings = await settingsContext.newPage();
-  await settings.goto("/settings");
-  await settings.getByRole("link", { name: /^Execution hosts/u }).click();
-  await settings.getByLabel("Host name").fill("Replica-owned supervisor");
-  const invitationResponse = settings.waitForResponse((response) => response.request().method() === "POST" &&
-    new URL(response.url()).pathname === "/api/admin/execution-hosts/invitations", { timeout: 25_000 });
-  await settings.getByRole("button", { name: "Generate one-time invitation" }).click();
-  assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
-  const invitation = settings.getByLabel("Invitation token");
-  await expect(invitation).toBeVisible({ timeout: 15_000 });
-
-  const socketPath = installed?.socketPath ?? join(root, "workload.sock");
-  if (installed) {
-    const [executable, ...args] = installed.workloadCommand;
-    const child = launch(args, installed.env, executable);
+  type InstalledHost = Awaited<ReturnType<typeof prepareInstalledHost>>;
+  async function startArchivedWorkload(artifact: InstalledHost): Promise<ChildProcess> {
+    const args = ["-c", artifact.activationScript, artifact.socketPath, process.execPath, artifact.main, "--workload-socket"];
+    const child = launch(args, artifact.env, "python3");
     children.push(child);
     const ready = Promise.withResolvers<void>();
     child.stdout.on("data", (chunk: Buffer) => {
@@ -218,42 +212,137 @@ try {
     const timer = setTimeout(() => ready.reject(new Error("Archived workload did not become ready")), 10_000);
     try {
       await ready.promise;
+      return child;
     } finally {
       clearTimeout(timer);
     }
-  } else {
-    const workload = httpServer((request, response) => {
-      response.setHeader("content-type", "application/json");
-      if (request.url === "/_workload/identity") response.end(JSON.stringify({ hostKey, bootId, storeId }));
-      else if (request.url === "/diagnostics?refresh=1")
-        response.end(JSON.stringify({ status: "ready", version, checkedAt: new Date().toISOString(), adapters: [], envRefs: [] }));
-      else response.writeHead(404).end("{}");
-    });
-    await listen(workload, socketPath);
-    servers.push(workload);
   }
-  const connectorDir = join(root, "connector");
-  await mkdir(connectorDir, { mode: 0o700 });
-  const connectorEnvironment = {
-    ...process.env, MAISTER_CONNECTOR_STATE_DIRECTORY: connectorDir, MAISTER_WORKLOAD_SOCKET: socketPath,
-    NODE_EXTRA_CA_CERTS: cert, HTTPS_PROXY: proxyUrl, NO_PROXY: "",
-  };
-  const supervisorEntry = join(process.cwd(), "../supervisor/src/main.ts");
-  const connectorArgs = installed ? ["--use-env-proxy", installed.main] : ["--use-env-proxy", "--import", "tsx", supervisorEntry];
-  const enrollment = launch([...connectorArgs, "--connector-cli", "enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], connectorEnvironment);
-  enrollment.stdout.resume();
-  enrollment.stdin.end((await invitation.inputValue()) + "\n");
-  assert.equal((await once(enrollment, "exit"))[0], 0, "The actual connector must redeem its invitation through the TLS proxy");
-  const connector = launch([...connectorArgs, "--connector"], connectorEnvironment);
-  connector.stdout.resume();
-  children.push(connector);
 
-  const readLease = async () => (await database.pool.query<{ host_id: string; generation: string; gateway_id: string; mode: string }>(
-    `SELECT lease.host_id, lease.generation::text, lease.gateway_id, lease.mode
+  function startConnector(args: readonly string[], env: NodeJS.ProcessEnv): ChildProcess {
+    const connector = launch([...args, "--connector"], env);
+    connector.stdout.resume();
+    children.push(connector);
+    return connector;
+  }
+
+  async function startEnrolledHost(label: string, artifact: InstalledHost | null) {
+    await settings.goto("/settings");
+    await settings.getByRole("link", { name: /^Execution hosts/u }).click();
+    await settings.getByLabel("Host name").fill(label);
+    const invitationResponse = settings.waitForResponse((response) => response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/admin/execution-hosts/invitations", { timeout: 25_000 });
+    await settings.getByRole("button", { name: "Generate one-time invitation" }).click();
+    assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
+    const invitation = settings.getByLabel("Invitation token");
+    await expect(invitation).toBeVisible({ timeout: 15_000 });
+
+    const socketPath = artifact?.socketPath ?? join(root, "workload.sock");
+    let workloadProcess: ChildProcess | undefined;
+    if (artifact) {
+      workloadProcess = await startArchivedWorkload(artifact);
+    } else {
+      const workload = httpServer((request, response) => {
+        response.setHeader("content-type", "application/json");
+        if (request.url === "/_workload/identity") response.end(JSON.stringify({ hostKey, bootId, storeId }));
+        else if (request.url === "/diagnostics?refresh=1")
+          response.end(JSON.stringify({ status: "ready", version, checkedAt: new Date().toISOString(), adapters: [], envRefs: [] }));
+        else response.writeHead(404).end("{}");
+      });
+      await listen(workload, socketPath);
+      servers.push(workload);
+    }
+    const connectorDir = join(artifact?.root ?? root, "connector");
+    await mkdir(connectorDir, { mode: 0o700 });
+    const connectorEnvironment = {
+      ...process.env, MAISTER_CONNECTOR_STATE_DIRECTORY: connectorDir, MAISTER_WORKLOAD_SOCKET: socketPath,
+      NODE_EXTRA_CA_CERTS: cert, HTTPS_PROXY: proxyUrl, NO_PROXY: "",
+    };
+    const supervisorEntry = join(process.cwd(), "../supervisor/src/main.ts");
+    const connectorArgs = artifact ? ["--use-env-proxy", artifact.main] : ["--use-env-proxy", "--import", "tsx", supervisorEntry];
+    const enrollment = launch([...connectorArgs, "--connector-cli", "enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], connectorEnvironment);
+    enrollment.stdout.resume();
+    enrollment.stdin.end((await invitation.inputValue()) + "\n");
+    assert.equal((await once(enrollment, "exit"))[0], 0, "The actual connector must redeem its invitation through the TLS proxy");
+    const connector = startConnector(connectorArgs, connectorEnvironment);
+    return { connectorEnvironment, connectorArgs, connector, workloadProcess };
+  }
+
+  const readHostLease = async (key: string) => (await database.pool.query<{ host_id: string; generation: string; gateway_id: string; mode: string; boot_id: string; store_id: string }>(
+    `SELECT lease.host_id, lease.generation::text, lease.gateway_id, lease.mode, lease.boot_id, enrollment.store_id
        FROM execution_host_delivery lease JOIN execution_hosts host ON host.id=lease.host_id
+       JOIN execution_host_enrollments enrollment ON enrollment.host_id=host.id
        WHERE host.host_key=$1 AND lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()`,
-    [hostKey],
+    [key],
   )).rows[0];
+
+  const busyRuns: string[] = [];
+  let upgradingPeer: { artifact: InstalledHost; label: string; connection: Awaited<ReturnType<typeof startEnrolledHost>> } | undefined;
+  let pinnedWait: { page: Page; requestId: string; hostId: string } | undefined;
+  const launchStatus = async (viewer: Page, requestId: string): Promise<unknown> => {
+    const response = await viewer.request.get(`/api/task-launch-intents/${requestId}`, {
+      headers: { accept: TASK_LAUNCH_V2_MEDIA_TYPE },
+    });
+    assert.equal(response.status(), 200, await response.text());
+    return response.json();
+  };
+  if (values["third-host"] && installed && projectId) {
+    const titles = await seedBusyHostTasks(database, installed.fixture);
+    const peers = await Promise.all(titles.map(async (_, index) => prepareInstalledHost(
+      join(root, String(index)), resolve((index === 0 ? values["previous-release-dir"] : undefined) ?? values["release-dir"]!),
+      `eh_${randomUUID().replaceAll("-", "")}`, installed.fixture,
+    )));
+    const assigned: { label: string; hostId: string }[] = [];
+    for (const [index, peer] of peers.entries()) {
+      const label = `Slot supervisor ${index + 1}`;
+      const connection = await startEnrolledHost(label, peer);
+      await expect.poll(() => readHostLease(peer.hostKey), { timeout: 15_000 }).toBeDefined();
+      const peerLease = await readHostLease(peer.hostKey);
+      assert(peerLease);
+      await approveInstalledHost(page, projectId, peerLease.host_id, origin);
+      assigned.push({ label, hostId: peerLease.host_id });
+      if (index === 0 && values["previous-release-dir"])
+        upgradingPeer = { artifact: peer, label, connection };
+    }
+    const ungranted = await seedUngrantedProjectTask(database, installed.fixture);
+    for (const peer of assigned) {
+      const refused = await page.request.get(`/api/task-launch-intents/options?taskId=${ungranted}&placement=pinned&executionHostId=${peer.hostId}`, {
+        headers: { accept: TASK_LAUNCH_V2_MEDIA_TYPE },
+      });
+      assert.equal(refused.status(), 409, await refused.text());
+      expect(await refused.json()).toMatchObject({ details: { reason: "host_ineligible" } });
+    }
+    for (const [index, peer] of assigned.entries()) {
+      const receipt = await submitInstalledRun(page, projectId, titles[index], peer.label);
+      busyRuns.push(await waitForOccupiedSlot(database, receipt.requestId, peer.hostId));
+      await expect(settings.getByRole("row").filter({ hasText: peer.label }).getByText("Slots: 1 / 1", { exact: true })).toBeVisible();
+    }
+    const waitingContext = await browser.newContext({
+      ignoreHTTPSErrors: true, baseURL: origin, storageState: await context.storageState(),
+    });
+    const waitingPage = await waitingContext.newPage();
+    const [firstPeer] = assigned;
+    const receipt = await submitInstalledRun(waitingPage, projectId, waitingPinnedTitle, firstPeer.label);
+    pinnedWait = { page: waitingPage, requestId: receipt.requestId, hostId: firstPeer.hostId };
+    await expect.poll(() => launchStatus(waitingPage, receipt.requestId), { timeout: 15_000 }).toMatchObject({
+      kind: "accepted", placement: { kind: "pinned", executionHostId: firstPeer.hostId }, actualExecutionHostId: null,
+      queueReason: "launch_execution_host_capacity",
+    });
+  }
+
+  let pending: string | null = null;
+  if (projectId) {
+    if (busyRuns.length === 0) pending = await startQueuedInstalledRun(page, projectId);
+    else {
+      const receipt = await submitInstalledRun(page, projectId, taskTitle);
+      pending = receipt.requestId;
+      await expect.poll(() => launchStatus(page, receipt.requestId), { timeout: 15_000 }).toMatchObject({
+        kind: "accepted", placement: { kind: "anyEligible" }, actualExecutionHostId: null,
+        queueReason: "launch_execution_host_capacity",
+      });
+    }
+  }
+  const { connectorEnvironment, connectorArgs } = await startEnrolledHost("Replica-owned supervisor", installed);
+  const readLease = () => readHostLease(hostKey);
   await expect.poll(readLease, { timeout: 15_000 }).toBeDefined();
   const lease = await readLease();
   assert(lease);
@@ -273,6 +362,56 @@ try {
   if (projectId) await approveInstalledHost(page, projectId, lease.host_id, origin);
   const runId = pending ? await verifyInstalledRun(page, database, pending, lease.host_id) : null;
   const runDiff = runId ? await verifyInstalledRunDiff(page, runId) : null;
+  const busyOwners = busyRuns.length === 0 ? [] : (await database.pool.query<{ id: string; execution_host_id: string }>(
+    `SELECT run.id, assignment.execution_host_id FROM runs run
+      JOIN execution_assignments assignment ON assignment.id=run.execution_assignment_id
+      WHERE run.id=ANY($1) AND run.status='Running' AND assignment.state='active'`, [busyRuns],
+  )).rows;
+  assert.equal(busyOwners.length, busyRuns.length, "Both original hosts must remain busy when the third host finishes");
+  assert(busyOwners.every((owner) => owner.execution_host_id !== lease.host_id));
+  const stopBusyRun = async (id: string): Promise<void> => {
+    const stopped = await page.request.post(`/api/runs/${id}/stop`, { headers: { origin } });
+    assert.equal(stopped.status(), 200, await stopped.text());
+  };
+  let releasedSlotRunId: string | undefined;
+  if (pinnedWait) {
+    const matching = busyOwners.find((owner) => owner.execution_host_id === pinnedWait?.hostId);
+    assert(matching);
+    await stopBusyRun(matching.id);
+    releasedSlotRunId = await verifyInstalledRun(pinnedWait.page, database, pinnedWait.requestId, pinnedWait.hostId);
+    await pinnedWait.page.context().close();
+  }
+  let upgradedHost: Record<string, string> | undefined;
+  if (upgradingPeer && installed && projectId && releasedSlotRunId) {
+    const { artifact, label, connection } = upgradingPeer;
+    const before = await readHostLease(artifact.hostKey);
+    assert(before && connection.workloadProcess);
+    assert.notEqual(artifact.manifest.buildId, installed.manifest.buildId);
+    const oldDiff = await verifyInstalledRunDiff(page, releasedSlotRunId);
+    await stop(connection.connector);
+    await expect.poll(() => readHostLease(artifact.hostKey), { timeout: 15_000 }).toBeUndefined();
+    const upgradedRow = settings.getByRole("row").filter({ hasText: label });
+    await expect(upgradedRow).toContainText(artifact.manifest.buildId);
+    await stop(connection.workloadProcess);
+    await rm(artifact.socketPath, { force: true });
+    const replacement = await readInstalledHostArtifact(resolve(values["release-dir"]!));
+    await startArchivedWorkload({ ...artifact, ...replacement });
+    startConnector(["--use-env-proxy", replacement.main], connection.connectorEnvironment);
+    await expect.poll(() => readHostLease(artifact.hostKey), { timeout: 15_000 }).toMatchObject({
+      host_id: before.host_id, generation: String(BigInt(before.generation) + 1n),
+    });
+    const after = await readHostLease(artifact.hostKey);
+    assert(after && after.boot_id !== before.boot_id);
+    assert.equal(after.store_id, before.store_id);
+    await expect(upgradedRow).toContainText(replacement.manifest.buildId);
+    await expect.poll(async () => (await database.pool.query(
+      `SELECT host_id FROM execution_host_project_grants
+       WHERE host_id=$1 AND project_id=$2 AND binding_ack_generation=$3
+         AND binding_ack_action='install' AND revoked_at IS NULL`, [after.host_id, projectId, after.generation],
+    )).rowCount, { timeout: 15_000 }).toBe(1);
+    assert.equal(await verifyInstalledRunDiff(page, releasedSlotRunId), oldDiff);
+    upgradedHost = { id: after.host_id, beforeBuild: artifact.manifest.buildId, afterBuild: replacement.manifest.buildId };
+  }
 
   upgradePort = secondPort;
   await stop(first);
@@ -300,7 +439,7 @@ try {
   if (runId) assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
   let polledRunId: string | undefined;
   if (projectId) {
-    const receipt = await submitInstalledRun(page, projectId, pollingTaskTitle);
+    const receipt = await submitInstalledRun(page, projectId, pollingTaskTitle, busyRuns.length > 0 ? "Replica-owned supervisor" : undefined);
     polledRunId = await verifyInstalledRun(page, database, receipt.requestId, lease.host_id);
     assert.notEqual(polledRunId, runId);
     await verifyInstalledRunDiff(page, polledRunId);
@@ -321,6 +460,8 @@ try {
   await row.getByRole("button", { name: "Confirm revocation" }).click();
   await expect(row.getByText("Host credential revoked.")).toBeVisible({ timeout: 15_000 });
   await expect.poll(readLease, { timeout: 5_000 }).toBeUndefined();
+  for (const busyRun of busyOwners.filter((owner) => owner.execution_host_id !== pinnedWait?.hostId))
+    await stopBusyRun(busyRun.id);
   console.log(JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", webPids: [first.pid, second.pid, replacement.pid],
     webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
@@ -328,6 +469,8 @@ try {
     polledGeneration, capacityGeneration,
     tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true,
     controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
+    ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
+    ...(upgradedHost ? { upgradedHost } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   }));
 } finally {

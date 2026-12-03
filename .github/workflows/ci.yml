@@ -654,6 +654,7 @@ jobs:
                 console.log(JSON.stringify(observed));
               ' "${candidate##*/}"
           node scripts/verify-supervisor-enrolled-compose.mjs maister-stage-d-artifact:ci
+          printf 'MAISTER_STAGE_D_PREVIOUS_RELEASE=/opt/maister-supervisor/releases/%s\n' "${candidate##*/}" >> "$GITHUB_ENV"
       - name: Qualify installed connector over WSS and HTTPS fallback
         env:
           MAISTER_STAGE_D_PACKAGED_SUPERVISOR: /opt/maister-supervisor/current/supervisor/dist/main.js
@@ -671,6 +672,9 @@ jobs:
           set -o pipefail
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
             --release-dir /opt/maister-supervisor/current 2>&1 | tee stage-d-installed-run.log
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
+            --release-dir /opt/maister-supervisor/current --third-host \
+            --previous-release-dir "$MAISTER_STAGE_D_PREVIOUS_RELEASE" 2>&1 | tee -a stage-d-installed-run.log
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

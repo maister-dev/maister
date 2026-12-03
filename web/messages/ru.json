@@ -1516,7 +1516,7 @@
     "launchScratch": "Черновой run",
     "startScratchInProject": "Запустить черновой воркспейс в {project}",
     "launchHint": "Из бэклога · вручную · возобновить",
-    "launchUnavailableHint": "Запуски на паузе, пока супервизор не готов.",
+    "launchUnavailableHint": "Запуски, назначенные на супервизор по умолчанию, ждут его готовности.",
     "newProject": "Новый проект",
     "newProjectSub": "подключить репозиторий · создать новый",
     "emptyTitle": "Пока нет проектов.",

@@ -8,15 +8,17 @@ import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema, type TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
-import { seedTaskLaunchFixture } from "../test-support/task-launch-admission";
+import { seedTaskLaunchFixture, type TaskLaunchFixture } from "../test-support/task-launch-admission";
 import { git } from "../test-support/git-fixture";
 import type { StartedPostgresTestDb } from "../test-support/pg-container";
 
 const exec = promisify(execFile);
-const taskTitle = "Queued before enrollment";
+export const taskTitle = "Queued before enrollment";
 export const pollingTaskTitle = "Run after HTTPS fallback";
+export const waitingPinnedTitle = "Wait for the pinned supervisor";
 const proofFile = "stage-d-proof.txt";
 const proofOutput = "Written by the enrolled supervisor";
+const approvedLocator = "https://maister-stage-d.example.test/qualified.git";
 
 export async function prepareInstalledRun(
   database: StartedPostgresTestDb,
@@ -24,23 +26,15 @@ export async function prepareInstalledRun(
   releaseDir: string,
   hostKey: string,
 ) {
-  const main = join(releaseDir, "supervisor/dist/main.js");
-  const { stdout } = await exec(process.execPath, [main, "--release-info"]);
-  const manifest: { release: string; buildId: string } = JSON.parse(stdout);
-  assert(manifest.release && manifest.buildId, "Expected an identified supervisor artifact");
-  const workloadRoot = join(root, "workload");
-  const socketPath = join(root, "workload.sock");
-  await mkdir(workloadRoot);
-  const fixture = await seedTaskLaunchFixture(database, workloadRoot, `printf '%s\\n' '${proofOutput}' > ${proofFile}`);
+  const fixtureRoot = join(root, "source");
+  await mkdir(fixtureRoot);
+  const fixture = await seedTaskLaunchFixture(database, fixtureRoot, `printf '%s\\n' '${proofOutput}' > ${proofFile}`);
   await writeFile(join(fixture.repo, proofFile), "Before the Run\n");
   await git(fixture.repo, "add", proofFile);
   await git(fixture.repo, "commit", "-qm", "Record initial tracked fixture");
-  const locator = "https://maister-stage-d.example.test/qualified.git";
-  const gitConfig = join(workloadRoot, ".gitconfig");
-  await exec("git", ["config", "--file", gitConfig, `url.file://${fixture.repo}.insteadOf`, locator]);
   await database.pool.query(
     "UPDATE projects SET repo_url=$1,repo_path=$2,execution_host_auto_placement=true WHERE id=$3",
-    [locator, join(root, "absent-web-checkout"), fixture.projectId],
+    [approvedLocator, join(root, "absent-web-checkout"), fixture.projectId],
   );
   await database.pool.query(
     `INSERT INTO tasks(id,project_id,number,title,prompt,flow_id)
@@ -51,6 +45,25 @@ export async function prepareInstalledRun(
     "UPDATE platform_acp_runners SET adapter='opencode',capability_agent='opencode',model='observed-model',provider=$1,env='{}' WHERE id=$2",
     [{ kind: "agent_native" }, fixture.runnerId],
   );
+  const host = await prepareInstalledHost(root, releaseDir, hostKey, fixture);
+  return { fixture, ...host };
+}
+
+export async function readInstalledHostArtifact(releaseDir: string) {
+  const main = join(releaseDir, "supervisor/dist/main.js");
+  const { stdout } = await exec(process.execPath, [main, "--release-info"]);
+  const manifest: { release: string; buildId: string } = JSON.parse(stdout);
+  assert(manifest.release && manifest.buildId, "Expected an identified supervisor artifact");
+  return { main, manifest };
+}
+
+export async function prepareInstalledHost(root: string, releaseDir: string, hostKey: string, fixture: TaskLaunchFixture) {
+  const { main, manifest } = await readInstalledHostArtifact(releaseDir);
+  const workloadRoot = join(root, "workload");
+  const socketPath = join(root, "workload.sock");
+  await mkdir(workloadRoot, { recursive: true });
+  const gitConfig = join(workloadRoot, ".gitconfig");
+  await exec("git", ["config", "--file", gitConfig, `url.file://${fixture.repo}.insteadOf`, approvedLocator]);
   const fixtureAdapter = fileURLToPath(new URL("../../supervisor/test/fixtures/mock-acp-compatibility.mjs", import.meta.url));
   const adapter = join(workloadRoot, "opencode");
   await writeFile(adapter, [
@@ -91,27 +104,95 @@ export async function prepareInstalledRun(
     "os.environ.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS='1', LISTEN_FDNAMES='maister-workload')",
     "os.execv(sys.argv[2], sys.argv[2:])",
   ].join("\n");
-  return {
-    fixture, manifest, main, socketPath, env, workloadCommand: [
-      "python3", "-c", activate, socketPath, process.execPath, main, "--workload-socket",
-    ],
-  };
+  return { root, hostKey, manifest, main, socketPath, env, activationScript: activate };
 }
 
 export type InstalledRunFixture = Awaited<ReturnType<typeof prepareInstalledRun>>;
 
-export async function submitInstalledRun(page: Page, projectId: string, title: string): Promise<TaskLaunchV2Receipt> {
+export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture: TaskLaunchFixture) {
+  const flowId = randomUUID();
+  const revisionId = randomUUID();
+  const titles = ["Keep supervisor A occupied", "Keep supervisor B occupied"] as const;
+  const manifest = {
+    schemaVersion: 1,
+    name: "Slot pressure fixture",
+    nodes: [{ id: "work", type: "cli", action: { command: "sleep 90" }, transitions: { success: "done" } }],
+  };
+  await database.pool.query(
+    `INSERT INTO flow_revisions
+      (id,flow_ref_id,source,version_label,resolved_revision,manifest_digest,manifest,schema_version,installed_path,setup_status,package_status,exec_trust)
+     SELECT $1,$2,source,version_label,resolved_revision,manifest_digest,$4,schema_version,installed_path,setup_status,package_status,exec_trust
+     FROM flow_revisions WHERE flow_ref_id=$3`, [revisionId, flowId, fixture.flowId, manifest],
+  );
+  await database.pool.query(
+    `INSERT INTO flows (id,project_id,flow_ref_id,source,version,installed_path,manifest,schema_version,enabled_revision_id,enablement_state,trust_status)
+     SELECT $1,project_id,$1,source,version,installed_path,$4,schema_version,$2,enablement_state,trust_status
+     FROM flows WHERE id=$3`, [flowId, revisionId, fixture.flowId, manifest],
+  );
+  await database.pool.query(
+    `INSERT INTO tasks (id,project_id,number,title,prompt,flow_id)
+     VALUES ($1,$4,3,$5,'Occupy a physical worker slot',$7), ($2,$4,4,$6,'Occupy a physical worker slot',$7),
+            ($3,$4,5,$8,'Run after the earlier owner stops',$9)`,
+    [randomUUID(), randomUUID(), randomUUID(), fixture.projectId, ...titles, flowId, waitingPinnedTitle, fixture.flowId],
+  );
+  return titles;
+}
+
+export async function seedUngrantedProjectTask(database: StartedPostgresTestDb, fixture: TaskLaunchFixture): Promise<string> {
+  const projectId = randomUUID();
+  const taskId = randomUUID();
+  const flowId = randomUUID();
+  await database.pool.query(
+    `INSERT INTO projects (id,slug,name,repo_path,repo_url,task_key)
+     SELECT $1,$1,'Ungranted project',repo_path || '-ungranted',repo_url,'UNGRT' FROM projects WHERE id=$2`,
+    [projectId, fixture.projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO flows (id,project_id,flow_ref_id,source,version,installed_path,manifest,schema_version,enabled_revision_id,enablement_state,trust_status)
+     SELECT $1,$2,flow_ref_id,source,version,installed_path,manifest,schema_version,enabled_revision_id,enablement_state,trust_status
+     FROM flows WHERE id=$3`, [flowId, projectId, fixture.flowId],
+  );
+  await database.pool.query(
+    `INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,1,'Ungranted task','Scope control',$3)`,
+    [taskId, projectId, flowId],
+  );
+  return taskId;
+}
+
+export async function submitInstalledRun(
+  page: Page, projectId: string, title: string, pinnedHostLabel?: string,
+): Promise<TaskLaunchV2Receipt> {
   await page.goto(`/projects/${projectId}`);
   await page.getByRole("region", { name: "Task board", exact: true })
     .getByText(title, { exact: true }).locator("xpath=ancestor::article")
     .getByRole("button", { name: "Launch", exact: true }).click();
   const dialog = page.getByTestId("task-launch-dialog");
+  if (pinnedHostLabel) {
+    const selector = dialog.getByRole("button", { name: /\bSupervisor$/u });
+    await expect(selector).toBeVisible({ timeout: 10_000 });
+    await selector.click();
+    await page.getByRole("option", { name: pinnedHostLabel, exact: true }).click();
+  }
   const response = page.waitForResponse((result) => result.request().method() === "POST" &&
     new URL(result.url()).pathname === "/api/task-launch-intents");
   await dialog.getByRole("button", { name: "Launch", exact: true }).click();
   const submitted = await response;
   assert.equal(submitted.status(), 202, await submitted.text());
   return taskLaunchV2ReceiptSchema.parse(await submitted.json());
+}
+
+export async function waitForOccupiedSlot(database: StartedPostgresTestDb, requestId: string, hostId: string): Promise<string> {
+  const occupied = async () => (await database.pool.query<{ run_id: string; execution_host_id: string }>(
+    `SELECT intent.run_id, assignment.execution_host_id
+       FROM task_launch_intents intent JOIN runs run ON run.id=intent.run_id AND run.status='Running'
+       JOIN execution_assignments assignment ON assignment.id=run.execution_assignment_id AND assignment.state='active'
+       JOIN execution_commands command ON command.execution_assignment_id=assignment.id AND command.kind='workspace.run'
+       WHERE intent.id=$1 AND command.state='accepted'`, [requestId],
+  )).rows[0];
+  await expect.poll(occupied, { timeout: 45_000 }).toMatchObject({ execution_host_id: hostId });
+  const owner = await occupied();
+  assert(owner);
+  return owner.run_id;
 }
 
 export async function startQueuedInstalledRun(page: Page, projectId: string): Promise<string> {
@@ -198,6 +279,7 @@ export async function verifyInstalledRunDiff(page: Page, runId: string): Promise
   const response = await page.request.get(`/api/runs/${runId}/diff?scope=run&raw=1`);
   assert.equal(response.status(), 200, response.ok() ? undefined : await response.text());
   const body: { diff?: string } = await response.json();
-  assert(body.diff?.includes(`+${proofOutput}`), "Expected the enrolled workload's tracked change through Web");
+  assert(typeof body.diff === "string" && body.diff.includes(`+${proofOutput}`),
+    "Expected the enrolled workload's tracked change through Web");
   return body.diff;
 }
