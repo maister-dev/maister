@@ -51,7 +51,8 @@ export function transportForExecutionHost(
 
 export async function transportForSelectedHostId(db: Db, hostId: string): Promise<ExecutionHostTransport> {
   const host = await getHostById(db, hostId);
-  if (!host || host.retiredAt || !configuredExecutionEndpointForHost(host.hostKey))
+  if (!host || host.retiredAt ||
+    (host.transport.kind === "local_direct" && !configuredExecutionEndpointForHost(host.hostKey)))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected supervisor no longer has its registered endpoint", {
       details: { reason: "host_identity_mismatch", hostId },
     });

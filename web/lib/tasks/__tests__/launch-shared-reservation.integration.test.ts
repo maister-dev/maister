@@ -184,7 +184,7 @@ it("fences the predecessor's first transition after an ordinary source request b
       stateVersion: 1n,
       requestedAt: new Date(),
       sourceDeadline: new Date(Date.now() + 60_000),
-      requestWitness: { taskRevision: candidate.taskRevision, requestedRef: "main" },
+      requestWitness: { taskRevision: candidate.taskRevision, requestedRef: "main", sourceRevision: "1" },
     });
   });
 
@@ -197,7 +197,10 @@ it("fences the predecessor's first transition after an ordinary source request b
 
   await db.transaction(async (tx) => {
     await declareStageDPlacementWriter(tx);
-    await tx.update(taskLaunchRequests).set({ state: "accepted", stateVersion: 2n })
+    await tx.update(taskLaunchRequests).set({
+      state: "accepted", stateVersion: 2n,
+      sourceWitness: { commit: null, sourceRevision: "1", hostId: "fixture", binding: null },
+    })
       .where(eq(taskLaunchRequests.id, candidate.id));
     await tx.insert(taskLaunchIntents).values(candidate);
   });

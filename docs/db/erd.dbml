@@ -6073,11 +6073,15 @@ table task_launch_requests {
   requested_at "timestamp with time zone" [not null]
   source_deadline "timestamp with time zone"
   request_witness jsonb
+  terminal_witness jsonb
+  source_witness jsonb
 
   indexes {
     (principal_kind, principal_id, project_id, operation, request_key) [name: 'task_launch_requests_key_uq', unique]
     task_id [name: 'task_launch_requests_pending_ordinary_uq', unique]
     (source_deadline, id) [name: 'task_launch_requests_source_due_idx']
+
+
 
   }
 }

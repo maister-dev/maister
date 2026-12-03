@@ -120,6 +120,27 @@ function validateInteractiveTarget(
 export const interactiveTaskLaunchBodySchema = interactiveFields.superRefine(
   validateInteractiveTarget,
 );
+export const taskLaunchPlacementSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("anyEligible") }),
+  z.strictObject({
+    kind: z.literal("pinned"),
+    executionHostId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u),
+  }),
+]);
+export type TaskLaunchPlacementPolicy = z.infer<typeof taskLaunchPlacementSchema>;
+
+const taskLaunchV2Fields = interactiveFields.extend({
+  placement: taskLaunchPlacementSchema.optional(),
+});
+function validateInteractiveV2Target(value: z.infer<typeof taskLaunchV2Fields>, ctx: z.RefinementCtx): void {
+  validateInteractiveTarget(value, ctx);
+  if (value.placement && value.executionHostId)
+    ctx.addIssue({ code: "custom", path: ["placement"], message: "Specify one host placement policy" });
+}
+export const interactiveTaskLaunchV2BodySchema = taskLaunchV2Fields.superRefine(validateInteractiveV2Target);
+export type TaskLaunchV2Request = z.infer<typeof interactiveTaskLaunchV2BodySchema>;
+export const interactiveTaskLaunchV2ReplaceSchema = taskLaunchV2Fields
+  .extend({ expectedStateVersion: z.number().int().positive() }).superRefine(validateInteractiveV2Target);
 export const interactiveTaskLaunchReplaceBodySchema = interactiveFields
   .extend({
     expectedStateVersion: z.number().int().positive(),

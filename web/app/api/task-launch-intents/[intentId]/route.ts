@@ -5,19 +5,23 @@ import { getDb } from "@/lib/db/client";
 import { readTaskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { taskLaunchForUser } from "@/lib/tasks/launch-access";
+import { acceptsTaskLaunchV2, requiresTaskLaunchV2Receipt, taskLaunchV2Response, versionedTaskLaunchForUser } from "@/lib/tasks/launch-v2";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ intentId: string }> },
 ): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
     const { intentId } = await params;
     const db = getDb();
+    const versioned = await versionedTaskLaunchForUser(db, intentId, user.id);
+    if (versioned)
+      return acceptsTaskLaunchV2(request) ? taskLaunchV2Response(versioned) : requiresTaskLaunchV2Receipt();
     const intent = await taskLaunchForUser(db, intentId, user.id);
     return NextResponse.json(
       await readTaskLaunchReceipt(db, intent),
-      { headers: { "Cache-Control": "no-store" } },
+      { headers: { "Cache-Control": "no-store", Vary: "Accept" } },
     );
   } catch (error) {
     return taskLaunchErrorResponse(error);

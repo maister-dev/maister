@@ -341,6 +341,7 @@ CREATE TRIGGER task_launch_intents_retention BEFORE DELETE ON public.task_launch
 CREATE TRIGGER task_launch_intents_token_origin_guard BEFORE INSERT ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_token_origin();
 CREATE TRIGGER task_launch_parent_observation_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_parent_observation();
 CREATE TRIGGER task_launch_preparation_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_preparation();
+CREATE TRIGGER task_launch_requests_stage_d_receipt_transition BEFORE UPDATE ON public.task_launch_requests FOR EACH ROW WHEN ((old.policy_version = 2)) EXECUTE FUNCTION guard_stage_d_source_receipt_transition();
 CREATE TRIGGER task_launch_requests_stage_d_reservation BEFORE INSERT OR UPDATE ON public.task_launch_requests FOR EACH ROW EXECUTE FUNCTION guard_stage_d_launch_source_reservation();
 CREATE TRIGGER task_qualification_content_guard BEFORE UPDATE ON public.task_qualifications FOR EACH ROW EXECUTE FUNCTION guard_task_qualification_content();
 CREATE CONSTRAINT TRIGGER task_qualifications_pointer AFTER INSERT OR UPDATE ON public.task_qualifications DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_task_qualification_pointer();

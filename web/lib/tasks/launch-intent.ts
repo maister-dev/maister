@@ -15,6 +15,7 @@ import type {
 import type { TaskLaunchRequest } from "./launch-schema";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
 import type { TaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import type { LaunchSourceHost } from "./launch-source-authority";
 
 import { randomUUID } from "node:crypto";
 
@@ -64,13 +65,15 @@ import {
   assertTaskLaunchTokenVisibility,
   taskLaunchTokenActorUserId,
 } from "./launch-token";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
+import { assertLaunchSourceHostCurrent } from "./launch-source-authority";
 import { taskLaunchReceipt, taskLaunchSettingsDigest } from "./launch-receipt";
 import { taskLaunchReservationConflict } from "./launch-conflict";
 
 import { recordTaskAgentTriggerIntentAccepted } from "@/lib/agents/task-trigger-reservation";
 import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
-import { tasks, projects, taskLaunchIntents, runs } from "@/lib/db/schema";
+import { executionHosts, tasks, projects, taskLaunchIntents, taskLaunchRequests, runs } from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError, isMaisterError } from "@/lib/errors";
@@ -82,6 +85,7 @@ import { retryDigest } from "@/lib/agents/retry-guards";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
+import { takeSchedulerLock } from "@/lib/scheduler";
 import {
   bindTaskLaunchPlacementToken,
   resolveTaskLaunchPlacement,
@@ -235,6 +239,15 @@ export type PreparedTaskLaunch = Readonly<{
   recheckPackageDelivery: PackageDeliveryCapture;
   baseCommit: string | null;
   currentBaseCommit: string | null;
+  verifiedSource?: VerifiedTaskLaunchSource;
+}>;
+export type VerifiedTaskLaunchSource = Readonly<{
+  requestId: string;
+  stateVersion: bigint;
+  payloadDigest: string;
+  sourceRevision: string;
+  metadataToken: string;
+  sourceHost: LaunchSourceHost;
 }>;
 export type TaskLaunchPreparationOutcome =
   | PreparedTaskLaunch
@@ -534,6 +547,7 @@ export async function prepareTaskLaunchRequest(
   authority: LaunchAcceptanceAuthority,
   rawRequest: TaskLaunchRequest,
   requestKey: string,
+  verifiedSource?: VerifiedTaskLaunchSource,
 ): Promise<TaskLaunchPreparationOutcome> {
   assertUpgradeMaintenanceAllows("run_admission");
   const browser =
@@ -547,7 +561,7 @@ export async function prepareTaskLaunchRequest(
   if (!parsed.success || requestKey.length < 1 || requestKey.length > 256)
     throw launchRefusal("launch_request_invalid", "CONFIG");
   const request: TaskLaunchRequest = parsed.data;
-  const payloadDigest = taskLaunchPayloadDigest(authority, request);
+  const payloadDigest = verifiedSource?.payloadDigest ?? taskLaunchPayloadDigest(authority, request);
   const initial = await scopedTask(db, request.taskId);
 
   try {
@@ -581,6 +595,8 @@ export async function prepareTaskLaunchRequest(
       projectId: initial.project.id,
       payloadDigest,
     };
+  if (!verifiedSource && authority.reservationLane === "ordinary")
+    await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
   const derivedSource =
     !authority.serverSource && !authority.handoffOriginalRun && request.agentId
       ? await resolveAgentFlowTaskLaunchSource(db, {
@@ -639,25 +655,23 @@ export async function prepareTaskLaunchRequest(
         : await captureTaskLaunchCapabilityBundles(db, initial.project.id),
   };
 
-  const placement = await resolveTaskLaunchPlacement(
+  const placement = verifiedSource ? null : await resolveTaskLaunchPlacement(
     db,
     initial.project,
     request.executionHostId,
     resolved.kind === "agent" ? resolved.agentSnapshot?.sharedRoot?.address?.hostId : undefined,
   );
   if (
-    bindTaskLaunchPlacementToken(resolved.resolutionToken, placement) !==
-    request.expectedSettingsToken
+    verifiedSource
+      ? verifiedSource.metadataToken !== resolved.resolutionToken ||
+        verifiedSource.sourceRevision !== initial.project.executionHostSourceRevision.toString()
+      : bindTaskLaunchPlacementToken(resolved.resolutionToken, placement) !== request.expectedSettingsToken
   )
     throw launchRefusal("launch_settings_changed");
-  const { baseCommit, currentBaseCommit: resourceCommit } =
-    await resolveTaskLaunchBase(
-      db,
-      initial.project,
-      resolved,
-      request,
-      placement?.selection.effectiveExecutionHostId,
-    );
+  const sourceHostId = verifiedSource?.sourceHost.hostId ?? placement?.selection.effectiveExecutionHostId;
+  const { baseCommit, currentBaseCommit: resourceCommit } = await resolveTaskLaunchBase(
+    db, initial.project, resolved, request, sourceHostId,
+  );
   const currentBaseCommit =
     acceptanceAuthority.basisKind === "automatic" &&
     initial.task.qualificationMode !== "execution_child" &&
@@ -666,7 +680,7 @@ export async function prepareTaskLaunchRequest(
           db,
           initial.project,
           request.taskId,
-          placement?.selection.effectiveExecutionHostId,
+          sourceHostId,
         )
       : resourceCommit;
 
@@ -689,6 +703,7 @@ export async function prepareTaskLaunchRequest(
     recheckPackageDelivery: packageDelivery.recheck,
     baseCommit,
     currentBaseCommit,
+    verifiedSource,
   };
 }
 
@@ -701,6 +716,7 @@ export async function commitPreparedTaskLaunch(
   const { authority, requestKey, projectId, request } = prepared;
 
   return db.transaction(async (tx) => {
+    if (prepared.verifiedSource) await takeSchedulerLock(tx);
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${projectId}:${authority.operation}:${requestKey}`}))`,
     );
@@ -791,6 +807,8 @@ export async function applyPreparedTaskLaunch(
 
     return existing;
   }
+  if (authority.reservationLane === "ordinary")
+    await assertNoPendingSourceReservation(tx, locked.id, prepared.verifiedSource?.requestId);
   const [reserved] = await tx
     .select({
       id: taskLaunchIntents.id,
@@ -851,7 +869,9 @@ export async function applyPreparedTaskLaunch(
   if ((await getOpenRelationBlockers([locked.id], tx)).get(locked.id)?.length)
     throw launchRefusal("blocked", "PRECONDITION");
   const beforeConfiguration = await scopedTask(tx, locked.id);
-  const placement = await resolveTaskLaunchPlacement(
+  if (!prepared.verifiedSource && authority.reservationLane === "ordinary")
+    await assertLegacyTaskLaunchPlacement(tx, beforeConfiguration.project, request.executionHostId);
+  const placement = prepared.verifiedSource ? null : await resolveTaskLaunchPlacement(
     tx,
     beforeConfiguration.project,
     request.executionHostId,
@@ -859,6 +879,11 @@ export async function applyPreparedTaskLaunch(
   );
   if (retryDigest(placement) !== retryDigest(prepared.placement))
     throw launchRefusal("launch_settings_changed");
+  if (prepared.verifiedSource &&
+    prepared.verifiedSource.sourceRevision !== beforeConfiguration.project.executionHostSourceRevision.toString())
+    throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+  if (prepared.verifiedSource)
+    await assertLaunchSourceHostCurrent(tx, projectId, prepared.verifiedSource.sourceHost);
   const currentResolution = await resolvePreparedSettingsForAuthority(
     tx,
     locked,
@@ -953,10 +978,28 @@ export async function applyPreparedTaskLaunch(
     settings,
     prepared.currentBaseCommit,
   );
+  if (prepared.verifiedSource) {
+    const witness = prepared.verifiedSource;
+    await declareStageDPlacementWriter(tx);
+    const [envelope] = await tx.update(taskLaunchRequests).set({
+      state: "accepted", stateVersion: witness.stateVersion + 1n,
+      sourceWitness: { commit: baseCommit, sourceRevision: witness.sourceRevision, ...witness.sourceHost },
+    }).where(and(
+      eq(taskLaunchRequests.id, witness.requestId),
+      eq(taskLaunchRequests.policyVersion, 2),
+      eq(taskLaunchRequests.stateVersion, witness.stateVersion),
+      eq(taskLaunchRequests.state, "pending_source"),
+      eq(taskLaunchRequests.payloadDigest, payloadDigest),
+      sql`${taskLaunchRequests.requestWitness}->>'metadataToken' = ${witness.metadataToken}`,
+      sql`(${taskLaunchRequests.policyKind} = 'anyEligible' OR ${taskLaunchRequests.policyHostId} = ${witness.sourceHost.hostId})`,
+      sql`${taskLaunchRequests.sourceDeadline} > statement_timestamp()`,
+    )).returning({ id: taskLaunchRequests.id });
+    if (!envelope) throw launchRefusal("launch_request_state_changed");
+  }
   const [accepted] = await tx
     .insert(taskLaunchIntents)
     .values({
-      id: randomUUID(),
+      id: prepared.verifiedSource?.requestId ?? randomUUID(),
       projectId: locked.projectId,
       taskId: locked.id,
       principalKind: authority.principalKind,
@@ -1305,7 +1348,10 @@ export function interactiveTaskLaunchAuthority(
   principal: InteractiveTaskLaunchPrincipal,
 ): LaunchAcceptanceAuthority {
   assertInteractiveTaskLaunchPrincipal(principal);
+  return sessionTaskLaunchAuthority(principal.userId);
+}
 
+function sessionTaskLaunchAuthority(userId: string): LaunchAcceptanceAuthority {
   return {
     [launchAuthority]: true,
     basisKind: "manual",
@@ -1314,20 +1360,58 @@ export function interactiveTaskLaunchAuthority(
     replacesIntentId: null,
     expectedStateVersion: null,
     principalKind: "session_user",
-    principalId: principal.userId,
-    actorUserId: principal.userId,
+    principalId: userId,
+    actorUserId: userId,
     launchSource: "api",
-    actor: { type: "user", id: principal.userId },
+    actor: { type: "user", id: userId },
     assertVisibility: (tx, projectId) =>
-      assertTaskLaunchReadAuthority(tx, projectId, principal.userId),
+      assertTaskLaunchReadAuthority(tx, projectId, userId),
     assert: (tx, projectId, actions) =>
-      assertTaskLaunchUserAuthority(tx, projectId, principal.userId, actions),
+      assertTaskLaunchUserAuthority(tx, projectId, userId, actions),
     admit: async (_tx, task) => {
       if (isManualTriageHold(task)) throw launchRefusal("launch_task_held");
 
-      return { kind: "manual", userId: principal.userId };
+      return { kind: "manual", userId };
     },
   };
+}
+
+export async function promoteStoredInteractiveTaskLaunch(
+  db: Db,
+  request: TaskLaunchRequest,
+  witness: VerifiedTaskLaunchSource,
+): Promise<TaskLaunchReceipt | null> {
+  const [row] = await db.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.id, witness.requestId),
+    eq(taskLaunchRequests.policyVersion, 2),
+    eq(taskLaunchRequests.stateVersion, witness.stateVersion),
+    eq(taskLaunchRequests.state, "pending_source"),
+    eq(taskLaunchRequests.principalKind, "session_user"),
+    inArray(taskLaunchRequests.operation, ["launch", "replace"]),
+    eq(taskLaunchRequests.taskId, request.taskId),
+    eq(taskLaunchRequests.payloadDigest, witness.payloadDigest),
+    sql`${taskLaunchRequests.sourceDeadline} > statement_timestamp()`,
+  ));
+  if (!row) return null;
+  const authority = { ...sessionTaskLaunchAuthority(row.principalId), operation: row.operation };
+  const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, witness);
+  return prepared.kind === "prepared" ? commitPreparedTaskLaunch(db, prepared) : prepared.receipt;
+}
+
+/** Replays resolve before this guard so retained v1 operation receipts stay readable. */
+export async function assertLegacyTaskLaunchPlacement(
+  db: Db,
+  project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
+  requestedHostId?: string,
+): Promise<void> {
+  const hostId = requestedHostId ?? project.defaultExecutionHostId;
+  if (!hostId) {
+    if (project.executionHostAutoPlacement) throw launchRefusal("launch_policy_requires_v2");
+    return;
+  }
+  const [host] = await db.select({ transport: executionHosts.transport }).from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  if (host?.transport.kind === "outbound") throw launchRefusal("launch_policy_requires_v2");
 }
 
 /** Scheduler-owned root admission. An existing manual intent never arms this operation. */

@@ -12,6 +12,14 @@ import {
 } from "@/lib/tasks/launch-http";
 import { MaisterError } from "@/lib/errors";
 import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
+import {
+  acceptsTaskLaunchV2,
+  cancelVersionedInteractiveTaskLaunch,
+  hasTaskLaunchV2Body,
+  requiresTaskLaunchV2Receipt,
+  taskLaunchV2Response,
+  versionedTaskLaunchForUser,
+} from "@/lib/tasks/launch-v2";
 
 export async function POST(
   request: Request,
@@ -31,6 +39,19 @@ export async function POST(
         details: { reason: "launch_request_invalid" },
       });
     const { intentId } = await params;
+    const db = getDb();
+    if (await versionedTaskLaunchForUser(db, intentId, principal.userId)) {
+      if (!acceptsTaskLaunchV2(request)) return requiresTaskLaunchV2Receipt();
+      if (!hasTaskLaunchV2Body(request))
+        throw new MaisterError("CONFIG", "Versioned cancellation requires the v2 Content-Type", {
+          details: { reason: "launch_request_invalid" },
+        });
+      const versioned = await cancelVersionedInteractiveTaskLaunch(
+        db, principal, intentId, parsed.data.expectedStateVersion, key,
+      );
+      wakeTaskLaunchQueue(db);
+      return taskLaunchV2Response(versioned, 200, `/api/task-launch-intents/${intentId}`);
+    }
     const receipt = await cancelInteractiveTaskLaunch(
       getDb(),
       principal,
@@ -45,6 +66,7 @@ export async function POST(
       headers: {
         Location: `/api/task-launch-intents/${receipt.intentId}`,
         "Cache-Control": "no-store",
+        Vary: "Accept",
       },
     });
   } catch (error) {

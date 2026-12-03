@@ -4205,6 +4205,8 @@ export const taskLaunchRequests = pgTable(
     requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
     sourceDeadline: timestamp("source_deadline", { withTimezone: true }),
     requestWitness: jsonb("request_witness").$type<Record<string, unknown>>(),
+    terminalWitness: jsonb("terminal_witness").$type<Record<string, unknown>>(),
+    sourceWitness: jsonb("source_witness").$type<Record<string, unknown>>(),
   },
   (t) => ({
     requestIdentity: unique("task_launch_requests_key_uq").on(t.principalKind, t.principalId, t.projectId, t.operation, t.requestKey),
@@ -4212,6 +4214,26 @@ export const taskLaunchRequests = pgTable(
       .where(sql`${t.reservationLane} = 'ordinary' AND ${t.state} IN ('pending_source','held')`),
     dueSource: index("task_launch_requests_source_due_idx").on(t.sourceDeadline, t.id)
       .where(sql`${t.state} = 'pending_source'`),
+    terminalReceipt: check("task_launch_requests_terminal_receipt_ck", sql`(
+      (${t.terminalWitness} IS NULL AND ${t.state} NOT IN ('cancelled', 'expired', 'replaced'))
+      OR (${t.policyVersion} = 2 AND ${t.state} IN ('cancelled', 'expired', 'replaced', 'held')
+        AND jsonb_typeof(${t.terminalWitness}) = 'object'
+        AND octet_length(${t.terminalWitness}::text) <= 2048
+        AND length(${t.terminalWitness}->>'reason') BETWEEN 1 AND 128
+        AND ${t.terminalWitness} - ARRAY['reason', 'requestKey', 'actorId', 'successorRequestId'] = '{}'::jsonb)
+    ) IS TRUE`),
+    verifiedSource: check("task_launch_requests_verified_source_ck", sql`(
+      (${t.sourceWitness} IS NULL AND (${t.policyVersion} = 1 OR ${t.state} <> 'accepted'))
+      OR (${t.policyVersion} = 2 AND ${t.state} = 'accepted'
+        AND jsonb_typeof(${t.sourceWitness}) = 'object'
+        AND octet_length(${t.sourceWitness}::text) <= 2048
+        AND ${t.sourceWitness} ?& ARRAY['commit', 'sourceRevision', 'hostId', 'binding']
+        AND ${t.sourceWitness} - ARRAY['commit', 'sourceRevision', 'hostId', 'binding'] = '{}'::jsonb
+        AND (${t.sourceWitness}->'commit' = 'null'::jsonb OR ${t.sourceWitness}->>'commit' ~ '^[a-f0-9]{40,64}$')
+        AND ${t.sourceWitness}->>'sourceRevision' = ${t.requestWitness}->>'sourceRevision'
+        AND length(${t.sourceWitness}->>'hostId') BETWEEN 1 AND 128
+        AND (${t.policyKind} <> 'pinned' OR ${t.sourceWitness}->>'hostId' = ${t.policyHostId}))
+    ) IS TRUE`),
     policy: check("task_launch_requests_policy_ck", sql`(
       ${t.stateVersion} > 0 AND ${t.payloadDigest} ~ '^[a-f0-9]{64}$'
       AND ${t.state} IN ('pending_source','accepted','held','cancelled','expired','replaced')
