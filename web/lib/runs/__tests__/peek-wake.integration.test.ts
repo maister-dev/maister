@@ -240,34 +240,40 @@ it("IT-PKD-08 IT-PKD-09: external writer acceptance, autonomous projection and r
   );
 });
 
-it("IT-PKD-11 IT-PKD-09: incomplete migration catalogs refuse acquisition and release the owned connection", async () => {
-  const { subscribePeekChanges } = await import("@/lib/runs/peek-wake");
+it.each([
+  ["run_messages", "run_messages_peek_hint"],
+  ["gate_results", "graph_gates_change"],
+])(
+  "IT-PKD-11 IT-PKD-09: a disabled %s.%s refuses acquisition and releases the connection",
+  async (table, trigger) => {
+    const { subscribePeekChanges } = await import("@/lib/runs/peek-wake");
 
-  await database.pool.query(
-    "ALTER TABLE run_messages DISABLE TRIGGER run_messages_peek_hint",
-  );
-  try {
-    await expect(
-      subscribePeekChanges(
-        () => {},
-        () => {},
-      ),
-    ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
-  } finally {
     await database.pool.query(
-      "ALTER TABLE run_messages ENABLE TRIGGER run_messages_peek_hint",
+      `ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`,
     );
-  }
-  await vi.waitFor(async () =>
-    expect(
-      (
-        await database.pool.query(
-          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name='maister-run-peek'",
-        )
-      ).rows[0].n,
-    ).toBe(0),
-  );
-});
+    try {
+      await expect(
+        subscribePeekChanges(
+          () => {},
+          () => {},
+        ),
+      ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    } finally {
+      await database.pool.query(
+        `ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`,
+      );
+    }
+    await vi.waitFor(async () =>
+      expect(
+        (
+          await database.pool.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name='maister-run-peek'",
+          )
+        ).rows[0].n,
+      ).toBe(0),
+    );
+  },
+);
 
 it("IT-PKD-08: result validity, Flow facts and shared workspace removal produce content-free semantic hints", async () => {
   const { subscribePeekChanges } = await import("@/lib/runs/peek-wake");

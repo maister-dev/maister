@@ -141,6 +141,7 @@ const validateFrame = new Ajv({
     "RunPeekChanged",
     "RunPeekRunChanged",
     "RunInspectorChanged",
+    "RunGraphChanged",
     "RunPeekResync",
     "RunPeekSelectionUnavailable",
   ].map((name) => ({ $ref: `#/components/schemas/${name}` })),
@@ -351,6 +352,170 @@ it("IT-PKD-09: request abort and database shutdown terminate owned streams and a
 
   expect(await frame(fresh)).toMatchObject({ type: "peek.ready" });
   await fresh.cancel();
+});
+
+it("sends committed graph changes only to an opted-in readable anchor", async () => {
+  root = randomUUID();
+  await database.pool.query(
+    "INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision) VALUES($1,$2,'flow','Running','v1','r')",
+    [root, projectId],
+  );
+  child = await seedRun(root);
+  const attempt = randomUUID();
+  const gate = randomUUID();
+  const wait = randomUUID();
+  const url = `http://localhost/api/runs/${root}/peek/stream?selected=${child}`;
+  const open = async (query: string) => {
+    const response = await streamGet(new NextRequest(url + query), {
+      params: Promise.resolve({ runId: root }),
+    });
+
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+
+    expect(await frame(reader)).toMatchObject({ type: "peek.ready" });
+
+    return reader;
+  };
+  const reader = await open("&graph=1");
+  const ordinary = await open("");
+  let sequence = 0;
+
+  // A later committed transcript hint is a FIFO barrier for all earlier writes.
+  async function graphFrames(stream: typeof reader): Promise<unknown[]> {
+    const result: unknown[] = [];
+
+    for (;;) {
+      const next = await frame(stream);
+
+      if (next.kind === "transcript") return result;
+      if (next.type === "graph.changed") result.push(next);
+    }
+  }
+  async function check(expected: boolean): Promise<void> {
+    await database.pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,$3,'assistant','barrier')",
+      [randomUUID(), root, ++sequence],
+    );
+    expect(await graphFrames(reader)).toEqual(
+      expected ? [{ type: "graph.changed", runId: root }] : [],
+    );
+    expect(await graphFrames(ordinary)).toEqual([]);
+  }
+
+  try {
+    // A selected child's graph change and token traffic cannot invalidate the anchor graph.
+    await database.pool.query(
+      "INSERT INTO node_attempts(id,run_id,node_id,node_type,attempt,status) VALUES($1,$2,'verify','wait',1,'Running')",
+      [attempt, child],
+    );
+    await database.pool.query(
+      "INSERT INTO execution_events(id,source,source_key,run_id,run_sequence,event_type,payload_schema,payload,occurred_at,received_at,ingest_disposition) VALUES($1,'manager',$1,$2,1,'session.update','fixture',$3,now(),now(),'accepted')",
+      [
+        randomUUID(),
+        root,
+        { update: { sessionUpdate: "agent_message_chunk" } },
+      ],
+    );
+    await check(false);
+    // Both previous and current owners must see a moved attempt.
+    await database.pool.query(
+      "UPDATE node_attempts SET run_id=$2 WHERE id=$1",
+      [attempt, root],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE node_attempts SET run_id=$2 WHERE id=$1",
+      [attempt, child],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE node_attempts SET run_id=$2 WHERE id=$1",
+      [attempt, root],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE node_attempts SET resolved_prompt='private',status=status WHERE id=$1",
+      [attempt],
+    );
+    await check(false);
+    await database.pool.query(
+      "UPDATE node_attempts SET auto_retry=true WHERE id=$1",
+      [attempt],
+    );
+    await check(true);
+    await database.pool.query(
+      "INSERT INTO gate_results(id,run_id,node_attempt_id,gate_id,kind,mode,status) VALUES($1,$2,$3,'lint','command_check','blocking','failed')",
+      [gate, root, attempt],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE gate_results SET status='overridden' WHERE id=$1",
+      [gate],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE gate_results SET verdict=$2 WHERE id=$1",
+      [gate, { verdict: "fail" }],
+    );
+    await check(false);
+    await database.pool.query(
+      `INSERT INTO run_waits(id,project_id,run_id,owner_kind,occurrence_key,node_attempt_id,flow_revision,condition_kind,
+         condition,source_target_id,state,opened_at,next_due_at,deadline_at,absolute_cap_at)
+       SELECT $1,$2,$3,'flow',$4,$4,'v1','signal',$5,$3,'open',t,t+interval '1 hour',t+interval '1 hour',t+interval '3 hours'
+       FROM (SELECT now() t) clock`,
+      [
+        wait,
+        projectId,
+        root,
+        attempt,
+        { schemaVersion: 1, kind: "signal", parameters: { name: "ready" } },
+      ],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE run_waits SET deadline_at=deadline_at+interval '1 hour',next_due_at=next_due_at+interval '1 hour' WHERE id=$1",
+      [wait],
+    );
+    await check(true);
+    await database.pool.query(
+      "UPDATE run_waits SET condition=jsonb_set(condition,'{parameters,name}',to_jsonb('release'::text)) WHERE id=$1",
+      [wait],
+    );
+    await check(true);
+    await database.pool.query("DELETE FROM run_waits WHERE id=$1", [wait]);
+    await check(true);
+
+    const tx = await database.pool.connect();
+
+    try {
+      await tx.query("BEGIN");
+      await tx.query("UPDATE runs SET current_step_id='discard' WHERE id=$1", [
+        root,
+      ]);
+      await tx.query("ROLLBACK");
+    } finally {
+      tx.release();
+    }
+    await check(false);
+    await database.pool.query(
+      "UPDATE runs SET status='Succeeded' WHERE id=$1",
+      [root],
+    );
+    await check(true);
+    // A gate-only commit after the anchor's membership was revoked must close the stream.
+    await database.pool.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [projectId, userId],
+    );
+    await database.pool.query(
+      "UPDATE gate_results SET status='stale' WHERE id=$1",
+      [gate],
+    );
+    expect(await frame(reader)).toMatchObject({ type: "peek.resync" });
+  } finally {
+    await Promise.all([reader.cancel(), ordinary.cancel()]);
+  }
 });
 
 it("sends projection-specific inspector wakes for the anchor and shared tree after commit", async () => {

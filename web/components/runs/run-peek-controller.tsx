@@ -78,10 +78,12 @@ export function useRunPeek(): PeekContext | null {
 export function RunPeekController({
   anchorRunId,
   initialChildPage,
+  liveGraph = false,
   children,
 }: {
   anchorRunId: string;
   initialChildPage: RunPeekChildPage;
+  liveGraph?: boolean;
   children: ReactNode;
 }): ReactNode {
   const pathname = usePathname();
@@ -463,6 +465,7 @@ export function RunPeekController({
     <Context.Provider value={value}>
       <RunWorkbenchStreamProvider
         anchorRunId={anchorRunId}
+        graph={liveGraph}
         selectedRunId={
           selectedIdSchema.safeParse(query.selected).success
             ? query.selected

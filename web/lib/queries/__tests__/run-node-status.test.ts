@@ -6,15 +6,8 @@ import type {
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getRunTimeline } from "@/lib/queries/run";
-import { getRunNodeStatuses } from "@/lib/queries/run-node-status";
+import { getRunNodeStatusesFromTimeline } from "@/lib/queries/run-node-status";
 
-// getRunTimeline uses the module getDb() (NOT injectable), so mock it directly.
-vi.mock("@/lib/queries/run", () => ({
-  getRunTimeline: vi.fn(),
-}));
-
-// getRunNodeStatuses reads the run row (status + currentStepId) via db ?? getDb().
 const runRowState: { rows: Record<string, unknown>[] } = { rows: [] };
 
 const selectChain = () => ({
@@ -70,14 +63,14 @@ function gate(over: Partial<TimelineGate> = {}): TimelineGate {
   };
 }
 
-function mockTimeline(entries: TimelineEntry[]): void {
-  const timeline: RunTimeline = { entries, assignmentEvents: [] };
+let timeline: RunTimeline;
 
-  vi.mocked(getRunTimeline).mockResolvedValue(timeline);
+function mockTimeline(entries: TimelineEntry[]): void {
+  timeline = { entries, assignmentEvents: [] };
 }
 
 beforeEach(() => {
-  vi.mocked(getRunTimeline).mockReset();
+  timeline = { entries: [], assignmentEvents: [] };
   runRowState.rows = [{ status: "Running", currentStepId: "implement" }];
 });
 
@@ -88,7 +81,7 @@ describe("getRunNodeStatuses — highest attempt wins", () => {
       entry({ nodeId: "implement", attempt: 2, status: "Succeeded" }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.implement.status).toBe("Succeeded");
     expect(result.nodes.implement.attempt).toBe(2);
@@ -99,7 +92,7 @@ describe("getRunNodeStatuses — status surfaced as-is", () => {
   it("surfaces a Reworked status verbatim", async () => {
     mockTimeline([entry({ nodeId: "review", status: "Reworked" })]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.review.status).toBe("Reworked");
   });
@@ -107,7 +100,7 @@ describe("getRunNodeStatuses — status surfaced as-is", () => {
   it("surfaces a Stale status verbatim", async () => {
     mockTimeline([entry({ nodeId: "checks", status: "Stale" })]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.status).toBe("Stale");
   });
@@ -125,7 +118,7 @@ describe("getRunNodeStatuses — gate rollup (worst blocking)", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.rollup).toBe("failed");
   });
@@ -138,7 +131,7 @@ describe("getRunNodeStatuses — gate rollup (worst blocking)", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.rollup).toBe("passed");
   });
@@ -151,7 +144,7 @@ describe("getRunNodeStatuses — gate rollup (worst blocking)", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.rollup).toBe("none");
   });
@@ -167,7 +160,7 @@ describe("getRunNodeStatuses — gate rollup (worst blocking)", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.rollup).toBe("passed");
   });
@@ -186,7 +179,7 @@ describe("getRunNodeStatuses — runtime gate summary", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.gateSummary).toEqual({
       total: 3,
@@ -210,7 +203,7 @@ describe("getRunNodeStatuses — runtime gate summary", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.rollup).toBe("stale");
     expect(result.nodes.checks.gateSummary.worstBlockingStatus).toBe("stale");
@@ -219,7 +212,7 @@ describe("getRunNodeStatuses — runtime gate summary", () => {
   it("returns a stable zero summary for nodes without gates", async () => {
     mockTimeline([entry({ nodeId: "plan", gates: [] })]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.plan.gateSummary).toEqual({
       total: 0,
@@ -244,7 +237,7 @@ describe("getRunNodeStatuses — gate blocking flag", () => {
       }),
     ]);
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.nodes.checks.gates).toEqual([
       { blocking: true, status: "passed" },
@@ -258,7 +251,7 @@ describe("getRunNodeStatuses — run row echo", () => {
     mockTimeline([entry()]);
     runRowState.rows = [{ status: "NeedsInput", currentStepId: "review" }];
 
-    const result = await getRunNodeStatuses("run-1");
+    const result = await getRunNodeStatusesFromTimeline("run-1", timeline);
 
     expect(result.currentStepId).toBe("review");
     expect(result.runStatus).toBe("NeedsInput");

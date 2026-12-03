@@ -36,7 +36,8 @@ import {
   type FlowLayoutOverride,
 } from "@/lib/board/flow-graph-view-layout";
 import { NodeStatusIcon } from "@/components/runs/node-status-icon";
-import { useRunPageStream } from "@/components/runs/run-stream-provider";
+import { useWorkbenchStream } from "@/components/runs/run-workbench-stream-provider";
+import { useRunWorkbenchStream } from "@/lib/use-run-workbench-stream";
 import { WaitCountdown } from "@/components/runs/wait-countdown";
 import { nodeVisual } from "@/lib/flows/node-visuals";
 import { buildFlowNodeTooltipsFromTopology } from "@/lib/flows/graph/node-tooltips";
@@ -151,12 +152,6 @@ interface FlowEdgeLabelData {
   outcome?: string;
 }
 
-interface FlowGraphRuntimeState {
-  statuses: RunNodeStatuses["nodes"];
-  currentStep: string | null;
-  runStatus: string;
-}
-
 const NODE_TOOLTIP_MAX_ROWS = 5;
 const NODE_TOOLTIP_MAX_LINE_CHARS = 120;
 const NODE_TOOLTIP_ELLIPSIS = "...";
@@ -219,17 +214,6 @@ export function resolveFlowEdgeLabel(
   }
 
   return labels.edge?.[edgeRole] ?? data?.displayLabel ?? data?.outcome ?? id;
-}
-
-export function applyFlowGraphStatusSnapshot(
-  _state: FlowGraphRuntimeState,
-  snapshot: RunNodeStatuses,
-): FlowGraphRuntimeState {
-  return {
-    statuses: snapshot.nodes,
-    currentStep: snapshot.currentStepId,
-    runStatus: snapshot.runStatus,
-  };
 }
 
 export function FlowEdgeLabel({
@@ -916,9 +900,14 @@ function RunStatusLayer({
     [runContext.restrictedNodeIds],
   );
 
-  const [statuses, setStatuses] = useState(initialStatuses);
-  const [currentStep, setCurrentStep] = useState(currentStepId);
-  const [liveRunStatus, setLiveRunStatus] = useState(runStatus);
+  const [refresh, setRefresh] = useState<{
+    base: FlowGraphRunContext;
+    snapshot: RunNodeStatuses;
+  } | null>(null);
+  const latest = refresh?.base === runContext ? refresh.snapshot : null;
+  const statuses = latest?.nodes ?? initialStatuses;
+  const currentStep = latest ? latest.currentStepId : currentStepId;
+  const liveRunStatus = latest?.runStatus ?? runStatus;
 
   const executingStep =
     liveRunStatus === "Running" &&
@@ -927,11 +916,19 @@ function RunStatusLayer({
       ? currentStep
       : null;
 
-  // Live coloring (ADR-052): refetch the lightweight graph-status snapshot ONLY
-  // on an SSE event tick (coalesced), never on a timer. A terminal run has no
-  // live session, so useRunStream(null) yields no events and nothing refetches.
   const live = !isTerminalRunStatus(liveRunStatus);
-  const { eventCount } = useRunPageStream(runId, live);
+  const workbench = useWorkbenchStream();
+  const shared = workbench?.anchorRunId === runId ? workbench : null;
+  // The Task disclosure owns its stream only while its live graph is mounted.
+  const standalone = useRunWorkbenchStream(
+    live && !shared ? runId : null,
+    null,
+    {
+      graph: true,
+      inspector: false,
+    },
+  );
+  const graphTick = (shared ?? standalone).graphTick;
   const triggerGraphRefresh = useCoalescedRefresh(
     async (signal) => {
       try {
@@ -943,18 +940,7 @@ function RunStatusLayer({
         const snap = (await res.json()) as RunNodeStatuses;
 
         if (signal.aborted) return;
-        const next = applyFlowGraphStatusSnapshot(
-          {
-            statuses: {},
-            currentStep: null,
-            runStatus: "",
-          },
-          snap,
-        );
-
-        setStatuses(next.statuses);
-        setCurrentStep(next.currentStep);
-        setLiveRunStatus(next.runStatus);
+        setRefresh({ base: runContext, snapshot: snap });
       } catch {
         /* a transient status refetch failure leaves the last snapshot */
       }
@@ -964,10 +950,10 @@ function RunStatusLayer({
   );
 
   useEffect(() => {
-    if (!live || eventCount === 0) return;
+    if (!live || graphTick === 0) return;
 
     triggerGraphRefresh();
-  }, [eventCount, live, triggerGraphRefresh]);
+  }, [graphTick, live, triggerGraphRefresh]);
 
   return (
     <FlowGraphCanvas
@@ -998,6 +984,7 @@ export default function FlowGraphView({
   if (runContext) {
     return (
       <RunStatusLayer
+        key={runContext.runId}
         heightClassName={heightClassName}
         labels={labels}
         layout={layout}

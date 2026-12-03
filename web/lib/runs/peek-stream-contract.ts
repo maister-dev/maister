@@ -29,6 +29,7 @@ export const peekFrameSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ type: z.literal("peek.changed") }).strict(),
+  z.object({ type: z.literal("graph.changed"), runId: id }).strict(),
   z
     .object({
       type: z.literal("peek.resync"),

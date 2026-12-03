@@ -75,9 +75,8 @@ or export the visible workbench live in
 
 ## State machine — node color (view axis, derived)
 
-A node's color is a **pure projection** of its highest-attempt status + gate
-rollup; it is not a persisted state. The view recolors on each SSE tick and
-freezes on a terminal run.
+A node's color comes from its highest-attempt status and gate rollup.
+Graph changes update it until the Run reaches a terminal status.
 
 ```mermaid
 stateDiagram-v2
@@ -120,16 +119,16 @@ The workbench read path (rendering the authored layout) is unchanged. See
 sequenceDiagram
     participant P as Run-detail (Server Component)
     participant C as FlowGraphView (client, ssr:false)
-    participant S as SSE /api/runs/{runId}/stream
+    participant S as SSE /api/runs/{runId}/peek/stream?graph=1
     participant ST as GET /api/runs/{runId}/graph-status
 
-    P->>P: compile topology, presentationLayout(manifest), getRunNodeStatuses
+    P->>P: compile topology, layout, and project graph status from timeline
     P->>C: props (topology, layout, initialStatuses, currentStepId, runStatus)
     C->>C: layoutGraph (dagre, once) then apply authored positions on top
     C->>C: color nodes from initialStatuses (colorForNodeStatus)
     alt runStatus is live (not terminal)
-        C->>S: subscribe useRunStream(runId)
-        S-->>C: session event (line/update/permission_request)
+        C->>S: subscribe to graph changes on the shared stream
+        S-->>C: peek.ready, graph.changed, or peek.resync
         C->>C: coalesced ~1s
         C->>ST: refetch node status + gate rollup + currentStepId
         ST-->>C: status snapshot
@@ -317,9 +316,10 @@ back/forward restore each entry's choices without creating messages or fetching.
   `presentationLayout(manifest)` overrides only nodes declaring both `x` and
   `y` in `flow.yaml` `presentation` (ADR-064), dagre seeds the rest, and
   unknown `presentation` IDs are ignored without error.
-- The flow-graph view is read-only (no drag handlers or layout write route),
-  refetches `…/graph-status` ONLY on coalesced SSE event ticks (NEVER on a
-  timer), and MUST NOT refetch once `runs.status` is terminal.
+- The read-only Flow graph reconciles on stream readiness and resync. While
+  live, it coalesces graph change notifications for the displayed Run's
+  status, current node, attempts, gates and open waits. A terminal snapshot
+  ends live graph requests.
 - Every git-tracked file read (`…/files` tree route and `?file=` RSC blob read,
   ADR-066) MUST require `readRepoFiles` (min role `member`, refusing `viewer`)
   and validate `?path=` against `repoRelPathSchema` (`400` `CONFIG` on `..`,

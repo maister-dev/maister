@@ -33,7 +33,6 @@ import { describe, expect, it } from "vitest";
 import FlowGraphView, {
   FlowEdgeLabel,
   FlowNodeBody,
-  applyFlowGraphStatusSnapshot,
   resolveFlowEdgeLabel,
 } from "@/components/board/flow-graph-view";
 
@@ -489,26 +488,6 @@ describe("FlowEdgeLabel — visual edge metadata", () => {
     );
 
     expect(label).toBe("Custom exit");
-  });
-});
-
-describe("FlowGraphView runtime snapshot state", () => {
-  it("updates the local run status from graph-status snapshots", () => {
-    const next = applyFlowGraphStatusSnapshot(
-      {
-        currentStep: "implement",
-        runStatus: "Running",
-        statuses: {},
-      },
-      {
-        currentStepId: null,
-        runStatus: "Done",
-        nodes: {},
-      },
-    );
-
-    expect(next.runStatus).toBe("Done");
-    expect(next.currentStep).toBeNull();
   });
 });
 

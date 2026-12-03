@@ -1,27 +1,12 @@
 import "server-only";
 
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { RunTimeline, TimelineEntry } from "@/lib/queries/run";
 import type { WaitConditionKind } from "@/lib/waits/contracts";
 
-import { and, eq, sql } from "drizzle-orm";
-import pino from "pino";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
-import * as schema from "@/lib/db/schema";
-import {
-  getRunTimeline,
-  type RunTimeline,
-  type TimelineEntry,
-} from "@/lib/queries/run";
-
-const { runWaits, runs } = schema;
-
-const log = pino({
-  name: "run-node-status",
-  level: process.env.LOG_LEVEL ?? "info",
-});
-
-type Db = NodePgDatabase<typeof schema>;
+import { gateResults, nodeAttempts, runWaits, runs } from "@/lib/db/schema";
 
 export interface GraphGateStatus {
   blocking: boolean;
@@ -119,17 +104,114 @@ function highestAttemptByNode(
   return winners;
 }
 
-/**
- * Live node/gate status snapshot for a run: the highest-attempt status per node
- * with its blocking-gate rollup, plus the run's currentStepId and status echoed
- * from the run row. The SSE-triggered graph-status refetch reads this.
- */
+function graphNode(
+  entry: Pick<TimelineEntry, "status" | "attempt" | "autoRetry">,
+  gates: GraphGateStatus[],
+): GraphNodeStatus {
+  const summary = gateSummary(gates);
+
+  return {
+    status: entry.status,
+    attempt: entry.attempt,
+    autoRetry: entry.autoRetry,
+    gates,
+    rollup: summary.worstBlockingStatus ?? "none",
+    gateSummary: summary,
+  };
+}
+
+const waitFields = {
+  attemptId: runWaits.nodeAttemptId,
+  kind: runWaits.conditionKind,
+  label: sql<string | null>`${runWaits.condition}->'parameters'->>'name'`,
+  deadline: runWaits.deadlineAt,
+};
+
+function graphWait(
+  kind: WaitConditionKind,
+  label: string | null,
+  deadline: Date,
+): GraphNodeWait {
+  return {
+    kind,
+    ...(label ? { label } : {}),
+    deadline: deadline.toISOString(),
+  };
+}
+
+function openRunWait() {
+  return and(
+    eq(runWaits.runId, runs.id),
+    eq(runWaits.projectId, runs.projectId),
+    eq(runWaits.state, "open"),
+    eq(runs.status, "Waiting"),
+  );
+}
+
+/** Only current node attempts and their gates belong in a graph refresh. */
 export async function getRunNodeStatuses(
   runId: string,
 ): Promise<RunNodeStatuses> {
-  const timeline = await getRunTimeline(runId);
+  const client = getDb();
+  const latest = client
+    .selectDistinctOn([nodeAttempts.nodeId], {
+      id: nodeAttempts.id,
+      runId: nodeAttempts.runId,
+      nodeId: nodeAttempts.nodeId,
+      nodeType: nodeAttempts.nodeType,
+      status: nodeAttempts.status,
+      attempt: nodeAttempts.attempt,
+      autoRetry: nodeAttempts.autoRetry,
+    })
+    .from(nodeAttempts)
+    .where(eq(nodeAttempts.runId, runId))
+    .orderBy(nodeAttempts.nodeId, desc(nodeAttempts.attempt))
+    .as("latest");
+  const rows = await client
+    .select({
+      runStatus: runs.status,
+      currentStepId: runs.currentStepId,
+      node: {
+        nodeId: latest.nodeId,
+        status: latest.status,
+        attempt: latest.attempt,
+        autoRetry: latest.autoRetry,
+      },
+      gates: sql<GraphGateStatus[]>`(
+        select coalesce(json_agg(json_build_object(
+          'blocking', ${gateResults.mode} = 'blocking', 'status', ${gateResults.status}
+        ) order by ${gateResults.createdAt}, ${gateResults.id}), '[]'::json)
+        from ${gateResults}
+        where ${gateResults.nodeAttemptId} = ${latest.id} and ${gateResults.runId} = ${runs.id}
+      )`,
+      wait: waitFields,
+    })
+    .from(runs)
+    .leftJoin(latest, eq(latest.runId, runs.id))
+    .leftJoin(
+      runWaits,
+      and(
+        openRunWait(),
+        eq(runWaits.nodeAttemptId, latest.id),
+        eq(latest.nodeId, runs.currentStepId),
+        eq(latest.nodeType, "wait"),
+      ),
+    )
+    .where(eq(runs.id, runId));
+  const nodes: Record<string, GraphNodeStatus> = {};
 
-  return getRunNodeStatusesFromTimeline(runId, timeline);
+  for (const { node, gates, wait } of rows) {
+    if (!node) continue;
+    nodes[node.nodeId] = graphNode(node, gates);
+    if (wait?.deadline)
+      nodes[node.nodeId].wait = graphWait(wait.kind, wait.label, wait.deadline);
+  }
+
+  return {
+    nodes,
+    currentStepId: rows[0]?.currentStepId ?? null,
+    runStatus: rows[0]?.runStatus ?? "",
+  };
 }
 
 export async function getRunNodeStatusesFromTimeline(
@@ -146,38 +228,17 @@ export async function getRunNodeStatusesFromTimeline(
       status: g.status,
     }));
 
-    nodes[nodeId] = {
-      status: entry.status,
-      attempt: entry.attempt,
-      autoRetry: entry.autoRetry,
-      gates,
-      rollup: blockingRollup(gates),
-      gateSummary: gateSummary(gates),
-    };
+    nodes[nodeId] = graphNode(entry, gates);
   }
 
-  const client = getDb() as unknown as Db;
-  const runRows = await client
+  const runRows = await getDb()
     .select({
       status: runs.status,
       currentStepId: runs.currentStepId,
-      wait: {
-        attemptId: runWaits.nodeAttemptId,
-        kind: runWaits.conditionKind,
-        label: sql<string | null>`${runWaits.condition}->'parameters'->>'name'`,
-        deadline: runWaits.deadlineAt,
-      },
+      wait: waitFields,
     })
     .from(runs)
-    .leftJoin(
-      runWaits,
-      and(
-        eq(runWaits.runId, runs.id),
-        eq(runWaits.projectId, runs.projectId),
-        eq(runWaits.state, "open"),
-        eq(runs.status, "Waiting"),
-      ),
-    )
+    .leftJoin(runWaits, openRunWait())
     .where(eq(runs.id, runId));
   const run = runRows[0];
   const current = run?.currentStepId;
@@ -190,17 +251,8 @@ export async function getRunNodeStatusesFromTimeline(
       : undefined;
 
   if (current && wait?.deadline) {
-    nodes[current].wait = {
-      kind: wait.kind,
-      ...(wait.label ? { label: wait.label } : {}),
-      deadline: wait.deadline.toISOString(),
-    };
+    nodes[current].wait = graphWait(wait.kind, wait.label, wait.deadline);
   }
-
-  log.debug(
-    { runId, nodeCount: Object.keys(nodes).length },
-    "[run-node-status]",
-  );
 
   return {
     currentStepId: run?.currentStepId ?? null,

@@ -2120,6 +2120,7 @@ export default async function RunDetailLayout({
       key={detail.runId}
       anchorRunId={detail.runId}
       initialChildPage={initialChildPage}
+      liveGraph={!!flowGraphData && !isOperational && isLiveRunStatus(detail.status)}
     >
       <RunShell
         agentHistory={

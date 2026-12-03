@@ -1862,7 +1862,7 @@ async function readRunTimeline(runId: string): Promise<RunTimeline> {
     })
     .from(gateResults)
     .where(eq(gateResults.runId, runId))
-    .orderBy(asc(gateResults.createdAt));
+    .orderBy(asc(gateResults.createdAt), asc(gateResults.id));
   const assignmentEventRows = await client
     .select({
       id: assignmentEvents.id,

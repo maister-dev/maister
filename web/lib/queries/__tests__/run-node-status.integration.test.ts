@@ -94,6 +94,22 @@ async function seedRun(): Promise<{ projectId: string; runId: string }> {
 }
 
 describe("getRunNodeStatuses (integration)", () => {
+  it("reads an unstarted graph in one statement without reconciling cost", async () => {
+    const { runId } = await seedRun();
+    const queries = vi.spyOn(testDatabase.pool, "query");
+
+    try {
+      expect(await getRunNodeStatuses(runId)).toEqual({
+        currentStepId: "checks",
+        runStatus: "Running",
+        nodes: {},
+      });
+      expect(queries).toHaveBeenCalledTimes(1);
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
   it("reflects a fresh node_attempts row's status, its blocking-gate rollup, and the run's currentStepId/status", async () => {
     const { runId } = await seedRun();
 

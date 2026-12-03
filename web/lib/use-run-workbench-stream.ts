@@ -13,11 +13,12 @@ import {
 } from "@/lib/sse-visibility";
 
 type WorkbenchState = {
-  anchor: string;
+  anchor: string | null;
   selection: string | null;
   mainTick: number;
   mainSummaryTick: number;
   mainExecutionTick: number;
+  graphTick: number;
   workspaceTick: number;
   usageTick: number;
   childTick: number;
@@ -28,6 +29,8 @@ type WorkbenchState = {
 };
 
 export type WorkbenchStream = {
+  anchorRunId: string | null;
+  graphTick: number;
   main: UseRunStreamResult;
   child: UseRunStreamResult;
   treeTick: number;
@@ -37,7 +40,7 @@ export type WorkbenchStream = {
 };
 
 function initialWorkbenchState(
-  anchor: string,
+  anchor: string | null,
   selection: string | null,
 ): WorkbenchState {
   return {
@@ -46,6 +49,7 @@ function initialWorkbenchState(
     mainTick: 0,
     mainSummaryTick: 0,
     mainExecutionTick: 0,
+    graphTick: 0,
     workspaceTick: 0,
     usageTick: 0,
     childTick: 0,
@@ -58,8 +62,12 @@ function initialWorkbenchState(
 
 /** A single physical channel feeds two identity-isolated tick-only contexts. */
 export function useRunWorkbenchStream(
-  anchor: string,
+  anchor: string | null,
   selected: string | null,
+  {
+    graph = false,
+    inspector = true,
+  }: { graph?: boolean; inspector?: boolean } = {},
 ): WorkbenchStream {
   const [prevChannel, setPrevChannel] = useState({ anchor, selected });
   const [state, setState] = useState<WorkbenchState>(() =>
@@ -97,6 +105,7 @@ export function useRunWorkbenchStream(
   }, []);
 
   useEffect(() => {
+    if (!anchor) return;
     if (
       channelRef.current.anchor !== anchor ||
       channelRef.current.selected !== selected
@@ -129,7 +138,8 @@ export function useRunWorkbenchStream(
       const query = new URLSearchParams();
 
       if (selected) query.set("selected", selected);
-      query.set("inspector", "1");
+      if (inspector) query.set("inspector", "1");
+      if (graph) query.set("graph", "1");
       const es = new EventSource(
         `/api/runs/${encodeURIComponent(anchor)}/peek/stream?${query}`,
       );
@@ -203,6 +213,7 @@ export function useRunWorkbenchStream(
             selection: selected,
             mainTick: value.mainTick + 1,
             mainSummaryTick: value.mainSummaryTick + 1,
+            graphTick: value.graphTick + (graph ? 1 : 0),
             workspaceTick: value.workspaceTick + 1,
             usageTick: value.usageTick + 1,
             childTick: value.childTick + 1,
@@ -211,6 +222,13 @@ export function useRunWorkbenchStream(
             error: null,
             unavailable: frame.selectionState === "unavailable",
           }));
+        } else if (frame.type === "graph.changed") {
+          if (!graph || frame.runId !== anchor) {
+            fail("peek_identity");
+
+            return;
+          }
+          setState((value) => ({ ...value, graphTick: value.graphTick + 1 }));
         } else if (frame.type === "inspector.changed") {
           if (frame.runId !== anchor) {
             fail("peek_identity");
@@ -253,6 +271,7 @@ export function useRunWorkbenchStream(
           setState((value) => ({
             ...value,
             mainTick: value.mainTick + 1,
+            graphTick: value.graphTick + (graph ? 1 : 0),
             childTick: value.childTick + 1,
             treeTick: value.treeTick + 1,
           }));
@@ -288,7 +307,7 @@ export function useRunWorkbenchStream(
       clearTimer();
       closeActive();
     };
-  }, [anchor, selected, connection]);
+  }, [anchor, selected, connection, graph, inspector]);
 
   return useMemo(() => {
     const shared = {
@@ -306,6 +325,8 @@ export function useRunWorkbenchStream(
     };
 
     return {
+      anchorRunId: state.anchor,
+      graphTick: state.graphTick,
       main: {
         ...shared,
         eventCount: state.mainTick,

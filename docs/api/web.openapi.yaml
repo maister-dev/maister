@@ -22216,6 +22216,11 @@ paths:
           required: false
           description: Include content-free workspace and billed-usage invalidations for the Run inspector.
           schema: { type: string, enum: ["1"] }
+        - name: graph
+          in: query
+          required: false
+          description: Include graph status invalidations for the anchor Run after its attempt, gate, wait or Run state changes.
+          schema: { type: string, enum: ["1"] }
       responses:
         "200":
           description: Advisory workbench SSE; no content bodies.

@@ -112,13 +112,19 @@ export async function GET(
   try {
     const user = await requireActiveSession();
     const anchor = parsePeekRunId((await params).runId);
-    const query = peekQuery(request, ["selected", "inspector"]);
+    const query = peekQuery(request, ["selected", "inspector", "graph"]);
 
     if (query.inspector !== undefined && query.inspector !== "1")
       throw new MaisterError("CONFIG", "Invalid inspector subscription", {
         details: { reason: "invalid_query" },
       });
     const inspector = query.inspector === "1";
+
+    if (query.graph !== undefined && query.graph !== "1")
+      throw new MaisterError("CONFIG", "Invalid graph subscription", {
+        details: { reason: "invalid_query" },
+      });
+    const graph = query.graph === "1";
     const requested =
       query.selected === undefined ? null : parsePeekRunId(query.selected);
     const anchorAccess = await authorizePeekRun(user.id, anchor);
@@ -185,6 +191,7 @@ export async function GET(
     };
     const abort = (): void => finish();
     const shouldSkipHint = (hint: PeekHint): boolean => {
+      if (hint.source === "graph") return hint.runId !== anchor;
       if (hint.source === "inspector") {
         const sharedWorkspace =
           hint.topic === "workspace" &&
@@ -268,11 +275,16 @@ export async function GET(
 
           if (
             governedScope ||
+            hint.source === "graph" ||
             hint.topic === "summary" ||
             Date.now() - lastAuthCheckedAt >= AUTH_RECHECK_INTERVAL_MS
           ) {
             await recheckAccess();
             checkedAccess = true;
+          }
+          if (hint.source === "graph") {
+            send({ type: "graph.changed", runId: anchor });
+            continue;
           }
           if (hint.source === "inspector") {
             await ensurePreEmitDisclosure(checkedAccess);
@@ -394,7 +406,7 @@ export async function GET(
         send({ type: "peek.resync", reason: "transport" });
         finish();
       },
-      { inspector },
+      { inspector, graph },
     );
     if (request.signal.aborted || lost) {
       const owned = release;

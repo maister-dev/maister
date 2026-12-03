@@ -142,6 +142,8 @@ channels:
         global admins, failing closed with `404 run_unavailable`), and close /
         deny non-author streams on re-verification after a `project -> private`
         visibility transition.
+        With `?graph=1` committed changes to the anchor's graph status emit
+        `graph.changed` after an access check. The client reloads its graph snapshot.
         HTTP heartbeats are transport-only and perform no data polling.
       message:
         oneOf:
@@ -149,6 +151,7 @@ channels:
           - $ref: "#/components/messages/RunPeekChanged"
           - $ref: "#/components/messages/RunPeekRunChanged"
           - $ref: "#/components/messages/RunInspectorChanged"
+          - $ref: "#/components/messages/RunGraphChanged"
           - $ref: "#/components/messages/RunPeekResync"
           - $ref: "#/components/messages/RunPeekSelectionUnavailable"
 
@@ -204,6 +207,10 @@ components:
       name: RunInspectorChanged
       payload:
         $ref: "#/components/schemas/RunInspectorChanged"
+    RunGraphChanged:
+      name: RunGraphChanged
+      payload:
+        $ref: "#/components/schemas/RunGraphChanged"
     RunPeekResync:
       name: RunPeekResync
       payload:
@@ -360,6 +367,15 @@ components:
           type: string
         kind:
           enum: [workspace, usage]
+    RunGraphChanged:
+      type: object
+      additionalProperties: false
+      required: [type, runId]
+      properties:
+        type:
+          const: graph.changed
+        runId:
+          type: string
     RunPeekResync:
       type: object
       additionalProperties: false

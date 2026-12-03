@@ -291,9 +291,10 @@ The live session view and selected node transcript show context for their own se
   `presentationLayout` build the Flow topology when a pinned manifest exists.
   Agent runs without a manifest use an agent result DTO instead of Flow
   topology.
-- `getRunNodeStatuses(runId)` plus `GET /api/runs/{runId}/graph-status` keep
-  node colors current via SSE-triggered refetch; consensus nodes use the same
-  visual language and type tooltip as the Studio editor.
+- The inline Flow graph refreshes on connection and committed graph changes.
+  `GET /api/runs/{runId}/graph-status` reads the highest attempt per node,
+  its gates and the open wait on the current node. Consensus nodes use the
+  same visual language and type tooltip as the Studio editor.
 - The layout reconciles costs once and loads the timeline and cost summary
   together. Initial graph statuses reuse that timeline, including gates and
   retries. Each `TimelineEntry` carries the per-attempt `resolvedPrompt`.

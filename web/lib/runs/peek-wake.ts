@@ -60,15 +60,21 @@ const inspectorHintSchema = z
   })
   .strict();
 
-type InspectorHint = {
-  source: "inspector";
-  topic: z.infer<typeof inspectorProjectionSchema>;
+type ProjectionHint = {
   runId: string;
   rootRunId: string | null;
   parentRunId: null;
   previousParentRunId: null;
-};
-export type PeekHint = z.infer<typeof hintSchema> | InspectorHint;
+} & (
+  | {
+      source: "inspector";
+      topic: z.infer<typeof inspectorProjectionSchema>;
+    }
+  | { source: "graph"; topic: "graph" }
+);
+const graphHintSchema = hintSchema.pick({ runId: true });
+
+export type PeekHint = z.infer<typeof hintSchema> | ProjectionHint;
 type PromptHint = z.infer<typeof promptHintSchema>;
 type ChangeHint =
   | { kind: "peek"; hint: PeekHint }
@@ -165,6 +171,22 @@ function deliver(notification: Notification): void {
     const parsed = hintSchema.safeParse(payload);
 
     if (parsed.success) change = { kind: "peek", hint: parsed.data };
+  } else if (notification.channel === "maister_run_graph") {
+    const parsed = graphHintSchema.safeParse(payload);
+
+    if (parsed.success) {
+      change = {
+        kind: "peek",
+        hint: {
+          source: "graph",
+          topic: "graph",
+          runId: parsed.data.runId,
+          rootRunId: null,
+          parentRunId: null,
+          previousParentRunId: null,
+        },
+      };
+    }
   } else if (notification.channel === "maister_run_inspector") {
     const parsed = inspectorHintSchema.safeParse(payload);
 
@@ -225,16 +247,26 @@ async function startListener(): Promise<void> {
     await client.connect();
     // Register first. Canonical ready reloads repair anything committed before LISTEN.
     await client.query(
-      "LISTEN maister_run_peek; LISTEN maister_flow_question_prompt; LISTEN maister_run_inspector",
+      "LISTEN maister_run_peek; LISTEN maister_flow_question_prompt; LISTEN maister_run_inspector; LISTEN maister_run_graph",
     );
     const catalog = await client.query<{
       indexes: number;
       triggers: number;
+      graph_triggers: number;
     }>(`SELECT
       (SELECT count(*)::int FROM pg_indexes WHERE schemaname='public' AND indexname=ANY(ARRAY['run_messages_peek_node_order_idx','run_messages_peek_run_order_idx','runs_peek_parent_launch_idx'])) AS indexes,
-      (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled <> 'D' AND tgname=ANY(ARRAY['runs_peek_hint','run_results_peek_hint','workspaces_peek_hint','execution_events_peek_hint','node_attempts_peek_hint','run_messages_peek_hint','run_sync_attempts_peek_hint','execution_events_inspector_wake'])) AS triggers`);
+      (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled <> 'D' AND tgname=ANY(ARRAY['runs_peek_hint','run_results_peek_hint','workspaces_peek_hint','execution_events_peek_hint','node_attempts_peek_hint','run_messages_peek_hint','run_sync_attempts_peek_hint','execution_events_inspector_wake'])) AS triggers,
+      (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+        AND tgfoid = to_regprocedure('public.maister_run_graph_wake()')
+        AND tgname=ANY(ARRAY['graph_runs_lifecycle','graph_runs_change','graph_attempts_lifecycle','graph_attempts_change','graph_gates_lifecycle','graph_gates_change','graph_waits_insert','graph_waits_delete','graph_waits_change'])) AS graph_triggers`);
 
-    if (catalog.rows[0]?.indexes !== 3 || catalog.rows[0]?.triggers !== 8)
+    const provisioned = catalog.rows[0];
+
+    if (
+      provisioned?.indexes !== 3 ||
+      provisioned.triggers !== 8 ||
+      provisioned.graph_triggers !== 9
+    )
       throw new MaisterError(
         "EXECUTOR_UNAVAILABLE",
         "Peek database upgrade is incomplete",
@@ -289,12 +321,13 @@ async function subscribeRunChanges(
 export function subscribePeekChanges(
   notify: (hint: PeekHint) => void,
   lost: Subscriber["lost"],
-  options?: { inspector?: boolean },
+  options?: { inspector?: boolean; graph?: boolean },
 ): Promise<() => Promise<void>> {
   return subscribeRunChanges((change) => {
     if (
       change.kind === "peek" &&
-      (change.hint.source !== "inspector" || options?.inspector)
+      (change.hint.source !== "inspector" || options?.inspector) &&
+      (change.hint.source !== "graph" || options?.graph)
     )
       notify(change.hint);
   }, lost);
