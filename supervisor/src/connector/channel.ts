@@ -1,5 +1,6 @@
 import type { MachineCredentialScope } from "../../../runtime/execution-host-enrollment";
 import type { KeyObject } from "node:crypto";
+import type { ConnectorState } from "./state";
 import type {
   ExecutionHostFallback,
   ExecutionHostHello,
@@ -575,6 +576,25 @@ async function pollWithUpgradeProbes(
   }
 }
 
+async function waitForConnectorConfigChange(
+  directory: string,
+  previous: ConnectorState,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    while (!signal.aborted) {
+      const current = await readConnectorState(directory);
+      if (current.slots !== previous.slots || current.paused !== previous.paused ||
+          current.unpaired || current.enrollment?.credential?.credentialId !== previous.enrollment?.credential?.credentialId)
+        return true;
+      await setTimeout(1000, undefined, { signal, ref: false });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  }
+  return false;
+}
+
 export async function runConnectorChannel(): Promise<void> {
   const directory = await connectorDirectory();
   const stop = new AbortController();
@@ -708,33 +728,59 @@ export async function runConnectorChannel(): Promise<void> {
           });
           previousDelivery = delivery;
           failures = 0;
-          if (connection) {
-            if (fallback)
-              await saveConnectorFallback(directory, scope, undefined);
-            await connection.closed;
-          } else {
-            const replacement = await pollWithUpgradeProbes({
-              ...activationContext,
-              active: delivery,
-              earliestProbeAt: fallback?.probeAfter ?? Date.now(),
-              signal: stop.signal,
-              prepareWss: () =>
-                prepare("wss", { ...hello, observationId: randomUUID() }),
-              recordProbeDelay: async (probeAfter) => {
-                if (!fallback)
-                  throw new Error(
-                    "The polling session has no persisted fallback observation",
-                  );
-                fallback = { ...fallback, probeAfter };
-                await saveConnectorFallback(directory, scope, fallback);
-              },
-            });
-            if (replacement) {
-              connection = replacement.connection;
-              previousDelivery = replacement.delivery;
-              await saveConnectorFallback(directory, scope, undefined);
+          const stopWatching = new AbortController();
+          const sessionSignal = AbortSignal.any([stop.signal, stopWatching.signal]);
+          const terminateOnRefresh = (): void => connection?.socket.terminate();
+          sessionSignal.addEventListener("abort", terminateOnRefresh, { once: true });
+          const localState = waitForConnectorConfigChange(directory, state, sessionSignal).then(
+            (changed) => {
+              if (changed) stopWatching.abort();
+              return { changed } as const;
+            },
+            (error: unknown) => {
+              stopWatching.abort();
+              return { error } as const;
+            },
+          );
+          try {
+            if (connection) {
+              if (fallback)
+                await saveConnectorFallback(directory, scope, undefined);
               await connection.closed;
+            } else {
+              const replacement = await pollWithUpgradeProbes({
+                ...activationContext,
+                active: delivery,
+                earliestProbeAt: fallback?.probeAfter ?? Date.now(),
+                signal: sessionSignal,
+                prepareWss: () =>
+                  prepare("wss", { ...hello, observationId: randomUUID() }),
+                recordProbeDelay: async (probeAfter) => {
+                  if (!fallback)
+                    throw new Error(
+                      "The polling session has no persisted fallback observation",
+                    );
+                  fallback = { ...fallback, probeAfter };
+                  await saveConnectorFallback(directory, scope, fallback);
+                },
+              });
+              if (replacement) {
+                connection = replacement.connection;
+                previousDelivery = replacement.delivery;
+                if (sessionSignal.aborted) connection.socket.terminate();
+                await saveConnectorFallback(directory, scope, undefined);
+                await connection.closed;
+              }
             }
+          } finally {
+            stopWatching.abort();
+            sessionSignal.removeEventListener("abort", terminateOnRefresh);
+          }
+          const localOutcome = await localState;
+          if ("error" in localOutcome) throw localOutcome.error;
+          if (localOutcome.changed) {
+            log.info({ hostId: scope.hostId }, "local configuration changed; renewing delivery authority");
+            continue;
           }
         } finally {
           connection?.socket.terminate();
