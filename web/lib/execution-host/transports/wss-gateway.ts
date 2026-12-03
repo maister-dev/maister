@@ -13,6 +13,7 @@ import type {
   InputDeliveryResult,
   RuntimeObjectContentStream,
   RuntimeObjectMetadata,
+  RuntimeObjectReadOptions,
 } from "@/lib/execution-host/contracts";
 import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
 import type {
@@ -77,14 +78,17 @@ import { createWssReadRelay } from "./wss-read-relay";
 import { createWssObjectDataGateway } from "./wss-object-data";
 
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
-import { executionHosts, executionRuntimeObjects } from "@/lib/db/schema";
+import { executionHosts } from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
-import { readRuntimeObjectMetadata } from "@/lib/execution-host/runtime-object-metadata";
+import {
+  findAvailableRuntimeObjectSeal,
+  readRuntimeObjectMetadata,
+} from "@/lib/execution-host/runtime-object-metadata";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
@@ -1056,10 +1060,11 @@ export function createExecutionHostWssGateway(
     dispatchLedgerCommandLocal,
     dispatchBindingLocal: async (lease, request) =>
       dispatchLocal(lease, await bindingControl(db, lease.hostId, request)),
-    dispatchObjectReadLocal: async (lease, request) => {
+    dispatchObjectReadLocal: async (lease, request, expectedReference) => {
       const current = await revalidateLedgerLease(lease);
       return openObjectOnLease(current, request.arguments[0], {
         range: request.arguments[1] ?? undefined,
+        expectedReference,
       });
     },
     dispatchObjectUploadLocal: async (lease, request, bytes) => {
@@ -1183,7 +1188,7 @@ export function createExecutionHostWssGateway(
   async function openObject(
     hostId: string,
     objectId: string,
-    opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+    opts: RuntimeObjectReadOptions,
   ): Promise<RuntimeObjectContentStream> {
     const lease = await readActiveDeliveryLease(db, hostId);
 
@@ -1201,23 +1206,15 @@ export function createExecutionHostWssGateway(
   async function openObjectOnLease(
     lease: ActiveDeliveryLease,
     objectId: string,
-    opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+    opts: RuntimeObjectReadOptions,
   ): Promise<RuntimeObjectContentStream> {
     const hostId = lease.hostId;
-    const [object] = await db
-      .select({
-        generation: executionRuntimeObjects.generation,
-        sizeBytes: executionRuntimeObjects.sizeBytes,
-        sha256: executionRuntimeObjects.sha256,
-      })
-      .from(executionRuntimeObjects)
-      .where(
-        and(
-          eq(executionRuntimeObjects.id, objectId),
-          eq(executionRuntimeObjects.executionHostId, hostId),
-          eq(executionRuntimeObjects.state, "available"),
-        ),
-      );
+    const reference = opts.expectedReference;
+
+    if (reference && reference.objectId !== objectId)
+      throw runtimeObjectResponseIntegrityError();
+    const object =
+      reference ?? (await findAvailableRuntimeObjectSeal(db, hostId, objectId));
 
     if (!object || object.sizeBytes === null || !object.sha256)
       throw new MaisterError(
@@ -1291,7 +1288,7 @@ export function createExecutionHostWssGateway(
         hostId,
         lease,
         operation,
-        { start, length, sha256: object.sha256 },
+        { start, length, sha256: object.sha256, expectedReference: reference },
         opts.signal,
       );
       const headers = verifyTransfer(reply);

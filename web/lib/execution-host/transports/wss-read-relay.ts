@@ -8,6 +8,7 @@ import type {
   ExecutionHostRelayOperation,
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
+import type { ImmutableObjectReference } from "../../../../runtime/command-evidence";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -51,7 +52,10 @@ type UploadCommand = Readonly<{
   operation: "uploadRuntimeObject";
   arguments: [commandId: string];
 }>;
-type TransferWindow = RangeWitness & Readonly<{ bytes?: Uint8Array }>;
+type TransferWindow = RangeWitness & Readonly<{
+  bytes?: Uint8Array;
+  expectedReference?: ImmutableObjectReference;
+}>;
 type RelayResult = {
   reply: ExecutionHostReadResult;
   transferBytes: Buffer | null;
@@ -132,6 +136,7 @@ export function createWssReadRelay(
     dispatchObjectReadLocal: (
       lease: ActiveDeliveryLease,
       request: ObjectDataCommand,
+      expectedReference?: ImmutableObjectReference,
     ) => Promise<RuntimeObjectContentStream>;
     dispatchObjectUploadLocal: (
       lease: ActiveDeliveryLease,
@@ -211,8 +216,12 @@ export function createWssReadRelay(
         return;
       }
       if (row.request.operation === "openRuntimeObjectContent") {
-        const { transfer, ...request } = row.request;
-        const content = await input.dispatchObjectReadLocal(lease, request);
+        const { transfer, expectedReference, ...request } = row.request;
+        const content = await input.dispatchObjectReadLocal(
+          lease,
+          request,
+          expectedReference,
+        );
         const { body, ...headers } = content;
         const transferBytes = await captureObjectWindow(
           body,
@@ -513,6 +522,9 @@ export function createWssReadRelay(
           read.operation === "openRuntimeObjectContent"
             ? {
                 ...read,
+                ...(range.expectedReference
+                  ? { expectedReference: range.expectedReference }
+                  : {}),
                 transfer: {
                   ...evidence,
                   operation: read.operation,
@@ -616,7 +628,7 @@ export function createWssReadRelay(
     hostId: string,
     scope: ActiveDeliveryLease,
     read: ObjectDataCommand,
-    range: RangeWitness,
+    range: TransferWindow,
     signal?: AbortSignal,
   ): Promise<RelayResult> {
     return track(readAcrossGateways(hostId, scope, read, range, signal));

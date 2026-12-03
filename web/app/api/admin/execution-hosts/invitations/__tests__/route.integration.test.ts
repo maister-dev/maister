@@ -569,6 +569,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       objectId: randomUUID(),
       sha256: createHash("sha256").digest("hex"),
     };
+    const promptManifestBytes = Buffer.from('{"schema":"maister.command-output.v2"}');
+    const promptManifest = {
+      objectId: randomUUID(),
+      generation: 1,
+      sizeBytes: promptManifestBytes.length,
+      sha256: createHash("sha256").update(promptManifestBytes).digest("hex"),
+    };
     const retainedLog = {
       objectId: randomUUID(),
       sha256: createHash("sha256").update("git history fixture").digest("hex"),
@@ -726,6 +733,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             ETag: objectEtag(1, emptyObject.sha256),
           })
           .end();
+        return;
+      }
+      if (request.url === `/runtime-objects/${promptManifest.objectId}/content`) {
+        const digest = objectDigest(promptManifest.sha256);
+        response.writeHead(200, {
+          "Content-Length": promptManifest.sizeBytes,
+          "Content-Digest": digest,
+          "Repr-Digest": digest,
+          ETag: objectEtag(promptManifest.generation, promptManifest.sha256),
+        });
+        response.end(promptManifestBytes);
         return;
       }
       if (
@@ -1942,6 +1960,18 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     ]);
     expect(objectSockets).toBe(4);
     await expect(
+      requestingGateway.openObject(receipt.hostId, promptManifest.objectId, {}),
+    ).rejects.toMatchObject({ details: { reason: "runtime_object_missing" } });
+    const readPrivateManifest = async () => {
+      const content = await requestingGateway.openObject(
+        receipt.hostId,
+        promptManifest.objectId,
+        { expectedReference: promptManifest },
+      );
+      return Buffer.from(await new Response(content.body).arrayBuffer());
+    };
+    await expect(readPrivateManifest()).resolves.toEqual(promptManifestBytes);
+    await expect(
       requestingGateway.deleteRuntimeObject(receipt.hostId, deleteObjectId),
     ).rejects.toMatchObject({
       details: { reason: "execution_host_object_not_owned" },
@@ -2437,6 +2467,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(uploads[1]).toEqual({ ...uploads[0], command: fallbackUploadId });
     expect(transferStatuses).toEqual([204, 400, 206]);
     expect(objectSockets).toBe(previousSocketTransfers);
+    await expect(readPrivateManifest()).resolves.toEqual(promptManifestBytes);
+    expect(transferStatuses).toEqual([204, 400, 206, 204]);
     await vi.waitFor(() =>
       expect(cancellationPostStatuses).toEqual([204, 204]),
     );

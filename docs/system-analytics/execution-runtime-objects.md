@@ -223,12 +223,16 @@ without inventing a durable host corruption event or changing the catalogue.
 
 Internal consumers of command output and session content
 (`prompt-output.ts`, `events/session-content.ts`) take an independent safe
-path: they bound the object to 2 MiB, compare the catalogue metadata with the
-immutable reference, refuse ranges and length mismatches, and hash every
-received byte against the reference before decoding.
+path: they bound the object to 2 MiB, check its identity against the immutable
+reference, refuse ranges and length mismatches, and hash every received byte
+against the reference before decoding. Prompt output checks the generation
+and digest in the strong ETag. The private command manifest and response
+take their transfer identity from the receipt and verified manifest
+respectively, including when relayed across Web replicas.
 Their content GET admission uses the shared bounded retry contract in
 [the event plane](execution-event-plane.md):
-only `command_in_progress` is retried; prompt POST admission and integrity or
+`command_in_progress` and `execution_host_read_pressure` allow a retry of the
+same immutable read. Prompt POST admission, integrity failures and
 authorization refusals keep their original failure paths.
 
 The filesystem inventory classifies these specific operations as

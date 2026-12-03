@@ -10,6 +10,7 @@ import type { CommandOutputManifestV2 } from "../../../../runtime/command-eviden
 import { createHash, randomUUID } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
+import { objectEtag } from "../../../../runtime/object-integrity";
 
 vi.mock("server-only", () => ({}));
 
@@ -339,15 +340,10 @@ describe("prompt span verifier", () => {
     reference: Record<string, unknown>,
   ) =>
     ({
-      getRuntimeObject: async () => ({
-        state: "available",
-        generation: reference.generation,
-        sizeBytes: reference.sizeBytes,
-        sha256: reference.sha256,
-      }),
       openRuntimeObjectContent: async () => ({
         contentRange: null,
         contentLength: served.byteLength,
+        etag: objectEtag(Number(reference.generation), String(reference.sha256)),
         body: new Blob([served]).stream(),
       }),
     }) as unknown as ExecutionHostTransport;
@@ -369,6 +365,17 @@ describe("prompt span verifier", () => {
     await expect(
       verify([[contentEvent(reference)]], storage(tampered, reference)),
     ).rejects.toEqual(refusal("object_digest"));
+  });
+
+  it("refuses identical content from a different object generation", async () => {
+    const reference = contentRef();
+
+    await expect(
+      verify(
+        [[contentEvent(reference)]],
+        storage(bytes, { ...reference, generation: Number(reference.generation) + 1 }),
+      ),
+    ).rejects.toEqual(refusal("object_metadata"));
   });
 
   it("hydrates verified content in place of the reference", async () => {

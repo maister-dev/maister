@@ -413,8 +413,9 @@ cannot advance the cursor. Full raw payloads never enter the canonical event
 table or a general metadata DTO. A browser read of reconstructed output uses
 the same repository-content permission as the corresponding object download.
 
-Referenced-content reads retry only the host's `command_in_progress` refusal,
-at most five attempts with 100/200/300/400 ms abortable backoff inside the
+Referenced-content reads retry `command_in_progress` and outbound
+`execution_host_read_pressure`, with at most five attempts and
+100/200/300/400 ms abortable backoff inside the
 existing read deadline. Each refusal logs the event or command identity, object
 identity and whether the budget is exhausted. Command-output and session-content
 readers share this per-GET budget, so a whole-span retry cannot multiply it.

@@ -22,13 +22,11 @@ import {
   parseObjectContentLength,
   parseObjectDigest,
 } from "../../../../runtime/object-integrity";
-import {
-  executionHostReadRelays,
-  executionRuntimeObjects,
-} from "@/lib/db/schema";
+import { executionHostReadRelays } from "@/lib/db/schema";
 import { lockPollLease } from "@/lib/execution-host/enrollment/delivery-proof";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
+import { findAvailableRuntimeObjectSeal } from "../runtime-object-metadata";
 import { isMaisterError } from "@/lib/errors";
 import { readLedgerControl } from "./ledger-control";
 
@@ -84,7 +82,12 @@ export function readHttpsObjectTransfer(row: RelayIdentity) {
   const offer = transferOffer(row, request.transfer);
   if (offer.payload.direction !== "toWeb")
     throw new Error("The HTTPS read ticket has the wrong direction");
-  return { command, offer, arguments: request.arguments };
+  return {
+    command,
+    offer,
+    arguments: request.arguments,
+    expectedReference: request.expectedReference,
+  };
 }
 
 async function loadTransferRelay(
@@ -218,7 +221,7 @@ export async function uploadHttpsObjectRange(
   const row = await loadTransferRelay(db, id);
   const transfer = row && readHttpsObjectTransfer(row);
   if (!transfer) throw invalidTicket();
-  const { offer } = transfer;
+  const { offer, expectedReference } = transfer;
   const [objectId, range] = transfer.arguments;
   const expectedContentSha = parseObjectDigest(headers.contentDigest);
   const period = await db.transaction(async (tx) => {
@@ -232,20 +235,10 @@ export async function uploadHttpsObjectRange(
     const remaining = Date.parse(offer.payload.expiresAt) - now.getTime();
     if (remaining <= 0 || remaining > OBJECT_DATA_WINDOW_MS)
       throw staleTicket();
-    const [object] = await tx
-      .select({
-        sizeBytes: executionRuntimeObjects.sizeBytes,
-        generation: executionRuntimeObjects.generation,
-        sha256: executionRuntimeObjects.sha256,
-      })
-      .from(executionRuntimeObjects)
-      .where(
-        and(
-          eq(executionRuntimeObjects.executionHostId, lease.hostId),
-          eq(executionRuntimeObjects.id, objectId),
-          eq(executionRuntimeObjects.state, "available"),
-        ),
-      );
+    if (expectedReference && expectedReference.objectId !== objectId)
+      throw invalidTicket();
+    const object = expectedReference ??
+      (await findAvailableRuntimeObjectSeal(tx, lease.hostId, objectId));
     if (
       !object ||
       object.sha256 !== offer.payload.sha256 ||

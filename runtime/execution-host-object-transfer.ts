@@ -1,4 +1,5 @@
 import type { KeyObject } from "node:crypto";
+import type { ImmutableObjectReference } from "./command-evidence";
 
 import { sign, verify } from "node:crypto";
 
@@ -41,6 +42,7 @@ export type ObjectTransferOffer = Readonly<{
 export type HttpsObjectReadRelay = ObjectDataCommand &
   Readonly<{
     transfer: ObjectTransferOffer["payload"];
+    expectedReference?: ImmutableObjectReference;
   }>;
 export type HttpsObjectUploadRelay = Readonly<{
   operation: "uploadRuntimeObject";

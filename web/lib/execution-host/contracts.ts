@@ -2,7 +2,10 @@ import type {
   McpPreparationReceipt,
   McpPreparationRequest,
 } from "../../../runtime/mcp-distribution";
-import type { CommandReceiptV2 } from "../../../runtime/command-evidence";
+import type {
+  CommandReceiptV2,
+  ImmutableObjectReference,
+} from "../../../runtime/command-evidence";
 import type { SharedMediaReceipt, SharedMediaWrite } from "../../../runtime/s3-media-store";
 import type {
   WorkspacePublicationRequest,
@@ -268,6 +271,14 @@ export type RuntimeObjectContentStream = {
   etag: string | null;
 };
 
+export type RuntimeObjectReadOptions = {
+  range?: { start: number; end?: number };
+  signal?: AbortSignal;
+  // Internal command output readers supply the reference verified against the
+  // receipt or its manifest. Browser reads use the manager's object catalogue.
+  expectedReference?: ImmutableObjectReference;
+};
+
 // Per-call transport timeout, chosen by the caller from the per-kind policy
 // table (ADR-166 D5); `null` = no timeout (the long-lived prompt).
 export type CommandCallOptions = { timeoutMs?: number | null };
@@ -375,7 +386,7 @@ export interface ExecutionHostTransport {
   ): Promise<RuntimeObjectContent>;
   openRuntimeObjectContent(
     objectId: string,
-    opts?: { range?: { start: number; end?: number }; signal?: AbortSignal },
+    opts?: RuntimeObjectReadOptions,
   ): Promise<RuntimeObjectContentStream>;
   reserveRuntimeObject(
     envelope: CommandEnvelope<ReserveRuntimeObjectPayload>,

@@ -17,6 +17,7 @@ import {
   parseCommandOutputManifestV2,
   parseCommandOutputReferenceV2,
 } from "../../../runtime/command-evidence";
+import { objectEtag } from "../../../runtime/object-integrity";
 
 import { getCommand } from "./commands";
 import { transportForExecutionHost } from "./default-transport";
@@ -60,26 +61,19 @@ async function readObjectJson(
 ): Promise<Record<string, unknown>> {
   signal.throwIfAborted();
   if (reference.sizeBytes > 2_097_152) throw incomplete("object_size");
-  const metadata = await transport.getRuntimeObject(reference.objectId);
-
-  if (
-    !metadata ||
-    metadata.state !== "available" ||
-    metadata.generation !== reference.generation ||
-    metadata.sizeBytes !== reference.sizeBytes ||
-    metadata.sha256 !== reference.sha256
-  )
-    throw incomplete("object_metadata");
   const response = await openRuntimeObjectContent({
     transport,
     objectId: reference.objectId,
     context,
     signal,
+    expectedReference: reference,
   });
   const reader = response.body.getReader();
   let completed = false;
 
   try {
+    if (response.etag !== objectEtag(reference.generation, reference.sha256))
+      throw incomplete("object_metadata");
     if (
       response.contentRange !== null ||
       response.contentLength !== reference.sizeBytes
@@ -236,7 +230,7 @@ async function openPromptOutput(input: {
     .where(eq(executionHosts.id, command.executionHostId))
     .limit(1);
 
-  if (!host || host.kind !== "local_direct") throw incomplete("host_route");
+  if (!host) throw incomplete("host_route");
   readPromptRequest(command, host.hostKey);
   const transport = transportForExecutionHost(host);
   const health = await transport.health();
