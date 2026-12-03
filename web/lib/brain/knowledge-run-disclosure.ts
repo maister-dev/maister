@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { AnyColumn } from "drizzle-orm";
+import type { AnyColumn, SQL } from "drizzle-orm";
 import type { SqlDatabase, SqlTransaction } from "@/lib/db/sql-types";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { KnowledgePrincipal } from "./knowledge-types";
@@ -23,6 +23,7 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 
 export type KnowledgeRecipient = Exclude<
   KnowledgePrincipal,
@@ -78,6 +79,19 @@ async function vaultRunRestrictions(
   ];
 }
 
+function scratchSourceViewerSql(
+  recipient: KnowledgeRecipient | undefined,
+): string | SQL | null {
+  if (!recipient) return null;
+  if (recipient.kind === "user") return recipient.userId;
+
+  return sql`(SELECT owner_user_id FROM project_tokens
+    WHERE id = ${recipient.tokenId}
+      AND token_kind IN ('user', 'librarian', 'space_librarian')
+      AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+      ${recipient.kind === "personal_read" ? sql`AND owner_user_id = ${recipient.userId}` : sql.empty()})`;
+}
+
 /** Authorize a bounded execution page in one read transaction; no per-run payload query is needed. */
 export async function authorizeRunsKnowledgeDisclosure(
   tx: SqlTransaction,
@@ -113,22 +127,35 @@ export async function authorizeRunsKnowledgeDisclosure(
           AND result.artifact_id IS NOT NULL
         LEFT JOIN runs source ON source.id=result.run_id AND source.project_id=followup.project_id
         WHERE NOT walk.refused
+      ), classified_sources AS (
+        SELECT id, bool_or(refused) AS refused,
+          bool_or(cardinality(lineage) > 1) AS is_source
+        FROM product_sources
+        GROUP BY id
       )
-      SELECT DISTINCT walk.refused, runs.id, runs.project_id,
+      SELECT source.refused, runs.id, runs.project_id,
         ${runKnowledgeEnrolledSql(sql`runs.knowledge_access`, sql`runs.result_contract`)} AS enrolled,
-        ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault
-        FROM product_sources walk LEFT JOIN runs ON runs.id=walk.id`,
+        ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
+        (source.is_source AND
+          ${scratchRunVisibleSql(scratchSourceViewerSql(recipient), { scratchRuns: "source_scratch" })} IS NOT TRUE) AS scratch_source_refused
+        FROM classified_sources source LEFT JOIN runs ON runs.id=source.id
+        LEFT JOIN scratch_runs source_scratch ON source_scratch.run_id=source.id`,
     )
   ).rows;
 
   const classified = new Set(classifications.map((row) => row.id));
 
   if (
-    classifications.some((row) => row.refused) ||
+    classifications.some((row) => row.refused || row.scratch_source_refused) ||
     classifications.length > 256 ||
     ids.some((id) => !classified.has(id))
-  )
+  ) {
+    log.debug(
+      { runCount: ids.length, recipientKind: recipient?.kind },
+      "[FIX:scratch-source-disclosure] retained source unavailable",
+    );
     throw unavailableKnowledgeReference();
+  }
   const governed = classifications
     .filter((row) => row.enrolled === true)
     .map((row) => row.id);

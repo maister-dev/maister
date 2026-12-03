@@ -44,7 +44,26 @@ const execFileAsync = promisify(execFile);
 const sessionState = vi.hoisted(() => ({
   userId: null as string | null,
   beforeContext: undefined as (() => Promise<void>) | undefined,
+  afterActiveSession: undefined as (() => Promise<void>) | undefined,
 }));
+
+vi.mock("@/lib/runs/active-run-session", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/runs/active-run-session")>();
+
+  return {
+    ...actual,
+    async loadActiveRunSession(
+      ...args: Parameters<typeof actual.loadActiveRunSession>
+    ): ReturnType<typeof actual.loadActiveRunSession> {
+      const session = await actual.loadActiveRunSession(...args);
+
+      await sessionState.afterActiveSession?.();
+
+      return session;
+    },
+  };
+});
 
 vi.mock("@/auth", () => ({
   auth: async () =>
@@ -349,6 +368,66 @@ afterAll(async () => {
 });
 
 describe("Scratch run visibility routes integration (Suites A-E)", () => {
+  it("refuses a pending interrupt if hiding wins command admission", async () => {
+    const runId = await launchPrivateScratch();
+    const setVisibility = (visibility: "private" | "project") =>
+      updateScratchRunVisibility({
+        db,
+        runId,
+        viewerUserId: authorId,
+        visibility,
+      });
+    const interrupt = () =>
+      routes.interruptPost(
+        jsonReq(`/api/scratch-runs/${runId}/interrupt`, "POST"),
+        runCtx(runId),
+      );
+    const calls = () =>
+      fake
+        .callsOf("cancelPrompt")
+        .filter((call) => call.envelope?.fence.runId === runId);
+
+    await setVisibility("project");
+    sessionState.userId = teammateId;
+    sessionState.afterActiveSession = async () => {
+      sessionState.afterActiveSession = undefined;
+      await setVisibility("private");
+    };
+    try {
+      const refused = await interrupt();
+
+      expect(sessionState.afterActiveSession).toBeUndefined();
+      await expectUnavailable404(refused);
+      expect(calls()).toHaveLength(0);
+      const commands = await testDatabase.pool.query(
+        "SELECT id FROM execution_commands WHERE run_id = $1 AND kind = 'session.cancel'",
+        [runId],
+      );
+
+      expect(commands.rows).toHaveLength(0);
+      await setVisibility("project");
+      const stopObserving = fake.onCall("cancelPrompt", async (call) => {
+        if (call.envelope?.fence.runId !== runId) return;
+        const issued = await testDatabase.pool.query(
+          "SELECT id FROM execution_commands WHERE run_id = $1 AND kind = 'session.cancel'",
+          [runId],
+        );
+
+        expect(issued.rows).toHaveLength(1);
+        await setVisibility("private");
+      });
+
+      try {
+        expect((await interrupt()).status).toBe(200);
+        expect(calls()).toHaveLength(1);
+      } finally {
+        stopObserving();
+      }
+    } finally {
+      sessionState.afterActiveSession = undefined;
+    }
+  });
+
   it.each(["recovery", "permission"] as const)(
     "leaves no %s claim when hiding wins the Run lock",
     async (operation) => {
@@ -1239,6 +1318,15 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
         runCtx(runId),
       ),
     );
+    await expectUnavailable404(
+      await routes.linkTaskPost(
+        jsonReq(`/api/scratch-runs/${runId}/link-task`, "POST", {
+          taskId: taskA,
+          confirmShare: true,
+        }),
+        runCtx(runId),
+      ),
+    );
 
     // Invalid payload -> 400 CONFIG
     sessionState.userId = authorId;
@@ -1252,10 +1340,24 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
     expect(badRes.status).toBe(400);
     expect(((await badRes.json()) as { code?: string }).code).toBe("CONFIG");
 
+    const unconfirmed = await routes.linkTaskPost(
+      jsonReq(`/api/scratch-runs/${runId}/link-task`, "POST", {
+        taskId: taskA,
+      }),
+      runCtx(runId),
+    );
+
+    expect(unconfirmed.status).toBe(409);
+    expect(await unconfirmed.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scratch_share_confirmation_required" },
+    });
+
     // Author links private scratch to taskA -> 200 + promotes visibility.
     const linkRes = await routes.linkTaskPost(
       jsonReq(`/api/scratch-runs/${runId}/link-task`, "POST", {
         taskId: taskA,
+        confirmShare: true,
       }),
       runCtx(runId),
     );
@@ -1268,6 +1370,22 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
       alreadyLinked: false,
       promotedVisibility: true,
       visibility: "project",
+    });
+    const [linked] = await db
+      .select({
+        visibility: schema.scratchRuns.visibility,
+        linkedTaskId: schema.scratchRuns.linkedTaskId,
+        changedBy: schema.scratchRuns.visibilityChangedBy,
+        changedAt: schema.scratchRuns.visibilityChangedAt,
+      })
+      .from(schema.scratchRuns)
+      .where(eq(schema.scratchRuns.runId, runId));
+
+    expect(linked).toEqual({
+      visibility: "project",
+      linkedTaskId: taskA,
+      changedBy: authorId,
+      changedAt: expect.any(Date),
     });
 
     // Teammate now has 200 access.

@@ -1754,6 +1754,7 @@
       "searchPlaceholder": "Find a project task",
       "privatePromoteNotice": "Linking this conversation will share its history, diff, and files with the project team.",
       "confirmAction": "Link task",
+      "shareAction": "Share and link task",
       "linkedBadge": "Linked to task",
       "linked": "Conversation linked to task."
     },
@@ -8622,6 +8623,7 @@
     "restoreFromMyArchive": "Restore from my archive",
     "visibilityPrivate": "Private",
     "visibilityProject": "Project team",
+    "shareAndSendToTask": "Share and send to task",
     "handoffPrivatePromoteNotice": "Adding material to the task will share this conversation, its history, diff, and files with the project team.",
     "newTask": "New task",
     "suggestReview": "Summarize what I should review in this project.",

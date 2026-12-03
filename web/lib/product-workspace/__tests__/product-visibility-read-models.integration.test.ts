@@ -6,6 +6,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import { MaisterError } from "@/lib/errors";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { issueToken } from "@/lib/tokens/issue";
 import {
   seedProjectRow,
   seedRun,
@@ -718,12 +720,46 @@ it("Case 3 (VIS-15, EDGE-VIS-10): attachProductTaskMaterial enforces pre-receipt
     scratchHolder.release();
   }
 
-  // Author attaches to a new task -> promotes private -> project & sets linked_task_id = T1.
-  const firstAttach = await attachProductTaskMaterial(project.slug, {
+  const intent = {
     intentKey: randomUUID(),
     runId: privScratch,
     revisionId,
-    destination: { kind: "create", title: "Task One" },
+    destination: { kind: "create" as const, title: "Task One" },
+  };
+
+  await expect(
+    attachProductTaskMaterial(project.slug, intent),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "scratch_share_confirmation_required" },
+  });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT id FROM product_task_material_receipts WHERE intent_key = $1",
+        [intent.intentKey],
+      )
+    ).rowCount,
+  ).toBe(0);
+  expect(
+    (
+      await database.pool.query(
+        "SELECT id FROM tasks WHERE project_id = $1 AND title = $2",
+        [project.id, intent.destination.title],
+      )
+    ).rowCount,
+  ).toBe(0);
+
+  const firstAttach = await attachProductTaskMaterial(project.slug, {
+    ...intent,
+    confirmShare: true,
+  });
+
+  await expect(
+    attachProductTaskMaterial(project.slug, intent),
+  ).resolves.toMatchObject({
+    receiptId: firstAttach.receiptId,
+    replayed: true,
   });
 
   const { rows: afterFirst } = await database.pool.query<{
@@ -1072,7 +1108,7 @@ it("Case 4: guards artifact-read, artifact-target, artifact-feedback, productDis
   const { runId: followupScratch } = await seedScratchRun(database.db, {
     projectId: project.id,
     createdByUserId: teammate.id,
-    visibility: "private",
+    visibility: "project",
     status: "Running",
     dialogStatus: "Running",
     name: "Follow-up scratch",
@@ -1102,6 +1138,21 @@ it("Case 4: guards artifact-read, artifact-target, artifact-feedback, productDis
   await expect(
     assertProductScratchSourceAccess(database.db as Db, followupScratch),
   ).resolves.toBeUndefined();
+  const followupReader = { kind: "user" as const, userId: teammate.id };
+  const { tokenId } = await issueToken(
+    {
+      projectId: project.id,
+      name: "Source author Run reader",
+      tokenKind: "user",
+      ownerUserId: author.id,
+      scopes: ["runs:read"],
+    },
+    database.db,
+  );
+
+  await expect(
+    assertRunKnowledgeDisclosure(database.db, followupReader, followupScratch),
+  ).resolves.toBeUndefined();
   expect(
     await readProductScratchInitialSource(
       database.db as Db,
@@ -1120,6 +1171,19 @@ it("Case 4: guards artifact-read, artifact-target, artifact-feedback, productDis
     viewerUserId: author.id,
     visibility: "private",
   });
+
+  await expect(
+    assertRunKnowledgeDisclosure(database.db, followupReader, followupScratch),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(
+    assertRunKnowledgeDisclosure(
+      database.db,
+      { kind: "token", tokenId },
+      followupScratch,
+    ),
+  ).resolves.toBeUndefined();
 
   await expect(
     assertProductScratchSourceAccess(database.db as Db, followupScratch),

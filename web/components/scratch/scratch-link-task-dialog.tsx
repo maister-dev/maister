@@ -14,8 +14,11 @@ import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
-import { readApiError } from "@/lib/api-error";
-import { PRODUCT_PROJECT_CONVERSATIONS_CHANGED } from "@/lib/scratch-runs/visibility-contract";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
+import {
+  PRODUCT_PROJECT_CONVERSATIONS_CHANGED,
+  SCRATCH_SHARE_CONFIRMATION_REQUIRED,
+} from "@/lib/scratch-runs/visibility-contract";
 
 type TaskMatch = { id: string; number: number; title: string };
 
@@ -42,6 +45,8 @@ export function ScratchLinkTaskDialog({
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<readonly TaskMatch[]>([]);
   const [taskId, setTaskId] = useState("");
+  const [confirmationRequired, setConfirmationRequired] = useState(false);
+  const sharing = visibility === "private" || confirmationRequired;
 
   function search(term: string): void {
     setSearchError(false);
@@ -77,12 +82,22 @@ export function ScratchLinkTaskDialog({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ taskId }),
+          body: JSON.stringify({
+            taskId,
+            ...(sharing ? { confirmShare: true } : {}),
+          }),
         },
       );
 
       if (!response.ok) {
-        setError(await readApiError(response, tApiErrors));
+        const failure = await readApiErrorBody(response);
+
+        if (
+          response.status === 409 &&
+          failure?.details?.reason === SCRATCH_SHARE_CONFIRMATION_REQUIRED
+        )
+          setConfirmationRequired(true);
+        else setError(apiErrorText(failure, tApiErrors));
 
         return;
       }
@@ -127,8 +142,11 @@ export function ScratchLinkTaskDialog({
           titleId={titleId}
           onClose={() => setOpen(false)}
         >
-          {visibility === "private" ? (
-            <p className="flex gap-2 rounded-md bg-amber-soft p-2 text-sm text-ink">
+          {sharing ? (
+            <p
+              className="flex gap-2 rounded-md bg-amber-soft p-2 text-sm text-ink"
+              role={confirmationRequired ? "alert" : undefined}
+            >
               <LockClosedIcon aria-hidden="true" className="size-4 shrink-0" />
               {t("linkTask.privatePromoteNotice")}
             </p>
@@ -191,7 +209,7 @@ export function ScratchLinkTaskDialog({
               variant="primary"
               onPress={confirm}
             >
-              {t("linkTask.confirmAction")}
+              {t(sharing ? "linkTask.shareAction" : "linkTask.confirmAction")}
             </Button>
           </div>
         </ConfirmDialog>

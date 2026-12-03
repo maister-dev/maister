@@ -25,6 +25,7 @@ import {
 } from "@/lib/__tests__/runner-fixtures";
 import * as schemaModule from "@/lib/db/schema";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
 import { issueToken } from "@/lib/tokens/issue";
 import { loadRetainedResultForUser } from "@/lib/run-results/retained-result";
 import {
@@ -53,7 +54,25 @@ const schema = schemaModule as unknown as Record<string, any>;
 
 const sessionState = vi.hoisted(() => ({
   userId: null as string | null,
+  afterKnowledgeCheck: null as ((runId: string) => Promise<void>) | null,
 }));
+
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/brain/knowledge-run-disclosure")
+    >();
+
+  return {
+    ...actual,
+    async assertRunKnowledgeDisclosure(
+      ...args: Parameters<typeof actual.assertRunKnowledgeDisclosure>
+    ): Promise<void> {
+      await actual.assertRunKnowledgeDisclosure(...args);
+      await sessionState.afterKnowledgeCheck?.(args[2]);
+    },
+  };
+});
 
 const supervisorMock = vi.hoisted(() => ({
   checkSupervisorHealth: vi.fn(async () => readySupervisorHealth()),
@@ -561,6 +580,83 @@ beforeEach(() => {
 });
 
 describe("Shared /api/runs/[runId]/** scratch visibility (VIS-04, VIS-05, EDGE-VIS-01, EDGE-VIS-12)", () => {
+  it.each([
+    "diff",
+    "files",
+    "transcript",
+    "external detail",
+    "change-summary",
+  ] as const)(
+    "refuses a delayed %s read when the author hides the conversation before disclosure",
+    async (surface) => {
+      const runId = privateRunId;
+      const params = Promise.resolve({ runId });
+
+      await updateScratchRunVisibility({
+        db,
+        runId,
+        viewerUserId: authorId,
+        visibility: "project",
+      });
+      sessionState.userId = memberId;
+      const read = () => {
+        if (surface === "external detail")
+          return extRunGet(
+            makeJsonReq(`http://localhost/api/v1/ext/runs/${runId}`, "GET", {
+              token: memberPersonalProjectToken,
+            }),
+            { params },
+          );
+        const handler = {
+          diff: diffGet,
+          files: filesGet,
+          transcript: transcriptGet,
+          "change-summary": changeSummaryGet,
+        }[surface];
+
+        return handler(
+          makeJsonReq(`http://localhost/api/runs/${runId}/${surface}`, "GET"),
+          { params },
+        );
+      };
+
+      try {
+        expect((await read()).status).toBe(200);
+        let checks = 0;
+
+        sessionState.afterKnowledgeCheck = async (checkedRunId) => {
+          if (checkedRunId !== runId || ++checks !== 2) return;
+          await updateScratchRunVisibility({
+            db,
+            runId,
+            viewerUserId: authorId,
+            visibility: "private",
+          });
+        };
+        const refused = await read();
+
+        expect(checks).toBeGreaterThanOrEqual(2);
+        if (surface === "external detail") {
+          expect(refused.status).toBe(404);
+          expect(await refused.json()).toEqual({
+            code: "NOT_FOUND",
+            message: "resource not found",
+          });
+        } else {
+          await expectRunUnavailable404(refused);
+        }
+      } finally {
+        sessionState.afterKnowledgeCheck = null;
+        await updateScratchRunVisibility({
+          db,
+          runId,
+          viewerUserId: authorId,
+          visibility: "private",
+        });
+      }
+    },
+  );
+
   it("allows author on own private scratch across read/diff/files/transcript/peek/git-state/stream routes", async () => {
     sessionState.userId = authorId;
     const params = Promise.resolve({ runId: privateRunId });

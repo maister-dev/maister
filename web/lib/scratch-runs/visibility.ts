@@ -259,7 +259,7 @@ export async function assertScratchRunVisibleForActor(
 }
 
 export function scratchRunVisibleSql(
-  viewerUserId: string | null,
+  viewerUserId: string | SQL | null,
   aliases?: { runs?: string; scratchRuns?: string },
 ): SQL {
   const runsAlias = sql.raw(`"${safeSqlIdentifier(aliases?.runs ?? "runs")}"`);

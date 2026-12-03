@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const PRODUCT_PROJECT_CONVERSATIONS_CHANGED =
   "maister:product-project-conversations-changed";
+export const SCRATCH_SHARE_CONFIRMATION_REQUIRED =
+  "scratch_share_confirmation_required";
 
 export const SCRATCH_VISIBILITIES = ["private", "project"] as const;
 
@@ -18,5 +20,6 @@ export const patchScratchVisibilitySchema = z
 export const linkScratchTaskSchema = z
   .object({
     taskId: z.string().guid(),
+    confirmShare: z.literal(true).optional(),
   })
   .strict();

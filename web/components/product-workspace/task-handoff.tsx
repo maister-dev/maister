@@ -17,7 +17,10 @@ import {
   refreshHandoffDiscussion,
   searchHandoffTasks,
 } from "@/app/(app)/product/task-handoff-actions";
-import { PRODUCT_PROJECT_CONVERSATIONS_CHANGED } from "@/lib/scratch-runs/visibility-contract";
+import {
+  PRODUCT_PROJECT_CONVERSATIONS_CHANGED,
+  SCRATCH_SHARE_CONFIRMATION_REQUIRED,
+} from "@/lib/scratch-runs/visibility-contract";
 
 export interface HandoffContext {
   projectSlug: string;
@@ -56,6 +59,9 @@ export function TaskHandoff({
   const [busy, startTransition] = useTransition();
   const [searching, startSearch] = useTransition();
   const [searchError, setSearchError] = useState(false);
+  const [confirmationRequired, setConfirmationRequired] = useState(false);
+  const sharing =
+    context.scratchVisibility === "private" || confirmationRequired;
   const [error, setError] = useState<"failed" | "busy" | "changed" | null>(
     null,
   );
@@ -134,13 +140,25 @@ export function TaskHandoff({
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...data, intentKey }),
+            body: JSON.stringify({
+              ...data,
+              intentKey,
+              ...(sharing ? { confirmShare: true } : {}),
+            }),
           },
         );
 
         if (!response.ok) {
           const failure: { reason?: unknown } = await response.json();
 
+          if (
+            response.status === 409 &&
+            failure.reason === SCRATCH_SHARE_CONFIRMATION_REQUIRED
+          ) {
+            setConfirmationRequired(true);
+
+            return;
+          }
           setError(
             failure.reason === "discussion_selection_changed"
               ? "changed"
@@ -176,8 +194,11 @@ export function TaskHandoff({
         {t("sendToTask")}
       </summary>
       <form className="mt-2 grid gap-2" onSubmit={submit}>
-        {context.scratchVisibility === "private" ? (
-          <p className="flex gap-2 rounded-md bg-amber-soft p-2 text-ink">
+        {sharing ? (
+          <p
+            className="flex gap-2 rounded-md bg-amber-soft p-2 text-ink"
+            role={confirmationRequired ? "alert" : undefined}
+          >
             <LockClosedIcon aria-hidden="true" className="size-4 shrink-0" />
             {t("handoffPrivatePromoteNotice")}
           </p>
@@ -289,7 +310,13 @@ export function TaskHandoff({
           type="submit"
           variant="ghost"
         >
-          {t(busy ? "sendingMaterial" : "sendToTask")}
+          {t(
+            busy
+              ? "sendingMaterial"
+              : sharing
+                ? "shareAndSendToTask"
+                : "sendToTask",
+          )}
         </Button>
       </form>
     </details>

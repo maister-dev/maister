@@ -1,26 +1,11 @@
 import "server-only";
 
-import type { Db as ExecutionDb } from "@/lib/execution-host/db";
-
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
 import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
-import {
-  assertLocalPackageAssistantActor,
-  interruptScratchRun,
-} from "@/lib/scratch-runs/service";
-import {
-  authorizeProjectScratchRun,
-  unavailableScratchRun,
-} from "@/lib/scratch-runs/visibility";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs } = schemaModule as unknown as Record<string, any>;
+import { interruptScratchRun } from "@/lib/scratch-runs/service";
 
 const log = pino({
   name: "api-scratch-interrupt",
@@ -28,8 +13,6 @@ const log = pino({
 });
 
 type RouteParams = { params: Promise<{ runId: string }> };
-// FIXME(any): route tests use a minimal drizzle-like fake DB.
-type Db = { select: any };
 
 export async function POST(
   _req: Request,
@@ -49,29 +32,9 @@ export async function POST(
       "scratch interrupt request",
     );
 
-    const db = getDb() as unknown as Db;
-    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-    const run = runRows[0];
-
-    if (!run || run.runKind !== "scratch") {
-      throw unavailableScratchRun();
-    }
-
-    if (run.projectId) {
-      await authorizeProjectScratchRun(
-        db as unknown as ExecutionDb,
-        runId,
-        user.id,
-        "operateScratchRun",
-        { authMode: "session" },
-      );
-    } else {
-      await assertLocalPackageAssistantActor(run, user.id, {
-        requireLock: false,
-      });
-    }
-
-    return NextResponse.json(await interruptScratchRun(runId));
+    return NextResponse.json(
+      await interruptScratchRun(runId, { userId: user.id }),
+    );
   } catch (err) {
     return scratchRouteErrorResponse(err, {
       log,

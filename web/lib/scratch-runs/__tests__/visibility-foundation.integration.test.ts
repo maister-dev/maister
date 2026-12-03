@@ -37,10 +37,7 @@ import {
   runIdVisibleToViewerSql,
   scratchRunVisibleSql,
 } from "@/lib/scratch-runs/visibility";
-import {
-  linkScratchRunToTask,
-  updateScratchRunVisibility,
-} from "@/lib/scratch-runs/visibility-service";
+import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
 import { resolveTaskLaunchBase } from "@/lib/tasks/launch-agent-resolution";
 import {
   seedProjectRow,
@@ -617,107 +614,6 @@ describe("Task 1.2: updateScratchRunVisibility & linkScratchRunToTask", () => {
     ).rejects.toMatchObject({
       code: "CONFLICT",
       details: { reason: "scratch_linked_to_task" },
-    });
-  });
-
-  it("atomically links task + promotes private->project, handles idempotent same-task, different-task 409, and foreign-project 409 (VIS-15, EDGE-VIS-08)", async () => {
-    const taskA = randomUUID();
-    const taskB = randomUUID();
-    const foreignTask = randomUUID();
-
-    await db.insert(schema.tasks).values([
-      { id: taskA, projectId, number: 201, title: "Task A", prompt: "A" },
-      { id: taskB, projectId, number: 202, title: "Task B", prompt: "B" },
-      {
-        id: foreignTask,
-        projectId: otherProjectId,
-        number: 1,
-        title: "Foreign",
-        prompt: "F",
-      },
-    ]);
-
-    const privateRunId = await insertScratchFixture({
-      createdByUserId: authorId,
-      visibility: "private",
-    });
-    const typedDb = db as unknown as Db;
-
-    // Non-author cannot link private scratch -> 404 run_unavailable
-    await expect(
-      linkScratchRunToTask({
-        db: typedDb,
-        runId: privateRunId,
-        viewerUserId: memberId,
-        taskId: taskA,
-      }),
-    ).rejects.toSatisfy(isRunUnavailableError);
-
-    // Foreign project task refused with PRECONDITION before linking
-    await expect(
-      linkScratchRunToTask({
-        db: typedDb,
-        runId: privateRunId,
-        viewerUserId: authorId,
-        taskId: foreignTask,
-      }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
-
-    // Author links private scratch to taskA -> atomically promotes visibility to 'project'
-    const linked = await linkScratchRunToTask({
-      db: typedDb,
-      runId: privateRunId,
-      viewerUserId: authorId,
-      taskId: taskA,
-    });
-
-    expect(linked).toEqual({
-      ok: true,
-      runId: privateRunId,
-      linkedTaskId: taskA,
-      alreadyLinked: false,
-      promotedVisibility: true,
-      visibility: "project",
-    });
-
-    const [rowAfterLink] = await db
-      .select()
-      .from(schema.scratchRuns)
-      .where(eq(schema.scratchRuns.runId, privateRunId));
-
-    expect(rowAfterLink?.visibility).toBe("project");
-    expect(rowAfterLink?.linkedTaskId).toBe(taskA);
-    expect(rowAfterLink?.visibilityChangedBy).toBe(authorId);
-    expect(rowAfterLink?.visibilityChangedAt).toBeInstanceOf(Date);
-
-    // Same taskId -> idempotent 200 { alreadyLinked: true, promotedVisibility: false }
-    const idempotent = await linkScratchRunToTask({
-      db: typedDb,
-      runId: privateRunId,
-      viewerUserId: memberId,
-      taskId: taskA,
-    });
-
-    expect(idempotent).toEqual({
-      ok: true,
-      runId: privateRunId,
-      linkedTaskId: taskA,
-      alreadyLinked: true,
-      promotedVisibility: false,
-      visibility: "project",
-    });
-
-    // Different taskId -> 409 CONFLICT { reason: "scratch_already_linked" }
-    await expect(
-      linkScratchRunToTask({
-        db: typedDb,
-        runId: privateRunId,
-        viewerUserId: authorId,
-        taskId: taskB,
-      }),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      details: { reason: "scratch_already_linked" },
     });
   });
 });

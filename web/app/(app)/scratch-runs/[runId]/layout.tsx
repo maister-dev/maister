@@ -42,6 +42,10 @@ import { isMaisterError } from "@/lib/errors";
 import { worktreesRoot } from "@/lib/instance-config";
 import { formatRunWorktreePath } from "@/lib/project-path-display";
 import { getRunCostSummary, getRunDetail } from "@/lib/queries/run";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { getRunChangeSummary } from "@/lib/runs/change-summary";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
 import { formatRunDuration } from "@/lib/runs/live-inspector";
@@ -86,24 +90,25 @@ export default async function ScratchRunDetailLayout({
 
   if (!user) redirect("/login");
 
-  let auth: Awaited<ReturnType<typeof authorizeProjectScratchRun>>;
-
-  try {
-    auth = await authorizeProjectScratchRun(
-      getDb() as unknown as Db,
-      runId,
-      user.id,
-      "readScratchRun",
-    );
-  } catch (err) {
-    if (
-      isRunUnavailableError(err) ||
-      (isMaisterError(err) && err.code === "UNAUTHORIZED")
-    ) {
-      notFound();
+  const authorizeRead = async () => {
+    try {
+      return await authorizeProjectScratchRun(
+        getDb() as unknown as Db,
+        runId,
+        user.id,
+        "readScratchRun",
+      );
+    } catch (err) {
+      if (
+        isRunUnavailableError(err) ||
+        (isMaisterError(err) && err.code === "UNAUTHORIZED")
+      ) {
+        notFound();
+      }
+      throw err;
     }
-    throw err;
-  }
+  };
+  const auth = await authorizeRead();
 
   const { visibility, linkedTaskId, isOwn } = auth;
   const role = auth.access?.role;
@@ -154,15 +159,13 @@ export default async function ScratchRunDetailLayout({
     productPresentation && detail.projectId
       ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
       : undefined;
-  const [followup] = productPresentation
-    ? await getDb()
-        .select({ source: scratchRuns.productSource })
-        .from(scratchRuns)
-        .where(eq(scratchRuns.runId, detail.runId))
-    : [];
+  const [followup] = await getDb()
+    .select({ source: scratchRuns.productSource })
+    .from(scratchRuns)
+    .where(eq(scratchRuns.runId, detail.runId));
   let basedOn: ProductArtifactLink | null = null;
 
-  if (followup?.source) {
+  if (productPresentation && followup?.source) {
     try {
       basedOn = await readPinnedProductArtifact(
         followup.source.runId,
@@ -299,6 +302,20 @@ export default async function ScratchRunDetailLayout({
   ];
   const promoteTargetBranch = targetBranch;
   const shellSubtitle = `${t("eyebrow")} / ${detail.projectSlug}`;
+
+  if (followup?.source) {
+    try {
+      await assertRunKnowledgeDisclosure(
+        getDb(),
+        { kind: "user", userId: user.id },
+        runId,
+      );
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) notFound();
+      throw error;
+    }
+  }
+  await authorizeRead();
 
   return (
     <RunStreamProvider runId={detail.runId} runStatus={detail.status}>

@@ -10,6 +10,7 @@ import { getDb } from "@/lib/db/client";
 import { productTaskMaterials, scratchRuns, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
+import { SCRATCH_SHARE_CONFIRMATION_REQUIRED } from "@/lib/scratch-runs/visibility-contract";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
@@ -36,6 +37,27 @@ export type LinkScratchTaskResult = {
   promotedVisibility: boolean;
   visibility: ScratchVisibility;
 };
+
+/** Check the audience from the Scratch row held by the task writer. */
+export function assertScratchTaskShareConsent(input: {
+  runId: string;
+  viewerUserId: string;
+  visibility: ScratchVisibility;
+  confirmShare: true | undefined;
+}): void {
+  if (input.visibility !== "private" || input.confirmShare === true) return;
+  log.warn(
+    { runId: input.runId, viewerUserId: input.viewerUserId },
+    "[FIX:scratch-share-consent] private task attachment requires confirmation",
+  );
+  throw new MaisterError(
+    "CONFLICT",
+    "Confirm sharing the private conversation",
+    {
+      details: { reason: SCRATCH_SHARE_CONFIRMATION_REQUIRED },
+    },
+  );
+}
 
 export async function updateScratchRunVisibility(input: {
   db?: Db;
@@ -170,6 +192,7 @@ export async function linkScratchRunToTask(input: {
   runId: string;
   viewerUserId: string;
   taskId: string;
+  confirmShare?: true;
 }): Promise<LinkScratchTaskResult> {
   const db = (input.db ?? getDb()) as Db;
 
@@ -262,6 +285,12 @@ export async function linkScratchRunToTask(input: {
     const now = new Date();
     const promotedVisibility = auth.visibility !== "project";
 
+    assertScratchTaskShareConsent({
+      runId: input.runId,
+      viewerUserId: input.viewerUserId,
+      visibility: auth.visibility,
+      confirmShare: input.confirmShare,
+    });
     await tx
       .update(scratchRuns)
       .set({

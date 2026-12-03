@@ -58,6 +58,7 @@ export async function POST(
       runId,
       viewerUserId: user.id,
       taskId: parsed.data.taskId,
+      confirmShare: parsed.data.confirmShare,
     });
 
     return NextResponse.json(result);

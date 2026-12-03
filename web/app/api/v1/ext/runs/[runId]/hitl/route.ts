@@ -175,6 +175,7 @@ export async function GET(
             ctx.actor, runId, row.id, details.structuredAsk, query.schemaCursor,
           );
           await assertRunKnowledgeDisclosure(db, recipient, runId);
+          await assertScratchRunVisibleForActor(db, runId, viewerUserId);
 
           return privateJson({ schemaChunk });
         }
@@ -204,6 +205,7 @@ export async function GET(
         });
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
+        await assertScratchRunVisibleForActor(db, runId, viewerUserId);
 
         return privateJson({
           hitl: result.items,

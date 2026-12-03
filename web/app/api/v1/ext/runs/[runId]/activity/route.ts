@@ -137,6 +137,7 @@ export async function GET(
         );
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
+        await assertScratchRunVisibleForActor(db, runId, viewerUserId);
 
         return NextResponse.json(serializeRunActivityResponse(response), {
           status: 200,

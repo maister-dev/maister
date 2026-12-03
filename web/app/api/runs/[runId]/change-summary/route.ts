@@ -13,7 +13,10 @@ import {
   loadRunChangeSummaryAccess,
   parseRunChangeSummaryScope,
 } from "@/lib/runs/change-summary";
-import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-change-summary",
@@ -101,6 +104,16 @@ export async function GET(
     }
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    if (access.runKind === "scratch")
+      await authorizeProjectScratchRun(
+        getDb(),
+        runId,
+        user.id,
+        "readScratchRun",
+        {
+          authMode: "session",
+        },
+      );
 
     return NextResponse.json(summary);
   } catch (err) {

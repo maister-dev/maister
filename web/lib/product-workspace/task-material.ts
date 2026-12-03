@@ -57,6 +57,7 @@ import {
   canViewerReadScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { assertScratchTaskShareConsent } from "@/lib/scratch-runs/visibility-service";
 import { createTaskInTransaction } from "@/lib/services/tasks";
 
 const audienceLog = pino({
@@ -132,6 +133,7 @@ export const productTaskMaterialSchema = z
       .max(128)
       .regex(/^[A-Za-z0-9._-]+$/),
     runId: z.string().uuid(),
+    confirmShare: z.literal(true).optional(),
     revisionId: z.string().uuid().optional(),
     discussion: z
       .object({
@@ -295,11 +297,10 @@ export async function attachProductTaskMaterial(
     if (!run) throw unavailableScratchRun();
 
     let lockedScratch:
-      | {
-          runId: string;
-          visibility: string;
-          linkedTaskId: string | null;
-        }
+      | Pick<
+          typeof scratchRuns.$inferSelect,
+          "runId" | "visibility" | "linkedTaskId"
+        >
       | undefined;
 
     if (run.runKind === "scratch") {
@@ -332,7 +333,8 @@ export async function attachProductTaskMaterial(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297312))`,
     );
-    const requestDigest = digest(input);
+    const { confirmShare, ...materialIntent } = input;
+    const requestDigest = digest(materialIntent);
     const [old] = await tx
       .select({
         id: productTaskMaterialReceipts.id,
@@ -369,6 +371,13 @@ export async function attachProductTaskMaterial(
       };
     }
 
+    if (lockedScratch)
+      assertScratchTaskShareConsent({
+        runId: run.id,
+        viewerUserId: viewer.id,
+        visibility: lockedScratch.visibility,
+        confirmShare,
+      });
     const materials: Omit<
       typeof productTaskMaterials.$inferInsert,
       "taskId"

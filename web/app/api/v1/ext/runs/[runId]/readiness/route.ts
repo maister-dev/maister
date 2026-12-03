@@ -62,6 +62,11 @@ export async function GET(
         }
 
         await assertRunKnowledgeDisclosure(db, recipient, runId);
+        await assertScratchRunVisibleForActor(
+          db,
+          runId,
+          actorUserIdForToken(ctx.actor),
+        );
 
         return NextResponse.json(readiness, { status: 200 });
       } catch (error) {

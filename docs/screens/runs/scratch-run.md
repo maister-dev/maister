@@ -101,7 +101,9 @@ The scratch screen uses the conversation as the primary center:
    to `Project team` when task-linked, or a read-only `Project team` indicator
    for non-author teammates), and `ScratchLinkTaskDialog` trigger to link an
    unlinked conversation to a project task (with an explicit confirmation notice
-   when linking atomically promotes `private -> project`).
+   when linking atomically promotes `private -> project`). If sharing becomes
+   necessary while the dialog is open, the warning appears and the selected
+   task stays selected for confirmation.
 2. **Conversation transcript** - user and assistant turns, Markdown rendering,
    tool-call groups, thought blocks, permission prompts, copied assistant output,
    message-level attachments, raw legacy events behind disclosure controls, and

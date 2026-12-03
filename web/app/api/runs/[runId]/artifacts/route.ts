@@ -130,14 +130,20 @@ export async function GET(
       throw unavailableScratchRun();
     }
 
-    if (run.runKind === "scratch") {
-      await authorizeProjectScratchRun(
-        getDb(),
-        runId,
-        sessionUser.id,
-        "readBoard",
-        { authMode: "session" },
-      );
+    const authorizeScratchRead =
+      run.runKind === "scratch"
+        ? () =>
+            authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              sessionUser.id,
+              "readBoard",
+              { authMode: "session" },
+            )
+        : undefined;
+
+    if (authorizeScratchRead) {
+      await authorizeScratchRead();
     } else {
       await requireProjectAction(run.projectId, "readBoard");
     }
@@ -166,6 +172,8 @@ export async function GET(
       { kind: "user", userId: sessionUser.id },
       runId,
     );
+
+    await authorizeScratchRead?.();
 
     return NextResponse.json({ artifacts: filtered.map(toArtifactDto) });
   } catch (err) {

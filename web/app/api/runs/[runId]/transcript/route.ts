@@ -146,14 +146,20 @@ export async function GET(
       throw unavailableScratchRun();
     }
 
-    if ((detail as { runKind?: string }).runKind === "scratch") {
-      await authorizeProjectScratchRun(
-        getDb(),
-        runId,
-        user.id,
-        "readRepoFiles",
-        { authMode: "session" },
-      );
+    const authorizeScratchRead =
+      detail.runKind === "scratch"
+        ? () =>
+            authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              user.id,
+              "readRepoFiles",
+              { authMode: "session" },
+            )
+        : undefined;
+
+    if (authorizeScratchRead) {
+      await authorizeScratchRead();
     } else {
       await requireProjectAction(detail.projectId, "readRepoFiles");
     }
@@ -169,6 +175,7 @@ export async function GET(
       const transcript = await getAgentRunTranscript(runId);
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+      await authorizeScratchRead?.();
 
       return NextResponse.json({
         messages: transcript.messages,
@@ -203,6 +210,7 @@ export async function GET(
     const transcript = await getRunNodeTranscript(runId, nodeId);
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    await authorizeScratchRead?.();
 
     return NextResponse.json({
       compatible: true,

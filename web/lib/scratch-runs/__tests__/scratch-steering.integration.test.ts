@@ -1231,7 +1231,9 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     const queued = await send(runId, "after the stop");
 
     expect(queued).toMatchObject({ delivery: "queued" });
-    expect(await service.interruptScratchRun(runId, { db })).toMatchObject({
+    expect(
+      await service.interruptScratchRun(runId, { userId: USER_ID }, { db }),
+    ).toMatchObject({
       cancelled: true,
     });
     await done.catch(() => undefined);

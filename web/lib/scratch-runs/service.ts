@@ -66,7 +66,10 @@ import { SessionCreatePending } from "@/lib/execution-host/owned-session-create"
 import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { ensureLocalPackageGitExclude } from "@/lib/local-packages/git";
-import { assertHoldsLock } from "@/lib/local-packages/lock";
+import {
+  assertEditorHoldsLock,
+  assertHoldsLock,
+} from "@/lib/local-packages/lock";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import {
   authorizeProjectScratchRun,
@@ -1668,13 +1671,20 @@ export async function* launchScratchRunStaged(
       },
       {
         prepareContinuation: async () => createContinuation,
-        assertCommit: (tx) =>
-          assertScratchCreateContinuation(
+        assertCommit: async (tx) => {
+          await assertScratchCreateContinuation(
             tx,
             client,
             createOwner,
             createContinuation,
-          ),
+          );
+          if (productSource)
+            await authorizeRunsKnowledgeDisclosure(
+              tx,
+              { kind: "user", userId: args.userId },
+              [runId],
+            );
+        },
       },
     );
     const completedCreate = await completeOwnedScratchCreate(
@@ -3890,6 +3900,10 @@ export type InterruptScratchRunResult = {
 // and project-less local-package assistant runs (both run_kind='scratch').
 export async function interruptScratchRun(
   runId: string,
+  actor: {
+    userId: string;
+    editor?: { packageId: string; sessionId: string };
+  },
   opts: { db?: Db; executionHosts?: ExecutionHosts } = {},
 ): Promise<InterruptScratchRunResult> {
   const db = opts.db ?? getDb();
@@ -3897,12 +3911,35 @@ export async function interruptScratchRun(
   const runRows = await db.select().from(runs).where(eq(runs.id, runId));
   const run = runRows[0];
 
-  if (!run) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-  }
-  if (run.runKind !== "scratch") {
-    throw new MaisterError("PRECONDITION", `run is not scratch: ${runId}`);
-  }
+  if (!run || run.runKind !== "scratch") throw unavailableScratchRun();
+  const authorize = async (client: Db): Promise<void> => {
+    if (actor.editor) {
+      if (run.projectId || run.localPackageId !== actor.editor.packageId)
+        throw unavailableScratchRun();
+      await assertLocalPackageAssistantActor(run, actor.userId, {
+        requireLock: false,
+      });
+      await assertEditorHoldsLock(
+        actor.editor.packageId,
+        actor.userId,
+        actor.editor.sessionId,
+        client,
+      );
+    } else if (run.projectId) {
+      await authorizeProjectScratchRun(
+        client,
+        runId,
+        actor.userId,
+        "operateScratchRun",
+      );
+    } else {
+      await assertLocalPackageAssistantActor(run, actor.userId, {
+        requireLock: false,
+      });
+    }
+  };
+
+  await authorize(db);
 
   const scratchRows = await db
     .select()
@@ -3910,26 +3947,31 @@ export async function interruptScratchRun(
     .where(eq(scratchRuns.runId, runId));
   const scratch = scratchRows[0];
 
-  if (!scratch) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `scratch metadata not found: ${runId}`,
-    );
-  }
+  if (!scratch) throw unavailableScratchRun();
 
   const activeSession = await loadActiveRunSession(db, runId);
   const hostSessionId = activeSession?.hostSessionId ?? null;
 
   if (isTerminalScratchDialogStatus(scratch.dialogStatus) || !hostSessionId) {
+    await authorize(db);
     return { runId, cancelled: false, dialogStatus: scratch.dialogStatus };
   }
 
-  const client = await (
-    opts.executionHosts ?? createExecutionHosts({ db })
-  ).forRun(runId);
-  const { cancelled } = await client.cancelPrompt(hostSessionId);
+  const hosts = opts.executionHosts ?? createExecutionHosts({ db });
+  const client = activeSession?.executionAssignmentId
+    ? await hosts.forAssignment({ id: activeSession.executionAssignmentId })
+    : await hosts.forRun(runId);
+  const { cancelled } = await client.cancelPrompt(hostSessionId, {
+    assertCommit: async (tx) => {
+      await lockScratchRunRows(tx, runId);
+      await authorize(tx);
+    },
+  });
 
-  log.info({ runId, cancelled }, "scratch run interrupt requested");
+  log.info(
+    { runId, userId: actor.userId, cancelled },
+    "[FIX:scratch-interrupt] authorized cancellation settled",
+  );
 
   return { runId, cancelled, dialogStatus: scratch.dialogStatus };
 }

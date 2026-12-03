@@ -6,6 +6,7 @@ import { NextResponse } from "next/server";
 
 import { isMaisterError, type MaisterError } from "@/lib/errors";
 import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
+import { SCRATCH_SHARE_CONFIRMATION_REQUIRED } from "@/lib/scratch-runs/visibility-contract";
 
 // Closed allow-list of `details.reason` tokens and extra string fields safe to
 // serialize in JSON error responses. Everything else keeps `{ code, message }`.
@@ -14,6 +15,7 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   scratch_visibility_author_only: [],
   scratch_linked_to_task: [],
   scratch_already_linked: [],
+  [SCRATCH_SHARE_CONFIRMATION_REQUIRED]: [],
   linked_task_requires_project_visibility: [],
   private_scratch_managed_branch: [],
   project_git_source_unavailable: [],

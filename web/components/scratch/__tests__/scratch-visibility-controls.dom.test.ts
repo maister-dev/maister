@@ -264,9 +264,18 @@ it("disables hiding a linked scratch and shows teammates a read-only project bad
   expect(teammate.querySelector("button")).toBeNull();
 });
 
-it("warns before linking a private run and submits the task selected from project search", async () => {
+it("retains the destination when a stale task-link dialog requires sharing consent", async () => {
   const fetcher = vi
     .fn()
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          code: "CONFLICT",
+          details: { reason: "scratch_share_confirmation_required" },
+        },
+        { status: 409 },
+      ),
+    )
     .mockResolvedValue(Response.json({ ok: true, linkedTaskId: taskId }));
 
   vi.stubGlobal("fetch", fetcher);
@@ -279,14 +288,14 @@ it("warns before linking a private run and submits the task selected from projec
     createElement(ScratchLinkTaskDialog, {
       projectSlug: "fixture",
       runId,
-      visibility: "private",
+      visibility: "project",
     }),
   );
 
   await act(async () => button(host, "linkTask.button").click());
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
 
-  expect(dialog.textContent).toContain("linkTask.privatePromoteNotice");
+  expect(dialog.textContent).not.toContain("linkTask.privatePromoteNotice");
   expect(button(dialog, "linkTask.confirmAction").disabled).toBe(true);
   expect(searchTasks).toHaveBeenCalledWith("fixture", "");
   await act(async () =>
@@ -300,11 +309,23 @@ it("warns before linking a private run and submits the task selected from projec
 
   await act(async () => option.click());
   await act(async () => button(dialog, "linkTask.confirmAction").click());
-  expect(fetcher).toHaveBeenCalledWith(
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher).toHaveBeenNthCalledWith(
+    1,
+    `/api/scratch-runs/${runId}/link-task`,
+    expect.objectContaining({ body: JSON.stringify({ taskId }) }),
+  );
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+    "linkTask.privatePromoteNotice",
+  );
+  expect(refresh).not.toHaveBeenCalled();
+  await act(async () => button(dialog, "linkTask.shareAction").click());
+  expect(fetcher).toHaveBeenNthCalledWith(
+    2,
     `/api/scratch-runs/${runId}/link-task`,
     expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ taskId }),
+      body: JSON.stringify({ taskId, confirmShare: true }),
     }),
   );
   expect(refresh).toHaveBeenCalledOnce();
@@ -326,4 +347,62 @@ it("shows the sharing notice inside the Product handoff for a private scratch", 
   expect(host.querySelector("form")?.textContent).toContain(
     "handoffPrivatePromoteNotice",
   );
+});
+
+it("submits the same Product handoff intent after a stale form receives a sharing warning", async () => {
+  const request = vi
+    .fn<(url: string, init: RequestInit) => Promise<Response>>()
+    .mockResolvedValueOnce(
+      Response.json(
+        { reason: "scratch_share_confirmation_required" },
+        { status: 409 },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json({ number: 9 }));
+
+  vi.stubGlobal("fetch", request);
+  const host = await mount(
+    createElement(TaskHandoff, {
+      context: {
+        projectSlug: "fixture",
+        runId,
+        discussion: {
+          messageIds: ["msg"],
+          digest: "digest",
+          count: 1,
+          excerpt: false,
+        },
+        tasks: [{ id: taskId, number: 9, title: "Fix build" }],
+        scratchVisibility: "project",
+      },
+    }),
+  );
+  const form = host.querySelector("form")!;
+
+  await act(async () =>
+    form
+      .querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!
+      .click(),
+  );
+  const option = document.querySelector<HTMLElement>(
+    `[role="option"][data-key="v:${taskId}"]`,
+  )!;
+
+  await act(async () => option.click());
+  await act(async () => button(form, "sendToTask").click());
+  expect(form.querySelector('[role="alert"]')?.textContent).toContain(
+    "handoffPrivatePromoteNotice",
+  );
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async () => button(form, "shareAndSendToTask").click());
+  expect(request).toHaveBeenCalledTimes(2);
+  const [before, after] = request.mock.calls.map(([, init]) =>
+    JSON.parse(String(init.body)),
+  );
+
+  expect(before).toMatchObject({
+    destination: { kind: "attach", taskId },
+    discussion: { messageIds: ["msg"], digest: "digest" },
+  });
+  expect(after).toEqual({ ...before, confirmShare: true });
 });

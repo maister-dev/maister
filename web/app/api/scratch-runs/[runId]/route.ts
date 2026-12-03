@@ -15,7 +15,10 @@ import {
 } from "@/lib/runs/structured-ask-transcript";
 import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -462,6 +465,19 @@ export async function GET(
         scratch.errorMetadata?.reason,
       ),
     ]);
+
+    if (scratch.productSource) {
+      try {
+        await assertRunKnowledgeDisclosure(
+          getDb(),
+          { kind: "user", userId: sessionUser.id },
+          runId,
+        );
+      } catch (error) {
+        if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
+        throw error;
+      }
+    }
     const auth = run.projectId ? await authorizeProjectRead() : null;
     const createdByUserId = auth
       ? auth.createdByUserId

@@ -186,8 +186,11 @@ it.each(["link", "hide"] as const)(
       });
     else
       expect(await loser).toMatchObject({
-        status: "fulfilled",
-        value: { visibility: "project", promotedVisibility: true },
+        status: "rejected",
+        reason: {
+          code: "CONFLICT",
+          details: { reason: "scratch_share_confirmation_required" },
+        },
       });
 
     const [stored] = await db
@@ -198,7 +201,11 @@ it.each(["link", "hide"] as const)(
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId));
 
-    expect(stored).toEqual({ visibility: "project", linkedTaskId: taskId });
+    expect(stored).toEqual(
+      winner === "link"
+        ? { visibility: "project", linkedTaskId: taskId }
+        : { visibility: "private", linkedTaskId: null },
+    );
   },
 );
 

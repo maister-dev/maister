@@ -8647,7 +8647,9 @@ paths:
         Requires a same-origin session and `authorizeProjectScratchRun(operateScratchRun)`. It verifies
         `taskId` belongs to `run.projectId`. Acquires `lockScratchRunRows(tx, runId)`,
         sets `linked_task_id = taskId`, and atomically promotes `private -> project`
-        in the same transaction. Re-linking the same `taskId` returns idempotent
+        in the same transaction. If the locked conversation is private, supply
+        `confirmShare: true` after the author has seen the sharing notice.
+        Re-linking the same `taskId` returns idempotent
         `200 { alreadyLinked: true, promotedVisibility: false }`.
       operationId: linkScratchRunToTask
       parameters:
@@ -8678,7 +8680,9 @@ paths:
           description: |
             Link refused: run is already linked to a different task
             (`CONFLICT { reason: "scratch_already_linked" }`), or `taskId`
-            does not belong to `run.projectId` (`PRECONDITION`).
+            does not belong to `run.projectId` (`PRECONDITION`), or the locked
+            conversation is private and sharing has not been confirmed
+            (`CONFLICT { reason: "scratch_share_confirmation_required" }`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -8906,11 +8910,12 @@ paths:
       tags: [scratch-runs]
       summary: Implemented — interrupt the agent's in-flight turn (keeps the session)
       description: |
-        Stop control in the composer. Forwards a protocol-level
-        `session/cancel` to the supervisor (`operateScratchRun`; *(Designed —
-        ADR-233)* author-only when `visibility = "private"`, returning `404
-        RunUnavailable` to non-authors including global admins), interrupting
-        the current turn while keeping the ACP session live. Does NOT mutate the
+        Stop control in the composer. The supervisor's `session/cancel` command
+        is admitted under the Run and Scratch locks with current
+        `operateScratchRun` authority. Private conversations require the author
+        and return `404 RunUnavailable` to non-authors, including global admins.
+        The command interrupts the current turn while keeping the ACP session live.
+        The route does not mutate the
         dialog status — the in-flight message turn settles `Running →
         WaitingForUser` on its own when the supervisor resolves the cancelled
         prompt. Idempotent: a terminal run or a run without a live supervisor
@@ -8940,7 +8945,7 @@ paths:
         "404":
           $ref: "#/components/responses/RunUnavailable"
         "409":
-          description: Scratch run not found or not scratch (`PRECONDITION`).
+          description: Session command could not be admitted for the current assignment.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -27128,7 +27133,7 @@ paths:
         "403": { description: Task or source authority refused }
         "404": { description: "Project, task, or source unavailable (`404 RunUnavailable` with `PRECONDITION { reason: \"run_unavailable\" }` when `runId` is a `private` scratch run addressed by a non-author including global admins)" }
         "409":
-          description: Changed source or intent input, or a concurrent execution update. Refresh the selected message snapshot for discussion_selection_changed. Repeat the same intent for run_write_busy.
+          description: Changed source or intent input, or a concurrent execution update. Refresh the selected message snapshot for discussion_selection_changed. Repeat the same intent for run_write_busy. On scratch_share_confirmation_required, show the sharing notice and ask for a new submission of the same intent with confirmShare set to true.
           content: { application/json: { schema: { $ref: "#/components/schemas/ProductTaskMaterialConflict" } } }
         "422": { description: Invalid selection or request shape }
 
@@ -29826,7 +29831,7 @@ components:
       properties:
         code: { type: string, enum: [CONFLICT] }
         message: { type: string }
-        reason: { type: string, enum: [discussion_selection_changed, run_write_busy] }
+        reason: { type: string, enum: [discussion_selection_changed, run_write_busy, scratch_share_confirmation_required] }
     ProductTaskMaterialRequest:
       type: object
       additionalProperties: false
@@ -29837,6 +29842,7 @@ components:
       properties:
         intentKey: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$" }
         runId: { type: string, format: uuid }
+        confirmShare: { type: boolean, enum: [true], description: Required for a new attachment when the current Scratch conversation is private. }
         revisionId: { type: string, format: uuid }
         discussion:
           type: object
@@ -38453,6 +38459,7 @@ components:
       required: [taskId]
       properties:
         taskId: { type: string, format: uuid }
+        confirmShare: { type: boolean, enum: [true], description: Required for a new attachment when the current Scratch conversation is private. }
     LinkScratchTaskResponse:
       type: object
       additionalProperties: false

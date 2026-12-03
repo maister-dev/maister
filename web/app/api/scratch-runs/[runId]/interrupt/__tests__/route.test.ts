@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { requireProjectAction } from "@/lib/authz";
+import { requireProjectActionForUser } from "@/lib/authz";
 import {
   projectMembers as projectMembersTable,
   runSessions as runSessionsTable,
@@ -71,7 +71,7 @@ vi.mock("@/lib/authz", () => ({
     role: "member",
     mustChangePassword: false,
   })),
-  requireProjectAction: vi.fn(async () => ({
+  requireProjectActionForUser: vi.fn(async () => ({
     user: { id: "user-1", role: "member" },
     role: "member",
   })),
@@ -199,8 +199,8 @@ beforeEach(() => {
   };
   vi.mocked(cancelPrompt).mockClear();
   vi.mocked(cancelPrompt).mockResolvedValue({ cancelled: true });
-  vi.mocked(requireProjectAction).mockClear();
-  vi.mocked(requireProjectAction).mockResolvedValue({
+  vi.mocked(requireProjectActionForUser).mockClear();
+  vi.mocked(requireProjectActionForUser).mockResolvedValue({
     user: {
       id: "user-1",
       role: "member",
@@ -256,7 +256,7 @@ describe("POST /api/scratch-runs/[runId]/interrupt", () => {
   it("enforces project authorization before any supervisor call", async () => {
     const runId = seedScratchRun();
 
-    vi.mocked(requireProjectAction).mockRejectedValueOnce(
+    vi.mocked(requireProjectActionForUser).mockRejectedValueOnce(
       new MaisterError("UNAUTHORIZED", "not a project member"),
     );
 
