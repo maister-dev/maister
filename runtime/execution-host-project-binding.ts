@@ -39,6 +39,15 @@ export type ProjectBindingUpdate = Readonly<{
 );
 export type ProjectBindingOutcome = "applied" | "replayed" | "stale" | "conflict";
 
+export const PROJECT_DEFAULT_RUNNER_READINESS = [
+  "ready", "host_disconnected", "binding_pending", "runner_unselected",
+  "probe_pending", "host_transport_operations_unavailable", "runner_disabled",
+  "runner_diagnostics_unavailable", "runner_adapter_unavailable",
+  "runner_configuration_unavailable", "runner_smoke_required", "git_source_unavailable",
+  "facade_toolset_unavailable", "host_readiness_probe_unavailable",
+] as const;
+export type ProjectDefaultRunnerReadiness = typeof PROJECT_DEFAULT_RUNNER_READINESS[number];
+
 export function readProjectBindingUpdate(value: unknown): ProjectBindingUpdate {
   const removal = exactRecord(value, scope);
   const record = removal ?? exactRecord(value, [

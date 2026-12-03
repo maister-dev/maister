@@ -420,6 +420,16 @@ Expose `/api/execution-host/v1` on the same public HTTPS origin as Web. WebSocke
 
 Keep the existing trusted-direct settings for retained direct supervisors. Drain and reconcile assignments before changing a host's configured transport. Back up PostgreSQL, enrolled connector identity, supervisor SQLite/WAL and workspace/runtime objects together. Retained Runs continue to reference their original execution host. See the [service and enrollment commands](supervisor.md#enroll-and-prepare-the-first-project-run).
 
+#### Qualify the outbound path
+
+1. Record the Web revision and process start time. Bring up the candidate supervisors from verified artifacts and record each reported build, backend, environment and service account. Keep the supervisor listener private and confirm that incoming connections from outside the machine are blocked.
+2. Queue project work before enrolling the additional host. Approve only the intended project and verify that a free eligible slot starts the queued Run. Keep existing trusted-direct registrations during coexistence.
+3. Block WebSocket Upgrade at the TLS proxy and keep authenticated HTTPS working. Verify that the inventory reports the observed refusal and that the same host can receive work and human input over polling. Restore Upgrade and verify a single return to WSS after cooldown. Record the original host, assignment epoch, command ID, committed receipt, projected result and retained diff or object digest across the handover.
+4. In the production proxy lane, use at least 50 samples per operation and mode with RTT at most 100 ms. The target for idle dispatch is 2 seconds p95. While an 8 MiB range or full event batch is active, input and cancellation acceptance target 2 seconds p95 and 5 seconds maximum. Record separately when the child process stops and when HTTPS delivery becomes available after Upgrade refusal.
+5. Use three distinct execution machines and independent network paths for physical acceptance. Record TLS behavior, time, queue transition, slot counts and per-machine execution evidence with the same candidate build. Use a disposable approved private repository and a supported authenticated runner. Keep redacted evidence with the release. Local and container qualification cover their own topologies.
+
+For rollback, retain the database and workspace snapshot and follow the writer-fence result for the exact candidate. An older Web binary may continue in its compatible mode before Stage D-owned writes are activated. After activation, keep the compatible writer or restore the matched database, supervisor state and workspace snapshot together. Use the [mixed-version and acceptance matrix](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix) to record the executed paths.
+
 ## 9. Firewall
 
 ```bash

@@ -227,6 +227,9 @@ it("authorizes only the approved project source and rechecks the offer revision 
     });
   }
   await recordLocalBinding(1n);
+  expect(await (await settings()).json()).toMatchObject({
+    bindings: [{ hostId, state: "applied", defaultRunnerReadiness: "host_disconnected" }],
+  });
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

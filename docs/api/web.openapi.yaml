@@ -29869,7 +29869,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state]
+                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state, defaultRunnerReadiness]
                       properties:
                         hostId: { type: string, minLength: 1, maxLength: 128 }
                         displayName: { type: string }
@@ -29881,6 +29881,11 @@ paths:
                         state:
                           type: string
                           enum: [offered, pendingApply, applied, sourceChanged]
+                        defaultRunnerReadiness:
+                          type: string
+                          nullable: true
+                          description: Redacted readiness for the project's effective default runner. Null while the current repository binding is pending approval or application.
+                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, host_readiness_probe_unavailable]
           headers:
             ETag:
               schema:

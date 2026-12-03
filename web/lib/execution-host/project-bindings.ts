@@ -1,13 +1,14 @@
 import "server-only";
 
 import type { Db } from "./db";
+import type { ProjectDefaultRunnerReadiness } from "../../../runtime/execution-host-project-binding";
 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
-import { approvedGitLocator } from "../../../runtime/execution-host-project-binding";
+import { approvedGitLocator, PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
@@ -22,6 +23,7 @@ import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { databaseNow } from "./enrollment/invitations";
+import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { eligibleDirectHostIds } from "./project-preference";
 
 const log = pino({ name: "project-execution-host-bindings" });
@@ -75,6 +77,7 @@ type HostBinding = {
   grant_revision: string | null;
   binding_digest: string | null;
   applied_at: string | null;
+  runner_readiness: string;
 };
 type BindingRevision = {
   kind: "offer" | "grant";
@@ -150,14 +153,32 @@ function readProjectBindings(
       sql`
     SELECT host.id AS host_id, host.display_name, (enrollment.owner_user_id IS NOT NULL) AS personal,
       offer.revision::text AS offer_id, grant_row.revision::text AS grant_revision,
-      grant_row.binding_digest, grant_row.applied_at::text AS applied_at
+      grant_row.binding_digest, grant_row.applied_at::text AS applied_at,
+      CASE
+        WHEN NOT ${hasActiveDeliveryLease(db, sql`host.id`)} THEN 'host_disconnected'
+        WHEN grant_row.binding_ack_generation IS DISTINCT FROM delivery.generation
+          OR grant_row.binding_ack_action IS DISTINCT FROM 'install' THEN 'binding_pending'
+        WHEN runner.id IS NULL THEN 'runner_unselected'
+        WHEN NOT runner.enabled THEN 'runner_disabled'
+        WHEN probe.expires_at IS NULL OR probe.expires_at <= statement_timestamp()
+          OR probe.checked_at < runner.updated_at THEN 'probe_pending'
+        ELSE coalesce(probe.reason, 'ready')
+      END AS runner_readiness
     FROM execution_host_enrollments enrollment
     JOIN execution_hosts host ON host.id = enrollment.host_id
+    JOIN projects project ON project.id = ${projectId}
+    LEFT JOIN execution_host_delivery delivery ON delivery.host_id = host.id
+    LEFT JOIN execution_host_observations observed ON observed.host_id = host.id
+    LEFT JOIN platform_runtime_settings platform ON platform.id = 'singleton'
+    LEFT JOIN platform_acp_runners runner ON runner.id = coalesce(project.default_runner_id, platform.default_runner_id)
     LEFT JOIN execution_host_project_offers offer ON offer.host_id = host.id
       AND offer.project_id = ${projectId} AND offer.withdrawn_at IS NULL
     LEFT JOIN execution_host_project_grants grant_row ON grant_row.host_id = host.id
       AND grant_row.project_id = ${projectId} AND grant_row.revoked_at IS NULL
       AND grant_row.offer_revision IS NOT DISTINCT FROM offer.revision
+    LEFT JOIN execution_host_project_readiness probe ON probe.host_id = host.id
+      AND probe.project_id = project.id AND probe.grant_revision = grant_row.revision
+      AND probe.runner_id = runner.id AND probe.observation_id = observed.observation_id
     LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
     WHERE host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
       AND (enrollment.owner_user_id IS NULL OR (offer.revision IS NOT NULL AND owner.account_status = 'active'))
@@ -165,6 +186,14 @@ function readProjectBindings(
   `,
     )
     .then(({ rows }) => rows);
+}
+
+const defaultRunnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
+
+function bindingReadiness(row: HostBinding, state: string): ProjectDefaultRunnerReadiness | null {
+  if (state !== "applied") return null;
+  const readiness = defaultRunnerReadiness.safeParse(row.runner_readiness);
+  return readiness.success ? readiness.data : "probe_pending";
 }
 
 export function projectSource(
@@ -219,24 +248,27 @@ function projectBindingSettings(
       row.applied_at,
     ]),
   });
-  const bindings = rows.slice(0, 100).map((row) => ({
-    hostId: row.host_id,
-    displayName: row.display_name,
-    offerId: row.offer_id,
-    repositoryId: source.repositoryId,
-    sourceRevision: source.sourceRevision,
-    grantRevision: row.grant_revision,
-    appliedAt: row.applied_at === null ? null : new Date(row.applied_at).toISOString(),
-    state:
-      row.grant_revision === null
+  const bindings = rows.slice(0, 100).map((row) => {
+    const state = row.grant_revision === null
         ? "offered"
         : row.binding_digest !==
             bindingDigest(project, row.host_id, row.offer_id)
           ? "sourceChanged"
           : row.applied_at
             ? "applied"
-            : "pendingApply",
-  }));
+            : "pendingApply";
+    return {
+      hostId: row.host_id,
+      displayName: row.display_name,
+      offerId: row.offer_id,
+      repositoryId: source.repositoryId,
+      sourceRevision: source.sourceRevision,
+      grantRevision: row.grant_revision,
+      appliedAt: row.applied_at === null ? null : new Date(row.applied_at).toISOString(),
+      state,
+      defaultRunnerReadiness: bindingReadiness(row, state),
+    };
+  });
   return {
     body: { placement, preferenceRevision, eligibilityRevision, bindings },
     etag: `"${preferenceRevision}:${eligibilityRevision}"`,

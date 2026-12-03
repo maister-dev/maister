@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
+import { git } from "../test-support/git-fixture";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
@@ -375,6 +376,75 @@ test("host inventory shows an offline supervisor's last build and fallback trans
         await client.query(`DELETE FROM ${table} WHERE host_id=$1`, [hostId]);
       await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
       await client.query("DELETE FROM execution_hosts WHERE id=ANY($1)", [olderHosts]);
+    });
+  }
+});
+
+test("a personal host owner offers and withdraws offline project access through Settings", async ({ page }) => {
+  const fixtures = loadFixtures();
+  const project = fixtures.byKey.scratch;
+  const hostId = randomUUID();
+  const label = `Personal supervisor ${hostId}`;
+  const source = "https://git.example.test/stage-d/personal-offer.git";
+  const renamedSource = "https://git.example.test/stage-d/personal-offer-v2.git";
+  const original = await withE2EDb(async (pool) => (await pool.query<{ name: string; repo_url: string | null }>(
+    "SELECT name,repo_url FROM projects WHERE id=$1", [project.projectId],
+  )).rows[0]);
+  if (!original) throw new Error("Missing project fixture for personal execution host");
+  const remoteNames = (await git(project.repoPath, "remote")).split("\n");
+  const originalOrigin = remoteNames.includes("origin") ? await git(project.repoPath, "remote", "get-url", "origin") : null;
+  if (originalOrigin) await git(project.repoPath, "remote", "set-url", "origin", source);
+  else await git(project.repoPath, "remote", "add", "origin", source);
+  await withStageDHostFixtureTransaction(async (client) => {
+    await client.query(`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+      VALUES ($1,$2,$3,'outbound','{"kind":"outbound"}')`, [hostId, `eh_${hostId}`, label]);
+    await client.query(`INSERT INTO execution_host_enrollments (host_id,instance_id,store_id,owner_user_id)
+      VALUES ($1,'fixture-instance',$2,$3)`, [hostId, randomUUID(), fixtures.users.admin.id]);
+    await client.query("UPDATE projects SET repo_url=$1 WHERE id=$2", [source, project.projectId]);
+  });
+  const projectSettings = `/projects/${project.projectSlug}?tab=settings`;
+  async function selectProject(): Promise<void> {
+    const settings = page.getByRole("heading", { name: "Personal execution hosts" }).locator("..");
+    await settings.getByRole("button", { name: /\bProject$/u }).click();
+    await page.getByRole("option", { name: original.name, exact: true }).click();
+  }
+  try {
+    await page.goto(projectSettings);
+    await expect(page.getByRole("button", { name: "Default placement" })).toBeVisible();
+    await expect(page.getByText(label, { exact: true })).toHaveCount(0);
+    await page.goto("/settings");
+    await selectProject();
+    await page.getByRole("button", { name: "Offer to project" }).click();
+    await expect(page.getByRole("button", { name: "Withdraw offer" })).toBeVisible();
+
+    await page.goto(projectSettings);
+    const row = page.getByRole("listitem").filter({ hasText: label });
+    await row.getByRole("button", { name: "Approve repository access" }).click();
+    await expect(row.getByText("Approved · waiting for the supervisor to apply the binding", { exact: true })).toBeVisible();
+    await git(project.repoPath, "remote", "set-url", "origin", renamedSource);
+    await withStageDHostFixtureTransaction(async (client) => {
+      await client.query("UPDATE projects SET repo_url=$1 WHERE id=$2", [renamedSource, project.projectId]);
+    });
+    await page.reload();
+    await expect(row.getByText("The repository changed and needs a new approval")).toBeVisible();
+    await row.getByRole("button", { name: "Approve current repository revision" }).click();
+    await expect(row.getByText("Approved · waiting for the supervisor to apply the binding", { exact: true })).toBeVisible();
+
+    await page.goto("/settings");
+    await selectProject();
+    await page.getByRole("button", { name: "Withdraw offer" }).click();
+    await expect(page.getByText("The offer and its project access were withdrawn.")).toBeVisible();
+    await page.goto(projectSettings);
+    await expect(row).toHaveCount(0);
+  } finally {
+    if (originalOrigin) await git(project.repoPath, "remote", "set-url", "origin", originalOrigin);
+    else await git(project.repoPath, "remote", "remove", "origin");
+    await withStageDHostFixtureTransaction(async (client) => {
+      await client.query("UPDATE projects SET repo_url=$1 WHERE id=$2", [original.repo_url, project.projectId]);
+      await client.query("DELETE FROM execution_host_project_grants WHERE host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_host_project_offers WHERE host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_host_enrollments WHERE host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
     });
   }
 });

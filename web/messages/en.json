@@ -2043,6 +2043,22 @@
       "empty": "Enrolled instance hosts and personal hosts offered to this project appear here.",
       "requestFailed": "Could not load or change execution host settings.",
       "refreshRequired": "The settings changed. Review the current placement and bindings before retrying.",
+      "readiness": {
+        "ready": "Ready for the default runner",
+        "host_disconnected": "Reconnect the supervisor to check readiness.",
+        "binding_pending": "Waiting for the supervisor to confirm the binding on its current connection.",
+        "runner_unselected": "Choose a default runner to check readiness.",
+        "probe_pending": "Waiting for a current readiness check for the default runner.",
+        "host_transport_operations_unavailable": "Reconnect using a transport that supports the required Run operations.",
+        "runner_disabled": "Enable the default runner or select another runner.",
+        "runner_diagnostics_unavailable": "Check supervisor diagnostics and reconnect the host.",
+        "runner_adapter_unavailable": "Install the default runner’s adapter for the workload account.",
+        "runner_configuration_unavailable": "Check the default runner’s credentials and configuration on the supervisor.",
+        "runner_smoke_required": "Run the default runner’s smoke check on the supervisor.",
+        "git_source_unavailable": "Check Git access and the approved branch on the supervisor.",
+        "facade_toolset_unavailable": "Install the matching MCP facade and verify its project Run tools.",
+        "host_readiness_probe_unavailable": "Check supervisor connectivity and diagnostics, then allow the readiness check to retry."
+      },
       "state": {
         "offered": "Awaiting repository approval",
         "sourceChanged": "The repository changed and needs a new approval",

@@ -2,6 +2,7 @@
 
 import type { ReactElement } from "react";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
+import type { ProjectDefaultRunnerReadiness } from "../../../../runtime/execution-host-project-binding";
 
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -13,6 +14,7 @@ type Binding = Readonly<{
   hostId: string; displayName: string; repositoryId: string; sourceRevision: string;
   offerId: string | null; grantRevision: string | null; appliedAt: string | null;
   state: "offered" | "sourceChanged" | "pendingApply" | "applied";
+  defaultRunnerReadiness: ProjectDefaultRunnerReadiness | null;
 }>;
 type Settings = Readonly<{
   placement: { kind: "inherit" } | TaskLaunchPlacementPolicy;
@@ -81,7 +83,11 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
       </div>
       {snapshot.body.bindings.length ? <ul className="mt-4 divide-y divide-line">
         {snapshot.body.bindings.map((binding) => <li key={binding.hostId} className="flex flex-wrap items-center justify-between gap-3 py-3">
-          <div><strong>{binding.displayName}</strong><p className="text-sm text-mute">{t(`state.${binding.state}`)}</p></div>
+          <div>
+            <strong>{binding.displayName}</strong>
+            <p className="text-sm text-mute">{t(`state.${binding.state}`)}</p>
+            {binding.defaultRunnerReadiness ? <p className="text-sm text-mute">{t(`readiness.${binding.defaultRunnerReadiness}`)}</p> : null}
+          </div>
           <div className="flex gap-2">
             {binding.state === "offered" || binding.state === "sourceChanged" ? <Button type="button" size="sm" disabled={busy}
               onClick={() => void mutate({ kind: "approveBinding", binding: {
