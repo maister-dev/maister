@@ -23,6 +23,7 @@ import { parse } from "yaml";
 
 import { MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
+import { hashPassword } from "@/lib/password";
 import {
   encodeToolPayload,
   parseScratchMessageContent,
@@ -505,8 +506,8 @@ describe("authorized descendant projections", () => {
     async (state) => {
       if (state === "password")
         await database.pool.query(
-          "UPDATE users SET must_change_password=true WHERE id=$1",
-          [userId],
+          "UPDATE users SET must_change_password=true,password_hash=$2 WHERE id=$1",
+          [userId, await hashPassword("FixtureLocalPassword123!")],
         );
       else
         await database.pool.query(
