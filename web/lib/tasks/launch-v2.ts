@@ -4,6 +4,8 @@ import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
+import type { TaskLaunchServerSource, TaskLaunchServerSourceSnapshot } from "./launch-server-source";
+import type { TaskLaunchV2Receipt } from "./launch-v2-receipt";
 
 import { randomUUID } from "node:crypto";
 
@@ -18,6 +20,7 @@ import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import { eligibleDirectHostIds, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
+import { assertScheduledTaskLaunchClaim, scheduledTaskLaunchWitness } from "@/lib/scheduled-launches/launch-authority";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
@@ -33,7 +36,8 @@ import {
   taskLaunchPolicyNeutralPreview,
   taskLaunchSettingsMetadataToken,
 } from "./launch-resolution";
-import { taskLaunchPlacementSchema } from "./launch-schema";
+import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
+import { assertTaskLaunchServerSource } from "./launch-server-source";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema } from "./launch-v2-receipt";
 
 export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
@@ -53,6 +57,11 @@ type LaunchActor = Readonly<{
 }> | Readonly<{
   kind: "system";
   principalId: "scheduler";
+}> | Readonly<{
+  kind: "system";
+  principalId: `scheduled_task:${string}`;
+  source: TaskLaunchServerSource;
+  claimId: string;
 }>;
 const terminalWitnessSchema = z.strictObject({
   reason: z.string().min(1).max(128),
@@ -214,7 +223,7 @@ function storedPlacement(row: LaunchEnvelope): TaskLaunchPlacementPolicy {
     : { kind: row.policyKind });
 }
 
-function initialRequestReceipt(row: LaunchEnvelope) {
+function initialRequestReceipt(row: LaunchEnvelope): Extract<TaskLaunchV2Receipt, { kind: "pendingSource" }> {
   const requestedRef = row.requestWitness?.requestedRef;
   if (typeof requestedRef !== "string" || !row.sourceDeadline)
     throw new Error("A project launch has no original source request");
@@ -226,7 +235,7 @@ function initialRequestReceipt(row: LaunchEnvelope) {
   };
 }
 
-async function requestReceipt(db: Db, row: LaunchEnvelope) {
+async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2Receipt> {
   const base = { schemaVersion: 2 as const, requestId: row.id, stateVersion: Number(row.stateVersion) };
   if (row.state === "cancelled" || row.state === "expired" || row.state === "held" || row.state === "replaced") {
     const terminal = terminalWitnessSchema.parse(row.terminalWitness);
@@ -254,15 +263,17 @@ async function requestReceipt(db: Db, row: LaunchEnvelope) {
     )).limit(1);
     if (successor) return { ...current, kind: "replaced" as const, reason: "launch_replaced", successorRequestId: successor.id };
   }
-  if (["cancelled", "held", "failed"].includes(accepted.state))
+  if (accepted.state === "cancelled" || accepted.state === "held" || accepted.state === "failed")
     return { ...current, kind: accepted.state, reason: accepted.reason ?? "launch_unavailable" };
   const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(accepted.reason);
-  return {
-    ...current, kind: accepted.hostId ? "bound" : "accepted", intentId: accepted.id,
+  const placed = {
+    ...current, intentId: accepted.id,
     acceptedAt: accepted.acceptedAt.toISOString(), settingsDigest: accepted.settingsDigest,
-    placement: storedPlacement(row), runId: accepted.runId, actualExecutionHostId: accepted.hostId,
+    placement: storedPlacement(row), runId: accepted.runId,
     ...(queueReason.success ? { queueReason: queueReason.data } : {}),
   };
+  return accepted.hostId ? { ...placed, kind: "bound", actualExecutionHostId: accepted.hostId }
+    : { ...placed, kind: "accepted", actualExecutionHostId: null };
 }
 
 export async function versionedTaskLaunchForUser(db: Db, requestId: string, userId: string) {
@@ -317,6 +328,10 @@ export async function acceptVersionedTokenTaskLaunch(
 function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId: string): Promise<void> {
   if (actor.kind === "session_user") return assertTaskLaunchUserAuthority(db, projectId, actor.principal.userId, ["launchRun"]);
   if (actor.kind === "project_token") return assertTaskLaunchTokenAuthority(db, actor.principal, projectId, ["launchRun"]);
+  if ("source" in actor) {
+    if (actor.source.snapshot.projectId !== projectId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+    return assertScheduledTaskLaunchClaim(db, actor.source, actor.claimId);
+  }
   return schedulerTaskLaunchAuthority().assert(db, projectId, ["launchRun"]);
 }
 
@@ -358,6 +373,35 @@ export async function acceptVersionedSchedulerTaskLaunch(db: Db, taskId: string,
   }, requestKey);
 }
 
+export async function acceptVersionedScheduledTaskLaunch(
+  db: Db,
+  source: TaskLaunchServerSource,
+  claimId: string,
+  selection: Omit<TaskLaunchRequest, "expectedTaskRevision" | "expectedSettingsToken">,
+) {
+  assertTaskLaunchServerSource(source);
+  const witness = scheduledTaskLaunchWitness(source);
+  if (selection.taskId !== source.snapshot.taskId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const request = interactiveTaskLaunchV2BodySchema.parse({
+    ...selection, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  });
+  return acceptVersionedTaskLaunch(db, {
+    kind: "system", principalId: `scheduled_task:${source.snapshot.id}`, source, claimId,
+  }, request, witness.reservationId);
+}
+
+/** Schedule recovery looks up its original envelope before any new settings or setup work. */
+export async function findVersionedScheduledTaskLaunch(db: Db, scope: TaskLaunchServerSourceSnapshot, reservationId: string): Promise<TaskLaunchV2Receipt | null> {
+  const [row] = await db.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.taskId, scope.taskId), eq(taskLaunchRequests.projectId, scope.projectId),
+    eq(taskLaunchRequests.principalKind, "system"), eq(taskLaunchRequests.principalId, `scheduled_task:${scope.id}`),
+    eq(taskLaunchRequests.operation, "launch"), eq(taskLaunchRequests.policyVersion, 2),
+    eq(taskLaunchRequests.requestKey, reservationId),
+  ));
+  return row ? requestReceipt(db, row) : null;
+}
+
 async function acceptVersionedTaskLaunch(
   db: Db,
   actor: LaunchActor,
@@ -372,7 +416,8 @@ async function acceptVersionedTaskLaunch(
   if (!scope) throw launchRefusal("launch_not_found", "PRECONDITION");
   await db.transaction((tx) => assertVersionedLaunchActor(tx, actor, scope.projectId));
   const operation = replacement ? "replace" : "launch";
-  const payloadDigest = workspaceEvidenceDigest(replacement ? { request, replacement } : request);
+  const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
+  const payloadDigest = workspaceEvidenceDigest(scheduledSource ? { request, scheduledSource } : replacement ? { request, replacement } : request);
   const existing = (connection: Db) => connection.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.projectId, scope.projectId),
     eq(taskLaunchRequests.principalKind, actor.kind),
@@ -440,6 +485,7 @@ async function acceptVersionedTaskLaunch(
         preferenceRevision: project.executionHostPreferenceRevision,
         metadataToken: prepared.metadataToken,
         ...(replacement ? { replacement } : {}),
+        ...(scheduledSource ? { scheduledSource } : {}),
         ...(actor.kind === "project_token" ? { tokenOrigin: actor.principal.origin } : {}),
       },
     }).returning();

@@ -38,8 +38,10 @@ import { executionPolicySchema } from "@/lib/runs/execution-policy";
 import { resolveScheduledLaunchTime } from "@/lib/scheduled-launches/time";
 import {
   acceptServerTaskLaunch,
+  requiresVersionedTaskLaunchPlacement,
   serverTaskLaunchRequest,
 } from "@/lib/tasks/launch-intent";
+import { acceptVersionedScheduledTaskLaunch, findVersionedScheduledTaskLaunch } from "@/lib/tasks/launch-v2";
 import { findServerTaskLaunch } from "@/lib/tasks/launch-server-source";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
@@ -1066,12 +1068,23 @@ async function dispatchAcceptedScheduledLaunch(
   let receipt = await findServerTaskLaunch(db, scope.snapshot, key);
 
   if (!receipt) {
+    const versioned = await findVersionedScheduledTaskLaunch(db, scope.snapshot, key);
+    if (versioned) {
+      if (versioned.kind === "pendingSource") return null;
+      if ("reason" in versioned) throw new MaisterError("PRECONDITION", "Scheduled launch requires attention", {
+        details: { reason: versioned.reason },
+      });
+      // Promotion may have committed between the first intent and envelope reads.
+      return null;
+    }
     const source = await scheduledTaskLaunchSource(db, {
       scheduledLaunchId: input.reservation.scheduledLaunchId,
       reservationId: input.reservation.id,
       claimId: input.claimId,
       claimFence: input.claimFence,
     });
+    const [project] = await db.select().from(projects).where(eq(projects.id, input.projectId));
+    if (!project) throw new MaisterError("PRECONDITION", "Scheduled project is unavailable");
     const setupChoices = Object.fromEntries(
       Object.entries(claimed.launchRequest.packageVersions ?? {}).filter(
         ([, choice]) => choice === "adopt" || choice === "cut_and_adopt",
@@ -1092,16 +1105,6 @@ async function dispatchAcceptedScheduledLaunch(
         claimId: input.claimId,
         claimFence: input.claimFence,
       });
-      const [project] = await db
-        .select()
-        .from(projects)
-        .where(eq(projects.id, input.projectId));
-
-      if (!project)
-        throw new MaisterError(
-          "PRECONDITION",
-          "Scheduled project is unavailable",
-        );
       // Shared setup effects are retained if later admission refuses; a completed cut is never rolled back.
       await applyPackageVersionChoices({
         projectId: project.id,
@@ -1118,11 +1121,16 @@ async function dispatchAcceptedScheduledLaunch(
     ))
       if (choice === "keep" || choice === "try_once")
         packageVersions[id] = choice;
-    const request = await serverTaskLaunchRequest(db, source, {
+    const selection = {
       ...claimed.launchRequest,
       taskId: claimed.taskId,
       packageVersions,
-    });
+    };
+    if (await requiresVersionedTaskLaunchPlacement(db, project)) {
+      await acceptVersionedScheduledTaskLaunch(db, source, input.claimId, selection);
+      return null;
+    }
+    const request = await serverTaskLaunchRequest(db, source, selection);
 
     receipt = await acceptServerTaskLaunch(db, source, request, key);
   }
@@ -1327,6 +1335,9 @@ export async function dispatchClaimedScheduledLaunch(input: {
       isRetryableScheduledLaunchError(error) &&
       latest.attemptCount < latest.maxAttempts;
     const errorCode = error instanceof MaisterError ? error.code : "SPAWN";
+    const reason = error instanceof MaisterError && typeof error.details?.reason === "string"
+      ? error.details.reason : undefined;
+    log.warn({ scheduledLaunchId: input.reservation.scheduledLaunchId, errorCode, reason, retry }, "scheduled launch dispatch refused");
     const state = retry ? "RetryWaiting" : "Failed";
     const nextAttemptAt = retry ? retryAt(latest.attemptCount, now) : null;
 

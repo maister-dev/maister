@@ -13,7 +13,7 @@ import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
-import { executionHosts, platformAcpRunners, runs, tasks } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { git } from "@/test-support/git-fixture";
 import { updateTask } from "@/lib/services/tasks";
@@ -37,6 +37,11 @@ import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
+import {
+  claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
+} from "@/lib/scheduled-launches/service";
+import { findVersionedScheduledTaskLaunch } from "@/lib/tasks/launch-v2";
+import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq } from "drizzle-orm";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
@@ -428,6 +433,77 @@ it("promotes one pending source witness and serializes two claims against a sing
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", oldLimit);
     await database.db.update(executionHosts).set({ capabilities: host.capabilities })
       .where(eq(executionHosts.id, fixtureHostId));
+  }
+});
+
+it("uses the original fixed allocation when an Auto schedule becomes eligible for a host slot", async () => {
+  const db = database.db;
+  const input = await body();
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
+  const oldKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+  const oldUrl = process.env.MAISTER_SUPERVISOR_URL;
+  const oldLimit = process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS;
+  const commit = await git(fixture.repo, "rev-parse", "refs/heads/main");
+  const now = new Date();
+  try {
+    const qualification = await prepareTaskQualification(db, {
+      projectId: fixture.projectId, taskId: input.taskId,
+      author: { kind: "user", identity: fixture.userId, userId: fixture.userId },
+      request: {
+        requestKey: randomUUID(), expectedInputRevision: 1, expectedQualificationRevision: null,
+        qualification: qualificationFixture(), enqueue: false,
+      },
+    });
+    await db.transaction(qualification.apply);
+    await db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, fixture.projectId));
+    const scheduled = await createScheduledLaunch({
+      projectId: fixture.projectId, taskId: input.taskId, actorUserId: fixture.userId,
+      idempotencyKey: randomUUID(), scheduledLocalTime: "2030-06-01T10:15", timezone: "UTC",
+      launchRequest: { flowId: fixture.flowId }, now, db,
+    });
+    const claim = await claimScheduledLaunch({
+      scheduledLaunchId: scheduled.intent.id, projectId: fixture.projectId, source: "run_now", now, db,
+    });
+    expect(await dispatchClaimedScheduledLaunch({ ...claim, projectId: fixture.projectId, db, now }))
+      .toEqual({ state: "Dispatching" });
+    const { snapshot } = await loadScheduledTaskLaunchScope(db, scheduled.intent.id, claim.reservation.id);
+    const read = () => findVersionedScheduledTaskLaunch(db, snapshot, claim.reservation.id);
+    const request = await read();
+    expect(request).toMatchObject({ kind: "pendingSource", placement: { kind: "anyEligible" } });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "10");
+    await db.update(executionHosts).set({ capabilities: { ...host.capabilities, workspaceProtocol: [1] } })
+      .where(eq(executionHosts.id, fixtureHostId));
+    setDefaultTransportForTests({
+      ...fixtureTransport,
+      capabilities: async () => ({ ...readyExecutionHostCapabilities(), workspaceProtocol: [1] }),
+      resolveWorkspaceRevision: async (repositoryId, ref) => ({
+        repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
+      }),
+    });
+    await reconcilePendingTaskLaunchSources(db);
+    const accepted = await read();
+    expect(accepted).toMatchObject({ kind: "accepted", requestId: request?.requestId, runId: null, actualExecutionHostId: null });
+    if (!accepted) throw new Error("Missing accepted schedule receipt");
+    const intentId = accepted.requestId;
+    const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, intentId));
+    expect(intent.basis).toMatchObject({ kind: "automatic", evidenceSha: commit });
+    expect(intent.settingsSnapshot.version === 2 && intent.settingsSnapshot.serverExecution).toEqual(snapshot);
+    const allocation = await claimTaskLaunchIntent(db, intentId);
+    expect(allocation, JSON.stringify(await read())).toMatchObject({
+      identity: {
+        runId: claim.reservation.runId, taskAttemptNumber: claim.reservation.taskAttemptNumber,
+        branch: claim.reservation.branch, executionHostId: fixtureHostId,
+      },
+    });
+  } finally {
+    setDefaultTransportForTests(fixtureTransport);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", oldKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", oldUrl);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", oldLimit);
+    await db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, fixture.projectId));
+    await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, fixtureHostId));
   }
 });
 

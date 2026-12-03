@@ -43,6 +43,7 @@ import { loadTaskSemanticInput } from "./launch-input";
 import {
   launchRefusal,
   resolveTaskLaunchSettings,
+  taskLaunchPolicyNeutralPreview,
   type ResolvedTaskLaunchSettings,
 } from "./launch-resolution";
 import {
@@ -662,9 +663,12 @@ export async function prepareTaskLaunchRequest(
     request.executionHostId,
     resolved.kind === "agent" ? resolved.agentSnapshot?.sharedRoot?.address?.hostId : undefined,
   );
+  const verifiedSettingsToken = verifiedSource && authority.serverSource?.snapshot.kind === "scheduled_task"
+    ? (await taskLaunchPolicyNeutralPreview(db, request.taskId, request)).metadataToken
+    : resolved.resolutionToken;
   if (
     verifiedSource
-      ? verifiedSource.metadataToken !== resolved.resolutionToken ||
+      ? verifiedSource.metadataToken !== verifiedSettingsToken ||
         verifiedSource.sourceRevision !== initial.project.executionHostSourceRevision.toString()
       : bindTaskLaunchPlacementToken(resolved.resolutionToken, placement) !== request.expectedSettingsToken
   )
@@ -1381,6 +1385,7 @@ export async function promoteStoredTaskLaunch(
   db: Db,
   request: TaskLaunchRequest,
   witness: VerifiedTaskLaunchSource,
+  scheduledSource?: TaskLaunchServerSource,
 ): Promise<TaskLaunchReceipt | null> {
   const [row] = await db.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.id, witness.requestId),
@@ -1397,6 +1402,8 @@ export async function promoteStoredTaskLaunch(
   let decision: LaunchAcceptanceAuthority;
   if (row.principalKind === "session_user") decision = sessionTaskLaunchAuthority(row.principalId);
   else if (row.principalKind === "system" && row.principalId === "scheduler") decision = schedulerTaskLaunchAuthority();
+  else if (row.principalKind === "system" && scheduledSource && row.principalId === `scheduled_task:${scheduledSource.snapshot.id}`)
+    decision = serverTaskLaunchAuthority(scheduledSource, request);
   else decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
   const authority = { ...decision, operation: row.operation };
   const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, witness);

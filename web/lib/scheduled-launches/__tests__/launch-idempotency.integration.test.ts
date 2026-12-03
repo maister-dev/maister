@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -8,7 +11,9 @@ import * as schema from "@/lib/db/schema";
 import {
   claimScheduledLaunch,
   createScheduledLaunch,
+  dispatchClaimedScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
+import { dispatchDueScheduledLaunches } from "@/lib/scheduled-launches/dispatch";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -16,6 +21,7 @@ import {
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase<typeof schema>;
+let flowAssets: string;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -50,11 +56,11 @@ async function seedFixture(): Promise<Fixture> {
     flowRefId: "maintenance",
     source: "github.com/test/maintenance",
     versionLabel: "v1.0.0",
-    resolvedRevision: "a".repeat(40),
+    resolvedRevision: revisionId.replaceAll("-", "").padEnd(40, "a"),
     manifestDigest: "digest",
     manifest: { schemaVersion: 1, name: "Maintenance", nodes: [] },
     schemaVersion: 1,
-    installedPath: "/tmp/maintenance",
+    installedPath: flowAssets,
     packageStatus: "Installed",
   });
   await db.insert(schema.flows).values({
@@ -63,7 +69,7 @@ async function seedFixture(): Promise<Fixture> {
     flowRefId: "maintenance",
     source: "github.com/test/maintenance",
     version: "v1.0.0",
-    installedPath: "/tmp/maintenance",
+    installedPath: flowAssets,
     manifest: { schemaVersion: 1, name: "Maintenance", nodes: [] },
     schemaVersion: 1,
     enabledRevisionId: revisionId,
@@ -85,6 +91,7 @@ async function seedFixture(): Promise<Fixture> {
 }
 
 beforeAll(async () => {
+  flowAssets = await mkdtemp(path.join(tmpdir(), "scheduled-placement-flow-"));
   testDatabase = await startMainPostgresTestDb({
     databaseName: "scheduled_launch_claim_test",
   });
@@ -93,9 +100,54 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await testDatabase?.stop();
+  if (flowAssets) await rm(flowAssets, { recursive: true, force: true });
 });
 
 describe("claimScheduledLaunch", () => {
+  it("recovers the same fixed Auto reservation while the project has no eligible source host", async () => {
+    const fixture = await seedFixture();
+    await db.update(schema.projects).set({ executionHostAutoPlacement: true })
+      .where(eq(schema.projects.id, fixture.projectId));
+    const now = new Date();
+    const created = await createScheduledLaunch({
+      ...fixture,
+      actorUserId: fixture.userId,
+      idempotencyKey: "scheduled-auto-source",
+      scheduledLocalTime: "2030-06-01T10:15",
+      timezone: "UTC",
+      launchRequest: { flowId: fixture.flowId },
+      now,
+      db,
+    });
+    const claim = await claimScheduledLaunch({
+      scheduledLaunchId: created.intent.id,
+      projectId: fixture.projectId,
+      source: "run_now",
+      now,
+      db,
+    });
+    const dispatch = () => dispatchClaimedScheduledLaunch({ ...claim, projectId: fixture.projectId, now, db });
+    const dispatched = await dispatch();
+    const [intent] = await db.select({ errorCode: schema.scheduledTaskLaunches.errorCode, errorMessage: schema.scheduledTaskLaunches.errorMessage })
+      .from(schema.scheduledTaskLaunches).where(eq(schema.scheduledTaskLaunches.id, created.intent.id));
+    expect(dispatched, JSON.stringify(intent)).toEqual({ state: "Dispatching" });
+    const readRequests = () => db.select().from(schema.taskLaunchRequests)
+      .where(eq(schema.taskLaunchRequests.taskId, fixture.taskId));
+    const [first] = await readRequests();
+    expect(first).toMatchObject({
+      policyVersion: 2, state: "pending_source", policyKind: "anyEligible", policyHostId: null,
+      requestKey: claim.reservation.id, principalKind: "system",
+    });
+    expect(await dispatch()).toEqual({ state: "Dispatching" });
+    await db.update(schema.scheduledTaskLaunches).set({ claimExpiresAt: new Date(0) })
+      .where(eq(schema.scheduledTaskLaunches.id, created.intent.id));
+    expect(await dispatchDueScheduledLaunches({ db })).toMatchObject({ recovered: 1, failed: 0 });
+    expect(await readRequests()).toEqual([first]);
+    const [reservation] = await db.select().from(schema.scheduledTaskLaunchAttempts)
+      .where(eq(schema.scheduledTaskLaunchAttempts.id, claim.reservation.id));
+    expect(reservation).toMatchObject({ runId: claim.reservation.runId, claimFence: 2, state: "Reserved" });
+  });
+
   it("makes one durable reservation before either concurrent claimant can reach Git", async () => {
     const fixture = await seedFixture();
     const dueAt = new Date("2026-06-01T10:15:00.000Z");

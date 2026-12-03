@@ -487,7 +487,7 @@ export async function claimTaskLaunchIntent(
           executionHostId,
           parentRepoPath: null,
           worktreePath: null,
-          branch: `${project.branchPrefix}task-${task.id}/attempt-${attemptNumber}`,
+          branch: fixed?.branch ?? `${project.branchPrefix}task-${task.id}/attempt-${attemptNumber}`,
           baseCommit: settings.baseCommit,
           resourceId: workspaceEvidenceDigest([
             project.id,

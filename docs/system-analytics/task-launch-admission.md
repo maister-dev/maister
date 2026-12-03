@@ -111,6 +111,16 @@ Restart validation reconstructs that source through a closed registry.
 | Consensus draft                                                  | V3 derived receipt for one pinned parent node attempt, round and participant                                                   | Agent pool cap; parent/attempt/child authority is checked again for each new create or prompt command                                     |
 | Taskless Flow-driving agent carrier                              | Only the private creator of one fresh generated carrier Task; immutable input witness, exact agent metadata and one allocation | Existing Flow execution limits; this finite procedure does not waive qualification for an incoming Task or future carrier revision        |
 
+One-time scheduled task fires use versioned placement when the project has Auto
+or an enrolled default host. The live claim and reservation authorize one
+ordinary request keyed by the fixed schedule reservation. Its private witness
+freezes the schedule revision, reservation and original claim fence. After a
+worker restart, source reconciliation validates that witness against the stored
+schedule and requires current qualification for the verified commit. Taking a
+slot preserves the reserved Run ID, attempt number and branch. Addressed
+preparation lets the selected supervisor allocate the physical workspace. A
+recovery worker rejoins the pending request and keeps the same Run identity.
+
 A queued child does not consume a live parent fanout slot. Active child Runs and
 preparing, unbound child intents consume that slot exactly once under the shared
 parent lock. Binding excludes the current intent's own reservation. Exhaustion
