@@ -120,6 +120,7 @@ export async function bindPendingTaskLaunchFixture(
 export async function seedTaskLaunchFixture(
   database: StartedPostgresTestDb,
   root: string,
+  command = "true",
 ): Promise<TaskLaunchFixture> {
   const repo = await initRepo(path.join(root, "repo"));
   const flowInstallPath = path.join(root, "flow");
@@ -162,7 +163,7 @@ export async function seedTaskLaunchFixture(
       {
         id: "check",
         type: "cli",
-        action: { command: "true" },
+        action: { command },
         transitions: { success: "done" },
       },
     ],

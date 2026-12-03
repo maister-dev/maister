@@ -428,6 +428,16 @@ Keep the existing trusted-direct settings for retained direct supervisors. Drain
 4. In the production proxy lane, use at least 50 samples per operation and mode with RTT at most 100 ms. The target for idle dispatch is 2 seconds p95. While an 8 MiB range or full event batch is active, input and cancellation acceptance target 2 seconds p95 and 5 seconds maximum. Record separately when the child process stops and when HTTPS delivery becomes available after Upgrade refusal.
 5. Use three distinct execution machines and independent network paths for physical acceptance. Record TLS behavior, time, queue transition, slot counts and per-machine execution evidence with the same candidate build. Use a disposable approved private repository and a supported authenticated runner. Keep redacted evidence with the release. Local and container qualification cover their own topologies.
 
+Keep each scenario report under its scenario and transport directories as
+`report.json`. The evidence envelope records the report checksums, candidate,
+attempt, topology and the proxy control samples. Physical reports also record
+observed timings on their own networks. Validate a collected evidence directory
+with the expected candidate and attempt before recording the release result.
+
+```sh
+node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT"
+```
+
 For rollback, retain the database and workspace snapshot and follow the writer-fence result for the exact candidate. An older Web binary may continue in its compatible mode before Stage D-owned writes are activated. After activation, keep the compatible writer or restore the matched database, supervisor state and workspace snapshot together. Use the [mixed-version and acceptance matrix](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix) to record the executed paths.
 
 ## 9. Firewall

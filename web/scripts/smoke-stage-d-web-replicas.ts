@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { createServer as httpServer, request as upstreamRequest } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { chromium, expect, type Browser } from "@playwright/test";
 
 import { seedAdmin, WORKER_ADMIN } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
+import {
+  approveInstalledHost, pollingTaskTitle, prepareInstalledRun, startQueuedInstalledRun,
+  submitInstalledRun, verifyInstalledRun, verifyInstalledRunDiff,
+} from "./stage-d-installed-run";
 
 const exec = promisify(execFile);
 const hostname = "maister-stage-d.example.test";
@@ -21,7 +25,7 @@ const origin = `https://${hostname}`;
 const hostKey = `eh_${randomUUID().replaceAll("-", "")}`;
 const bootId = randomUUID();
 const storeId = randomUUID();
-const version = "stage-d-replica-fixture";
+const { values } = parseArgs({ options: { "release-dir": { type: "string" } } });
 
 async function listen(server: Server, address: string | 0): Promise<void> {
   if (address === 0) server.listen(0, "127.0.0.1");
@@ -55,8 +59,8 @@ async function stop(child: ChildProcess): Promise<void> {
   }
 }
 
-function launch(args: readonly string[], env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
-  const child = spawn(process.execPath, args, { env, stdio: "pipe" });
+function launch(args: readonly string[], env: NodeJS.ProcessEnv, executable = process.execPath): ChildProcessWithoutNullStreams {
+  const child = spawn(executable, args, { env, stdio: "pipe" });
   child.stderr.pipe(process.stderr, { end: false });
   return child;
 }
@@ -66,6 +70,10 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv): Promise<ChildProc
   const ready = Promise.withResolvers<void>();
   child.stdout.on("data", (chunk: Buffer) => {
     if (chunk.toString().includes("web-listening")) ready.resolve();
+    for (const line of chunk.toString().split("\n")) {
+      if (/"msg":"[^"]*(?:launch|reservation|workspace)[^"]*"/u.test(line))
+        process.stdout.write(line + "\n");
+    }
   });
   child.once("exit", (code) => ready.reject(new Error(`Production Web exited before becoming ready (${code})`)));
   const timer = setTimeout(() => ready.reject(new Error("Production Web did not become ready")), 120_000);
@@ -88,6 +96,8 @@ const sockets = new Set<Duplex>();
 let browser: Browser | undefined;
 try {
   await seedAdmin(database.db);
+  const installed = values["release-dir"] ? await prepareInstalledRun(database, root, resolve(values["release-dir"]), hostKey) : null;
+  const version = installed?.manifest.release ?? "stage-d-replica-fixture";
   const cert = join(root, "certificate.pem");
   const key = join(root, "key.pem");
   await exec("openssl", [
@@ -172,28 +182,56 @@ try {
   const proxyUrl = `http://127.0.0.1:${portOf(proxy)}`;
 
   browser = await chromium.launch({ proxy: { server: proxyUrl } });
-  const page = await browser.newPage({ ignoreHTTPSErrors: true, baseURL: origin });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
+  const page = await context.newPage();
   await page.goto("/login");
   await page.locator('input[name="email"]').fill(WORKER_ADMIN.email);
   await page.locator('input[name="password"]').fill(WORKER_ADMIN.password);
   await page.locator('form button[type="submit"]').click();
   await page.waitForURL((url) => url.pathname !== "/login");
-  const invitation = await page.request.post("/api/admin/execution-hosts/invitations", {
-    headers: { origin },
-    data: { label: "Replica-owned supervisor", owner: { kind: "instance" }, ttlSeconds: 300 },
+  const projectId = installed?.fixture.projectId;
+  const pending = projectId ? await startQueuedInstalledRun(page, projectId) : null;
+  const settingsContext = await browser.newContext({
+    ignoreHTTPSErrors: true, baseURL: origin, storageState: await context.storageState(),
   });
-  assert.equal(invitation.status(), 201, "Production Web must issue an administrator invitation");
+  const settings = await settingsContext.newPage();
+  await settings.goto("/settings");
+  await settings.getByRole("link", { name: /^Execution hosts/u }).click();
+  await settings.getByLabel("Host name").fill("Replica-owned supervisor");
+  const invitationResponse = settings.waitForResponse((response) => response.request().method() === "POST" &&
+    new URL(response.url()).pathname === "/api/admin/execution-hosts/invitations", { timeout: 25_000 });
+  await settings.getByRole("button", { name: "Generate one-time invitation" }).click();
+  assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
+  const invitation = settings.getByLabel("Invitation token");
+  await expect(invitation).toBeVisible({ timeout: 15_000 });
 
-  const socketPath = join(root, "workload.sock");
-  const workload = httpServer((request, response) => {
-    response.setHeader("content-type", "application/json");
-    if (request.url === "/_workload/identity") response.end(JSON.stringify({ hostKey, bootId, storeId }));
-    else if (request.url === "/diagnostics?refresh=1")
-      response.end(JSON.stringify({ status: "ready", version, checkedAt: new Date().toISOString(), adapters: [], envRefs: [] }));
-    else response.writeHead(404).end("{}");
-  });
-  await listen(workload, socketPath);
-  servers.push(workload);
+  const socketPath = installed?.socketPath ?? join(root, "workload.sock");
+  if (installed) {
+    const [executable, ...args] = installed.workloadCommand;
+    const child = launch(args, installed.env, executable);
+    children.push(child);
+    const ready = Promise.withResolvers<void>();
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (chunk.toString().includes("supervisor-workload-listening")) ready.resolve();
+    });
+    child.once("exit", (code) => ready.reject(new Error(`Archived workload exited (${code})`)));
+    const timer = setTimeout(() => ready.reject(new Error("Archived workload did not become ready")), 10_000);
+    try {
+      await ready.promise;
+    } finally {
+      clearTimeout(timer);
+    }
+  } else {
+    const workload = httpServer((request, response) => {
+      response.setHeader("content-type", "application/json");
+      if (request.url === "/_workload/identity") response.end(JSON.stringify({ hostKey, bootId, storeId }));
+      else if (request.url === "/diagnostics?refresh=1")
+        response.end(JSON.stringify({ status: "ready", version, checkedAt: new Date().toISOString(), adapters: [], envRefs: [] }));
+      else response.writeHead(404).end("{}");
+    });
+    await listen(workload, socketPath);
+    servers.push(workload);
+  }
   const connectorDir = join(root, "connector");
   await mkdir(connectorDir, { mode: 0o700 });
   const connectorEnvironment = {
@@ -201,10 +239,10 @@ try {
     NODE_EXTRA_CA_CERTS: cert, HTTPS_PROXY: proxyUrl, NO_PROXY: "",
   };
   const supervisorEntry = join(process.cwd(), "../supervisor/src/main.ts");
-  const connectorArgs = ["--use-env-proxy", "--import", "tsx", supervisorEntry];
+  const connectorArgs = installed ? ["--use-env-proxy", installed.main] : ["--use-env-proxy", "--import", "tsx", supervisorEntry];
   const enrollment = launch([...connectorArgs, "--connector-cli", "enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], connectorEnvironment);
   enrollment.stdout.resume();
-  enrollment.stdin.end((await invitation.json()).invitation + "\n");
+  enrollment.stdin.end((await invitation.inputValue()) + "\n");
   assert.equal((await once(enrollment, "exit"))[0], 0, "The actual connector must redeem its invitation through the TLS proxy");
   const connector = launch([...connectorArgs, "--connector"], connectorEnvironment);
   connector.stdout.resume();
@@ -220,11 +258,21 @@ try {
   const lease = await readLease();
   assert(lease);
   assert.equal(lease?.mode, "wss");
+  const row = settings.getByRole("row").filter({ hasText: "Replica-owned supervisor" });
+  await expect(row).toContainText(lease.host_id);
+  if (installed) {
+    await expect(row).toContainText(installed.manifest.buildId);
+    await expect(row).toContainText("host-process 1");
+    await expect(row).toContainText(process.arch);
+  }
   const diagnostics = async (id: string) => page.request.get(`/api/admin/execution-hosts/${id}/diagnostics?refresh=1`);
   const result = await diagnostics(lease.host_id);
   assert.equal(result.status(), 200);
   assert.equal((await result.json()).version, version);
   assert.ok(requested.otherReplica > 0 && requested.upgrade > 0);
+  if (projectId) await approveInstalledHost(page, projectId, lease.host_id, origin);
+  const runId = pending ? await verifyInstalledRun(page, database, pending, lease.host_id) : null;
+  const runDiff = runId ? await verifyInstalledRunDiff(page, runId) : null;
 
   upgradePort = secondPort;
   await stop(first);
@@ -247,12 +295,40 @@ try {
   const polled = await diagnostics(lease.host_id);
   assert.equal(polled.status(), 200);
   assert.equal((await polled.json()).version, version);
+  const polledGeneration = (await readLease())?.generation;
+  await expect(row.getByText(/Active: HTTPS long polling/u)).toBeVisible({ timeout: 15_000 });
+  if (runId) assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
+  let polledRunId: string | undefined;
+  if (projectId) {
+    const receipt = await submitInstalledRun(page, projectId, pollingTaskTitle);
+    polledRunId = await verifyInstalledRun(page, database, receipt.requestId, lease.host_id);
+    assert.notEqual(polledRunId, runId);
+    await verifyInstalledRunDiff(page, polledRunId);
+    assert.equal((await readLease())?.generation, polledGeneration);
+  }
+  let capacityGeneration: string | undefined;
+  if (installed) {
+    assert(polledGeneration);
+    await exec(process.execPath, [...connectorArgs, "--connector-cli", "set-slots", "2"], { env: connectorEnvironment });
+    capacityGeneration = String(BigInt(polledGeneration) + 1n);
+    await expect.poll(readLease, { timeout: 10_000 }).toMatchObject({
+      host_id: lease.host_id, generation: capacityGeneration, mode: "httpsPoll",
+    });
+    await expect(row.getByText("Slots: 0 / 2", { exact: true })).toBeVisible({ timeout: 10_000 });
+  }
+  await row.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(row.getByRole("status")).toContainText(hostKey);
+  await row.getByRole("button", { name: "Confirm revocation" }).click();
+  await expect(row.getByText("Host credential revoked.")).toBeVisible({ timeout: 15_000 });
+  await expect.poll(readLease, { timeout: 5_000 }).toBeUndefined();
   console.log(JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", webPids: [first.pid, second.pid, replacement.pid],
     webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
-    polledGeneration: (await readLease())?.generation,
-    tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true, controlledWorkloadSocket: true,
+    polledGeneration, capacityGeneration,
+    tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true,
+    controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
+    ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   }));
 } finally {
   await browser?.close();

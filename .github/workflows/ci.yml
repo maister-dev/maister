@@ -661,3 +661,18 @@ jobs:
           pnpm --filter maister-web exec vitest run --project integration
           app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
           -t 'recovers headless enrollment and rotation'
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium
+      - run: pnpm --filter maister-web build
+      - name: Run queued board work on the signed supervisor and read its diff across transports
+        working-directory: web
+        env:
+          MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+        run: |
+          set -o pipefail
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
+            --release-dir /opt/maister-supervisor/current 2>&1 | tee stage-d-installed-run.log
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stage-d-installed-run-evidence
+          path: web/stage-d-installed-run.log
