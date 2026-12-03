@@ -1,5 +1,7 @@
 import "server-only";
 
+import { releaseUnboundTaskLaunchReservation } from "@/lib/execution-host/project-placement";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { LaunchAcceptanceAuthority } from "./launch-intent";
@@ -94,6 +96,8 @@ export async function cancelLockedTaskLaunch(
     .returning();
 
   if (!cancelled) throw launchRefusal("launch_state_changed");
+  if (!intent.runId && (intent.preparationIdentity?.version === 3 || intent.preparationIdentity?.version === 4))
+    await releaseUnboundTaskLaunchReservation(db, intent.id);
   await emitTaskLaunchChanged(db, cancelled, decision.actor);
 
   return cancelled;

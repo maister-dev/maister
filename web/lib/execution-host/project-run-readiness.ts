@@ -55,11 +55,25 @@ export async function pendingProjectRunnerReadiness(
   lease: ActiveDeliveryLease,
 ): Promise<Candidate | undefined> {
   const { rows } = await db.execute<Candidate>(sql`
+    WITH demand AS (
+      SELECT project.id AS project_id, COALESCE(project.default_runner_id, platform.default_runner_id) AS runner_id
+      FROM projects project LEFT JOIN platform_runtime_settings platform ON platform.id = 'singleton'
+      WHERE project.archived_at IS NULL
+      UNION
+      SELECT intent.project_id, session->>'runnerId'
+      FROM task_launch_intents intent
+      JOIN task_launch_requests request ON request.id = intent.id AND request.policy_version = 2
+      JOIN execution_host_project_grants scope ON scope.project_id = intent.project_id
+        AND scope.host_id = ${lease.hostId} AND scope.revoked_at IS NULL
+      CROSS JOIN LATERAL jsonb_array_elements(intent.settings_snapshot->'sessions') AS session
+      WHERE intent.state IN ('queued', 'preparing', 'run_bound') AND intent.dispatch_committed_at IS NULL
+        AND (request.policy_kind = 'anyEligible' OR request.policy_host_id = ${lease.hostId})
+    )
     SELECT project.id AS project_id, runner.id AS runner_id
     FROM execution_host_project_grants binding
     JOIN projects project ON project.id = binding.project_id AND project.archived_at IS NULL
-    LEFT JOIN platform_runtime_settings platform ON platform.id = 'singleton'
-    JOIN platform_acp_runners runner ON runner.id = COALESCE(project.default_runner_id, platform.default_runner_id)
+    JOIN demand ON demand.project_id = project.id
+    JOIN platform_acp_runners runner ON runner.id = demand.runner_id
     JOIN execution_host_observations observed ON observed.host_id = binding.host_id
     LEFT JOIN execution_host_project_readiness readiness
       ON readiness.host_id = binding.host_id AND readiness.project_id = project.id
@@ -72,7 +86,7 @@ export async function pendingProjectRunnerReadiness(
         OR readiness.observation_id <> observed.observation_id
         OR readiness.effective_profile_digest <> ${executionProfileDigest(lease)}
         OR runner.updated_at > readiness.checked_at)
-    ORDER BY readiness.checked_at NULLS FIRST, project.id
+    ORDER BY readiness.checked_at NULLS FIRST, project.id, runner.id
     LIMIT 1
   `);
   return rows[0];

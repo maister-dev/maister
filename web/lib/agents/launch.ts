@@ -421,6 +421,7 @@ import {
 } from "@/lib/execution-host/workspace-preparation";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
 import { hostForSelection } from "@/lib/execution-host/resolver";
+import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
@@ -1898,7 +1899,7 @@ async function launchAgentRunWithAdmission(
   const selectedHostId =
     sharedRoot?.executionHostId ??
     (acceptedExecution
-      ? acceptedExecution.intent.effectiveExecutionHostId
+      ? effectiveTaskLaunchHostId(acceptedExecution.intent)
       : ctx.project.defaultExecutionHostId);
   const selectedHost = selectedHostId
     ? await hostForSelection(hostDb, selectedHostId)
@@ -2006,7 +2007,7 @@ async function launchAgentRunWithAdmission(
     selectedHost ?? (await localHost({ db: _db as unknown as ExecutionDb }));
 
   assertBoundTaskLaunchHost(
-    acceptedExecution?.intent.effectiveExecutionHostId,
+    acceptedExecution ? effectiveTaskLaunchHostId(acceptedExecution.intent) : null,
     placementHost,
   );
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);

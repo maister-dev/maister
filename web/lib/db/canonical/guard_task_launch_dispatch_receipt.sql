@@ -40,7 +40,7 @@ BEGIN
                   AND workspace.ownership_kind='host_owned'
                   AND workspace.removed_at IS NULL
                   AND workspace.execution_host_id=owner.execution_host_id
-                  AND workspace.execution_host_id=NEW.effective_execution_host_id
+                  AND workspace.execution_host_id=COALESCE(NEW.effective_execution_host_id, NEW.preparation_identity->>'executionHostId')
                   AND owner.addressed_stop_requested_at IS NULL
                   AND owner.execution_workspace_id=NEW.dispatch_receipt->'addressedPreparation'->>'handle'
                   AND prepare.result->'workspace'->>'handle'=owner.execution_workspace_id

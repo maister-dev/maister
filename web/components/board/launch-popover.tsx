@@ -1,6 +1,6 @@
 "use client";
 
-import type { FlowRunnerDraft } from "@/lib/tasks/launch-schema";
+import type { FlowRunnerDraft, TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchHostOptions } from "@/lib/execution-host/project-preference";
 import type { ReactElement, ReactNode, Ref } from "react";
 import type { FlowRunnerSlotPreview } from "@/lib/acp-runners/flow-preflight";
@@ -66,6 +66,8 @@ import {
 } from "@/lib/runs/execution-policy";
 import { describeScheduledLaunchTime } from "@/lib/scheduled-launches/time";
 import { useIsClient } from "@/lib/use-is-client";
+import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
+import Link from "next/link";
 
 type LaunchFlowOption = {
   id: string;
@@ -151,6 +153,8 @@ type LaunchVerdict = {
 type LaunchOptions = {
   enforcementRefusal?: NodeEnforcementRefusal | null;
   executionHostOptions?: TaskLaunchHostOptions;
+  placementV2?: TaskLaunchPlacementPolicy;
+  enrolledChoices?: Array<{ id: string; displayName: string }>;
   primarySessionName?: string;
   launchability: {
     launchable: boolean;
@@ -692,7 +696,7 @@ function BoardLaunchTrigger({
     props.forceRelaunch ? "concurrent" : "ordinary",
   );
   const isClient = useIsClient();
-  const tracking = intent.receipt !== null || intent.uncertain;
+  const tracking = intent.receipt !== null || Boolean(intent.versionedReceipt) || intent.uncertain;
 
   return (
     <LaunchPopoverTrigger
@@ -744,9 +748,22 @@ function LaunchPopoverContent({
     forceRelaunch ? "concurrent" : "ordinary",
   );
   const busy = localBusy || intent.busy;
+  const versionedRequestId = intent.versionedReceipt?.requestId;
+  const refreshLaunchReceipt = intent.refresh;
+  useEffect(() => {
+    if (!open || !versionedRequestId || intent.busy) return;
+    const source = new EventSource(`/api/task-launch-intents/${encodeURIComponent(versionedRequestId)}`);
+    source.addEventListener("receipt", () => { void refreshLaunchReceipt(); });
+    source.addEventListener("access-ended", () => {
+      source.close();
+      void refreshLaunchReceipt();
+    });
+    return () => source.close();
+  }, [open, versionedRequestId, intent.busy, refreshLaunchReceipt]);
   const [replacementDraft, setReplacement] = useState<{
     intentId: string;
     stateVersion: number;
+    versioned?: boolean;
   } | null>(null);
   const replacement =
     replacementDraft &&
@@ -754,7 +771,7 @@ function LaunchPopoverContent({
       ? replacementDraft
       : null;
   const tracking =
-    !replacement && (intent.receipt !== null || intent.uncertain);
+    !replacement && (intent.receipt !== null || Boolean(intent.versionedReceipt) || intent.uncertain);
   const [scheduleMode, setScheduleMode] = useState(false);
   const [scheduledLocalTime, setScheduledLocalTime] = useState("");
   const [scheduleTimezone, setScheduleTimezone] = useState(
@@ -870,6 +887,7 @@ function LaunchPopoverContent({
       !forceRelaunch &&
       options?.activeLaunch &&
       !intent.receipt &&
+      !intent.versionedReceipt &&
       !intent.attempt
     )
       intent.observe(options.activeLaunch);
@@ -877,6 +895,7 @@ function LaunchPopoverContent({
     forceRelaunch,
     options?.activeLaunch,
     intent.receipt,
+    intent.versionedReceipt,
     intent.attempt,
     intent.observe,
   ]);
@@ -1003,7 +1022,8 @@ function LaunchPopoverContent({
     const query = new URLSearchParams({ taskId });
 
     if (flowId) query.set("flowId", flowId);
-    if (previewHostId) query.set("executionHostId", previewHostId);
+    if (previewHostId === "anyEligible") query.set("placement", "anyEligible");
+    else if (previewHostId) query.set("executionHostId", previewHostId);
     if (packagePreview) query.set("packageVersions", packagePreview);
 
     const request = flowRunnerDraft
@@ -1013,7 +1033,8 @@ function LaunchPopoverContent({
           body: JSON.stringify({
             taskId,
             flowId,
-            ...(previewHostId ? { executionHostId: previewHostId } : {}),
+            ...(previewHostId === "anyEligible" ? { placement: { kind: previewHostId } }
+              : previewHostId ? { executionHostId: previewHostId } : {}),
             ...(packagePreview
               ? { packageVersions: JSON.parse(packagePreview) }
               : {}),
@@ -1472,9 +1493,10 @@ function LaunchPopoverContent({
         ? "/api/task-launch-intents/concurrent"
         : "/api/task-launch-intents";
 
+    const placement = !forceRelaunch ? options.placementV2 : undefined;
     await intent.submit(endpoint, {
       ...selection,
-      ...(executionHostId ? { executionHostId } : {}),
+      ...(placement ? { placement } : executionHostId ? { executionHostId } : {}),
       ...(flowRunnerDraft ? { flowRunnerDraft } : {}),
       ...(allowFlowPublication ? { allowFlowPublication } : {}),
       expectedTaskRevision: options.task.revision,
@@ -1483,7 +1505,7 @@ function LaunchPopoverContent({
       ...(replacement
         ? { expectedStateVersion: replacement.stateVersion }
         : {}),
-    });
+    }, placement ? TASK_LAUNCH_V2_MEDIA_TYPE : undefined);
   }
 
   async function scheduleLaunch(): Promise<void> {
@@ -1572,18 +1594,23 @@ function LaunchPopoverContent({
   const defaultHost = options?.executionHostOptions?.hosts.find(
     ({ id }) => id === options.executionHostOptions?.defaultExecutionHostId,
   );
-  const hostOptions: Array<SelectOption<string>> = options?.executionHostOptions
+  const enrolledChoices = options?.enrolledChoices ?? [];
+  const hostOptions: Array<SelectOption<string>> = options?.executionHostOptions || options?.placementV2 || enrolledChoices.length
     ? [
         {
           id: "default",
-          label: defaultHost
+          label: options?.placementV2?.kind === "anyEligible" && !executionHostId
+            ? t("executionHostAutomatic") : defaultHost
             ? t("executionHostDefaultNamed", { name: defaultHost.displayName })
             : t("executionHostDefault"),
         },
-        ...options.executionHostOptions.hosts.map(({ id, displayName }) => ({
+        ...(!forceRelaunch && (enrolledChoices.length || options?.placementV2)
+          ? [{ id: "anyEligible", label: t("executionHostAutomatic") }] : []),
+        ...(options?.executionHostOptions?.hosts ?? []).map(({ id, displayName }) => ({
           id,
           label: displayName,
         })),
+        ...(!forceRelaunch ? enrolledChoices.map(({ id, displayName }) => ({ id, label: displayName })) : []),
       ]
     : [];
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [
@@ -1799,7 +1826,44 @@ function LaunchPopoverContent({
             ) : null}
           </p>
         ) : null}
-        {tracking ? (
+        {tracking && intent.versionedReceipt ? (
+          <div className="flex flex-col gap-3" aria-live="polite">
+            <p>{t(`stageDStatus.${intent.versionedReceipt.kind}`)}</p>
+            {intent.versionedReceipt.kind === "bound" ? (
+              <>
+                <p>{t("stageDAssignedHost", { host: enrolledChoices.find(({ id }) =>
+                  id === (intent.versionedReceipt?.kind === "bound" && intent.versionedReceipt.actualExecutionHostId))?.displayName
+                  ?? intent.versionedReceipt.actualExecutionHostId })}</p>
+                {intent.versionedReceipt.runId ? <Link href={`/runs/${intent.versionedReceipt.runId}`}>{t("stageDOpenRun")}</Link> : null}
+              </>
+            ) : null}
+            {intent.errorReason ? <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p> : null}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={busy} onClick={() => void intent.refresh()}>{t("stageDRefresh")}</Button>
+              {(["pendingSource", "accepted", "held", "bound"].includes(intent.versionedReceipt.kind) &&
+                !(intent.versionedReceipt.kind === "bound" && intent.versionedReceipt.runId)) ? (
+                  <Button type="button" disabled={busy} onClick={() => {
+                    const receipt = intent.versionedReceipt;
+                    if (receipt) void intent.submit(`/api/task-launch-intents/${encodeURIComponent(receipt.requestId)}/cancel`,
+                      { expectedStateVersion: receipt.stateVersion }, TASK_LAUNCH_V2_MEDIA_TYPE);
+                  }}>{t("stageDCancel")}</Button>
+                ) : null}
+              {["pendingSource", "held"].includes(intent.versionedReceipt.kind) ? (
+                <Button type="button" disabled={busy} onClick={() => {
+                  const receipt = intent.versionedReceipt;
+                  if (!receipt) return;
+                  setReplacement({ intentId: receipt.requestId, stateVersion: receipt.stateVersion, versioned: true });
+                  setExecutionHostId("anyEligible");
+                  setOptions(null);
+                  setOptionsError(false);
+                }}>{t("stageDReplace")}</Button>
+              ) : null}
+              {["cancelled", "expired", "failed", "replaced"].includes(intent.versionedReceipt.kind) ? (
+                <Button type="button" disabled={busy} onClick={() => { intent.clearCompleted(); setOptions(null); }}>{t("stageDNewLaunch")}</Button>
+              ) : null}
+            </div>
+          </div>
+        ) : tracking ? (
           <TaskLaunchIntentStatus
             busy={intent.busy}
             errorReason={intent.errorReason}

@@ -5,11 +5,15 @@ import type { Db } from "./db";
 import { and, count, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { executionAssignments, executionHostPressure, executionHostSlotReservations, executionHosts } from "@/lib/db/schema";
+import {
+  executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
+  executionHostSlotReservations, executionHosts, taskLaunchHostReservations,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
 import { HOST_PRESSURED_REASON } from "./host-pressure";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 const log = pino({ name: "execution-host-capacity" });
 
@@ -81,34 +85,55 @@ export async function readHostCapacityWaitReason(
   hostId: string,
   assignmentId?: string,
 ): Promise<HostCapacityWaitReason | null> {
-  if (!usesHostCapacityReservations()) return null;
   const [host] = await tx.select().from(executionHosts)
     .where(eq(executionHosts.id, hostId)).for("no key update");
   if (!host || host.retiredAt) return "launch_execution_host_unavailable";
-  if (!Array.isArray(host.capabilities.workspaceProtocol)) return null;
-  const settings = configuredExecutionEndpointForHost(host.hostKey);
-  if (!settings || host.readiness !== "ready") return "launch_execution_host_unavailable";
   const [owned] = assignmentId ? await tx.select({ id: executionHostSlotReservations.assignmentId })
     .from(executionHostSlotReservations).where(eq(executionHostSlotReservations.assignmentId, assignmentId)) : [];
-  if (owned) return null;
-  if (settings.draining) return "launch_execution_host_draining";
+  let total: number | undefined;
+  if (host.kind === "outbound") {
+    const lease = await readActiveDeliveryLease(tx, hostId);
+    if (!lease) return "launch_execution_host_unavailable";
+    if (owned) return null;
+    const [slots] = await tx.select({ owner: executionHostObservations.ownerSlots,
+      ceiling: executionHostEnrollments.slotCeiling, drain: executionHostEnrollments.drainRequestedAt,
+    }).from(executionHostEnrollments).innerJoin(executionHostObservations,
+      eq(executionHostObservations.hostId, executionHostEnrollments.hostId))
+      .where(eq(executionHostEnrollments.hostId, hostId));
+    if (!slots || slots.owner === null) return "launch_execution_host_unavailable";
+    if (slots.drain) return "launch_execution_host_draining";
+    total = Math.min(slots.owner, slots.ceiling ?? slots.owner);
+  } else {
+    if (!usesHostCapacityReservations()) {
+      const [pressure] = await tx.select({ hostId: executionHostPressure.executionHostId })
+        .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
+      return pressure ? HOST_PRESSURED_REASON : null;
+    }
+    if (!Array.isArray(host.capabilities.workspaceProtocol)) return null;
+    const settings = configuredExecutionEndpointForHost(host.hostKey);
+    if (!settings || host.readiness !== "ready") return "launch_execution_host_unavailable";
+    if (owned) return null;
+    if (settings.draining) return "launch_execution_host_draining";
+    total = settings.maxConcurrentRuns;
+  }
   const [pressure] = await tx.select({ since: executionHostPressure.pressuredSince })
     .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
   if (pressure) return HOST_PRESSURED_REASON;
-  if (!settings.maxConcurrentRuns) return null;
+  if (total === undefined) return null;
   const [current] = await tx.select({ occupied: count() })
     .from(executionHostSlotReservations)
     .innerJoin(executionAssignments, eq(executionAssignments.id, executionHostSlotReservations.assignmentId))
     .where(and(eq(executionAssignments.executionHostId, hostId), occupiesExecutionHostSlot()));
 
-  return Number(current.occupied) >= settings.maxConcurrentRuns
+  const [provisional] = await tx.select({ occupied: count() }).from(taskLaunchHostReservations)
+    .where(and(eq(taskLaunchHostReservations.hostId, hostId), eq(taskLaunchHostReservations.state, "provisional")));
+  return Number(current.occupied) + Number(provisional.occupied) >= total
     ? "launch_execution_host_capacity"
     : null;
 }
 
 /** The caller holds the scheduler transaction and commits this before any child effect. */
 export async function reserveRunHostCapacity(tx: Db, runId: string): Promise<HostCapacityWaitReason | null> {
-  if (!usesHostCapacityReservations()) return null;
   const [assignment] = await tx.select({
     id: executionAssignments.id,
     hostId: executionAssignments.executionHostId,
@@ -124,7 +149,8 @@ export async function reserveRunHostCapacity(tx: Db, runId: string): Promise<Hos
   const inserted = await tx.execute(sql`
     INSERT INTO execution_host_slot_reservations (assignment_id)
     SELECT a.id FROM execution_assignments a JOIN execution_hosts h ON h.id=a.execution_host_id
-    WHERE a.id=${assignment.id} AND a.state='active' AND h.capabilities ? 'workspaceProtocol'
+    WHERE a.id=${assignment.id} AND a.state='active'
+      AND (h.kind = 'outbound' OR (${usesHostCapacityReservations()} AND h.capabilities ? 'workspaceProtocol'))
     ON CONFLICT (assignment_id) DO NOTHING RETURNING assignment_id`
   );
   if (inserted.rows.length)

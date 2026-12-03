@@ -22915,6 +22915,9 @@ paths:
         one-shot manual authority. Same-origin/CSRF protection is enforced at the human-action
         boundary. GET is a read-only projection. Return versioned receipt with immutable snapshot
         summary; never full DB row, prompt, credentials or host paths. No recovery side effect.
+        An explicit text/event-stream Accept on a versioned request streams authorized current
+        receipt snapshots. It starts with the latest revision and sends a new snapshot when it changes.
+        Event delivery stops when the reader loses project access.
       security:
         - sessionCookie: []
       parameters:
@@ -22938,6 +22941,10 @@ paths:
             application/vnd.maister.task-launch.v2+json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceiptV2"
+            text/event-stream:
+              schema:
+                type: string
+              description: SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
           headers:
             Location:
               description: Authorized intent status resource.

@@ -85,7 +85,11 @@ import {
 import {
   interactiveRunLaunchPreviewSchema,
   taskLaunchBodySchema,
+  taskLaunchPlacementSchema,
 } from "@/lib/tasks/launch-schema";
+import { requiresVersionedTaskLaunchPlacement } from "@/lib/tasks/launch-intent";
+import { projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
 import { selectedTaskLaunchRevision } from "@/lib/tasks/launch-package-selection";
 import { captureTaskLaunchFlowAssetsFromRevision } from "@/lib/tasks/launch-flow-assets";
 import {
@@ -115,6 +119,7 @@ const querySchema = z
     taskId: z.string().min(1).max(256),
     flowId: z.string().min(1).max(256).optional(),
     executionHostId: z.string().min(1).max(256).optional(),
+    placement: z.literal("anyEligible").optional(),
     branchCursor: z.string().min(1).max(512).optional(),
     runnerId: z.string().min(1).max(256).optional(),
     relaunchOfRunId: z.string().min(1).max(256).optional(),
@@ -326,8 +331,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
     }
 
+    const { placement, ...values } = parsed.data;
+    if (placement && values.executionHostId) throw launchRefusal("launch_options_invalid", "CONFIG");
     const selection = {
-      ...parsed.data,
+      ...values,
+      ...(placement ? { placement: { kind: placement } } : {}),
       packageVersions: packagePreviewSelection(parsed.data.packageVersions),
     };
     const db = getDb() as Db;
@@ -410,7 +418,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 async function readLaunchOptions(
   client: Db,
   user: Awaited<ReturnType<typeof requireActiveSession>>,
-  selection: Partial<TaskLaunchRequest> & { taskId: string; branchCursor?: string },
+  selection: Partial<TaskLaunchRequest> & { taskId: string; branchCursor?: string; placement?: z.infer<typeof taskLaunchPlacementSchema> },
   previewPackageDelivery?: PackageDeliveryCapture,
 ) {
   const db = client as any;
@@ -445,8 +453,10 @@ async function readLaunchOptions(
           selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
         )
       : await requireProjectAction(project.id, "launchRun");
-  const placement = await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
-  if (selection.branchCursor !== undefined && !placement)
+  const enrolledChoices = await projectEnrolledLaunchChoices(client, project);
+  const versioned = selection.placement !== undefined || await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
+  const placement = versioned ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
+  if (selection.branchCursor !== undefined && !placement && !versioned)
     throw new MaisterError("CONFIG", "A branch cursor requires an addressed supervisor");
   const canConfigureRunnerBindings = projectRolesForActions([
     "editSettings",
@@ -809,7 +819,7 @@ async function readLaunchOptions(
     );
   }
 
-  const launchPreview = previewFence
+  const launchPreview = previewFence || versioned
     ? await taskLaunchPreviewState(client, task.id)
     : await taskLaunchPreview(db, task.id, selection);
 
@@ -926,6 +936,8 @@ async function readLaunchOptions(
     options,
     previewFence,
     placement,
+    versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
+    enrolledChoices,
     branchCursor: selection.branchCursor,
     projectId: project.id,
     repoPath: project.repoPath,
@@ -938,6 +950,8 @@ async function finalizeLaunchOptions(
     options,
     previewFence,
     placement,
+    versioned,
+    enrolledChoices,
     branchCursor,
     projectId,
     repoPath,
@@ -945,20 +959,23 @@ async function finalizeLaunchOptions(
 ) {
   // Only the trusted immutable reference leaves the transaction. Git/asset
   // reads cannot hold a database snapshot open.
+  const versionedPreview = versioned && options.selectedFlowId
+    ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
+  const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
+  const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;
   const [branchPage, availablePackageVersions, assets] = await Promise.all([
-    placement
-      ? transportForSelectedHostId(db, placement.selection.effectiveExecutionHostId)
+    branchHostId
+      ? transportForSelectedHostId(db, branchHostId)
         .then((transport) => listAddressedWorkspaceRefs(projectId, branchCursor, transport))
         .then((page) => ({
           branches: page.refs.map((ref) => ref.slice("refs/heads/".length)),
           branchesNextCursor: page.nextCursor,
-        }))
-      : listVisibleProjectBranches({
-          db,
-          projectId,
-          repoPath,
-          viewerUserId: null,
-        }).then((branches) => ({ branches })),
+        })).catch((error: unknown) => {
+          if (!versioned || branchCursor || !isMaisterError(error) || !["EXECUTOR_UNAVAILABLE", "UNAUTHORIZED"].includes(error.code)) throw error;
+          return { branches: [versioned.mainBranch] };
+        })
+      : versioned ? Promise.resolve({ branches: [versioned.mainBranch] })
+        : listVisibleProjectBranches({ db, projectId, repoPath, viewerUserId: null }).then((branches) => ({ branches })),
     detectAvailablePackageVersions({ projectId, db: db as never }),
     previewFence?.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
@@ -968,7 +985,7 @@ async function finalizeLaunchOptions(
   return {
     options: {
       ...options,
-      ...(previewFence
+      ...(previewFence && !versioned
         ? {
             settingsToken: bindTaskLaunchPlacementToken(
               composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
@@ -982,6 +999,10 @@ async function finalizeLaunchOptions(
             executionHostOptions: placement.hostOptions,
           }
         : {}),
+      ...(versionedPreview ? {
+        settingsToken: versionedPreview.settingsToken, placementV2: versionedPreview.placement,
+      } : {}),
+      ...(versioned || enrolledChoices.length ? { enrolledChoices } : {}),
       ...branchPage,
       availablePackageVersions,
     },

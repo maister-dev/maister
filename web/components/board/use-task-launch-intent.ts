@@ -3,17 +3,20 @@
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchConflictReference } from "@/lib/tasks/launch-conflict";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
+import type { TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { TASK_LAUNCH_STATES } from "@/lib/tasks/launch-types";
 import { taskLaunchConflictReferenceSchema } from "@/lib/tasks/launch-conflict";
 import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
+import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 
-type LaunchAttempt = Readonly<{ endpoint: string; key: string; body: string }>;
+type LaunchAttempt = Readonly<{ endpoint: string; key: string; body: string; mediaType?: typeof TASK_LAUNCH_V2_MEDIA_TYPE }>;
 type StoredLaunch = Readonly<{
   attempt: LaunchAttempt | null;
   receipt: TaskLaunchReceipt | null;
+  versionedReceipt?: TaskLaunchV2Receipt | null;
   mutationToken?: string | null;
   conflict?: TaskLaunchConflictReference | null;
 }>;
@@ -26,7 +29,7 @@ type LaunchClientState = StoredLaunch &
   }>;
 type TaskLaunchIntentController = LaunchClientState &
   Readonly<{
-    submit: (endpoint: string, body: object) => Promise<void>;
+    submit: (endpoint: string, body: object, mediaType?: typeof TASK_LAUNCH_V2_MEDIA_TYPE) => Promise<void>;
     retryRequest: () => Promise<void>;
     refresh: () => Promise<void>;
     observe: (receipt: TaskLaunchReceipt) => void;
@@ -148,6 +151,7 @@ function storedLaunchState(
     if (!saved) return INITIAL_STATE;
     const stored = JSON.parse(saved) as StoredLaunch;
     const receipt = stored.receipt ? readReceipt(stored.receipt, taskId) : null;
+    const versionedReceipt = stored.versionedReceipt ? taskLaunchV2ReceiptSchema.parse(stored.versionedReceipt) : null;
     const attempt = stored.attempt;
 
     if (
@@ -157,7 +161,8 @@ function storedLaunchState(
           attempt.endpoint,
         ) ||
         typeof attempt.key !== "string" ||
-        typeof attempt.body !== "string")
+        typeof attempt.body !== "string" ||
+        (attempt.mediaType !== undefined && attempt.mediaType !== TASK_LAUNCH_V2_MEDIA_TYPE))
     )
       throw new Error("Stored task launch request is invalid");
 
@@ -169,6 +174,7 @@ function storedLaunchState(
       ...INITIAL_STATE,
       attempt,
       receipt,
+      versionedReceipt,
       conflict,
       uncertain: attempt !== null,
     };
@@ -253,6 +259,7 @@ function createLaunchClientStore(
         JSON.stringify({
           attempt: next.attempt,
           receipt: next.receipt,
+          versionedReceipt: next.versionedReceipt,
           mutationToken: token,
           conflict: next.conflict,
         } satisfies StoredLaunch),
@@ -341,6 +348,8 @@ export function useTaskLaunchIntent(
     (receipt: TaskLaunchReceipt): void => {
       const old = store.getSnapshot().receipt;
 
+      if (store.getSnapshot().versionedReceipt) return;
+
       if (
         old &&
         (old.intentId !== receipt.intentId ||
@@ -379,7 +388,8 @@ export function useTaskLaunchIntent(
         const response = await fetch(attempt.endpoint, {
           method: "POST",
           headers: {
-            "content-type": "application/json",
+            "content-type": attempt.mediaType ?? "application/json",
+            ...(attempt.mediaType ? { Accept: attempt.mediaType } : {}),
             "Idempotency-Key": attempt.key,
           },
           body: attempt.body,
@@ -401,11 +411,13 @@ export function useTaskLaunchIntent(
 
           return;
         }
-        const receipt = readReceipt(payload, taskId);
+        const receipt = attempt.mediaType ? null : readReceipt(payload, taskId);
+        const versionedReceipt = attempt.mediaType ? taskLaunchV2ReceiptSchema.parse(payload) : null;
 
         store.publishMutation(token, {
           attempt: null,
           receipt,
+          versionedReceipt,
           busy: false,
           uncertain: false,
           errorReason: null,
@@ -427,12 +439,13 @@ export function useTaskLaunchIntent(
   );
 
   const submit = useCallback(
-    async (endpoint: string, body: object): Promise<void> => {
+    async (endpoint: string, body: object, mediaType?: typeof TASK_LAUNCH_V2_MEDIA_TYPE): Promise<void> => {
       if (store.getSnapshot().attempt || inFlight.current) return;
       await perform({
         endpoint,
         key: crypto.randomUUID(),
         body: JSON.stringify(body),
+        ...(mediaType ? { mediaType } : {}),
       });
     },
     [perform, store],
@@ -443,18 +456,18 @@ export function useTaskLaunchIntent(
     if (attempt) await perform(attempt);
   }, [perform, store]);
   const refresh = useCallback(async (): Promise<void> => {
-    const receipt = store.getSnapshot().receipt;
-
-    if (!receipt || inFlight.current) return;
+    const { receipt, versionedReceipt } = store.getSnapshot();
+    const requestId = versionedReceipt?.requestId ?? receipt?.intentId;
+    if (!requestId || inFlight.current) return;
     const token = store.mutationToken();
     const stillCurrent = (): boolean =>
       store.isMutationCurrent(token) &&
-      store.getSnapshot().receipt?.intentId === receipt.intentId;
+      (store.getSnapshot().versionedReceipt?.requestId ?? store.getSnapshot().receipt?.intentId) === requestId;
 
     try {
       const response = await fetch(
-        `/api/task-launch-intents/${encodeURIComponent(receipt.intentId)}`,
-        { cache: "no-store" },
+        `/api/task-launch-intents/${encodeURIComponent(requestId)}`,
+        { cache: "no-store", headers: versionedReceipt ? { Accept: TASK_LAUNCH_V2_MEDIA_TYPE } : undefined },
       );
       const payload: unknown = await response.json();
 
@@ -467,7 +480,12 @@ export function useTaskLaunchIntent(
 
         return;
       }
-      observe(readReceipt(payload, taskId));
+      if (versionedReceipt) {
+        const current = taskLaunchV2ReceiptSchema.parse(payload);
+        const prior = store.getSnapshot().versionedReceipt;
+        if (current.requestId === requestId && current.stateVersion >= (prior?.stateVersion ?? 0))
+          update({ ...store.getSnapshot(), versionedReceipt: current, errorReason: null });
+      } else observe(readReceipt(payload, taskId));
     } catch {
       if (stillCurrent())
         update({
@@ -479,9 +497,11 @@ export function useTaskLaunchIntent(
   const clearCompleted = useCallback((): void => {
     if (store.getSnapshot().attempt || store.getSnapshot().busy) return;
     const receipt = store.getSnapshot().receipt;
+    const versioned = store.getSnapshot().versionedReceipt;
 
     if (receipt && !["cancelled", "failed", "settled"].includes(receipt.state))
       return;
+    if (versioned && !["cancelled", "failed", "expired", "replaced"].includes(versioned.kind)) return;
     store.beginMutation(INITIAL_STATE);
   }, [store, update]);
 

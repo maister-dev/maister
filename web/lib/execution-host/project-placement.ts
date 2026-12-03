@@ -1,0 +1,200 @@
+import "server-only";
+
+import type { Db } from "./db";
+import type { ExecutionAssignment, ExecutionHost, taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
+
+import { and, eq, inArray, sql } from "drizzle-orm";
+
+import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import {
+  executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
+  executionHostProjectReadiness, executionHosts, platformAcpRunners, projects, taskLaunchHostReservations,
+} from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { MaisterError, isMaisterError } from "@/lib/errors";
+import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
+import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { configuredExecutionEndpointForHost } from "./selected-endpoint";
+import { occupiesExecutionHostSlot } from "./host-capacity";
+import { executionProfileDigest, projectRunnerRevision } from "./project-run-readiness";
+
+type Intent = typeof taskLaunchIntents.$inferSelect;
+type Request = typeof taskLaunchRequests.$inferSelect;
+type Reservation = typeof taskLaunchHostReservations.$inferSelect;
+type Candidate = Readonly<{
+  hostId: string;
+  occupied: number;
+  total: number;
+  lastAssigned: number;
+  witness: Record<string, unknown>;
+}>;
+type Selection = { candidate: Candidate; reason?: never } | { candidate?: never; reason: string };
+
+export function effectiveTaskLaunchHostId(intent: Pick<Intent, "preparationIdentity" | "effectiveExecutionHostId">): string | null {
+  const identity = intent.preparationIdentity;
+  if (identity?.version === 3 || identity?.version === 4) return identity.executionHostId;
+  return intent.effectiveExecutionHostId;
+}
+
+async function occupancy(db: Db, hostId: string, exceptIntentId: string): Promise<{ occupied: number; lastAssigned: number }> {
+  const { rows: [current] } = await db.execute<{ occupied: number; last_assigned: string }>(sql`
+    SELECT ((SELECT count(*) FROM ${executionAssignments}
+        WHERE ${executionAssignments.executionHostId} = ${hostId} AND ${occupiesExecutionHostSlot()}) +
+      (SELECT count(*) FROM ${taskLaunchHostReservations}
+        WHERE ${taskLaunchHostReservations.hostId} = ${hostId}
+          AND ${taskLaunchHostReservations.state} = 'provisional'
+          AND ${taskLaunchHostReservations.intentId} <> ${exceptIntentId}))::int AS occupied,
+      coalesce((SELECT extract(epoch FROM max(${taskLaunchHostReservations.reservedAt}))
+        FROM ${taskLaunchHostReservations} WHERE ${taskLaunchHostReservations.hostId} = ${hostId}), 0)::text AS last_assigned
+  `);
+  return { occupied: current.occupied, lastAssigned: Number(current.last_assigned) };
+}
+
+async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, intent: Intent) {
+  const lease = await readActiveDeliveryLease(db, host.id);
+  if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
+  if (missingProjectRunOperations(lease.effectiveOperations).length)
+    return { reason: "host_transport_operations_unavailable" } as const;
+  const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
+    .from(executionHostEnrollments).innerJoin(executionHostObservations,
+      eq(executionHostObservations.hostId, executionHostEnrollments.hostId))
+    .where(eq(executionHostEnrollments.hostId, host.id));
+  if (!scoped || scoped.observed.ownerSlots === null) return { reason: "launch_execution_host_unavailable" } as const;
+  if (scoped.enrollment.drainRequestedAt) return { reason: "launch_execution_host_draining" } as const;
+  const total = Math.min(scoped.observed.ownerSlots, scoped.enrollment.slotCeiling ?? scoped.observed.ownerSlots);
+  const source = await readLaunchSourceHost(db, intent.projectId, host.id);
+  if (!source.binding || source.binding.sessionId !== lease.sessionId)
+    return { reason: "project_binding_required" } as const;
+  const runnerIds = [...new Set(intent.settingsSnapshot.sessions.map((slot) => slot.runnerId))];
+  const profile = executionProfileDigest(lease);
+  const evidence = await db.select({ ready: executionHostProjectReadiness, runner: platformAcpRunners })
+    .from(executionHostProjectReadiness)
+    .innerJoin(platformAcpRunners, eq(platformAcpRunners.id, executionHostProjectReadiness.runnerId))
+    .where(and(
+      eq(executionHostProjectReadiness.hostId, host.id),
+      eq(executionHostProjectReadiness.projectId, intent.projectId),
+      eq(executionHostProjectReadiness.grantRevision, BigInt(source.binding.grantRevision)),
+      eq(executionHostProjectReadiness.observationId, scoped.observed.observationId),
+      eq(executionHostProjectReadiness.effectiveProfileDigest, profile),
+      inArray(executionHostProjectReadiness.runnerId, runnerIds),
+      sql`${executionHostProjectReadiness.expiresAt} > statement_timestamp()`,
+    ));
+  if (evidence.length !== runnerIds.length || evidence.some(({ ready, runner }) =>
+    ready.reason !== null || !runner.enabled || projectRunnerRevision(runner) !== ready.runnerRevision))
+    return { reason: evidence.find(({ ready }) => ready.reason)?.ready.reason ?? "launch_runner_readiness_required" } as const;
+  return {
+    total, witness: { kind: "outbound", source: source.binding, observationId: scoped.observed.observationId, profile, runnerIds },
+  } as const;
+}
+
+async function candidateFor(db: Db, intent: Intent, hostId: string): Promise<Selection> {
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId)).for("share");
+  if (!host || host.retiredAt) return { reason: "launch_execution_host_unavailable" };
+  const [pressure] = await db.select({ hostId: executionHostPressure.executionHostId })
+    .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
+  if (pressure) return { reason: "host_pressured" };
+  try {
+    let offered: Omit<Candidate, "hostId" | "occupied" | "lastAssigned">;
+    if (host.kind === "outbound") {
+      const evidence = await enrolledPlacementEvidence(db, host, intent);
+      if (evidence.total === undefined) return { reason: evidence.reason };
+      offered = { total: evidence.total, witness: evidence.witness };
+    } else {
+      const direct = configuredExecutionEndpointForHost(host.hostKey);
+      if (!direct || host.readiness !== "ready") return { reason: "launch_execution_host_unavailable" };
+      if (direct.draining) return { reason: "launch_execution_host_draining" };
+      await readLaunchSourceHost(db, intent.projectId, hostId);
+      offered = { total: direct.maxConcurrentRuns ?? 1024, witness: { kind: "local_direct" } };
+    }
+    const slots = await occupancy(db, hostId, intent.id);
+    return slots.occupied >= offered.total
+      ? { reason: "launch_execution_host_capacity" }
+      : { candidate: { hostId, ...offered, ...slots } };
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") return { reason: "project_binding_required" };
+    throw error;
+  }
+}
+
+/** The scheduler lock serializes candidates with slot, grant, pressure and lease changes. */
+export async function selectTaskLaunchHost(db: Db, intent: Intent, request: Request): Promise<Selection> {
+  const [project] = await db.select({ sourceRevision: projects.executionHostSourceRevision })
+    .from(projects).where(eq(projects.id, intent.projectId)).for("share");
+  if (!project || project.sourceRevision.toString() !== request.requestWitness?.sourceRevision)
+    throw new MaisterError("PRECONDITION", "The approved repository changed before placement", {
+      details: { reason: "launch_workspace_changed" },
+    });
+  const policy = taskLaunchPlacementSchema.parse(request.policyKind === "pinned"
+    ? { kind: "pinned", executionHostId: request.policyHostId } : { kind: request.policyKind });
+  const affinity = intent.settingsSnapshot.kind === "agent" && intent.settingsSnapshot.version === 2
+    ? intent.settingsSnapshot.agentSnapshot?.sharedRoot?.address?.hostId : undefined;
+  if (affinity && policy.kind === "pinned" && policy.executionHostId !== affinity)
+    throw new MaisterError("PRECONDITION", "The explicit host differs from the retained shared workspace owner", {
+      details: { reason: "shared_root_host_conflict" },
+    });
+  const retained = effectiveTaskLaunchHostId(intent) ?? affinity;
+  const ids = retained ? [retained] : await launchSourceHostIds(db, intent.projectId, policy);
+  const choices: Candidate[] = [];
+  let reason = "launch_execution_host_unavailable";
+  for (const id of ids) {
+    const selection = await candidateFor(db, intent, id);
+    if (selection.candidate) choices.push(selection.candidate);
+    else if (reason !== "launch_execution_host_capacity") reason = selection.reason;
+  }
+  choices.sort((a, b) => a.occupied * b.total - b.occupied * a.total ||
+    a.lastAssigned - b.lastAssigned || a.hostId.localeCompare(b.hostId));
+  return choices[0] ? { candidate: choices[0] } : { reason };
+}
+
+export async function assertProjectLaunchPlacementCurrent(db: Db, intent: Intent): Promise<void> {
+  const [reservation] = await db.select().from(taskLaunchHostReservations)
+    .where(eq(taskLaunchHostReservations.intentId, intent.id));
+  if (!reservation || reservation.state !== "provisional") return;
+  if (effectiveTaskLaunchHostId(intent) !== reservation.hostId || intent.preparationIdentity?.runId !== reservation.runId)
+    throw new MaisterError("CONFLICT", "The retained reservation differs from the preparation owner", {
+      details: { reason: "workspace_preparation_changed" },
+    });
+  const current = await candidateFor(db, intent, reservation.hostId);
+  if (!current.candidate)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The reserved execution host cannot currently start this Run", {
+      details: { reason: current.reason, hostId: reservation.hostId },
+    });
+}
+
+export async function reserveTaskLaunchHost(
+  tx: Db, intent: Intent, runId: string, candidate: Candidate,
+): Promise<Reservation> {
+  await declareStageDPlacementWriter(tx);
+  const [reservation] = await tx.insert(taskLaunchHostReservations).values({
+    intentId: intent.id, hostId: candidate.hostId, runId, pool: intent.settingsSnapshot.kind,
+    state: "provisional", witness: candidate.witness,
+  }).returning();
+  return reservation;
+}
+
+/** Move the provisional debit to its exact assignment in the same Run transaction. */
+export async function transferTaskLaunchHostReservation(
+  tx: Pick<Db, "execute">, assignment: ExecutionAssignment,
+): Promise<void> {
+  await declareStageDPlacementWriter(tx);
+  await tx.execute(sql`
+    INSERT INTO execution_host_slot_reservations (assignment_id)
+    SELECT ${assignment.id} FROM task_launch_host_reservations reservation
+    WHERE reservation.run_id = ${assignment.runId} AND reservation.state = 'provisional'
+    ON CONFLICT DO NOTHING
+  `);
+  await tx.execute(sql`
+    UPDATE task_launch_host_reservations SET state = 'transferred', assignment_id = ${assignment.id}
+    WHERE run_id = ${assignment.runId} AND state = 'provisional'
+  `);
+}
+
+export async function releaseUnboundTaskLaunchReservation(tx: Pick<Db, "execute">, intentId: string): Promise<void> {
+  await declareStageDPlacementWriter(tx);
+  await tx.execute(sql`
+    UPDATE task_launch_host_reservations reservation SET state = 'released'
+    WHERE reservation.intent_id = ${intentId} AND reservation.state = 'provisional'
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE id = reservation.run_id)
+  `);
+}

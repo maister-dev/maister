@@ -70,6 +70,7 @@ export async function readAddressedSharedRoot(
 }
 
 export function usesHostWorkspacePreparation(host: ExecutionHost): boolean {
+  if (host.kind === "outbound") return true;
   const protocol = host.capabilities.workspaceProtocol;
 
   return (

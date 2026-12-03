@@ -48,6 +48,8 @@ let root: string;
 let number = 0;
 let POST: typeof import("@/app/api/v1/ext/runs/route").POST;
 let OPTIONS: typeof import("@/app/api/v1/ext/task-launch-intents/options/route").GET;
+let VERSIONED_LAUNCH: typeof import("@/app/api/v1/ext/task-launch-intents/route").POST;
+let LAUNCH_STATUS: typeof import("@/app/api/v1/ext/task-launch-intents/[intentId]/route").GET;
 
 // The real Next request lifecycle runs these callbacks in the browser lane.
 // Direct handler tests exercise admission without starting autonomous workers.
@@ -65,6 +67,8 @@ beforeAll(async () => {
   root = await mkdtempReal("ext-runs-intents-");
   fixture = await seedTaskLaunchFixture(database, root);
   POST = (await import("@/app/api/v1/ext/runs/route")).POST;
+  VERSIONED_LAUNCH = (await import("@/app/api/v1/ext/task-launch-intents/route")).POST;
+  LAUNCH_STATUS = (await import("@/app/api/v1/ext/task-launch-intents/[intentId]/route")).GET;
   OPTIONS = (await import("@/app/api/v1/ext/task-launch-intents/options/route"))
     .GET;
 }, 180_000);
@@ -138,6 +142,34 @@ async function input(taskId: string, secret: string) {
     expectedSettingsToken: options.settingsToken,
   };
 }
+
+it("replays an external pending-source receipt through its scoped token authority", async () => {
+  const taskId = await task();
+  const token = await issueToken({ projectId: fixture.projectId, name: "Versioned placement", scopes: ["runs:launch", "runs:read"] }, database.db);
+  const media = "application/vnd.maister.task-launch.v2+json";
+  const headers = { Authorization: `Bearer ${token.secret}`, Accept: media };
+  const rootPath = "http://localhost/api/v1/ext/task-launch-intents";
+  const preview = await OPTIONS(new Request(`${rootPath}/options?taskId=${taskId}&placement=anyEligible`, { headers }));
+  expect(preview.status).toBe(200);
+  const snapshot = await preview.json();
+  const key = randomUUID();
+  const launch = () => VERSIONED_LAUNCH(new Request(rootPath, {
+    method: "POST", headers: { ...headers, "Content-Type": media, "Idempotency-Key": key },
+    body: JSON.stringify({ taskId, placement: { kind: "anyEligible" },
+      expectedTaskRevision: snapshot.taskRevision, expectedSettingsToken: snapshot.settingsToken }),
+  }));
+  const accepted = await launch();
+  expect(accepted.status).toBe(202);
+  const receipt = await accepted.json();
+  expect(receipt).toMatchObject({ kind: "pendingSource", stateVersion: 1, requestId: expect.any(String) });
+  expect(await (await launch()).json()).toEqual(receipt);
+  const statusUrl = new URL(accepted.headers.get("Location") ?? "", rootPath);
+  const params = { params: Promise.resolve({ intentId: receipt.requestId }) };
+  const legacyStatus = await LAUNCH_STATUS(new Request(statusUrl, { headers: { Authorization: headers.Authorization } }), params);
+  expect(legacyStatus.status).toBe(406);
+  expect(await (await LAUNCH_STATUS(new Request(statusUrl, { headers }), params)).json()).toEqual(receipt);
+  expect(await counts(taskId)).toEqual({ intents: 0, runs: 0 });
+});
 
 function request(
   body: unknown,

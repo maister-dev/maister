@@ -162,6 +162,7 @@ import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { localHost, mintPlacement } from "@/lib/execution-host";
 import { hostForSelection } from "@/lib/execution-host/resolver";
+import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
@@ -999,7 +1000,7 @@ async function* executeFlowLaunch(
   // the launch tx places the run on.
   const hostDb = _db as unknown as ExecutionDb;
   const placementHostId = accepted
-    ? accepted.intent.effectiveExecutionHostId
+    ? effectiveTaskLaunchHostId(accepted.intent)
     : project.defaultExecutionHostId;
   const placementHost = placementHostId
     ? await hostForSelection(hostDb, placementHostId)
@@ -1010,10 +1011,7 @@ async function* executeFlowLaunch(
   const placementTransport = transportForExecutionHost(placementHost);
 
   if (!accepted) assertProjectExecutionHost(project, placementHost);
-  assertBoundTaskLaunchHost(
-    accepted?.intent.effectiveExecutionHostId,
-    placementHost,
-  );
+  assertBoundTaskLaunchHost(accepted ? placementHostId : null, placementHost);
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
 

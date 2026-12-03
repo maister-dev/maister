@@ -4469,14 +4469,16 @@ export const taskLaunchIntents = pgTable(
           OR ${t.preparationIdentity}->'version'='3'::jsonb AND ${t.settingsSnapshot}->>'kind'='flow'
           AND ${t.preparationIdentity}->'parentRepoPath'='null'::jsonb AND ${t.preparationIdentity}->'worktreePath'='null'::jsonb
           AND jsonb_typeof(${t.preparationIdentity}->'executionHostId')='string'
-          AND ${t.preparationIdentity}->>'executionHostId'=${t.effectiveExecutionHostId}
+          AND length(${t.preparationIdentity}->>'executionHostId') BETWEEN 1 AND 128
+          AND (${t.effectiveExecutionHostId} IS NULL OR ${t.preparationIdentity}->>'executionHostId'=${t.effectiveExecutionHostId})
           AND jsonb_typeof(${t.preparationIdentity}->'branch')='string' AND length(${t.preparationIdentity}->>'branch') BETWEEN 1 AND 256
           AND ${t.preparationIdentity}->>'baseCommit' ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'
           OR ${t.preparationIdentity}->'version'='4'::jsonb AND ${t.preparationIdentity}->>'kind'='agent' AND ${t.settingsSnapshot}->>'kind'='agent'
           AND ${t.preparationIdentity}->>'workspace'=${t.settingsSnapshot}->>'workspace'
           AND ${t.preparationIdentity}->'parentRepoPath'='null'::jsonb AND ${t.preparationIdentity}->'worktreePath'='null'::jsonb AND ${t.preparationIdentity}->'runtimePath'='null'::jsonb
           AND jsonb_typeof(${t.preparationIdentity}->'executionHostId')='string'
-          AND ${t.preparationIdentity}->>'executionHostId'=${t.effectiveExecutionHostId}
+          AND length(${t.preparationIdentity}->>'executionHostId') BETWEEN 1 AND 128
+          AND (${t.effectiveExecutionHostId} IS NULL OR ${t.preparationIdentity}->>'executionHostId'=${t.effectiveExecutionHostId})
           AND (${t.preparationIdentity}->>'workspace'='none' AND ${t.preparationIdentity}->'baseCommit'='null'::jsonb AND ${t.preparationIdentity}->'branch'='null'::jsonb
             OR ${t.preparationIdentity}->>'workspace' IN ('repo_read','worktree') AND ${t.preparationIdentity}->>'baseCommit' ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'
               AND (${t.preparationIdentity}->>'workspace'='repo_read' AND ${t.preparationIdentity}->'branch'='null'::jsonb

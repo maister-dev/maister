@@ -22,9 +22,11 @@ import {
   runs,
   users,
   taskLaunchIntents,
+  taskLaunchRequests,
 } from "@/lib/db/schema";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { ACTIVE_AGENT_RUN_STATUSES } from "@/lib/agents/activity-status";
+import { storedTaskLaunchTokenOriginSchema } from "./launch-schema";
 
 const tokenAuthority = Symbol("verified task launch token");
 
@@ -98,6 +100,22 @@ export function assertTokenTaskLaunchPrincipal(
         details: { reason: "launch_token_authority_required" },
       },
     );
+}
+
+/** Reconstitute a credential-free origin from the immutable request and check current authority. */
+export async function storedTaskLaunchTokenPrincipal(db: Db, requestId: string): Promise<TokenTaskLaunchPrincipal> {
+  const [row] = await db.select({
+    witness: taskLaunchRequests.requestWitness,
+    principalId: taskLaunchRequests.principalId,
+  }).from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.id, requestId), eq(taskLaunchRequests.policyVersion, 2),
+    eq(taskLaunchRequests.principalKind, "project_token"),
+  ));
+  const parsed = storedTaskLaunchTokenOriginSchema.safeParse(row?.witness?.tokenOrigin);
+  if (!row || !parsed.success || parsed.data.tokenId !== row.principalId) throw tokenAuthorityRevoked();
+  const principal: TokenTaskLaunchPrincipal = { [tokenAuthority]: true, origin: parsed.data };
+  await assertTaskLaunchTokenAuthentication(db, principal);
+  return principal;
 }
 
 function tokenAuthorityRevoked(): MaisterError {

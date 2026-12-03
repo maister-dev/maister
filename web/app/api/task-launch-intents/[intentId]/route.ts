@@ -6,16 +6,19 @@ import { readTaskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { taskLaunchForUser } from "@/lib/tasks/launch-access";
 import { acceptsTaskLaunchV2, requiresTaskLaunchV2Receipt, taskLaunchV2Response, versionedTaskLaunchForUser } from "@/lib/tasks/launch-v2";
+import { versionedTaskLaunchStream } from "@/lib/tasks/launch-v2-stream";
 
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ intentId: string }> },
-): Promise<NextResponse> {
+): Promise<Response> {
   try {
     const user = await requireActiveSession();
     const { intentId } = await params;
     const db = getDb();
     const versioned = await versionedTaskLaunchForUser(db, intentId, user.id);
+    if (versioned && request.headers.get("accept")?.split(",").some((value) => value.trim() === "text/event-stream"))
+      return versionedTaskLaunchStream(db, request, intentId, user.id, versioned);
     if (versioned)
       return acceptsTaskLaunchV2(request) ? taskLaunchV2Response(versioned) : requiresTaskLaunchV2Receipt();
     const intent = await taskLaunchForUser(db, intentId, user.id);

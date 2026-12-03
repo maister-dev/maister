@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import { TOOL_SPECS, toolSpecForToolset } from "@/tools";
-import { isTaskLaunchTool } from "@/task-launch-tools";
+import { isTaskLaunchTool, isVersionedTaskLaunchTool, TASK_LAUNCH_V2_MEDIA_TYPE } from "@/task-launch-tools";
 import { parseKnowledgeToolArguments } from "@/knowledge-tools";
 
 // Contract guard: the MCP facade `TOOL_SPECS` are a HAND-MAINTAINED mirror of
@@ -373,6 +373,11 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     method: "post",
     path: "/api/v1/ext/task-launch-intents/{intentId}/replace",
   },
+  task_launch_v2: { method: "post", path: "/api/v1/ext/task-launch-intents" },
+  task_launch_options_v2: { method: "get", path: "/api/v1/ext/task-launch-intents/options" },
+  task_launch_status_v2: { method: "get", path: "/api/v1/ext/task-launch-intents/{intentId}" },
+  task_launch_cancel_v2: { method: "post", path: "/api/v1/ext/task-launch-intents/{intentId}/cancel" },
+  task_launch_replace_v2: { method: "post", path: "/api/v1/ext/task-launch-intents/{intentId}/replace" },
   run_get: { method: "get", path: "/api/v1/ext/runs/{runId}" },
   activity_pulse: { method: "get", path: "/api/v1/ext/activity" },
   run_diff: { method: "get", path: "/api/v1/ext/runs/{runId}/diff" },
@@ -667,10 +672,11 @@ function queryParamSchemas(
 
 function bodySchema(op: {
   requestBody?: { content?: Record<string, { schema?: JsonSchema }> };
-}): JsonSchema | undefined {
-  const raw = op.requestBody?.content?.["application/json"]?.schema;
+}, mediaType = "application/json"): JsonSchema | undefined {
+  const raw = op.requestBody?.content?.[mediaType]?.schema;
 
-  return raw ? deref(raw) : undefined;
+  if (!raw) return undefined;
+  return raw.$ref || mediaType === "application/json" ? deref(raw) : raw;
 }
 
 // Base JSON-Schema type(s), with "null" stripped. Nullability is asserted
@@ -824,6 +830,10 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
 
     const params = pathParams(path);
     const queryFields = queryParamSchemas(op);
+    const versioned = isVersionedTaskLaunchTool(toolName);
+    if (toolName === "task_launch_options") delete queryFields.placement;
+    if (toolName === "task_launch_options_v2")
+      queryFields.placement = deref({ $ref: "#/components/schemas/TaskLaunchPlacementV2" });
 
     // The shared changes HTTP operation switches to a file read when a path
     // is present. The two MCP tools advertise the individual operation modes.
@@ -864,7 +874,7 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
           ? deref<JsonSchema>({
               $ref: "#/components/schemas/LibrarianVaultEditInput",
             })
-          : bodySchema(op);
+          : bodySchema(op, versioned ? TASK_LAUNCH_V2_MEDIA_TYPE : undefined);
     const bodyProps = implementedEntries(body?.properties ?? {});
 
     if (toolName === "agent_vault_propose_edit") delete bodyProps.action;

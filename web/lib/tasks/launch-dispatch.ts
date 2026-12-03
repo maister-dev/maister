@@ -1,5 +1,7 @@
 import "server-only";
 
+import { effectiveTaskLaunchHostId, releaseUnboundTaskLaunchReservation } from "@/lib/execution-host/project-placement";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchClaim } from "./launch-dispatch-claim";
 import type { TaskLaunchReceipt } from "./launch-types";
@@ -109,7 +111,7 @@ async function settlePreparationFailure(
       .for("update");
 
     if (!current) return;
-    const reason = current.effectiveExecutionHostId &&
+    const reason = effectiveTaskLaunchHostId(current) &&
       ["network", "timeout", "http", "host_missing", "host_not_ready"].includes(causeReason)
       ? "launch_execution_host_unavailable"
       : causeReason;
@@ -134,6 +136,8 @@ async function settlePreparationFailure(
       .returning();
 
     const integrityLimit = readWorkspaceIntegrityLimit(error);
+    if (!retry && !current.runId && (claim.identity.version === 3 || claim.identity.version === 4))
+      await releaseUnboundTaskLaunchReservation(tx, current.id);
 
     await emitTaskLaunchChanged(
       tx,

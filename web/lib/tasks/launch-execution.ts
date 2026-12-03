@@ -1,5 +1,7 @@
 import "server-only";
 
+import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
+
 import type { FlowDeliverySnapshot } from "@/lib/capabilities/package-delivery";
 import type { Db } from "@/lib/execution-host/db";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
@@ -245,7 +247,7 @@ export async function assertFrozenTaskLaunchCurrent(
     settings.flowRefId,
     flow,
     revision,
-    intent.effectiveExecutionHostId ? "selectedHost" : "manager",
+    effectiveTaskLaunchHostId(intent) ? "selectedHost" : "manager",
   );
   const manifest = parseExecutableStoredFlowManifest(revision.manifest, {
     code: "CONFIG",
@@ -350,10 +352,11 @@ export async function assertFrozenTaskLaunchRepository(
         .from(workspaces)
         .where(eq(workspaces.runId, intent.runId))
     : [];
-  const selectedHostId = intent.effectiveExecutionHostId ??
+  const assignedHostId = effectiveTaskLaunchHostId(intent);
+  const selectedHostId = assignedHostId ??
     (bound?.ownershipKind === "host_owned" ? bound.executionHostId : null);
   const transport = selectedHostId ? await transportForSelectedHostId(db, selectedHostId) : undefined;
-  const pinned = intent.effectiveExecutionHostId
+  const pinned = assignedHostId
     ? await resolveAddressedWorkspaceRevision(
         intent.projectId,
         settings.baseBranch,

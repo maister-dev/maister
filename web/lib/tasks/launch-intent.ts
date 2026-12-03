@@ -63,6 +63,7 @@ import {
   assertTaskLaunchTokenAuthentication,
   assertTaskLaunchTokenAuthority,
   assertTaskLaunchTokenVisibility,
+  storedTaskLaunchTokenPrincipal,
   taskLaunchTokenActorUserId,
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
@@ -1376,7 +1377,7 @@ function sessionTaskLaunchAuthority(userId: string): LaunchAcceptanceAuthority {
   };
 }
 
-export async function promoteStoredInteractiveTaskLaunch(
+export async function promoteStoredTaskLaunch(
   db: Db,
   request: TaskLaunchRequest,
   witness: VerifiedTaskLaunchSource,
@@ -1386,14 +1387,18 @@ export async function promoteStoredInteractiveTaskLaunch(
     eq(taskLaunchRequests.policyVersion, 2),
     eq(taskLaunchRequests.stateVersion, witness.stateVersion),
     eq(taskLaunchRequests.state, "pending_source"),
-    eq(taskLaunchRequests.principalKind, "session_user"),
+    inArray(taskLaunchRequests.principalKind, ["session_user", "project_token", "system"]),
     inArray(taskLaunchRequests.operation, ["launch", "replace"]),
     eq(taskLaunchRequests.taskId, request.taskId),
     eq(taskLaunchRequests.payloadDigest, witness.payloadDigest),
     sql`${taskLaunchRequests.sourceDeadline} > statement_timestamp()`,
   ));
   if (!row) return null;
-  const authority = { ...sessionTaskLaunchAuthority(row.principalId), operation: row.operation };
+  let decision: LaunchAcceptanceAuthority;
+  if (row.principalKind === "session_user") decision = sessionTaskLaunchAuthority(row.principalId);
+  else if (row.principalKind === "system" && row.principalId === "scheduler") decision = schedulerTaskLaunchAuthority();
+  else decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
+  const authority = { ...decision, operation: row.operation };
   const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, witness);
   return prepared.kind === "prepared" ? commitPreparedTaskLaunch(db, prepared) : prepared.receipt;
 }
@@ -1404,14 +1409,20 @@ export async function assertLegacyTaskLaunchPlacement(
   project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
   requestedHostId?: string,
 ): Promise<void> {
+  if (await requiresVersionedTaskLaunchPlacement(db, project, requestedHostId))
+    throw launchRefusal("launch_policy_requires_v2");
+}
+
+export async function requiresVersionedTaskLaunchPlacement(
+  db: Db,
+  project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
+  requestedHostId?: string,
+): Promise<boolean> {
   const hostId = requestedHostId ?? project.defaultExecutionHostId;
-  if (!hostId) {
-    if (project.executionHostAutoPlacement) throw launchRefusal("launch_policy_requires_v2");
-    return;
-  }
+  if (!hostId) return project.executionHostAutoPlacement;
   const [host] = await db.select({ transport: executionHosts.transport }).from(executionHosts)
     .where(eq(executionHosts.id, hostId));
-  if (host?.transport.kind === "outbound") throw launchRefusal("launch_policy_requires_v2");
+  return host?.transport.kind === "outbound";
 }
 
 /** Scheduler-owned root admission. An existing manual intent never arms this operation. */
@@ -1420,9 +1431,11 @@ export async function acceptAutomaticTaskLaunch(
   request: TaskLaunchRequest,
   requestKey: string,
 ): Promise<TaskLaunchReceipt> {
-  return acceptTaskLaunch(
-    db,
-    {
+  return acceptTaskLaunch(db, schedulerTaskLaunchAuthority(), request, requestKey);
+}
+
+export function schedulerTaskLaunchAuthority(): LaunchAcceptanceAuthority {
+  return {
       [launchAuthority]: true,
       basisKind: "automatic",
       operation: "launch",
@@ -1451,8 +1464,5 @@ export async function acceptAutomaticTaskLaunch(
           );
       },
       admit: armedAutomaticTaskLaunchBasis,
-    },
-    request,
-    requestKey,
-  );
+  };
 }

@@ -167,6 +167,12 @@ export async function hostForSelection(
   opts: Omit<ResolveHostOptions, "db" | "force"> = {},
 ): Promise<ExecutionHost> {
   const host = await getHostById(db, hostId);
+  if (host?.kind === "outbound" && !host.retiredAt) {
+    if (await readActiveDeliveryLease(db, hostId)) return host;
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
+      details: { reason: "host_channel_unavailable", hostId },
+    });
+  }
   if (!host || host.retiredAt || !configuredExecutionEndpointForHost(host.hostKey))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected execution host is no longer configured", {
       details: { reason: HOST_IDENTITY_MISMATCH_REASON, hostId },

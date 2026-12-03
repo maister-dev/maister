@@ -5,6 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { runs, taskLaunchIntents, taskLaunchRequests, executionAssignments } from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { launchRefusal } from "./launch-resolution";
 
 /** Capacity lock, when needed, precedes this reservation lock; run/intent/task row locks follow it. */
@@ -15,6 +16,7 @@ export async function lockTaskLaunchReservation(
   await db.execute(
     sql`SELECT pg_advisory_xact_lock(1818326383, hashtext(${taskId}))`,
   );
+  await declareStageDPlacementWriter(db);
 }
 
 export async function assertNoPendingSourceReservation(db: Db, taskId: string, ownRequestId?: string): Promise<void> {

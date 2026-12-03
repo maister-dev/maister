@@ -16,6 +16,8 @@ import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
 import { promoteNextPending } from "@/lib/scheduler";
+import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
+import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
 
 const log = pino({
   name: "task-launch-worker",
@@ -100,7 +102,7 @@ async function waitAfterNoProgress(
 export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
   const controller = new AbortController();
   const workerId = `task-launch-worker:${randomUUID()}`;
-  const failures = new Map<LaunchPool, string>();
+  const failures = new Map<LaunchPool | "source", string>();
   let stopped = false;
   let shutdown: Promise<void> | undefined;
   let shutdownFailure: Readonly<{ error: unknown }> | undefined;
@@ -173,7 +175,23 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
       }
     });
   };
-  const slots = TASK_LAUNCH_POOLS.map(serve);
+  let sourceCursor: Awaited<ReturnType<typeof reconcilePendingTaskLaunchSources>>;
+  const source = runWorkerLoop(controller.signal, async () => {
+    try {
+      if (upgradeMaintenanceEngaged()) {
+        sourceCursor = undefined;
+      } else {
+        sourceCursor = await reconcilePendingTaskLaunchSources(input.db, sourceCursor);
+      }
+      failures.delete("source");
+      if (sourceCursor === undefined) await runEventWakeBus.waitForProjection(MAX_RECONCILE_WAIT_MS, controller.signal);
+    } catch (error) {
+      failures.set("source", isMaisterError(error) ? error.code : "service_failure");
+      log.error({ workerId, causeChain: operationalCauseChain(error) }, "task launch source worker degraded");
+      await waitAfterNoProgress(MAX_RECONCILE_WAIT_MS, controller.signal);
+    }
+  });
+  const slots = [...TASK_LAUNCH_POOLS.map(serve), source];
 
   log.info(
     { workerId, pools: TASK_LAUNCH_POOLS },

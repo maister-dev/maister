@@ -12,10 +12,11 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
-import { promoteStoredInteractiveTaskLaunch } from "./launch-intent";
+import { promoteStoredTaskLaunch, schedulerTaskLaunchAuthority } from "./launch-intent";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
-import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
+import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
+import { assertTaskLaunchTokenAuthority, storedTaskLaunchTokenPrincipal } from "./launch-token";
 import { launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
 
 const log = pino({ name: "task-launch-source", level: process.env.LOG_LEVEL ?? "info" });
@@ -27,6 +28,7 @@ const pendingSourceSchema = z.strictObject({
   preferenceRevision: z.number().int().nonnegative(),
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
+  tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
 });
 
 type PendingRequest = typeof taskLaunchRequests.$inferSelect;
@@ -64,10 +66,20 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
   const original = input.replacement ? { request: input.request, replacement: input.replacement } : input.request;
   if (input.request.taskId !== row.taskId || workspaceEvidenceDigest(original) !== row.payloadDigest)
     throw new Error(`Stored Stage D launch request ${row.id} has invalid input evidence`);
-  if (row.principalKind !== "session_user" || row.operation !== (input.replacement ? "replace" : "launch"))
+  const principalKind = input.tokenOrigin ? "project_token"
+    : row.principalKind === "system" && row.principalId === "scheduler" ? "system" : "session_user";
+  if (row.principalKind !== principalKind ||
+    row.operation !== (input.replacement ? "replace" : "launch"))
     throw new Error(`Stored Stage D launch request ${row.id} has an unsupported authority`);
   try {
-    await assertTaskLaunchUserAuthority(db, row.projectId, row.principalId, ["launchRun"]);
+    if (input.tokenOrigin) {
+      const principal = await storedTaskLaunchTokenPrincipal(db, row.id);
+      await assertTaskLaunchTokenAuthority(db, principal, row.projectId, ["launchRun"]);
+    } else if (principalKind === "session_user") {
+      await assertTaskLaunchUserAuthority(db, row.projectId, row.principalId, ["launchRun"]);
+    } else {
+      await schedulerTaskLaunchAuthority().assert(db, row.projectId, ["launchRun"]);
+    }
     const [current] = await db.select({ revision: tasks.revision, sourceRevision: projects.executionHostSourceRevision })
       .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId))
       .where(and(eq(tasks.id, row.taskId), eq(tasks.projectId, row.projectId), sql`${projects.archivedAt} IS NULL`));
@@ -91,7 +103,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     for (const hostId of await launchSourceHostIds(db, row.projectId, policy)) {
       try {
         const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId);
-        const accepted = await promoteStoredInteractiveTaskLaunch(db, request, {
+        const accepted = await promoteStoredTaskLaunch(db, request, {
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
         });

@@ -236,6 +236,15 @@ export async function effectivePoolCap(
     : await localHostPressuredSince(tx);
 
   if (pressuredSince) {
+    if (pool === "flow" || pool === "agent") {
+      const { rows: [available] } = await tx.execute(sql`
+        SELECT EXISTS (SELECT 1 FROM execution_host_delivery delivery
+          JOIN execution_host_enrollments enrollment ON enrollment.host_id = delivery.host_id
+          WHERE delivery.closed_at IS NULL AND delivery.expires_at > statement_timestamp()
+            AND enrollment.credential_revoked_at IS NULL) AS present
+      `) as { rows: Array<{ present: boolean }> };
+      if (available.present) return { cap: capForPool(pool), fence: null, pressuredSince: null };
+    }
     log.debug(
       {
         pool,
@@ -697,7 +706,7 @@ export async function tryStartRun(
           .limit(1);
 
         if (head?.id === runId) {
-          const owner = usesHostCapacityReservations() ? await getLatestAssignment(tx, runId) : null;
+          const owner = await getLatestAssignment(tx, runId);
           hostCapacityReason = owner ? await readHostCapacityWaitReason(tx, owner.executionHostId,
             owner.state === "active" ? owner.id : undefined) : null;
           if (!hostCapacityReason && await admitConditionWaitResume(tx, pendingWait)) {
@@ -1303,7 +1312,7 @@ export async function promoteNextPending(
           .for("update", { skipLocked: true });
 
         if (!claimedRun) continue;
-        const placed = usesHostCapacityReservations() ? await getLatestAssignment(tx, runId) : null;
+        const placed = await getLatestAssignment(tx, runId);
         if (placed && await readHostCapacityWaitReason(tx, placed.executionHostId,
           placed.state === "active" ? placed.id : undefined)) continue;
 

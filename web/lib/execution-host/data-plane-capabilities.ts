@@ -42,8 +42,11 @@ function record(value: unknown): Record<string, unknown> | null {
 // the narrow admission predicate rather than trusting a stale or malformed row
 // to enable canonical semantics.
 export function executionDataPlaneModeForHost(
-  host: Pick<ExecutionHost, "capabilities">,
+  host: Pick<ExecutionHost, "capabilities"> & Partial<Pick<ExecutionHost, "kind">>,
 ): ExecutionDataPlaneMode {
+  if (host.kind === "outbound") return selectExecutionDataPlaneMode({
+    dataPlaneVersion: "execution-host-data-plane.v1", eventStream: true, asyncPrompt: true, runtimeObjects: true,
+  });
   const hostCapabilities = record(host.capabilities);
   const dataPlane = record(hostCapabilities?.dataPlane);
 

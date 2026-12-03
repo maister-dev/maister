@@ -338,6 +338,7 @@ CREATE TRIGGER task_launch_intents_01_stage_d_envelope BEFORE INSERT OR UPDATE O
 CREATE TRIGGER task_launch_intents_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_intent();
 CREATE TRIGGER task_launch_intents_host_selection_guard BEFORE UPDATE OF requested_execution_host_id, effective_execution_host_id, execution_host_provenance, execution_host_eligibility_revision ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_host_selection();
 CREATE TRIGGER task_launch_intents_retention BEFORE DELETE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_retention();
+CREATE TRIGGER task_launch_intents_stage_d_preparation_owner BEFORE INSERT OR UPDATE OF preparation_identity ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_stage_d_preparation_owner();
 CREATE TRIGGER task_launch_intents_token_origin_guard BEFORE INSERT ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_token_origin();
 CREATE TRIGGER task_launch_parent_observation_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_parent_observation();
 CREATE TRIGGER task_launch_preparation_guard BEFORE INSERT OR UPDATE ON public.task_launch_intents FOR EACH ROW EXECUTE FUNCTION guard_task_launch_preparation();

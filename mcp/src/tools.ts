@@ -27,11 +27,13 @@ import {
 import { isToolsetName, TOOLSETS } from "./toolsets";
 import {
   isTaskLaunchTool,
+  isVersionedTaskLaunchTool,
   isLaunchAdmissionTool,
   LEGACY_RUN_LAUNCH_TOOL_SPEC,
   taskLaunchArgumentIssues,
   taskLaunchRouting,
   TASK_LAUNCH_TOOL_SPECS,
+  TASK_LAUNCH_V2_MEDIA_TYPE,
 } from "./task-launch-tools";
 import {
   KNOWLEDGE_TOOL_SPECS,
@@ -1979,10 +1981,13 @@ export async function dispatchTool(opts: {
       : installationPage
         ? routeInstallationPage(name, installationPage.data)
         : (repositoryRoute ?? resolveRouting(name, normalizedArgs));
-  const headers =
-    typeof contextKey === "string" && contextKey.length > 0
-      ? { "Idempotency-Key": contextKey }
-      : undefined;
+  const headers = {
+    ...(typeof contextKey === "string" && contextKey.length > 0 ? { "Idempotency-Key": contextKey } : {}),
+    ...(isVersionedTaskLaunchTool(name) ? {
+      Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+      ...(body !== undefined ? { "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE } : {}),
+    } : {}),
+  };
 
   let res: Response;
 

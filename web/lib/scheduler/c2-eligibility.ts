@@ -91,6 +91,10 @@ export async function loadC2CandidateRows(db: Db): Promise<C2CandidateRow[]> {
       and(
         automaticTaskQualificationAdmittedPredicate(),
         sql`NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=${tasks.id} AND intent.state IN ('queued','preparing','run_bound','held'))`,
+        sql`NOT EXISTS(SELECT 1 FROM task_launch_requests request WHERE request.task_id=${tasks.id}
+          AND request.policy_version=2 AND (request.state IN ('pending_source','held') OR
+            (request.state='expired' AND request.principal_kind='system'
+              AND request.request_key = concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber}))))`,
         eq(tasks.triageStatus, "triaged"),
         eq(tasks.launchMode, "auto"),
         // The persisted intent is authoritative even if an old or racing

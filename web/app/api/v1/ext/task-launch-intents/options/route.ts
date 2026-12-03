@@ -2,31 +2,33 @@ import { NextResponse } from "next/server";
 
 import { getDb } from "@/lib/db/client";
 import {
-  readTaskLaunchOptions,
   taskLaunchOptionsSnapshot,
 } from "@/lib/tasks/launch-options";
 import {
   externalTaskLaunchErrorResponse,
   externalTaskLaunchPrincipal,
   externalTaskLaunchProject,
+  readExternalTaskLaunchOptions,
 } from "@/lib/tasks/launch-external";
+import { acceptsTaskLaunchV2, taskLaunchV2Preview, taskLaunchV2Response } from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchTokenAuthority } from "@/lib/tasks/launch-token";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
 export async function GET(request: Request): Promise<NextResponse> {
   const db = getDb();
+  const versioned = acceptsTaskLaunchV2(request);
 
   try {
     return await handleExt(
       request,
       {
         scopeLabel: "runs:launch",
-        admitLibrarian: true,
+        admitLibrarian: !versioned,
         endpoint: "GET /api/v1/ext/task-launch-intents/options",
         method: "GET",
         db,
         resolveProjectId: async () =>
-          externalTaskLaunchProject(db, readTaskLaunchOptions(request).taskId),
+          externalTaskLaunchProject(db, readExternalTaskLaunchOptions(request).taskId),
       },
       async (context) => {
         try {
@@ -35,13 +37,14 @@ export async function GET(request: Request): Promise<NextResponse> {
             request,
             context,
           );
-          const selection = readTaskLaunchOptions(request);
+          const selection = readExternalTaskLaunchOptions(request);
 
           await db.transaction((tx) =>
             assertTaskLaunchTokenAuthority(tx, principal, context.projectId, [
               "launchRun",
             ]),
           );
+          if (versioned) return taskLaunchV2Response(await taskLaunchV2Preview(db, selection.taskId, selection));
           const preview = await taskLaunchOptionsSnapshot(
             db,
             context.projectId,
@@ -49,7 +52,7 @@ export async function GET(request: Request): Promise<NextResponse> {
           );
 
           return NextResponse.json(preview, {
-            headers: { "Cache-Control": "no-store" },
+            headers: { "Cache-Control": "no-store", Vary: "Accept" },
           });
         } catch (error) {
           return externalTaskLaunchErrorResponse(error);
