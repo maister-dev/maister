@@ -75,7 +75,7 @@ const holdMs = 25_000;
 function pollConflict(): EnrollmentProblem {
   return new EnrollmentProblem(
     409,
-    "duplicate_receive",
+    "receive_already_held",
     "A different receive request owns this delivery session",
   );
 }

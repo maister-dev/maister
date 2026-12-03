@@ -36,6 +36,7 @@ import {
 
 const log = pino({ name: "execution-host-https-poll" });
 const maxBatchBytes = 2 * 1024 * 1024;
+const emptyReceive = Symbol("empty HTTPS receive");
 const receiveSchema = z.strictObject({
   pollNonce: z.uuid(),
   frames: z.array(z.unknown()).max(32),
@@ -117,7 +118,8 @@ export async function runHttpsControlChannel(
           body: JSON.stringify(body),
         },
       );
-      if (request === "send" && response.status === 204) return null;
+      if (response.status === 204)
+        return request === "receive" ? emptyReceive : null;
       const result = await bodyWithinLimit(response);
       if (response.ok) return result;
       const problem = errorSchema.safeParse(result);
@@ -285,6 +287,11 @@ export async function runHttpsControlChannel(
           "rearming HTTPS receive after a network interruption",
         );
         await setTimeout(250, undefined, { signal });
+        continue;
+      }
+      if (batch === emptyReceive) {
+        previousPollNonce = undefined;
+        failedReceives = 0;
         continue;
       }
       const response = receiveSchema.safeParse(batch);

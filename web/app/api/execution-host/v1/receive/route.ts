@@ -19,15 +19,18 @@ export async function POST(request: Request): Promise<Response> {
         "invalid_receive",
         "Provide the active lease and poll identity",
       );
-    return enrollmentJson(
-      await receiveHttpsFrames(
-        getDb(),
-        request.headers.get("authorization"),
-        input.data,
-        request.signal,
-      ),
-      200,
+    const batch = await receiveHttpsFrames(
+      getDb(),
+      request.headers.get("authorization"),
+      input.data,
+      request.signal,
     );
+    return batch.frames.length
+      ? enrollmentJson(batch, 200)
+      : new Response(null, {
+          status: 204,
+          headers: { "Cache-Control": "private, no-store" },
+        });
   } catch (error) {
     return enrollmentError(error, "receive");
   }

@@ -14,6 +14,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import { WebSocket } from "ws";
 import { and, eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
+import { deliveryAuthorization } from "../../../../../../../runtime/execution-host-http-proof";
 import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
 import {
   objectDigest,
@@ -184,6 +186,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const cancellationPostStatuses: number[] = [];
     let blockUpgrade = false;
     let blockedUpgrades = 0;
+    let emptyReceiveInterposed = false;
     let socketGateway = gateway;
     let objectSockets = 0;
     const transferStatuses: number[] = [];
@@ -262,6 +265,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           const isSession = request.url === "/api/execution-host/v1/sessions";
           const isReceive = request.url === "/api/execution-host/v1/receive";
           const isSend = request.url === "/api/execution-host/v1/send";
+          if (isReceive && blockUpgrade && !emptyReceiveInterposed) {
+            emptyReceiveInterposed = true;
+            response.writeHead(204).end();
+            return;
+          }
           const handler = isEnrollment
             ? enroll
             : isRotation
@@ -1913,6 +1921,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       { params: Promise.resolve({ id: receipt.hostId }) },
     );
     expect(polled.status).toBe(200);
+    expect(emptyReceiveInterposed).toBe(true);
     expect(performance.now() - dispatchedAt).toBeLessThan(2000);
     expect(await polled.json()).toEqual({ host: hostKey, probe: "fresh" });
     const fallbackEventId = randomUUID();
@@ -2536,7 +2545,8 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     )
   )();
   expect(legacyPollOffer.status).toBe(200);
-  expect(await legacyPollOffer.json()).toMatchObject({
+  const legacyPoll = await legacyPollOffer.json();
+  expect(legacyPoll).toMatchObject({
     mode: "httpsPoll",
     effectiveOperations: ["health"],
   });
@@ -2591,13 +2601,13 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
         throw new Error("WSS did not return an attachment identifier");
       return { wire, attachmentId };
     };
-    const activeSocket = await attach(ports[0], plan.offerId);
-    const successorPublicKey = generateKeyPairSync("ed25519")
-      .publicKey.export({ type: "spki", format: "der" })
+    const successor = generateKeyPairSync("ed25519");
+    const successorPublicKey = successor.publicKey
+      .export({ type: "spki", format: "der" })
       .toString("base64url");
     const activate = async (
       offerId: string,
-      attachmentId: string,
+      attachmentId: string | undefined,
       attemptId: string,
     ) => {
       const offered = await send(challenge, challengePath, {
@@ -2610,7 +2620,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       const body = {
         kind: "activate",
         offerId,
-        attachmentId,
+        ...(attachmentId ? { attachmentId } : {}),
         successorPublicKey,
       };
       const witness = createHash("sha256")
@@ -2651,9 +2661,116 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
         }),
       );
     };
+    const legacyActive = await activate(
+      legacyPoll.offerId,
+      undefined,
+      randomUUID(),
+    );
+    expect(legacyActive.status).toBe(200);
+    const legacySession = await legacyActive.json();
+    const sessionScope = {
+      sessionId: legacySession.sessionId,
+      generation: legacySession.generation,
+    };
+    const { POST: receive } =
+      await import("@/app/api/execution-host/v1/receive/route");
+    const { POST: submit } =
+      await import("@/app/api/execution-host/v1/send/route");
+    const serverClock =
+      Date.parse(legacySession.serverTime) - performance.now();
+    function requestForPoll(
+      action: "receive" | "send",
+      body: unknown,
+      signal: AbortSignal,
+    ): Request {
+      return new Request(`${origin}/api/execution-host/v1/${action}`, {
+        method: "POST",
+        headers: {
+          authorization: deliveryAuthorization(
+            sessionScope,
+            action,
+            serverClock + performance.now(),
+            body,
+            successor.privateKey,
+          ),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    }
+    const stopPolling = new AbortController();
+    const pollNonce = randomUUID();
+    const idle = receive(
+      requestForPoll(
+        "receive",
+        { ...sessionScope, pollNonce },
+        stopPolling.signal,
+      ),
+    );
+    const heartbeat = (async () => {
+      while (!stopPolling.signal.aborted) {
+        await delay(5_000, undefined, { signal: stopPolling.signal });
+        expect(
+          (
+            await submit(
+              requestForPoll(
+                "send",
+                { ...sessionScope, frames: [] },
+                stopPolling.signal,
+              ),
+            )
+          ).status,
+        ).toBe(204);
+      }
+    })().catch((error: unknown) => {
+      if (!stopPolling.signal.aborted) throw error;
+    });
+    try {
+      await vi.waitFor(async () => {
+        const result = await database.pool.query<{ poll_nonce: string }>(
+          "select poll_nonce from execution_host_delivery where host_id=$1",
+          [credential.hostId],
+        );
+        expect(result.rows[0]?.poll_nonce).toBe(pollNonce);
+      });
+      const duplicate = await receive(
+        requestForPoll(
+          "receive",
+          { ...sessionScope, pollNonce: randomUUID() },
+          stopPolling.signal,
+        ),
+      );
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toMatchObject({
+        reason: "receive_already_held",
+      });
+      const idleReply = await Promise.race([
+        idle,
+        heartbeat.then(() => {
+          throw new Error("The polling heartbeat stopped early");
+        }),
+      ]);
+      expect(idleReply.status).toBe(204);
+      expect(await idleReply.text()).toBe("");
+    } finally {
+      stopPolling.abort();
+      await idle;
+      await heartbeat;
+    }
+    await database.pool.query(
+      "UPDATE execution_host_delivery SET expires_at=clock_timestamp() WHERE session_id=$1",
+      [sessionScope.sessionId],
+    );
+    const freshPlan = await (
+      await (
+        await makeOffer({ ...offerHello, observationId: randomUUID() })
+      )()
+    ).json();
+    const activeSocket = await attach(ports[0], freshPlan.offerId);
     const attempt = randomUUID();
     const activated = await activate(
-      plan.offerId,
+      freshPlan.offerId,
       activeSocket.attachmentId,
       attempt,
     );
@@ -2661,7 +2778,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     const active = await activated.json();
     expect(active).toMatchObject({
       kind: "active",
-      generation: "2",
+      generation: "3",
       activeMode: "wss",
       negotiatedWireVersion: 1,
     });
@@ -2681,14 +2798,14 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       reason: "duplicate_host_connection",
     });
     const replay = await activate(
-      plan.offerId,
+      freshPlan.offerId,
       activeSocket.attachmentId,
       attempt,
     );
     expect(replay.status).toBe(200);
     expect(await replay.json()).toMatchObject({
       sessionId: active.sessionId,
-      generation: "2",
+      generation: "3",
     });
     const closed = once(activeSocket.wire, "close", {
       signal: AbortSignal.timeout(4000),
@@ -2737,7 +2854,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
           [credential.hostId],
         )
       ).rows,
-    ).toEqual([{ generation: "2", closed: true }]);
+    ).toEqual([{ generation: "3", closed: true }]);
   } finally {
     await Promise.all(gateways.map((gateway) => gateway.shutdown()));
     await Promise.all(
