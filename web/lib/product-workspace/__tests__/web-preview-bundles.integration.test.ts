@@ -1,4 +1,5 @@
 import type { Db } from "@/lib/execution-host/db";
+import type { Page } from "@playwright/test";
 
 import { execFile as run } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -15,6 +16,7 @@ import { eq } from "drizzle-orm";
 import sharp from "sharp";
 import { expect, it, onTestFinished, vi } from "vitest";
 
+import { GET as readPreviewContent } from "@/app/api/preview-content/[sessionId]/[...parts]/route";
 import { projectMembers, users, webPreviewSessions } from "@/lib/db/schema";
 import { bindMediaPublicationSeal, reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
@@ -22,10 +24,11 @@ import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { startPreviewTlsIngress } from "@/test-support/preview-tls-ingress";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 import { publishWebPreviewBundle, readStaticWebPreview, webPreviewDeclaration } from "../web-preview-bundles";
-import { createWebPreviewSession, revokeWebPreviewSession, serveWebPreviewResource } from "../web-preview-sessions";
+import { createWebPreviewSession, revokeWebPreviewSession } from "../web-preview-sessions";
 
 const exec = promisify(run);
 const require = createRequire(import.meta.url);
@@ -115,7 +118,8 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   let unwantedRequests = 0;
   const serveGateway = async (incoming: IncomingMessage, outgoing: ServerResponse) => {
     try {
-      const url = new URL(incoming.url ?? "/", `http://${incoming.headers.host}`);
+      const protocol = incoming.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+      const url = new URL(incoming.url ?? "/", `${protocol}://${incoming.headers.host}`);
       if (url.pathname === "/unexpected") unwantedRequests++;
       if (url.pathname === "/embed") {
         outgoing.writeHead(200, { "Content-Type": "text/html" });
@@ -123,13 +127,13 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
         return;
       }
       const [, , , sessionId, ...parts] = url.pathname.split("/");
-      const response = await serveWebPreviewResource(fixtureDb, new Request(url, {
+      const response = await readPreviewContent(new Request(url, {
         headers: { host: incoming.headers.host ?? "", ...(incoming.headers.cookie && { cookie: incoming.headers.cookie }) },
-      }), sessionId, parts);
+      }), { params: Promise.resolve({ sessionId, parts }) });
       outgoing.writeHead(response.status, Object.fromEntries(response.headers));
       outgoing.end(Buffer.from(await response.arrayBuffer()));
     } catch {
-      outgoing.writeHead(404);
+      outgoing.writeHead(500);
       outgoing.end();
     }
   };
@@ -143,20 +147,29 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   onTestFinished(() => { if (gateway.listening) return closeGateway(); });
   const address = gateway.address();
   if (!address || typeof address === "string") throw new Error("Preview test listener did not bind");
-  vi.stubEnv("MAISTER_PREVIEW_ORIGIN_BASE", `http://localhost:${address.port}`);
-  vi.stubEnv("MAISTER_PREVIEW_LOCAL_HTTP", "1");
+  const tls = process.env.MAISTER_R3_PREVIEW_TLS === "1"
+    ? await startPreviewTlsIngress(root, address.port)
+    : undefined;
+  if (tls) onTestFinished(tls.stop);
+  vi.stubEnv("MAISTER_PREVIEW_ORIGIN_BASE", tls?.previewOriginBase ?? `http://localhost:${address.port}`);
+  vi.stubEnv("MAISTER_PREVIEW_LOCAL_HTTP", tls ? undefined : "1");
   onTestFinished(() => { vi.unstubAllEnvs(); });
-  const appOrigin = `http://127.0.0.1:${address.port}`;
+  const appOrigin = tls?.appOrigin ?? `http://127.0.0.1:${address.port}`;
   const open = (userId: string) => createWebPreviewSession(fixtureDb, { runId, bundleId: bundle.id,
     reviewerId: userId, appOrigin });
   await expect(open(otherId)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   const first = await open(reviewerId);
   const second = await open(reviewerId);
   expect(new URL(first.url).origin).not.toBe(new URL(second.url).origin);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: tls?.chromiumArgs });
   onTestFinished(() => browser.close());
   const context = await browser.newContext();
   const page = await context.newPage();
+  async function requestStatus(browserPage: Page, url: string): Promise<number> {
+    if (!tls) return (await browserPage.request.get(url, { timeout: 5000 })).status();
+    const cookies = await browserPage.context().cookies(url);
+    return tls.status(url, cookies.map(({ name, value }) => `${name}=${value}`).join("; "));
+  }
   const staticPayload = await readStaticWebPreview(runId, staticBundle.id, reviewerId, AbortSignal.timeout(5000));
   await page.setContent(await staticPayload.text());
   await expect.poll(() => page.getByRole("img", { name: "Retained image" })
@@ -173,12 +186,28 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   await expect.poll(() => page.locator("html").getAttribute("data-network")).toBe("blocked");
   expect(unwantedRequests).toBe(0);
   expect(await page.locator("html").evaluate((node) => getComputedStyle(node).getPropertyValue("--fixture-member-loaded").trim())).toBe("yes");
-  expect((await page.request.get(first.url)).status()).toBe(404);
+  expect(await requestStatus(page, first.url)).toBe(404);
   const activeReadUrl = page.url();
+  if (tls) {
+    expect(await requestStatus(page, activeReadUrl)).toBe(200);
+    expect(await tls.status(new URL("/embed", first.url).href)).toBe(404);
+    const wrongCertificateName = new URL(activeReadUrl);
+    wrongCertificateName.hostname = `wrong.${wrongCertificateName.hostname}`;
+    await expect(tls.status(wrongCertificateName.href)).rejects.toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+    const cookies = await context.cookies(first.url);
+    expect(cookies).toEqual(expect.arrayContaining([expect.objectContaining({
+      name: "__Host-maister-preview", domain: new URL(first.url).hostname, secure: true, httpOnly: true,
+    })]));
+    const suffix = new URL(tls.previewOriginBase).hostname;
+    expect(await page.evaluate((domain) => {
+      document.cookie = `preview-shared=attempt; Domain=${domain}; Secure`;
+      return document.cookie.includes("preview-shared=");
+    }, suffix)).toBe(false);
+  }
   const wrongOrigin = new URL(activeReadUrl);
   wrongOrigin.host = new URL(second.url).host;
-  expect((await page.request.get(wrongOrigin.toString())).status()).toBe(404);
-  expect((await page.request.get(new URL("missing.js", activeReadUrl).toString())).status()).toBe(404);
+  expect(await requestStatus(page, wrongOrigin.toString())).toBe(404);
+  expect(await requestStatus(page, new URL("missing.js", activeReadUrl).toString())).toBe(404);
   await page.evaluate(() => { localStorage.setItem("first-preview-only", "draft"); });
   const secondPage = await page.context().newPage();
   expect((await secondPage.goto(second.url))?.ok()).toBe(true);
@@ -200,14 +229,15 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
     } catch { return "blocked"; }
   })).toBe("blocked");
   await revokeWebPreviewSession(fixtureDb, { runId, bundleId: bundle.id, reviewerId, sessionId: first.id });
-  expect((await page.request.get(activeReadUrl)).status()).toBe(404);
+  expect(await requestStatus(page, activeReadUrl)).toBe(404);
   await closeGateway();
-  await expect(secondPage.request.get(secondPage.url(), { timeout: 2000 })).rejects.toThrow();
+  if (tls) expect(await requestStatus(secondPage, secondPage.url())).toBe(502);
+  else await expect(requestStatus(secondPage, secondPage.url())).rejects.toThrow();
   gateway = createServer(serveGateway);
   gateway.listen(address.port, "127.0.0.1");
   await once(gateway, "listening");
-  expect((await secondPage.request.get(secondPage.url())).status()).toBe(200);
-  expect((await page.request.get(activeReadUrl)).status()).toBe(404);
+  expect(await requestStatus(secondPage, secondPage.url())).toBe(200);
+  expect(await requestStatus(page, activeReadUrl)).toBe(404);
   await fixtureDb.update(webPreviewSessions).set({ expiresAt: new Date(0) }).where(eq(webPreviewSessions.id, second.id));
-  expect((await page.request.get(secondPage.url())).status()).toBe(404);
+  expect(await requestStatus(secondPage, secondPage.url())).toBe(404);
 }, 70_000);
