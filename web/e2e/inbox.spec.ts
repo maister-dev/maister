@@ -119,9 +119,11 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   );
   const rail = page.locator('nav[aria-label="Sections"]');
   const decisions = rail.getByTestId("inbox-nav-badge");
-  const reviews = rail.getByTestId("reviews-nav-badge");
+  const knowledge = rail.getByRole("link", { name: /^Memory & Knowledge/u });
+  const reviews = knowledge.getByTestId("reviews-nav-badge");
 
   await expect(decisions).toHaveText("1");
+  await expect(knowledge).toHaveAttribute("href", "/knowledge");
   await expect(reviews).toHaveCount(0);
   const group = page.getByRole("region", { name: "Knowledge & memory" });
   const pathname = "/memories/index.md";

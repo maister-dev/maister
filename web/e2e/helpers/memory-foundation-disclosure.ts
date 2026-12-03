@@ -1,0 +1,214 @@
+import type { Locator, Page } from "@playwright/test";
+
+import { expect, test } from "@playwright/test";
+
+import en from "../../messages/en.json" with { type: "json" };
+import ru from "../../messages/ru.json" with { type: "json" };
+import {
+  seedDisclosureHistory,
+  type DisclosureSurface,
+} from "../_seed/memory-disclosure";
+
+type History = Awaited<ReturnType<typeof seedDisclosureHistory>>;
+type Locale = "en" | "ru";
+const translations = { en, ru };
+
+async function openTranscript(parent: Locator): Promise<void> {
+  const toggle = parent.locator(":scope > button[aria-expanded]");
+
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
+}
+
+async function verifyDisclosure(
+  block: Locator,
+  locale: Locale,
+  theme: "light" | "dark",
+  title: string,
+): Promise<void> {
+  const copy = translations[locale].knowledge.disclosure;
+  const expand = block.getByRole("button", {
+    name: copy.toggleExpand,
+    exact: true,
+  });
+  const collapse = block.getByRole("button", {
+    name: copy.toggleCollapse,
+    exact: true,
+  });
+
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(block.getByRole("list")).toHaveCount(0);
+  await expect(block).toHaveCSS(
+    "background-color",
+    theme === "light" ? "rgb(242, 246, 244)" : "rgb(17, 28, 23)",
+  );
+  await expand.click();
+  await expect(block.getByText(title, { exact: true })).toBeVisible();
+  await expect(block.locator('[data-masked="true"]')).toContainText(
+    copy.maskedTitle,
+  );
+  await expect(
+    block.locator('[data-masked="true"] button, [data-masked="true"] a'),
+  ).toHaveCount(0);
+  await collapse.press("Space");
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expand.press("Enter");
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+}
+
+async function assertMaskedResponse(
+  page: Page,
+  url: string,
+  { revoked }: History,
+): Promise<void> {
+  const result = await page.request.get(url);
+
+  expect(result.status()).toBe(200);
+  const payload = await result.text();
+
+  expect(payload.includes('"masked":true'), `Masked item in ${url}`).toBe(true);
+  const exposed = [revoked.id, revoked.title, revoked.excerpt].some((value) =>
+    payload.includes(value),
+  );
+
+  expect(exposed, `Private record disclosed by ${url}`).toBe(false);
+}
+
+async function updateDisclosure(
+  page: Page,
+  block: Locator,
+  locale: Locale,
+  recordId: string,
+): Promise<void> {
+  const copy = translations[locale].knowledge.disclosure;
+  const row = block.locator('[data-masked="false"]');
+  const freshness = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname ===
+        `/api/knowledge/${recordId}/freshness`,
+  );
+
+  await row.getByRole("button", { name: copy.markStale, exact: true }).click();
+  expect((await freshness).ok()).toBe(true);
+  await expect(row.getByText(copy.badge.stale, { exact: true })).toBeVisible();
+  const feedback = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/snapshots\/[^/]+\/feedback$/.test(new URL(response.url()).pathname),
+  );
+
+  await row.getByRole("button", { name: copy.dismiss, exact: true }).click();
+  expect((await feedback).ok()).toBe(true);
+  await expect(row).toHaveCount(0);
+}
+
+for (const locale of ["en", "ru"] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`discloses retained memory across Librarian, Space, Scratch, Flow, Agent and Inspector in ${locale} ${theme}`, async ({
+      page,
+      baseURL,
+    }, testInfo) => {
+      test.setTimeout(240_000);
+      await page.setViewportSize({ width: 1600, height: 1000 });
+      const history = await seedDisclosureHistory(page, testInfo);
+      const { ids, facts } = history;
+
+      if (!baseURL)
+        throw new Error("The disclosure test requires a browser baseURL");
+      await page.context().addCookies([
+        { name: "NEXT_LOCALE", value: locale, url: baseURL },
+        { name: "theme", value: theme, url: baseURL },
+      ]);
+      const main = page.getByRole("main");
+      const destinations: ReadonlyArray<{
+        surface: DisclosureSurface;
+        url: string;
+        api: string;
+        container: Locator;
+      }> = [
+        {
+          surface: "librarian",
+          url: "/",
+          api: "/api/librarian/messages",
+          container: page.getByTestId("librarian-transcript"),
+        },
+        {
+          surface: "space_discussion",
+          url: `/product/discussions/${ids.discussion}`,
+          api: `/api/space-discussions/${ids.discussion}/messages`,
+          container: main.getByTestId("discussion-messages"),
+        },
+        {
+          surface: "scratch",
+          url: `/scratch-runs/${ids.scratch}`,
+          api: `/api/scratch-runs/${ids.scratch}`,
+          container: main.getByTestId("scratch-conversation"),
+        },
+        {
+          surface: "flow",
+          url: `/runs/${ids.flow}?node=implement&inspector=open`,
+          api: `/api/runs/${ids.flow}/transcript?node=implement&limit=20`,
+          container: main.getByTestId("node-transcript-panel"),
+        },
+        {
+          surface: "agent",
+          url: `/runs/${ids.agent}?inspector=open`,
+          api: `/api/runs/${ids.agent}/transcript?limit=20`,
+          container: main.getByTestId("agent-run-transcript"),
+        },
+      ];
+
+      for (const { surface, url, api, container } of destinations) {
+        await test.step(surface, async () => {
+          const fact = facts.get(surface);
+
+          if (!fact) throw new Error(`Missing ${surface} disclosure fixture`);
+          await assertMaskedResponse(page, api, history);
+          await page.goto(url);
+          await expect(page.locator("html")).toHaveClass(
+            new RegExp(`\\b${theme}\\b`),
+          );
+          if (surface === "librarian")
+            await page.getByTestId("librarian-trigger").click();
+          if (surface === "flow" || surface === "agent")
+            await openTranscript(container.filter({ visible: true }));
+          const block = container
+            .filter({ visible: true })
+            .getByTestId("injected-memory-disclosure");
+
+          await verifyDisclosure(block, locale, theme, fact.title);
+          if (surface === "flow" || surface === "agent") {
+            const summary = main
+              .getByTestId("run-memory-summary")
+              .filter({ visible: true })
+              .getByTestId("injected-memory-disclosure");
+
+            await verifyDisclosure(summary, locale, theme, fact.title);
+            await assertMaskedResponse(
+              page,
+              `/api/runs/${ids[surface]}/memory-context`,
+              history,
+            );
+            await updateDisclosure(
+              page,
+              surface === "agent" ? summary : block,
+              locale,
+              fact.id,
+            );
+          } else {
+            await updateDisclosure(page, block, locale, fact.id);
+          }
+          const persisted = await page.request.get(api);
+
+          expect(persisted.status()).toBe(200);
+          expect(
+            (await persisted.text()).includes(fact.id),
+            `Dismissed item in ${api}`,
+          ).toBe(false);
+        });
+      }
+    });
+  }
+}

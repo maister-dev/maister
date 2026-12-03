@@ -18,7 +18,7 @@ export default defineConfig({
     {
       ...authed,
       name: "knowledge-firefox",
-      testMatch: /(?:inbox|company-brain)\.spec\.ts$/,
+      testMatch: /(?:memory-knowledge-foundation|inbox|company-brain|platform-agents-memory)\.spec\.ts$/,
       use: { ...authed.use, ...devices["Desktop Firefox"] },
     },
   ],

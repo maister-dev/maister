@@ -4,13 +4,15 @@ import { expect } from "@playwright/test";
 
 const reviewLabels = {
   en: {
-    link: "Open reviews in Inbox",
+    link: "Reviews",
+    preview: "View proposal",
     close: "Close proposal",
     group: "Knowledge & memory",
     reason: "Reason (required)",
   },
   ru: {
-    link: "Открыть предложения во входящих",
+    link: "На рассмотрении",
+    preview: "Открыть предложение",
     close: "Закрыть предложение",
     group: "Знания и память",
     reason: "Причина (обязательно)",
@@ -26,7 +28,14 @@ export async function prepareKnowledgeReview(
 ): Promise<Locator> {
   const labels = reviewLabels[locale];
 
-  await page.getByRole("link", { name: labels.link, exact: true }).click();
+  const main = page.getByRole("main");
+
+  await main.getByRole("link", { name: labels.link, exact: true }).click();
+  await main
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("checkbox", { name: title, exact: true }) })
+    .getByRole("link", { name: labels.preview, exact: true })
+    .click();
   const preview = page.getByRole("region", { name: title, exact: true });
 
   await expect(preview).toBeVisible();

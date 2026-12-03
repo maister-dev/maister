@@ -26,7 +26,7 @@ async function migrateE2eDatabase(
     ],
     { stdio: "inherit", env },
   );
-  execFileSync("pnpm", ["exec", "tsx", "lib/db/migrate-brain.ts"], {
+  execFileSync("pnpm", ["exec", "tsx", "--import", "./scripts/_register-shim.mjs", "lib/db/migrate-brain.ts"], {
     stdio: "inherit",
     env,
   });

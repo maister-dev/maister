@@ -126,7 +126,7 @@ export async function startDisposableDeployment(repo: string) {
         "./scripts/_register-shim.mjs",
         "lib/db/migrate.ts",
       ],
-      ["--import", "tsx", "lib/db/migrate-brain.ts"],
+      ["--import", "tsx", "--import", "./scripts/_register-shim.mjs", "lib/db/migrate-brain.ts"],
     ]) {
       await exec(process.execPath, args, { cwd: web, env, timeout: 45_000 });
     }

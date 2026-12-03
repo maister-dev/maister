@@ -811,12 +811,15 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(page).toHaveURL("/settings/company-grants?limit=1");
   await page.goto("/knowledge");
   await expect(
-    surface.getByRole("heading", { name: "Company Brain", exact: true }),
+    surface.getByRole("heading", { name: "Memory & Knowledge", exact: true }),
   ).toBeVisible();
   await page
     .getByRole("link", { name: "Propose knowledge", exact: true })
     .click();
   await surface.getByLabel("Title", { exact: true }).fill(title);
+  await expect(
+    surface.locator("label").filter({ hasText: /^Assertion$/ }),
+  ).toBeVisible();
   await surface
     .getByRole("textbox", { name: "Assertion", exact: true })
     .fill(source);
@@ -866,10 +869,6 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
         .getByRole("main")
         .getByText("Pending review", { exact: true }),
     ).toBeVisible();
-    await page.goto("/knowledge/proposals");
-    await surface.getByRole("link", { name: title, exact: true }).click();
-    await expect(page).toHaveURL(originalProposalUrl);
-
     await expect(
       surface.getByText("Pending review", { exact: true }),
     ).toBeVisible();
@@ -880,8 +879,14 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     await expect(page).toHaveURL(/\/knowledge\/witnesses\/[^/]+$/);
     await page.goBack();
     await expect(page).toHaveURL(originalProposalUrl);
-    await page.getByRole("link", { name: "Open reviews in Inbox" }).click();
-    await expect(page).toHaveURL(/\/knowledge\/reviews\?/);
+    await page.goto("/knowledge/proposals");
+    await expect(page).toHaveURL("/knowledge/reviews?kind=knowledge");
+    await surface
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("checkbox", { name: title, exact: true }) })
+      .getByRole("link", { name: "View proposal", exact: true })
+      .click();
+    await expect(page).toHaveURL((url) => url.searchParams.has("proposalId"));
     const reviewUrl = page.url();
 
     await competingReview.goto(reviewUrl);
@@ -894,7 +899,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
       .getByLabel("Reason (required)", { exact: true })
       .fill("A stale competing decision must preserve the accepted result.");
     await page
-      .getByRole("button", { name: "Accept proposal", exact: true })
+      .getByRole("button", { name: "Accept without confirming", exact: true })
       .click();
     await expect(
       surface.getByRole("link", { name: "Published revision", exact: true }),
@@ -951,7 +956,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     surface.getByRole("link", { name: title, exact: true }),
   ).toBeVisible();
   const knowledgeFilters = surface.getByRole("region", {
-    name: "Company Brain",
+    name: "Memory & Knowledge",
     exact: true,
   });
 
@@ -984,22 +989,23 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     (url) =>
       !url.searchParams.has("cursor") && url.searchParams.get("limit") === "1",
   );
-  await page.goto("/knowledge/proposals?limit=1");
+  await page.goto("/knowledge/proposals?status=accepted");
+  await expect(page).toHaveURL(
+    "/knowledge/reviews?kind=knowledge&view=history",
+  );
   const proposalFilters = surface.getByRole("region", {
-    name: "Proposal review",
+    name: "Knowledge & memory",
     exact: true,
   });
 
-  await chooseSelectOption(proposalFilters, "Publication state", {
-    value: "pending",
-  });
+  await proposalFilters
+    .getByRole("link", { name: "Needs my decision", exact: true })
+    .click();
   await expect(page).toHaveURL(
     (url) =>
-      url.searchParams.get("status") === "pending" &&
-      url.searchParams.get("limit") === "1",
+      url.searchParams.get("view") === "pending" &&
+      url.searchParams.get("kind") === "knowledge",
   );
-  await proposalFilters.getByRole("button", { name: "Clear filters" }).click();
-  await expect(page).toHaveURL("/knowledge/proposals?limit=1");
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "ru", url: new URL(recordUrl).origin },
   ]);
@@ -1021,18 +1027,15 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     surface.getByText("Ожидает рассмотрения", { exact: true }),
   ).toBeVisible();
   await surface
-    .getByRole("link", { name: "Открыть предложения во входящих", exact: true })
-    .click();
-  await surface
     .getByLabel("Причина (обязательно)", { exact: true })
     .fill(
       "Исправление сохраняет исходный источник и требует отдельного подтверждения.",
     );
   await surface
-    .getByRole("button", { name: "Принять предложение", exact: true })
+    .getByRole("button", { name: "Принять без подтверждения", exact: true })
     .click();
   await surface
-    .getByRole("link", { name: "Опубликованная версия", exact: true })
+    .getByRole("link", { name: "Опубликованная запись", exact: true })
     .click();
   await surface
     .getByRole("link", { name: "Открыть текущую запись", exact: true })
@@ -1090,6 +1093,11 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await page.goto("/settings/company-grants");
   const readGrant = surface
     .getByRole("row")
+    .filter({
+      has: page
+        .locator("td:first-child")
+        .getByText(users.admin.id, { exact: true }),
+    })
     .filter({ has: page.getByRole("cell", { name: /Читать знания/ }) });
 
   await readGrant
@@ -1147,10 +1155,7 @@ test("C5-C7 browser cursor recovery preserves Knowledge and Inbox selection", as
 
   const cases = [
     ["/knowledge?q=retained&limit=1", "cursor=one&cursor=two"],
-    [
-      "/knowledge/proposals?status=pending&limit=1",
-      `cursor=${"a".repeat(2049)}`,
-    ],
+    ["/knowledge/reviews?kind=knowledge", `cursor=${"a".repeat(2049)}`],
     ["/knowledge/reviews?view=history&kind=knowledge", "cursor=one&cursor=two"],
     ["/inbox?view=history&kind=brain", `cursor=${"a".repeat(2049)}`],
     ["/knowledge/memory", "cursor=one&cursor=two"],
