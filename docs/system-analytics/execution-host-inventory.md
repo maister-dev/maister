@@ -20,7 +20,7 @@ Read the release manifest from the installed artifact and negotiate wire and cap
 
 The admin page now reads the authenticated descriptor and delivery lease next to the original registry row. The lease is connected while it is current, unexpired and backed by an active credential and owner. Last contact follows the newest manager, observation or lease timestamp. The descriptor keeps its own observation timestamp. Credential revocation retains both timestamps and the last observed descriptor. An active read-only transport shows that required Run operations are unavailable.
 
-The displayed enrolled capacity uses the lower of the owner limit and any admin ceiling. Occupancy combines assignment reservations that still hold execution risk with provisional launch reservations. The signed connector reports the daemon environment and the private workload reports the execution environment. The existing direct registry version remains available for older supervisors. This admin read model refreshes on navigation or reload.
+The displayed enrolled capacity uses the lower of the owner limit and any admin ceiling. Occupancy combines assignment reservations that still hold execution risk with provisional launch reservations. The signed connector reports the daemon environment and the private workload reports the execution environment. The existing direct registry version remains available for older supervisors. The admin page subscribes to authorized inventory revisions after rendering the first page. On reconnect it refetches current rows, and on administrator demotion it clears the inventory and closes the subscription.
 
 ## Expectations
 
