@@ -1,0 +1,372 @@
+import type { Db } from "../db";
+import type {
+  ExecutionHostControl,
+  ExecutionHostLedgerRelay,
+} from "../../../../runtime/execution-host-control";
+
+import { and, eq, gt, inArray } from "drizzle-orm";
+import pino from "pino";
+
+import { parsePermissionInput } from "../../../../runtime/execution-host-control";
+import { canReconcileWorkspaceCommand } from "../../../../runtime/workspace-prepare";
+
+import {
+  executionAssignments,
+  executionCommands,
+  executionHosts,
+  executionRuntimeObjects,
+} from "@/lib/db/schema";
+import { isAdmissible } from "@/lib/execution-host/assignments";
+import { readPromptRequest } from "@/lib/execution-host/command-request";
+import { readCreateIntent } from "@/lib/execution-host/create-intent";
+import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
+import {
+  retainedWorkspaceCancellation,
+  retainedWorkspaceMaterializeRequest,
+  retainedWorkspacePrepareRequest,
+  retainedWorkspaceWorkloadRequest,
+} from "@/lib/execution-host/workspace-prepare-delivery";
+import { MaisterError } from "@/lib/errors";
+
+const log = pino({ name: "execution-host-ledger-control" });
+
+function unavailable(reason: string, message: string): MaisterError {
+  return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
+    details: { reason },
+  });
+}
+
+const ledgerCommandKinds = {
+  cancelPrompt: "session.cancel",
+  createSession: "session.create",
+  deleteSession: "session.delete",
+  deliverInput: "session.input",
+  startPrompt: "session.prompt",
+  sendWorkspacePreparation: "workspace.prepare",
+  sendWorkspaceMaterialization: "workspace.materialize",
+  sendWorkspaceWorkload: "workspace.run",
+  cancelWorkspaceWorkload: "workspace.cancel",
+  reserveRuntimeObject: "runtime_object.reserve",
+  deleteRuntimeObject: "runtime_object.delete",
+  uploadRuntimeObject: "runtime_object.upload",
+} as const;
+
+export async function readLedgerCommand(
+  db: Db,
+  hostId: string,
+  request:
+    | ExecutionHostLedgerRelay
+    | { operation: "uploadRuntimeObject"; arguments: [commandId: string] },
+) {
+  const [commandId] = request.arguments;
+
+  if (request.operation === "retireCommand")
+    throw new Error("Receipt retirement requires a terminal command witness");
+  const kind = ledgerCommandKinds[request.operation];
+  const [owner] = await db
+    .select({
+      command: executionCommands,
+      hostKey: executionHosts.hostKey,
+      assignmentState: executionAssignments.state,
+      workspaceId: executionAssignments.executionWorkspaceId,
+    })
+    .from(executionCommands)
+    .innerJoin(
+      executionHosts,
+      eq(executionHosts.id, executionCommands.executionHostId),
+    )
+    .innerJoin(
+      executionAssignments,
+      and(
+        eq(executionAssignments.id, executionCommands.executionAssignmentId),
+        eq(executionAssignments.runId, executionCommands.runId),
+        eq(executionAssignments.epoch, executionCommands.assignmentEpoch),
+        eq(
+          executionAssignments.executionHostId,
+          executionCommands.executionHostId,
+        ),
+      ),
+    )
+    .where(
+      and(
+        eq(executionCommands.id, commandId),
+        eq(executionCommands.executionHostId, hostId),
+        eq(executionCommands.kind, kind),
+        canReconcileWorkspaceCommand(kind)
+          ? inArray(executionCommands.state, ["delivering", "accepted"])
+          : eq(executionCommands.state, "delivering"),
+        gt(executionCommands.attempts, 0),
+      ),
+    );
+  const target = owner?.command.targetSessionId;
+
+  if (
+    !owner ||
+    !isAdmissible(
+      kind,
+      owner.assignmentState,
+      request.operation === "deliverInput"
+        ? { inputAction: parsePermissionInput(owner.command.payload).action }
+        : {},
+    ) ||
+    (!target &&
+      request.operation !== "createSession" &&
+      request.operation !== "sendWorkspacePreparation") ||
+    ((request.operation === "sendWorkspaceMaterialization" ||
+      request.operation === "sendWorkspaceWorkload" ||
+      request.operation === "cancelWorkspaceWorkload") &&
+      target !== owner.workspaceId)
+  ) {
+    log.debug(
+      { hostId, commandId, kind },
+      "execution host command has no committed owner",
+    );
+    throw unavailable(
+      "execution_host_command_not_owned",
+      "The command has no admissible assignment on this host",
+    );
+  }
+  if (
+    request.operation === "reserveRuntimeObject" ||
+    request.operation === "uploadRuntimeObject" ||
+    request.operation === "deleteRuntimeObject"
+  ) {
+    const [declaration] = target
+      ? await db
+          .select()
+          .from(executionRuntimeObjects)
+          .where(
+            and(
+              eq(executionRuntimeObjects.id, target),
+              eq(executionRuntimeObjects.runId, owner.command.runId),
+              eq(executionRuntimeObjects.executionHostId, hostId),
+              eq(
+                executionRuntimeObjects.executionAssignmentId,
+                owner.command.executionAssignmentId,
+              ),
+              eq(
+                executionRuntimeObjects.assignmentEpoch,
+                owner.command.assignmentEpoch,
+              ),
+            ),
+          )
+      : [];
+    const payload = owner.command.payload;
+
+    if (request.operation === "deleteRuntimeObject") {
+      if (
+        !declaration ||
+        declaration.generation !== payload.generation ||
+        (declaration.state !== "deleting" && declaration.state !== "deleted")
+      )
+        throw unavailable(
+          "execution_host_object_not_owned",
+          "The object has no matching deletion claim",
+        );
+
+      return { owner, target };
+    }
+    const expiresAt =
+      typeof payload.expiresAt === "string"
+        ? Date.parse(payload.expiresAt)
+        : null;
+
+    if (
+      !declaration ||
+      payload.objectId !== target ||
+      declaration.generation !== payload.generation ||
+      declaration.declaredSha256 !== payload.sha256 ||
+      Number(declaration.declaredSizeBytes ?? -1n) !== payload.sizeBytes ||
+      (request.operation === "reserveRuntimeObject" &&
+        (declaration.kind !== payload.kind ||
+          declaration.logicalName !== payload.logicalName ||
+          declaration.mimeType !== payload.mimeType ||
+          declaration.retentionClass !== payload.retentionClass ||
+          (declaration.expiresAt?.getTime() ?? null) !== expiresAt)) ||
+      (declaration.state !== "pending" && declaration.state !== "available")
+    )
+      throw unavailable(
+        "execution_host_object_not_owned",
+        "The object command has no matching catalogue declaration",
+      );
+  }
+
+  return { owner, target };
+}
+
+export function renderLedgerControl(
+  request: ExecutionHostLedgerRelay,
+  witness: Awaited<ReturnType<typeof readLedgerCommand>>,
+): ExecutionHostControl {
+  const { owner, target } = witness;
+  const { command, hostKey } = owner;
+
+  if (request.operation === "sendWorkspacePreparation") {
+    return {
+      operation: request.operation,
+      arguments: [retainedWorkspacePrepareRequest(command, hostKey)],
+    };
+  }
+  if (request.operation === "createSession") {
+    const { envelope } = readCreateIntent(command, hostKey);
+
+    return {
+      operation: "createSession",
+      arguments: [
+        {
+          ...envelope,
+          command: { ...envelope.command, kind: "session.create" },
+        },
+      ],
+    };
+  }
+  if (!target)
+    throw unavailable(
+      "execution_host_command_not_owned",
+      "The command has no recorded session",
+    );
+  if (request.operation === "sendWorkspaceMaterialization")
+    return {
+      operation: request.operation,
+      arguments: [
+        target,
+        retainedWorkspaceMaterializeRequest(command, hostKey),
+      ],
+    };
+  if (request.operation === "sendWorkspaceWorkload")
+    return {
+      operation: request.operation,
+      arguments: [target, retainedWorkspaceWorkloadRequest(command, hostKey)],
+    };
+  if (request.operation === "cancelWorkspaceWorkload") {
+    const cancel = retainedWorkspaceCancellation(command, hostKey);
+
+    return {
+      operation: request.operation,
+      arguments: [target, cancel.targetCommandId, cancel.request],
+    };
+  }
+  if (request.operation === "startPrompt") {
+    const {
+      command: identity,
+      fence,
+      payload,
+    } = readPromptRequest(command, hostKey);
+
+    return {
+      operation: "startPrompt",
+      arguments: [target, { command: identity, fence, payload }],
+    };
+  }
+  const fence = {
+    hostKey,
+    assignmentId: command.executionAssignmentId,
+    assignmentEpoch: command.assignmentEpoch,
+    runId: command.runId,
+  };
+  const identity = {
+    id: command.id,
+    issuedAt: command.createdAt.toISOString(),
+  };
+
+  if (request.operation === "reserveRuntimeObject")
+    return {
+      operation: request.operation,
+      arguments: [
+        {
+          command: { ...identity, kind: "runtime_object.reserve" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  if (request.operation === "deleteRuntimeObject") {
+    const generation = command.payload.generation;
+
+    if (
+      typeof generation !== "number" ||
+      !Number.isSafeInteger(generation) ||
+      generation < 1
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The recorded runtime object generation is invalid",
+        {
+          details: { reason: "runtime_object_integrity_mismatch" },
+        },
+      );
+
+    return {
+      operation: request.operation,
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "runtime_object.delete" },
+          fence,
+          payload: { generation },
+        },
+      ],
+    };
+  }
+  if (request.operation === "deliverInput") {
+    return {
+      operation: "deliverInput",
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "session.input" },
+          fence,
+          payload: parsePermissionInput(command.payload),
+        },
+      ],
+    };
+  }
+  if (request.operation === "deleteSession") {
+    return {
+      operation: "deleteSession",
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "session.delete" },
+          fence,
+          payload: {},
+        },
+      ],
+    };
+  }
+
+  if (request.operation === "cancelPrompt")
+    return {
+      operation: "cancelPrompt",
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "session.cancel" },
+          fence,
+          payload: {},
+        },
+      ],
+    };
+
+  throw new Error(
+    "The execution host command requires a different evidence path",
+  );
+}
+
+export async function readLedgerControl(
+  db: Db,
+  hostId: string,
+  request: ExecutionHostLedgerRelay,
+): Promise<ExecutionHostControl> {
+  if (request.operation === "retireCommand") {
+    const [commandId] = request.arguments;
+    const proof = await readCommandRetirementProof(db, hostId, commandId);
+
+    return { operation: request.operation, arguments: [commandId, proof] };
+  }
+
+  return renderLedgerControl(
+    request,
+    await readLedgerCommand(db, hostId, request),
+  );
+}
