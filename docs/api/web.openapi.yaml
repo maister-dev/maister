@@ -29833,19 +29833,30 @@ paths:
                     pattern: ^(0|[1-9][0-9]{0,18})$
                   eligibilityRevision:
                     type: string
-                    pattern: ^(0|[1-9][0-9]{0,18})$
+                    pattern: '^[a-f0-9]{64}$'
                   bindings:
                     type: array
                     maxItems: 100
                     items:
                       type: object
-                      maxProperties: 128
+                      additionalProperties: false
+                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state]
+                      properties:
+                        hostId: { type: string, minLength: 1, maxLength: 128 }
+                        displayName: { type: string }
+                        offerId: { type: string, nullable: true, pattern: '^[1-9][0-9]{0,18}$' }
+                        repositoryId: { type: string, minLength: 1, maxLength: 128 }
+                        sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                        grantRevision: { type: string, nullable: true, pattern: '^[1-9][0-9]{0,18}$' }
+                        appliedAt: { type: string, format: date-time, nullable: true }
+                        state:
+                          type: string
+                          enum: [offered, pendingApply, applied, sourceChanged]
           headers:
             ETag:
               schema:
                 type: string
-                minLength: 1
-                maxLength: 256
+                pattern: '^"[1-9][0-9]{0,15}:[a-f0-9]{64}"$'
         "403":
           description: Project settings authority required
     patch:
@@ -29960,8 +29971,7 @@ paths:
                           maxLength: 128
                         offerId:
                           type: string
-                          minLength: 1
-                          maxLength: 128
+                          pattern: '^[1-9][0-9]{0,18}$'
                 - type: object
                   additionalProperties: false
                   required:
