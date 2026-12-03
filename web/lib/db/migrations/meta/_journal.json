@@ -3291,6 +3291,13 @@
       "when": 1796372860368,
       "tag": "0473_stage_d_repository_source_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 474,
+      "version": "7",
+      "when": 1796372860369,
+      "tag": "0474_stage_d_automatic_project_default",
+      "breakpoints": true
     }
   ]
 }

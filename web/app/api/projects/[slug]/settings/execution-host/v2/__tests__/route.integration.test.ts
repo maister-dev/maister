@@ -272,4 +272,27 @@ it("authorizes only the approved project source and rechecks the offer revision 
   if (!withdrawnTag) throw new Error("The withdrawal response has no revision");
   expect(withdrawnTag).not.toBe(unofferedTag);
   expect((await change(withdrawnTag, currentRequest)).status).toBe(409);
+  const { GET: readLegacy, PATCH: changeLegacy } = await import("../../route");
+  const legacyUrl = settingsUrl.slice(0, -3);
+  const previousLegacy = await readLegacy(new Request(legacyUrl), params);
+  const legacyTag = previousLegacy.headers.get("etag");
+  if (!legacyTag) throw new Error("The legacy preference has no revision");
+
+  const auto = await change(withdrawnTag, { kind: "setPolicy", placement: { kind: "anyEligible" } });
+  expect(auto.status).toBe(200);
+  const automatic = await settings();
+  expect(await automatic.json()).toMatchObject({ placement: { kind: "anyEligible" } });
+  const hiddenFromLegacy = await readLegacy(new Request(legacyUrl), params);
+  expect(hiddenFromLegacy.status).toBe(409);
+  expect(hiddenFromLegacy.headers.get("location")).toBe(new URL(settingsUrl).pathname);
+  expect((await changeLegacy(new Request(legacyUrl, {
+    method: "PATCH",
+    headers: { origin, "if-match": legacyTag, "content-type": "application/json" },
+    body: JSON.stringify({ defaultExecutionHostId: null }),
+  }), params)).status).toBe(409);
+
+  const automaticTag = automatic.headers.get("etag");
+  if (!automaticTag) throw new Error("The automatic preference has no revision");
+  expect((await change(automaticTag, { kind: "setPolicy", placement: { kind: "inherit" } })).status).toBe(200);
+  expect((await readLegacy(new Request(legacyUrl), params)).status).toBe(200);
 });

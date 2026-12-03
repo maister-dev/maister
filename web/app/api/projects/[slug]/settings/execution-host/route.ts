@@ -45,6 +45,12 @@ function response(settings: ProjectHostSettings): NextResponse {
 }
 
 function preferenceError(error: unknown, slug: string): NextResponse {
+  if (isMaisterError(error) && error.details?.reason === "project_policy_requires_v2") {
+    const response = errorResponse(error, log, slug);
+    response.headers.set("Location", `/api/projects/${encodeURIComponent(slug)}/settings/execution-host/v2`);
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
   if (
     isMaisterError(error) &&
     error.code === "UNAUTHORIZED" &&

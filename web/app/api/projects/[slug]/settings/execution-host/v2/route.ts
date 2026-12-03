@@ -54,7 +54,7 @@ export async function PATCH(
     if (!mutation.success)
       throw new MaisterError(
         "CONFIG",
-        "Provide an approved repository binding or its current removal revision",
+        "Provide placement, an approved repository binding or its current removal revision",
         { details: { reason: "invalid_request" } },
       );
     return privateJson({

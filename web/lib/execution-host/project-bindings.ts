@@ -22,12 +22,22 @@ import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { databaseNow } from "./enrollment/invitations";
+import { eligibleDirectHostIds } from "./project-preference";
 
 const log = pino({ name: "project-execution-host-bindings" });
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const revision = z.string().regex(/^(0|[1-9][0-9]{0,18})$/u);
+const projectPlacementSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("inherit") }),
+  z.strictObject({ kind: z.literal("anyEligible") }),
+  z.strictObject({ kind: z.literal("pinned"), executionHostId: id }),
+]);
 
 export const projectBindingMutation = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("setPolicy"),
+    placement: projectPlacementSchema,
+  }),
   z.strictObject({
     kind: z.literal("approveBinding"),
     binding: z.strictObject({
@@ -54,6 +64,7 @@ type Project = Pick<
   | "mainBranch"
   | "executionHostSourceRevision"
   | "executionHostPreferenceRevision"
+  | "executionHostAutoPlacement"
   | "defaultExecutionHostId"
 >;
 type HostBinding = {
@@ -80,7 +91,7 @@ function assertSettingsTag(ifMatch: string | null, current: string): void {
   if (ifMatch !== current)
     throw settingsConflict(
       "settings_revision_mismatch",
-      "Refresh project host settings before changing a binding",
+      "Refresh project host settings before changing placement or a binding",
     );
 }
 
@@ -92,6 +103,7 @@ function projectSourceQuery(db: Db, projectId: string) {
       mainBranch: projects.mainBranch,
       executionHostSourceRevision: projects.executionHostSourceRevision,
       defaultExecutionHostId: projects.defaultExecutionHostId,
+      executionHostAutoPlacement: projects.executionHostAutoPlacement,
       executionHostPreferenceRevision: projects.executionHostPreferenceRevision,
     })
     .from(projects)
@@ -187,7 +199,9 @@ function projectBindingSettings(
   revisions: readonly BindingRevision[],
 ) {
   const source = projectSource(project);
-  const placement = project.defaultExecutionHostId
+  const placement = project.executionHostAutoPlacement
+    ? { kind: "anyEligible" as const }
+    : project.defaultExecutionHostId
     ? {
         kind: "pinned" as const,
         executionHostId: project.defaultExecutionHostId,
@@ -251,6 +265,35 @@ export async function getProjectBindingSettings(
   }, { isolationLevel: "repeatable read" });
 }
 
+async function setPlacement(
+  tx: Transaction,
+  project: Project,
+  hosts: readonly HostBinding[],
+  placement: z.infer<typeof projectPlacementSchema>,
+): Promise<bigint> {
+  const auto = placement.kind === "anyEligible";
+  const hostId = placement.kind === "pinned" ? placement.executionHostId : null;
+  const existingRevision = project.executionHostPreferenceRevision;
+  if (auto === project.executionHostAutoPlacement && hostId === project.defaultExecutionHostId)
+    return BigInt(existingRevision);
+  if (hostId) {
+    const grant = hosts.find((host) => host.host_id === hostId);
+    const approved = grant?.binding_digest &&
+      grant.binding_digest === bindingDigest(project, hostId, grant.offer_id);
+    if (!approved && !(await eligibleDirectHostIds(tx, project.id)).includes(hostId))
+      throw settingsConflict("host_ineligible", "Select a host approved for this project");
+  }
+  if (existingRevision === Number.MAX_SAFE_INTEGER)
+    throw settingsConflict("settings_revision_mismatch", "The project host preference revision is exhausted");
+  const revision = existingRevision + 1;
+  await tx.update(projects).set({
+    defaultExecutionHostId: hostId,
+    executionHostAutoPlacement: auto,
+    executionHostPreferenceRevision: revision,
+  }).where(eq(projects.id, project.id));
+  return BigInt(revision);
+}
+
 export async function changeProjectBinding(
   db: Db,
   authority: Authority,
@@ -266,7 +309,7 @@ export async function changeProjectBinding(
   const hostId =
     mutation.kind === "approveBinding"
       ? mutation.binding.hostId
-      : mutation.hostId;
+      : mutation.kind === "removeBinding" ? mutation.hostId : null;
   const revision = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
@@ -278,17 +321,23 @@ export async function changeProjectBinding(
         "settings_revision_mismatch",
         "Project host settings changed",
       );
-    await tx
-      .select({ hostId: executionHostEnrollments.hostId })
-      .from(executionHostEnrollments)
-      .where(eq(executionHostEnrollments.hostId, hostId))
-      .for("update");
+    if (hostId)
+      await tx
+        .select({ hostId: executionHostEnrollments.hostId })
+        .from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, hostId))
+        .for("update");
     const hosts = await readProjectBindings(tx, projectId);
     const currentTag = projectBindingSettings(
       project,
       hosts,
       await readBindingRevisions(tx, projectId),
     ).etag;
+    if (mutation.kind === "setPolicy") {
+      assertSettingsTag(ifMatch, currentTag);
+      return setPlacement(tx, project, hosts, mutation.placement);
+    }
+    if (hostId === null) throw new Error("Missing project binding host");
     const [previous] = await tx
       .select()
       .from(executionHostProjectGrants)

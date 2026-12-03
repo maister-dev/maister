@@ -3364,6 +3364,14 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: Project not found or no longer visible. }
+        "409":
+          description: The project uses automatic placement. Read the v2 resource returned in Location.
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     patch:
       operationId: stageCUpdateProjectHostSettings
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/ProjectHostPreference
@@ -3398,7 +3406,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: Project not found or no longer visible. }
         "409":
-          description: Stale or malformed settings revision, or an ineligible host. No settings were changed.
+          description: Stale revision, ineligible host, or automatic placement. An automatic preference returns the v2 resource in Location.
+          headers:
+            Location:
+              schema: { type: string }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }

@@ -642,6 +642,9 @@ export const projects = pgTable(
     executionHostSourceRevision: bigint("execution_host_source_revision", {
       mode: "bigint",
     }).notNull().default(sql`0`),
+    executionHostAutoPlacement: boolean("execution_host_auto_placement")
+      .notNull()
+      .default(false),
     // ADR-141 (migration 0106): branch-sync defaults. `sync_strategy_default` is
     // the project's default rebase|merge strategy; `sync_runner_id` is the resolver
     // runner (nullable FK, SET NULL on runner delete — mirrors
@@ -692,6 +695,10 @@ export const projects = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" }),
   },
   (t) => [
+    check(
+      "projects_execution_host_auto_placement_check",
+      sql`NOT ${t.executionHostAutoPlacement} OR ${t.defaultExecutionHostId} IS NULL`,
+    ),
     check(
       "projects_task_qualification_policy_check",
       sql`${t.taskQualificationBaseline} IN ('legacy','required') AND (${t.taskQualificationOverride} IS NULL OR ${t.taskQualificationOverride} IN ('legacy','required'))`,

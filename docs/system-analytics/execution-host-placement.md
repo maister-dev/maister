@@ -10,6 +10,13 @@ Place newly admitted eligible project work on a pinned or available supervisor w
 
 A scoped request envelope shares its ID with the accepted task intent. A policy and witness freeze the request, and a concrete host becomes binding in the scheduler claim. The reservation transfers to the existing assignment slot record. Existing task-launch, Run, assignment and workspace owners remain authoritative. [Consolidated ERD](../db/erd.dbml)
 
+Migration [0452](../../web/lib/db/migrations/0452_stage_d_automatic_project_default.sql)
+stores the automatic project default independently from legacy inherited and
+pinned settings. The database prevents storing Auto and a pinned host together.
+The v2 settings resource saves the default with the same preference revision
+and a strong ETag. The authorized v1 resource returns
+`409 project_policy_requires_v2` and the v2 path in `Location` for Auto.
+
 Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) expands the request ledger. During coexistence a v1 intent insert creates its matching request in the same transaction. The [0436 backfill](../../web/lib/db/migrations/0436_stage_d_launch_backfill.sql) copies retained keys in primary-key order with a durable cursor per transaction. It preserves the frozen snapshots. The [0437 validation](../../web/lib/db/migrations/0437_stage_d_validate_launch_requests.sql) verifies the intent-to-request foreign key after the last page. A Stage D claim needs the new placement writer capability before its first update. The shared reservation guard includes source-pending rows when ordinary launches and historical Run producers compete. The migration reconciles previously unrecorded host slot debits under the scheduler lock.
 
 ## State machine

@@ -1,0 +1,2 @@
+ALTER TABLE "projects" ADD COLUMN "execution_host_auto_placement" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "projects" ADD CONSTRAINT "projects_execution_host_auto_placement_check" CHECK (NOT "projects"."execution_host_auto_placement" OR "projects"."default_execution_host_id" IS NULL);

@@ -3707,6 +3707,7 @@ table projects {
   default_execution_host_id text
   execution_host_preference_revision bigint [not null, default: 1]
   execution_host_source_revision bigint [not null, default: `0`]
+  execution_host_auto_placement boolean [not null, default: false]
   sync_strategy_default text [not null, default: 'rebase']
   sync_runner_id text
   promotion_mode text
