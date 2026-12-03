@@ -3319,6 +3319,13 @@
       "when": 1796372860372,
       "tag": "0477_stage_d_inventory_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 478,
+      "version": "7",
+      "when": 1796372860373,
+      "tag": "0478_stage_d_addressed_run_binding",
+      "breakpoints": true
     }
   ]
 }

@@ -1493,10 +1493,10 @@ async function* executeFlowLaunch(
       }
     }
 
-    // ADR-166: re-check the local host with runner context (memoized 30 s;
-    // a host that went away mid-resolution refuses here, before any worktree).
+    // Recheck the recorded owner before worktree creation.
     try {
-      await localHost({ db: _db as unknown as ExecutionDb });
+      if (placementHostId) await hostForSelection(hostDb, placementHostId);
+      else await localHost({ db: hostDb });
     } catch (err) {
       log.warn(
         {
