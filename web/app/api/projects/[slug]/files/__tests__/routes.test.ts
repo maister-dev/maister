@@ -13,7 +13,7 @@
 //   requireProjectAction(project.id, "readRepoFiles")
 //   read ?path (default "" root) and ?ref (default project.mainBranch)
 //   non-empty path → repoRelPathSchema (reject → 400 {code:"CONFIG"})
-//   listTree({repo: project.repoPath, ref, dir: path})
+//   resolve the requested Git source, then listTree with its authorized commit
 //              → null → 404 ; else 200 {path, entries}
 //
 // authz / queries / instance-config mocked at the module boundary; the REAL
@@ -25,12 +25,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
 import { getProjectBySlug } from "@/lib/queries/project";
+import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 import { listTree } from "@/lib/worktree";
 
 const SLUG = "demo";
 const PROJECT_ID = "project-1";
 const REPO_PATH = "/repos/demo";
 const MAIN_BRANCH = "main";
+const PINNED_COMMIT = "a".repeat(40);
 
 function projectRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -66,6 +68,11 @@ vi.mock("@/lib/queries/project", () => ({
   getProjectBySlug: vi.fn(),
 }));
 
+vi.mock("@/lib/db/client", () => ({ getDb: vi.fn() }));
+vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
+  resolveVisibleProjectBase: vi.fn(),
+}));
+
 vi.mock("@/lib/worktree", async () => {
   const actual =
     await vi.importActual<typeof import("@/lib/worktree")>("@/lib/worktree");
@@ -98,6 +105,7 @@ beforeEach(() => {
     role: "member",
   });
   vi.mocked(getProjectBySlug).mockResolvedValue(projectRow());
+  vi.mocked(resolveVisibleProjectBase).mockResolvedValue(PINNED_COMMIT);
 });
 
 async function invokeList(slug: string, path?: string, ref?: string) {
@@ -116,7 +124,7 @@ async function invokeList(slug: string, path?: string, ref?: string) {
 }
 
 describe("GET /api/projects/[slug]/files (list)", () => {
-  it("returns 200 {path, entries} and calls listTree with project repo+mainBranch", async () => {
+  it("returns the tree for the authorized project main branch commit", async () => {
     vi.mocked(listTree).mockResolvedValue({
       path: "",
       entries: [
@@ -132,24 +140,33 @@ describe("GET /api/projects/[slug]/files (list)", () => {
     };
 
     expect(res.status).toBe(200);
+    expect(resolveVisibleProjectBase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        viewerUserId: "user-1",
+      }),
+      MAIN_BRANCH,
+    );
     expect(listTree).toHaveBeenCalledWith({
       repo: REPO_PATH,
-      ref: MAIN_BRANCH,
+      ref: PINNED_COMMIT,
       dir: "",
     });
     expect(body.entries).toHaveLength(2);
   });
 
-  it("passes ?ref through to listTree (browse a non-default branch)", async () => {
-    vi.mocked(listTree).mockResolvedValue({ path: "", entries: [] });
+  it("returns the same 404 for an unavailable Git source as a missing tree", async () => {
+    vi.mocked(resolveVisibleProjectBase).mockRejectedValue(
+      new MaisterError("PRECONDITION", "Git source is unavailable", {
+        details: { reason: "project_git_source_unavailable" },
+      }),
+    );
 
-    await invokeList(SLUG, undefined, "feature-x");
+    const response = await invokeList(SLUG, undefined, "feature-x");
 
-    expect(listTree).toHaveBeenCalledWith({
-      repo: REPO_PATH,
-      ref: "feature-x",
-      dir: "",
-    });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ message: "not found" });
+    expect(listTree).not.toHaveBeenCalled();
   });
 
   it("returns 404 when the project does not exist", async () => {

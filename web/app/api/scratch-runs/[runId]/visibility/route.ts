@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { patchScratchVisibilitySchema } from "@/lib/scratch-runs/visibility-contract";
 import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const log = pino({
   name: "api-scratch-visibility",
@@ -28,6 +29,7 @@ export async function PATCH(
   try {
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
     log.debug(
       {
         route: "PATCH /api/scratch-runs/[runId]/visibility",

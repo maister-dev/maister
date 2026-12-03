@@ -15,7 +15,10 @@ import {
   openRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
 import { authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
-import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { parseSingleByteRange } from "@/lib/http/single-byte-range";
 
@@ -144,16 +147,26 @@ export async function GET(
     if (content.contentRange)
       headers.set("content-range", content.contentRange);
 
-    log.debug(
-      { runId, objectId, mediaClass: "opaque", policy: "attachment" },
-      "runtime object content served",
-    );
-
     const body = await protectRunKnowledgeStream(
       db,
       { kind: "user", userId: sessionUser.id },
       runId,
       content.body,
+      loaded.projectId && loaded.runKind === "scratch"
+        ? async () => {
+            await authorizeProjectScratchRun(
+              db,
+              runId,
+              sessionUser.id,
+              "readRepoFiles",
+            );
+          }
+        : undefined,
+    );
+
+    log.debug(
+      { runId, objectId, mediaClass: "opaque", policy: "attachment" },
+      "runtime object content served",
     );
 
     return new Response(body, {

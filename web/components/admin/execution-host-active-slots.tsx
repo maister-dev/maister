@@ -45,6 +45,7 @@ function StopSlotButton({ runId }: { runId: string }): ReactElement {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const stopLabel = t("activeSlots.stopButton", { runId });
 
   async function stop(): Promise<void> {
     if (busy) return;
@@ -79,9 +80,9 @@ function StopSlotButton({ runId }: { runId: string }): ReactElement {
     <>
       <Button
         isIconOnly
-        aria-label={t("activeSlots.stopButton")}
+        aria-label={stopLabel}
         size="sm"
-        title={t("activeSlots.stopButton")}
+        title={stopLabel}
         type="button"
         variant="danger-soft"
         onPress={() => {
@@ -93,7 +94,7 @@ function StopSlotButton({ runId }: { runId: string }): ReactElement {
       </Button>
       {open ? (
         <ConfirmDialog
-          body={t("activeSlots.stopConfirmBody")}
+          body={t("activeSlots.stopConfirmBody", { runId })}
           busy={busy}
           cancelLabel={tCommon("cancel")}
           testId="active-slot-stop-confirmation"
@@ -162,8 +163,14 @@ export function ExecutionHostActiveSlots({
                     href={slot.href}
                     prefetch={false}
                   >
-                    {slot.title ?? slot.runId}
+                    {slot.title ??
+                      t("activeSlots.runId", { runId: slot.runId })}
                   </Link>
+                ) : null}
+                {!slot.canOpen || !slot.href || slot.title ? (
+                  <code className="mt-1 block break-all text-xs text-mute">
+                    {t("activeSlots.runId", { runId: slot.runId })}
+                  </code>
                 ) : null}
               </td>
               <td className="px-3 py-3">

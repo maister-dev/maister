@@ -31,6 +31,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { gcAgeDays, gcArchivePush, worktreesRoot } from "@/lib/instance-config";
 import { deleteRunCheckpointRefs } from "@/lib/flows/graph/workspace-checkpoint";
 import { preserveWorktree } from "@/lib/gc/preserve";
+import { scratchGitIsShared } from "@/lib/scratch-runs/project-git-visibility";
 import { MaisterError } from "@/lib/errors";
 import { EXECUTION_HOST_PERMANENTLY_LOST } from "@/lib/execution-host/types";
 import { removeOwnedWorktree } from "@/lib/worktree";
@@ -549,6 +550,9 @@ export async function runWorkspaceGcSweep(
         baseRef,
         runId: cand.runId,
         archivePush,
+        ...(cand.runKind === "scratch" && archivePush
+          ? { authorizeArchivePush: () => scratchGitIsShared(db, cand.runId) }
+          : {}),
       })) as PreserveResult;
 
       if (!r.ok) {

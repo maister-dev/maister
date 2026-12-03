@@ -52,8 +52,24 @@ const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
+let onDestinationResolved: (() => Promise<void>) | undefined;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/webhooks/destination", async (importOriginal) => {
+  const destination =
+    await importOriginal<typeof import("@/lib/webhooks/destination")>();
+
+  return {
+    ...destination,
+    async resolveAllowedDestination(hostname: string) {
+      const result = await destination.resolveAllowedDestination(hostname);
+
+      await onDestinationResolved?.();
+
+      return result;
+    },
+  };
+});
 vi.mock("@/lib/authz", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => {
@@ -831,6 +847,12 @@ describe("VIS-08 / VIS-09 / EDGE-VIS-13: Read models, attention & webhooks visib
         .set({ visibility: "private" })
         .where(eq(schema.scratchRuns.runId, raceRunId));
 
+      // Sharing before fanout must not make events emitted in private eligible.
+      await db
+        .update(schema.scratchRuns)
+        .set({ visibility: "project" })
+        .where(eq(schema.scratchRuns.runId, privRunId));
+
       await runWebhookDeliveryJob({ db });
 
       const eventsRes = await db.execute(sql`
@@ -858,16 +880,10 @@ describe("VIS-08 / VIS-09 / EDGE-VIS-13: Read models, attention & webhooks visib
 
       expect(privRow.fanout_at).not.toBeNull();
       expect(privRow.data).toEqual({ contentState: "source_restricted" });
-      expect(privRow.payload?.data).toEqual({
-        contentState: "source_restricted",
-      });
-      expect(privRow.payload?.run?.branch).toBeNull();
+      expect(privRow.payload).toBeNull();
 
       expect(raceRow.fanout_at).not.toBeNull();
-      expect(raceRow.payload?.data).toEqual({
-        contentState: "source_restricted",
-      });
-      expect(raceRow.payload?.run?.branch).toBeNull();
+      expect(raceRow.payload).toBeNull();
 
       expect(pubRow.fanout_at).not.toBeNull();
       expect(pubRow.data).toEqual({ errorCode: "PUBLIC_DETAIL_11" });
@@ -905,7 +921,7 @@ describe("VIS-08 / VIS-09 / EDGE-VIS-13: Read models, attention & webhooks visib
     }
   });
 
-  it("VIS-09 defense-in-depth: suppresses pre-queued pending delivery if scratch flips project->private before drain", async () => {
+  it("VIS-09: rechecks visibility after destination resolution and before sending", async () => {
     vi.stubEnv("MAISTER_WEBHOOK_ALLOW_HOSTS", "127.0.0.1");
     vi.stubEnv("WH_TEST_SECRET", WH_SECRET);
 
@@ -951,61 +967,30 @@ describe("VIS-08 / VIS-09 / EDGE-VIS-13: Read models, attention & webhooks visib
         data: { errorCode: "PRE_FANNED_DETAIL" },
       });
 
-      // Simulate already-fanned event + pending delivery before hide
-      await db.execute(sql`
-        UPDATE webhook_events
-        SET fanout_at = now(),
-            payload = ${JSON.stringify({
-              eventId,
-              type: "run.crashed",
-              occurredAt: new Date().toISOString(),
-              project: {
-                id: project.id,
-                slug: project.slug,
-                name: "Drain Race Project",
-              },
-              run: {
-                id: runId,
-                taskId: null,
-                flowId: null,
-                branch: "maister/pre-fanned",
-                status: "Crashed",
-              },
-              data: { errorCode: "PRE_FANNED_DETAIL" },
-            })}::jsonb
-        WHERE id = ${eventId}
-      `);
-      const deliveryId = randomUUID();
-
-      await db.insert(schema.webhookDeliveries).values({
-        id: deliveryId,
-        eventId,
-        subscriptionId: subId,
-        status: "pending",
-        attemptCount: 0,
-        nextAttemptAt: new Date(Date.now() - 1000),
-        idempotencyKey: `pre-${deliveryId}`,
+      const hide = vi.fn(async () => {
+        await db
+          .update(schema.scratchRuns)
+          .set({ visibility: "private" })
+          .where(eq(schema.scratchRuns.runId, runId));
       });
 
-      // Author hides scratch before drain runs
-      await db
-        .update(schema.scratchRuns)
-        .set({ visibility: "private" })
-        .where(eq(schema.scratchRuns.runId, runId));
+      onDestinationResolved = hide;
 
       await runWebhookDeliveryJob({ db });
 
+      expect(hide).toHaveBeenCalledOnce();
       expect(stub.requests).toHaveLength(0);
 
       const [deliveryRow] = (
         await db.execute(
-          sql`SELECT status, last_error_message FROM webhook_deliveries WHERE id = ${deliveryId}`,
+          sql`SELECT status, last_error_message FROM webhook_deliveries WHERE event_id = ${eventId}`,
         )
       ).rows as Array<{ status: string; last_error_message: string | null }>;
 
       expect(deliveryRow.status).toBe("dead");
       expect(deliveryRow.last_error_message).toBe("private_scratch_suppressed");
     } finally {
+      onDestinationResolved = undefined;
       await stub.close();
     }
   });

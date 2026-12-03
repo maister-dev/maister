@@ -406,6 +406,16 @@ async function runFanoutPass(
           ON CONFLICT(specialist_delivery_id) DO NOTHING`);
         continue;
       }
+      if (event.is_private_scratch) {
+        await tx.execute(sql`
+          UPDATE webhook_events SET fanout_at = now() WHERE id = ${event.id}
+        `);
+        log.debug(
+          { eventId: event.id, runId: event.run_id },
+          "suppressed external fanout for private scratch",
+        );
+        continue;
+      }
       const payload: WebhookEnvelopePayload = buildEnvelopePayload({
         eventId: event.id,
         type: isWebhookEventType(type) ? type : (type as WebhookEventType),
@@ -423,7 +433,7 @@ async function runFanoutPass(
               id: event.run_id,
               taskId: event.task_id,
               flowId: event.flow_id,
-              branch: event.is_private_scratch ? null : event.branch,
+              branch: event.branch,
               status: event.run_status ?? "",
             }
           : null,
@@ -435,17 +445,6 @@ async function runFanoutPass(
         SET payload = ${JSON.stringify(payload)}::jsonb, fanout_at = now()
         WHERE id = ${event.id}
       `);
-
-      if (event.is_private_scratch) {
-        log.debug(
-          {
-            eventId: event.id,
-            runId: event.run_id,
-          },
-          "[scheduler.webhook_delivery] suppressed external fanout for private scratch",
-        );
-        continue;
-      }
 
       const matched = matchSubscriptions(
         {
@@ -916,11 +915,11 @@ async function processWebhookDelivery(
       }
     | undefined;
 
-  if (eventRow?.is_private_scratch) {
+  const suppressPrivateDelivery = () => {
     log.debug(
       {
         eventId: claimed.event_id,
-        runId: eventRow.run_id,
+        runId: eventRow?.run_id,
       },
       "[scheduler.webhook_delivery] suppressed delivery for private scratch",
     );
@@ -936,7 +935,9 @@ async function processWebhookDelivery(
       responseSnippet: null,
       terminal: true,
     });
-  }
+  };
+
+  if (eventRow?.is_private_scratch) return suppressPrivateDelivery();
 
   if (!sub || !eventRow?.payload) {
     // Subscription or frozen payload vanished — record a config failure rather
@@ -992,32 +993,60 @@ async function processWebhookDelivery(
     throw err;
   }
 
-  const sent = await signAndSend({
-    url: sub.url,
-    method: sub.method,
-    type: eventType,
-    eventId: claimed.event_id,
-    deliveryId: claimed.id,
-    subscriptionId: claimed.subscription_id,
-    rawBody,
-    secret,
-    secondarySecret,
-    extraHeaders: resolvedHeaders,
-    timeoutMs,
-    authorize,
-  });
+  try {
+    const sent = await signAndSend({
+      url: sub.url,
+      method: sub.method,
+      type: eventType,
+      eventId: claimed.event_id,
+      deliveryId: claimed.id,
+      subscriptionId: claimed.subscription_id,
+      rawBody,
+      secret,
+      secondarySecret,
+      extraHeaders: resolvedHeaders,
+      timeoutMs,
+      authorize:
+        eventRow.run_id === null
+          ? authorize
+          : async () => {
+              await authorize?.();
+              const live = await db.execute(sql`
+          SELECT id FROM webhook_events
+          WHERE id = ${claimed.event_id}
+            AND ${runIdVisibleToViewerSql(sql`webhook_events.run_id`, null)}
+        `);
 
-  return finishDelivery(db, {
-    claimed,
-    attemptCount,
-    maxAttempts,
-    type: eventType,
-    errorKind: sent.errorKind,
-    httpStatus: sent.httpStatus,
-    durationMs: sent.durationMs,
-    errorDetail: sent.errorDetail,
-    responseSnippet: sent.responseSnippet,
-  });
+              if (!live.rows[0])
+                throw new MaisterError(
+                  "PRECONDITION",
+                  "Webhook delivery is unavailable",
+                  {
+                    details: { reason: "private_scratch_suppressed" },
+                  },
+                );
+            },
+    });
+
+    return finishDelivery(db, {
+      claimed,
+      attemptCount,
+      maxAttempts,
+      type: eventType,
+      errorKind: sent.errorKind,
+      httpStatus: sent.httpStatus,
+      durationMs: sent.durationMs,
+      errorDetail: sent.errorDetail,
+      responseSnippet: sent.responseSnippet,
+    });
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      error.details?.reason === "private_scratch_suppressed"
+    )
+      return suppressPrivateDelivery();
+    throw error;
+  }
 }
 
 type FinishInput = {

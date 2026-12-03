@@ -273,9 +273,9 @@ sequenceDiagram
     W-->>UI: frame launch_result (ScratchRunResponse)
 ```
 
-If `branchName` is omitted or blank, the web tier derives the existing generated
-scratch branch fallback from server state. If it is provided, launch creates
-that branch and its worktree on submit.
+A private launch uses an opaque managed branch. A Project team launch can
+provide `branchName` or let the server generate it. An explicit branch name on
+a private launch is refused before worktree creation.
 
 ### Dialog turn with uploads (Implemented)
 
@@ -845,36 +845,39 @@ The request binds to the exact admitted prompt and incarnation. Stop and termina
 ## Per-conversation visibility controls (Implemented — ADR-233)
 
 Project-scoped scratch runs carry an explicit `visibility` (`'private' | 'project'`,
-`NOT NULL`, default `'private'` for new launches; pre-existing rows backfilled
-to `'project'`). A single server-only guard (`authorizeProjectScratchRun` in
-`web/lib/scratch-runs/visibility.ts`) and shared SQL predicates
-(`scratchRunVisibleSql`, `runIdVisibleToViewerSql`) govern every scratch route,
-shared `/api/runs/{runId}/**` route, HITL/workbench/git/peek seam, RSC layout,
-`/api/v1/ext/**`, MCP facade, and read model.
+`NOT NULL`) with `'private'` as the default for new launches. Migration 0440 backfills pre-existing rows to `'project'`. Point guards and SQL predicates in `web/lib/scratch-runs/visibility.ts` share the Scratch ownership policy across application reads and actions.
 
 ### Visibility allow-list and authorization matrix (Implemented)
 
 | Visibility | Viewer relationship | Project RBAC check | Outcome |
 | --- | --- | --- | --- |
 | `'private'` | Author (`created_by_user_id === viewer.id`) | `requireProjectAction(projectId, action)` (`readScratchRun` for `viewer+`, `operateScratchRun`/`renameScratchRun` for `member+`) | Allowed if active membership & action hold; `404 PRECONDITION { reason: "run_unavailable" }` if removed from project (`EDGE-VIS-02`), `403 UNAUTHORIZED` if demoted to `viewer` on mutate (`EDGE-VIS-03`). |
-| `'private'` | Any non-author (member, owner, **or global admin**) | Ignored for disclosure | **Fail closed:** `404 PRECONDITION { reason: "run_unavailable" }` (or RSC `notFound()`); zero title, prompt, diff, file, transcript, HITL, or existence leakage (`EDGE-VIS-01`). |
-| `'private'` | External API / MCP token (`ownerUserId === null`, project/service/agent) | — | **Fail closed:** omitted from lists and `404 run_unavailable` on point access (`VIS-06`). Personal tokens check `ownerUserId === created_by_user_id`. |
+| `'private'` | Any non-author (member, owner, **or global admin**) | Ignored for disclosure | The browser or external unavailable-resource refusal below protects title, prompt, diff, file, transcript, HITL and existence (`EDGE-VIS-01`). |
+| `'private'` | External API / MCP token (`ownerUserId === null`, project/service/agent) | — | Omitted from lists and generic `404 NOT_FOUND` on external Run access (`VIS-06`). Personal tokens check `ownerUserId === created_by_user_id`. |
 | `'project'` | Any active project reader / global admin | Standard `requireProjectAction` (`readScratchRun` / `operateScratchRun` / `renameScratchRun` / `readRepoFiles`) | Existing project RBAC holds unchanged (`VIS-03`). |
-| Missing `scratch_runs` row for `run_kind = 'scratch'` | Any actor | — | **Fail closed:** `404 run_unavailable` on point access and omitted by `scratchRunVisibleSql` (`EDGE-VIS-12`). |
+| Missing `scratch_runs` row for `run_kind = 'scratch'` | Any actor | — | The surface returns its unavailable-resource refusal. Lists omit the Run through `scratchRunVisibleSql` (`EDGE-VIS-12`). |
 
 ### Visibility state transitions and task-link promotion (Implemented)
 
 | Operation | Preconditions & lock order | State transition & invariants | Refusal contract |
 | --- | --- | --- | --- |
-| `POST /api/scratch-runs` (`launchScratchRunStaged`) | `requireProjectAction(projectId, "launchRun")`; `visibility` normalized (`"project"` if `linkedTaskId` set and omitted, else `"private"`) and hashed into `launchDigest` | Inserts `scratch_runs.visibility`; identical `launchKey` replay returns original run; mismatched `visibility` under same `launchKey` rejects | `{ visibility: "private", linkedTaskId }` → `409 PRECONDITION { reason: "linked_task_requires_project_visibility" }`; `launchKey` mismatch → `409 CONFLICT` |
-| `PATCH /api/scratch-runs/{runId}/visibility` (`updateScratchRunVisibility`) | Author-only + active `operateScratchRun`; acquires `lockScratchRunRows(tx, runId)` (`runs FOR NO KEY UPDATE` → `scratch_runs FOR UPDATE`) | Updates `visibility`, `visibility_changed_at`, `visibility_changed_by`; idempotent no-op if unchanged; hiding refuses if `linked_task_id IS NOT NULL` or `product_task_materials` row exists | Non-author on `private` → `404 run_unavailable`; non-author on `project` → `403 UNAUTHORIZED { reason: "scratch_visibility_author_only" }`; linked → `409 CONFLICT { reason: "scratch_linked_to_task" }` |
-| `POST /api/scratch-runs/{runId}/link-task` (`linkScratchRunToTask`) | `authorizeProjectScratchRun(operateScratchRun)`; acquires `lockScratchRunRows(tx, runId)`; verifies `taskId` belongs to `run.projectId` | Sets `linked_task_id = taskId` and atomically promotes `private -> project` (recording `visibility_changed_at`/`visibility_changed_by`) in same tx; unlinking is out of scope | Same `taskId` → idempotent `200 { alreadyLinked: true, promotedVisibility: false }`; different `linkedTaskId` → `409 CONFLICT { reason: "scratch_already_linked" }`; foreign task → `409 PRECONDITION` |
+| `POST /api/scratch-runs` (`launchScratchRunStaged`) | `requireProjectAction(projectId, "launchRun")`; `visibility` normalized (`"project"` if `linkedTaskId` set and omitted, else `"private"`) and hashed into `launchDigest` | Inserts `scratch_runs.visibility`; identical `launchKey` replay returns original run; pre-0440 receipts use the original digest and implicit Project team launch mode; a changed launch visibility rejects | `{ visibility: "private", linkedTaskId }` → `409 PRECONDITION { reason: "linked_task_requires_project_visibility" }`; `launchKey` mismatch → `409 CONFLICT` |
+| `PATCH /api/scratch-runs/{runId}/visibility` (`updateScratchRunVisibility`) | Same-origin author session + active `operateScratchRun`; acquires `lockScratchRunRows(tx, runId)` (`runs FOR NO KEY UPDATE` → `scratch_runs FOR UPDATE`) | Updates `visibility`, `visibility_changed_at`, `visibility_changed_by`; idempotent no-op if unchanged; hiding refuses if `linked_task_id IS NOT NULL` or `product_task_materials` row exists | Non-author on `private` → `404 run_unavailable`; non-author on `project` → `403 UNAUTHORIZED { reason: "scratch_visibility_author_only" }`; linked → `409 CONFLICT { reason: "scratch_linked_to_task" }` |
+| `POST /api/scratch-runs/{runId}/link-task` (`linkScratchRunToTask`) | Same-origin session + `authorizeProjectScratchRun(operateScratchRun)`; acquires `lockScratchRunRows(tx, runId)`; verifies `taskId` belongs to `run.projectId` | Sets `linked_task_id = taskId` and atomically promotes `private -> project` (recording `visibility_changed_at`/`visibility_changed_by`) in same tx; unlinking is out of scope | Same `taskId` → idempotent `200 { alreadyLinked: true, promotedVisibility: false }`; different `linkedTaskId` → `409 CONFLICT { reason: "scratch_already_linked" }`; foreign task → `409 PRECONDITION` |
 | `POST /api/projects/{slug}/task-material` (`attachProductTaskMaterial`) | Locks `projects FOR NO KEY UPDATE` (if `create`) → `lockProjectWriteGrant` → `runs FOR NO KEY UPDATE NOWAIT` → `scratch_runs FOR UPDATE NOWAIT` | Checks scratch visibility BEFORE receipt lookup; promotes `private -> project` and sets `linked_task_id` only if currently `NULL` in same tx | Non-author on `private` → `404 run_unavailable`; lock contention (`55P03`) → `409 CONFLICT { reason: "run_write_busy" }` |
+
+### Git, request, and stream boundaries
+
+Private launches use an opaque managed branch. Custom names require Project team visibility. Shared project Git catalogs, tree and file reads, and launch-base admission enforce current Scratch ownership and visibility for managed local refs and their commits. A permitted base is pinned before checkout. The rule governs application entry points in legacy shared repositories. Upstream references retain their existing repository authority. Automatic archiving preserves private Scratch work locally, and managed refs without a workspace or archive receipt stay hidden. A visibility change governs later MAIster access and cannot recall material already published.
+
+Ordinary browser content refusals use `404 PRECONDITION` with `details.reason: run_unavailable`. External Run routes use generic `404 NOT_FOUND` with `message: resource not found`. Structured Ask option reads apply the same visibility policy and retain their unavailable-question or unavailable-resource body. Run-issued Product publication remains scoped to the current owner, assignment and producing turn.
+
+Point checks gate the initial read. Message admission rechecks caller authority in the owning lock transaction. Transcript, artifact and runtime-object streams recheck visibility before returning the next chunk after a hide.
 
 ### Read-model, webhook, admin, and sweep isolation (Implemented)
 
-- **Read models & attention:** Portfolio, active workspace rail, Project board, `/runs`, HITL `/inbox`, `decisions`, `updates`, `/activity`, `AttentionStream`, notification digests, and Product workspace queries filter via `scratchRunVisibleSql` / `runIdVisibleToViewerSql` for all roles including global admins.
-- **Outbound webhooks:** `web/lib/webhooks/knowledge-policy.ts` (`projectWebhookDataSql`), `web/lib/webhooks/outbox.ts`, and `web/lib/scheduler/handlers/webhook-delivery.ts` redact private scratch payloads and suppress external project-webhook subscription fanout (`runFanoutPass` / `runSkipPass`) so zero deliveries fire for `private` scratches.
+- **Read models & attention:** Portfolio, active workspace rail, Project board, `/runs`, HITL `/inbox`, `decisions`, `updates`, `/activity`, `AttentionStream`, notification digests, and Product workspace queries filter via `scratchRunVisibleSql` / `runIdVisibleToViewerSql` for all roles including global admins. The attention stream emits a project-scoped `conversations` invalidation on visibility changes so open Product rails and personal archives re-read current state.
+- **Outbound webhooks:** The outbox records private-at-emission facts for internal attention and consumes their external fanout eligibility in the same insert. The delivery worker suppresses currently private Runs at fanout and checks again at the sender after destination resolution. A later share does not publish previously private facts.
 - **Admin operational telemetry & stop:** Global admins see anonymized slot telemetry on `/admin/execution-host` (`loadRunTimings` + `run_cost_rollups`, `type: "private_scratch"`, `title: null`, `href: null`, `canOpen: false`, `canOperationalStop: true`) and anonymized aggregate counts/costs on `/observatory` (with `/runs` drill-down still omitting non-author private scratches), and can stop stuck slots via `POST /api/admin/execution-host/slots/{runId}/stop` (`stopOperationalSlotAsAdmin`, calling `promoteNextPending`, returning strictly `{ ok, runId, runStatus, supervisorStopped }`) while still getting `404` on all content routes. See [execution-hosts.md](execution-hosts.md).
 - **System sweeps:** `reconcile`, `keepalive-sweeper`, `workspace-gc`, `continuation-worker`, and `MAISTER_MAX_CONCURRENT_RUNS` continue operating system-wide over `private` scratches identically to `project` scratches.
 
@@ -886,7 +889,7 @@ shared `/api/runs/{runId}/**` route, HITL/workbench/git/peek seam, RSC layout,
 - Scratch dialog message sends MUST be append-only with monotonic sequence per run and serialized under `lockScratchRunRows` (`runs FOR NO KEY UPDATE` then `scratch_runs FOR UPDATE`), allowing at most one owned prompt per run with steers/queued rows reconciled via `dispatchQueuedScratchMessages` (`ADR-182`).
 - Scratch capability selection MUST snapshot platform/project/Flow-package choices before supervisor session start and (in V1) pass profile/instructions handoff without claiming native adapter provisioning.
 - Newly launched project-scoped scratch runs MUST default `scratch_runs.visibility` to `'private'` (unless `visibility: "project"` is requested or `linkedTaskId` is set; pre-existing rows backfill to `'project'`), and `linked_task_id IS NULL OR visibility = 'project'` MUST hold atomically under `lockScratchRunRows` and `scratch_runs_linked_task_visibility_check` (`Implemented`, `ADR-233`).
-- When `scratch_runs.visibility = 'private'`, `authorizeProjectScratchRun`, `scratchRunVisibleSql`, and `runIdVisibleToViewerSql` MUST restrict read, stream, mutate, HITL, workbench, and `/api/v1/ext/**` access exclusively to `created_by_user_id` with active project action (or matching personal `ownerUserId`), failing closed with `404 PRECONDITION { reason: "run_unavailable" }` for all non-authors including global admins and non-personal tokens (`Implemented`, `ADR-233`).
+- When `scratch_runs.visibility = 'private'`, `authorizeProjectScratchRun`, `scratchRunVisibleSql`, and `runIdVisibleToViewerSql` MUST restrict read, stream, mutate, HITL, workbench, and `/api/v1/ext/**` access exclusively to `created_by_user_id` with active project action (or matching personal `ownerUserId`), failing closed for all non-authors including global admins and non-personal tokens with the browser or external `404` contract above (`Implemented`, `ADR-233`).
 - Project-less local-package assistant runs (`project_id IS NULL`, `local_package_id` set) MUST hold the separate `MAISTER_MAX_CONCURRENT_ASSISTANTS` pool without consuming `MAISTER_MAX_CONCURRENT_RUNS` and MUST be crashed by the reconcile sweep (`loadCandidates` / `classifyRunReconcile`) when their supervisor session dies past the grace window.
 - Project-grouped active workspace views MUST include visible Flow and scratch runs and distinguish `Running`, `WaitingForUser`, `NeedsInput`, `NeedsInputIdle`, `HumanWorking`, `Review`, and `Crashed`, while task boards MUST filter strictly to `runs.run_kind = "flow"`.
 - Scratch detail MUST keep the transcript and composer as the primary landing surface with Files, Diff (`files`/`perFile` renderer, uploads excluded from git diff), Evidence, and Timeline in secondary workbench tabs alongside [`workbench-lifecycle.md`](workbench-lifecycle.md) actions.
@@ -922,7 +925,7 @@ shared `/api/runs/{runId}/**` route, HITL/workbench/git/peek seam, RSC layout,
 | Shared lifecycle drop from scratch detail | Preserve first, remove only a MAIster-owned worktree, set `removed_at`, and mark non-`Done` runs/dialog metadata `Abandoned`. |
 | Composer launch canceled mid-stream (Implemented — FR-F2) | A client disconnect aborts at the next stage boundary: pre-commit (during `materializing`) it GCs the worktree+branch; post-commit it marks the run `Crashed` (a tracked row, not an orphan). No orphan worktree/session remains. |
 | Recovering a `Crashed` scratch run under `<RunStreamProvider>` (`EDGE-PERF-05`, Implemented) | Opening a `Crashed` scratch run holds 0 `/api/runs/{runId}/stream` sockets; a successful `recover()` calls `router.refresh()` so `ScratchRunDetailLayout` re-renders with `Running` and re-activates `<RunStreamProvider>` without wiping error alerts or re-fetching the static capability catalog. |
-| `EDGE-VIS-01` *(Implemented)*: Non-author (including global admin) requests `private` scratch route (`/api/scratch-runs/{runId}*`, `/api/runs/{runId}/*`, `/api/v1/ext/runs/{runId}*`, HITL) | `404 PRECONDITION { reason: "run_unavailable" }` (or RSC `notFound()`); never `403`, never leaks title, prompt, or existence. |
+| `EDGE-VIS-01` *(Implemented)*: Non-author (including global admin) requests `private` scratch route (`/api/scratch-runs/{runId}*`, `/api/runs/{runId}/*`, `/api/v1/ext/runs/{runId}*`, HITL) | Browser routes use their unavailable Run `404` or RSC `notFound()`. External Run routes use generic `404 NOT_FOUND`. Both omit private content. |
 | `EDGE-VIS-02` *(Implemented)*: Author of a `private` scratch is removed from the project | Author receives `404 PRECONDITION { reason: "run_unavailable" }` on point routes and the run disappears from all lists and rails. |
 | `EDGE-VIS-03` *(Implemented)*: Author of a `private` scratch is demoted to project `viewer` | Author retains read access (`readScratchRun`), loses write/mutate/visibility access (`operateScratchRun` → `403 UNAUTHORIZED`). |
 | `EDGE-VIS-04` *(Implemented)*: Launch request supplies `{ visibility: "private", linkedTaskId }` | Refused before worktree, DB, or supervisor side effects with `409 PRECONDITION { reason: "linked_task_requires_project_visibility" }`. |
@@ -947,8 +950,8 @@ shared `/api/runs/{runId}/**` route, HITL/workbench/git/peek seam, RSC layout,
   are not all expanded by default.
 - Launch from a project-group `+` opens scratch launch with that project
   preselected.
-- A blank branch name launches with the generated scratch branch fallback; an
-  explicit branch name creates that branch and worktree on submit.
+- Private visibility fixes the branch to a managed name. Project team accepts
+  an explicit name or uses the generated fallback when it is blank.
 - Launch and message routes accept JSON for metadata-only requests and
   multipart for mixed metadata plus binary files.
 - Uploaded launch files and message files appear in scratch detail with

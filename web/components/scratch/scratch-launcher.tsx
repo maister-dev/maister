@@ -578,7 +578,8 @@ export function ScratchLauncher({
       const input = {
         projectId,
         baseBranch,
-        branchName: branchName.trim() || undefined,
+        branchName:
+          visibility === "project" ? branchName.trim() || undefined : undefined,
         name: workspaceName.trim() || undefined,
         runnerId,
         workMode,
@@ -732,8 +733,13 @@ export function ScratchLauncher({
           />
           <TextField
             aria-label={t("branchName")}
+            isDisabled={visibility === "private"}
             placeholder={
-              selectedProject ? t("branchNamePlaceholder") : t("optional")
+              visibility === "private"
+                ? t("privateBranchName")
+                : selectedProject
+                  ? t("branchNamePlaceholder")
+                  : t("optional")
             }
             size="sm"
             spellCheck={false}

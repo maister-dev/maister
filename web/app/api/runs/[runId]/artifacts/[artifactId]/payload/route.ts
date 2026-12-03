@@ -197,7 +197,9 @@ export async function GET(
       throw unavailableScratchRun();
     }
 
-    if ((detail as { runKind?: string }).runKind === "scratch") {
+    const scratchRun = detail.runKind === "scratch";
+
+    if (scratchRun) {
       await authorizeProjectScratchRun(
         getDb(),
         runId,
@@ -235,13 +237,25 @@ export async function GET(
 
     // Execution objects and inline consensus output can quote private source.
     // Both require the repository-content grant used by direct object reads.
-    if (
+    const requiresRepoFiles =
       locator.kind === "execution-object" ||
       (locator.kind === "inline" &&
         artifact.artifactDefId !== null &&
-        CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS.has(artifact.artifactDefId))
-    )
+        CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS.has(artifact.artifactDefId));
+
+    if (requiresRepoFiles)
       await requireProjectAction(detail.projectId, "readRepoFiles");
+
+    const authorizeContent = scratchRun
+      ? async (): Promise<void> => {
+          await authorizeProjectScratchRun(
+            getDb(),
+            runId,
+            sessionUser.id,
+            requiresRepoFiles ? "readRepoFiles" : "readBoard",
+          );
+        }
+      : undefined;
     const views = new URL(req.url).searchParams.getAll("view");
     const preview = views.length === 1 && views[0] === "preview";
 
@@ -276,11 +290,6 @@ export async function GET(
         }),
       });
 
-      log.debug(
-        { runId, artifactId, mediaClass: "opaque", policy: "attachment" },
-        "artifact payload served",
-      );
-
       if (content.contentLength !== null) {
         headers.set("content-length", String(content.contentLength));
       }
@@ -304,18 +313,23 @@ export async function GET(
           headers.set("content-range", content.contentRange);
       }
 
-      return new Response(
-        await protectRunKnowledgeStream(
-          getDb(),
-          recipient,
-          runId,
-          content.body,
-        ),
-        {
-          status: !preview && content.contentRange ? 206 : 200,
-          headers,
-        },
+      const body = await protectRunKnowledgeStream(
+        getDb(),
+        recipient,
+        runId,
+        content.body,
+        authorizeContent,
       );
+
+      log.debug(
+        { runId, artifactId, mediaClass: "opaque", policy: "attachment" },
+        "artifact payload served",
+      );
+
+      return new Response(body, {
+        status: !preview && content.contentRange ? 206 : 200,
+        headers,
+      });
     }
 
     // ADR-120 (P2, D7): delegate to the SHARED resolver — the SAME locator
@@ -331,6 +345,7 @@ export async function GET(
     });
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    await authorizeContent?.();
     switch (resolved.kind) {
       case "text":
         if (preview)

@@ -56,9 +56,10 @@ import {
   isUnavailableReferenceSource,
   readRunRepositoryFiles,
 } from "@/lib/runs/external-worktree";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { tokenHasScope } from "@/lib/tokens/scopes";
-import { listBranches } from "@/lib/worktree";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 
 const log = pino({
   name: "structured-ask-options",
@@ -517,6 +518,7 @@ export async function readRunStructuredAskOptions(
       schema: hitlRequests.schema,
       projectId: runs.projectId,
       companyId: runs.companyId,
+      runKind: runs.runKind,
       scratchSource: hitlRequests.scratchQuestionSource,
       scratchReadyAt: hitlRequests.scratchQuestionReadyAt,
     })
@@ -541,7 +543,14 @@ export async function readRunStructuredAskOptions(
       ? { kind: "user" as const, userId: responder }
       : { kind: "token" as const, tokenId: reader.actor.tokenId };
   const authorize = async (): Promise<void> => {
-    if (projectId)
+    if (projectId && row.runKind === "scratch")
+      await authorizeProjectScratchRun(
+        db,
+        selectors.runId,
+        responder,
+        "readScratchRun",
+      );
+    else if (projectId)
       await requireProjectActionForUser(responder, projectId, "readBoard");
     else await assertCompanyRunReadAccess(db, responder, selectors.runId);
     await assertRunKnowledgeDisclosure(db, recipient, selectors.runId);
@@ -886,9 +895,14 @@ async function readCatalog(
 
       if (!project) unavailable();
 
-      return (await listBranches(project.repo, { includeRemotes: true })).map(
-        (name) => ({ id: name, label: name }),
-      );
+      return (
+        await listVisibleProjectBranches({
+          db,
+          projectId,
+          repoPath: project.repo,
+          viewerUserId: null,
+        })
+      ).map((name) => ({ id: name, label: name }));
     }
     case "repo_files": {
       if (!projectId || !runId) unavailable();

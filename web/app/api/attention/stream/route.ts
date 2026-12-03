@@ -63,7 +63,13 @@ const MAX_QUIET_MS = 5 * 60 * 1000;
  * connect-time snapshot carries an EMPTY `changed` because nothing moved — it
  * describes the state the page was already rendered from.
  */
-const ATTENTION_REGIONS = ["decisions", "work", "activity", "reviews"] as const;
+const ATTENTION_REGIONS = [
+  "decisions",
+  "work",
+  "activity",
+  "reviews",
+  "conversations",
+] as const;
 
 export type AttentionRegion = (typeof ATTENTION_REGIONS)[number];
 
@@ -274,7 +280,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       let authorityChanged = false;
       let previousRole: StreamAuthority["role"] | undefined;
       let knownProjects: Set<string> | null = null;
-      let activity = new Set<string>();
+      let activity = new Map<string, boolean>();
       let runActivity = new Map<string, RunActivityHint>();
       let wakeWaiter: (() => void) | undefined;
       let subscription:
@@ -315,14 +321,18 @@ export async function GET(req: NextRequest): Promise<Response> {
 
           return;
         }
-        if (hint.kind === "activity") {
-          if (hint.runId) {
+        if (hint.kind === "activity" || hint.kind === "conversation") {
+          if (hint.kind === "activity" && hint.runId) {
             runActivity.set(hint.runId, {
               projectId: hint.projectId,
               runId: hint.runId,
             });
           } else {
-            activity.add(hint.projectId);
+            activity.set(
+              hint.projectId,
+              hint.kind === "conversation" ||
+                activity.get(hint.projectId) === true,
+            );
           }
           if (activity.size + runActivity.size > MAX_PENDING_PROJECTS) {
             // A fresh subscription repairs a gap without retaining an unbounded backlog.
@@ -483,7 +493,7 @@ export async function GET(req: NextRequest): Promise<Response> {
             const hintedRuns = runActivity;
             const ownerAuthority: boolean = authorityChanged;
 
-            activity = new Set();
+            activity = new Map();
             runActivity = new Map();
             authorityChanged = false;
             dirty = false;
@@ -511,7 +521,7 @@ export async function GET(req: NextRequest): Promise<Response> {
             const visible = new Set(projectIds);
 
             subscription.setProjects(visible, version);
-            const scopedActivity = [...hintedProjects].filter((id) =>
+            const scopedActivity = [...hintedProjects.keys()].filter((id) =>
               visible.has(id),
             );
             const scopedRuns = [...hintedRuns.values()].filter((hint) =>
@@ -537,7 +547,11 @@ export async function GET(req: NextRequest): Promise<Response> {
             if (subscription.scopeVersion() !== version) {
               // A grant or policy changed during projection. Re-read before emitting
               // counts or identities, preserving any still-authorized activity.
-              for (const id of hintedProjects) activity.add(id);
+              for (const [id, conversationChanged] of hintedProjects)
+                activity.set(
+                  id,
+                  conversationChanged || activity.get(id) === true,
+                );
               for (const [id, hint] of hintedRuns)
                 if (!runActivity.has(id)) runActivity.set(id, hint);
               if (activity.size + runActivity.size > MAX_PENDING_PROJECTS) {
@@ -576,6 +590,11 @@ export async function GET(req: NextRequest): Promise<Response> {
               moved.add("work");
               moved.add("activity");
             }
+            if (
+              scopeChanged ||
+              scopedActivity.some((id) => hintedProjects.get(id))
+            )
+              moved.add("conversations");
             if (
               sentDecisions !== current.decisions ||
               (sentDecisionSignature !== null &&

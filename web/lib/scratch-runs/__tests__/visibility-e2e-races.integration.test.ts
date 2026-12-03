@@ -257,7 +257,7 @@ it("omits private content from operational telemetry, stop, denial, and structur
   const stopped = await adminStop(
     new Request(
       `http://localhost/api/admin/execution-host/slots/${runId}/stop`,
-      { method: "POST" },
+      { method: "POST", headers: { origin: "http://localhost" } },
     ),
     context,
   );

@@ -564,7 +564,13 @@ describe("IT-ATN-17 a render that is current gets no tick", () => {
       {
         id: render.cursor,
         data: {
-          changed: ["decisions", "work", "activity", "reviews"],
+          changed: [
+            "decisions",
+            "work",
+            "activity",
+            "reviews",
+            "conversations",
+          ],
           projectIds: [],
         },
       },
@@ -1239,6 +1245,50 @@ it("checks live run activity against scratch visibility even for older commits",
   }
 }, 10000);
 
+it("invalidates a teammate's conversation lists on hide and re-share", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 5000);
+  const { runId } = await seedScratchRun(db, {
+    projectId: fx.project,
+    createdByUserId: fx.other,
+    visibility: "project",
+  });
+
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    try {
+      expect((await reader.read()).done).toBe(false);
+      for (const visibility of ["private", "project"]) {
+        await pool.query(
+          "UPDATE scratch_runs SET visibility=$1 WHERE run_id=$2",
+          [visibility, runId],
+        );
+        const frame = parseFrame(
+          decoder.decode((await reader.read()).value).trim(),
+        );
+
+        expect(frame).toMatchObject({
+          event: "attention.tick",
+          data: {
+            projectIds: [fx.project],
+            changed: expect.arrayContaining(["conversations"]),
+          },
+        });
+        expect(JSON.stringify(frame)).not.toContain(runId);
+      }
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+  }
+}, 10000);
+
 it("refreshes region permissions after losing a project role with the same counts and visible project IDs", async () => {
   const controller = new AbortController();
   const membership = randomUUID();
@@ -1270,7 +1320,13 @@ it("refreshes region permissions after losing a project role with the same count
           decisions: initial.data?.decisions,
           updates: initial.data?.updates,
           reviews: initial.data?.reviews,
-          changed: ["decisions", "work", "activity", "reviews"],
+          changed: [
+            "decisions",
+            "work",
+            "activity",
+            "reviews",
+            "conversations",
+          ],
           projectIds: [],
         },
       });

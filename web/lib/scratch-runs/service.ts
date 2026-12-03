@@ -73,6 +73,10 @@ import {
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
 import {
+  PRIVATE_SCRATCH_BRANCH_PREFIX,
+  resolveVisibleProjectBase,
+} from "@/lib/scratch-runs/project-git-visibility";
+import {
   defaultRunSessionValues,
   resolveRunner,
   type RunnerCatalogEntry,
@@ -195,7 +199,6 @@ import {
   headCommit,
   removeBranch,
   removeWorktree,
-  resolveBaseCommit,
 } from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -440,11 +443,23 @@ async function validateLinkedTask(
 
 function resolveScratchBranch(args: {
   body: ScratchLaunchInput;
-  project: any;
+  project: Readonly<{ branchPrefix: string; slug: string }>;
   runId: string;
+  visibility: ScratchVisibility;
 }): string {
   const requested = args.body.branchName?.trim() ?? "";
 
+  if (args.visibility === "private") {
+    if (requested) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Private Scratch uses a managed branch",
+        { details: { reason: "private_scratch_managed_branch" } },
+      );
+    }
+
+    return `${PRIVATE_SCRATCH_BRANCH_PREFIX}${args.runId}`;
+  }
   if (requested.length > 0) return requested;
 
   return deriveScratchBranchName({
@@ -977,26 +992,24 @@ export async function* launchScratchRunStaged(
 
   if (args.body.productSource && !launchKey)
     throw new MaisterError("CONFIG", "Product source requires a launch intent");
+  const uploadDigests = launchKey
+    ? (args.uploadedFiles ?? []).map((file) => ({
+        name: file.fileName,
+        type: file.mimeType,
+        digest: createHash("sha256").update(file.bytes).digest("hex"),
+      }))
+    : [];
+  const { visibility: requestedVisibility, ...originalBody } = args.body;
+  const digestLaunch = (body: ScratchLaunchInput): string =>
+    createHash("sha256")
+      .update(
+        canonicalCommandJson(
+          JSON.parse(JSON.stringify({ body, uploads: uploadDigests })),
+        ),
+      )
+      .digest("hex");
   const launchDigest = launchKey
-    ? createHash("sha256")
-        .update(
-          canonicalCommandJson(
-            JSON.parse(
-              JSON.stringify({
-                body: {
-                  ...args.body,
-                  visibility: effectiveVisibility,
-                },
-                uploads: (args.uploadedFiles ?? []).map((file) => ({
-                  name: file.fileName,
-                  type: file.mimeType,
-                  digest: createHash("sha256").update(file.bytes).digest("hex"),
-                })),
-              }),
-            ),
-          ),
-        )
-        .digest("hex")
+    ? digestLaunch({ ...originalBody, visibility: effectiveVisibility })
     : null;
 
   async function replay(tx: Db): Promise<ScratchRunResponse | null> {
@@ -1031,7 +1044,14 @@ export async function* launchScratchRunStaged(
       .limit(1);
 
     if (!receipt) return null;
-    if (receipt.digest !== launchDigest) {
+    // Before migration 0440 every project scratch was shared, and its receipt
+    // covered the original body without a visibility field.
+    const replayedLegacyReceipt =
+      receipt.digest !== launchDigest &&
+      requestedVisibility !== "private" &&
+      receipt.digest === digestLaunch(originalBody);
+
+    if (receipt.digest !== launchDigest && !replayedLegacyReceipt) {
       throw new MaisterError(
         "CONFLICT",
         "The launch key was already used for different input",
@@ -1049,6 +1069,7 @@ export async function* launchScratchRunStaged(
         projectId: project.id,
         actorId: args.userId,
         visibility: receipt.visibility,
+        legacyReceipt: replayedLegacyReceipt,
       },
       "scratch launch replay",
     );
@@ -1125,17 +1146,27 @@ export async function* launchScratchRunStaged(
   await assertScratchCapacityAvailable({ db });
 
   const runId = randomUUID();
-  const branch = resolveScratchBranch({ body: args.body, project, runId });
+  const branch = resolveScratchBranch({
+    body: args.body,
+    project,
+    runId,
+    visibility: effectiveVisibility,
+  });
   const baseCommit = hostPreparesWorkspace
     ? await observeSelectedWorkspaceRevision(
         project.id,
         args.body.baseBranch,
         transportForExecutionHost(placementHost, hosts.transport),
       )
-    : await resolveBaseCommit({
-        projectRepoPath: project.repoPath,
-        baseRef: args.body.baseBranch,
-      });
+    : await resolveVisibleProjectBase(
+        {
+          db,
+          projectId: project.id,
+          repoPath: project.repoPath,
+          viewerUserId: effectiveVisibility === "private" ? args.userId : null,
+        },
+        args.body.baseBranch,
+      );
 
   if (
     !hostPreparesWorkspace &&
@@ -1401,7 +1432,7 @@ export async function* launchScratchRunStaged(
     projectRepoPath: project.repoPath,
     branch,
     worktreePath,
-    startPoint: args.body.baseBranch,
+    startPoint: baseCommit,
     provenance: {
       version: 2,
       runId,
@@ -3227,35 +3258,28 @@ async function appendScratchUserMessage(args: {
   // project-less local-package assistant run is bound to its launching user AND
   // requires a live working-dir lock to drive a turn — so no other active user
   // (and not the launcher after a lock takeover) can write into the locked dir.
-  if (run.projectId) {
-    if (args.operatorUserId) {
-      const auth = await authorizeProjectScratchRun(
-        args.db,
-        args.runId,
-        args.operatorUserId,
-        "operateScratchRun",
-      );
+  const operatorUserId = run.projectId ? args.operatorUserId : undefined;
+  const actorUserId = operatorUserId ?? (await requireActiveSession()).id;
+  const authorizeProjectMessage = async (db: Db): Promise<void> => {
+    const auth = await authorizeProjectScratchRun(
+      db,
+      args.runId,
+      actorUserId,
+      "operateScratchRun",
+      operatorUserId ? undefined : { authMode: "session" },
+    );
 
-      if (auth.createdByUserId !== args.operatorUserId) {
-        throw unavailableScratchRun();
-      }
-    } else {
-      const sessionUser = await requireActiveSession();
-
-      await authorizeProjectScratchRun(
-        args.db,
-        args.runId,
-        sessionUser.id,
-        "operateScratchRun",
-        { authMode: "session" },
-      );
+    if (operatorUserId && auth.createdByUserId !== operatorUserId) {
+      throw unavailableScratchRun();
     }
-  } else {
-    const user = await requireActiveSession();
+  };
 
+  if (run.projectId) {
+    await authorizeProjectMessage(args.db);
+  } else {
     await assertLocalPackageAssistantActor(
       run,
-      user.id,
+      actorUserId,
       { requireLock: true },
       args.db,
     );
@@ -3278,6 +3302,8 @@ async function appendScratchUserMessage(args: {
   try {
     return await args.db.transaction(async (tx: Db) => {
       await lockScratchRunRows(tx, args.runId);
+
+      if (run.projectId) await authorizeProjectMessage(tx);
 
       const {
         run: lockedRun,

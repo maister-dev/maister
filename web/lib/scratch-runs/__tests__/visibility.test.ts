@@ -556,7 +556,7 @@ describe("runIdVisibleToViewerSql", () => {
     );
 
     expect(domainEventQuery.sql).toContain('"domain_events"."run_id" IS NULL');
-    expect(domainEventQuery.sql).toContain("_vis_sr.created_by_user_id = $1");
+    expect(domainEventQuery.sql).toContain('"_vis_sr".created_by_user_id = $1');
     expect(domainEventQuery.params).toEqual(["user-1"]);
 
     const runColumnQuery = dialect.sqlToQuery(
@@ -564,7 +564,7 @@ describe("runIdVisibleToViewerSql", () => {
     );
 
     expect(runColumnQuery.sql).toContain('"runs"."id" IS NULL');
-    expect(runColumnQuery.sql).toContain("_vis_sr.visibility = 'project'");
+    expect(runColumnQuery.sql).toContain(`"_vis_sr".visibility = 'project'`);
     expect(runColumnQuery.params).toEqual([]);
 
     const rawSqlQuery = dialect.sqlToQuery(

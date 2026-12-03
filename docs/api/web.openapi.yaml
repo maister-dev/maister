@@ -8288,7 +8288,8 @@ paths:
         Requires an active session (`requireActiveSession` — session-authed and
         project-read-scoped; an unauthenticated request returns `401`). Returns
         only projects, platform ACP runners, base branches, and capabilities
-        visible to the caller. Secret provider fields are never returned.
+        visible to the caller. The shared branch catalog omits private Scratch
+        refs and unrecognized managed refs. Secret provider fields are never returned.
         Optional `projectId` filters the response after membership is verified
         — a project outside the caller's visible set returns `409`
         (`PRECONDITION`). Response values are hints for the launcher;
@@ -8338,7 +8339,9 @@ paths:
         `{ visibility: "private", linkedTaskId }` is refused `409 PRECONDITION`
         with `{ reason: "linked_task_requires_project_visibility" }`, and
         effective `visibility` is included in `launchDigest` for `launchKey`
-        replay parity). Body-controlled identifiers are
+        replay parity). A private launch reserves an opaque managed branch.
+        An explicit private branch name returns `409 PRECONDITION` with
+        `details.reason: private_scratch_managed_branch`. Body-controlled identifiers are
         limited to project, optional runner override, optional linked task,
         branch choices,
         attachments, and selected capability ids. The body MUST NOT include
@@ -8565,7 +8568,7 @@ paths:
       tags: [scratch-runs]
       summary: (Implemented — ADR-233) Update per-conversation visibility
       description: |
-        Author-only governance route (`authorizeProjectScratchRun` with
+        Requires a same-origin session. Author-only governance route (`authorizeProjectScratchRun` with
         `operateScratchRun` plus `created_by_user_id === viewer.id`). Acquires
         `lockScratchRunRows(tx, runId)`. Transitioning `project -> private`
         is refused `409 CONFLICT { reason: "scratch_linked_to_task" }` if
@@ -8627,7 +8630,7 @@ paths:
       tags: [scratch-runs]
       summary: (Implemented — ADR-233) Link a scratch run to a project task and promote visibility
       description: |
-        Requires `authorizeProjectScratchRun(operateScratchRun)` and verifies
+        Requires a same-origin session and `authorizeProjectScratchRun(operateScratchRun)`. It verifies
         `taskId` belongs to `run.projectId`. Acquires `lockScratchRunRows(tx, runId)`,
         sets `linked_task_id = taskId`, and atomically promotes `private -> project`
         in the same transaction. Re-linking the same `taskId` returns idempotent
@@ -21764,7 +21767,7 @@ paths:
       tags: [admin]
       summary: (Implemented — ADR-233) Operationally stop an active execution slot as global admin
       description: |
-        Requires global administrator (`requireGlobalRole("admin")`). Stops an
+        Requires a same-origin global administrator session. Company Run cancellation also requires the current Company action authority and is recorded by the native cancellation owner before host teardown. Stops an
         active run slot (`Pending`, `Running`, `NeedsInput`, `NeedsInputIdle`,
         `HumanWorking`) — including another user's `private` scratch run via
         `stopOperationalSlotAsAdmin` (`promoteNextPending` slot release) —
@@ -37475,8 +37478,8 @@ components:
         branches:
           type: array
           description: |
-            All branches in the selected project's repository
-            (`listBranches(project.repoPath)`), the server-state allow-list a
+            Branches in the selected project's repository eligible for shared
+            launch, excluding private Scratch refs. This is the server-side allow-list a
             base/target branch is validated against at launch and promote.
           items: { type: string }
         defaultBaseBranch:
@@ -38109,7 +38112,7 @@ components:
         launchKey:
           type: string
           format: uuid
-          description: Optional per-user and per-project launch intent. Repeating the same keyed input opens the original Run. Changed input under the same key returns CONFLICT.
+          description: Optional per-user and per-project launch intent. Repeating the same keyed input opens the original Run. Receipts from before migration 0440 replay their original input with implicit Project team visibility. Changed input under the same key returns CONFLICT.
         productSource:
           type: object
           additionalProperties: false
@@ -38123,7 +38126,7 @@ components:
           type: string
           minLength: 0
           maxLength: 255
-          description: Optional explicit branch. Omit or send an empty string to use the generated scratch branch fallback.
+          description: Optional explicit branch for Project team launches. Private launches use an opaque managed branch.
         name: { type: string, maxLength: 200 }
         runnerId:
           type: string

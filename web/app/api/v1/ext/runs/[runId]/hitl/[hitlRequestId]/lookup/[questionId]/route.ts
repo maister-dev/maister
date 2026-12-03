@@ -2,13 +2,16 @@ import "server-only";
 
 import type { NextRequest, NextResponse } from "next/server";
 
+import {
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "@/app/api/v1/ext/runs/[runId]/ext-run-visibility";
 import { privateJson, privateErrorResponse } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { admitCompanyHitlRun } from "@/lib/runs/personal-hitl-reader";
 import { readRunStructuredAskOptions } from "@/lib/services/structured-ask-options";
 import { handleExt } from "@/lib/tokens/ext-handler";
-import { runProjectResolver } from "@/lib/tokens/run-project";
 
 type RouteParams = {
   params: Promise<{ runId: string; hitlRequestId: string; questionId: string }>;
@@ -30,7 +33,7 @@ export async function GET(
       requireScope: true,
       allowGlobalActorWithoutProject: true,
       admitProjectlessResource: admitCompanyHitlRun(selectors.runId),
-      resolveProjectId: runProjectResolver(selectors.runId),
+      resolveProjectId: visibleRunProjectResolver(selectors.runId),
       endpoint,
       method: "GET",
       db,
@@ -46,6 +49,9 @@ export async function GET(
 
         return privateJson(page);
       } catch (error) {
+        const hidden = extRunUnavailableTo404(error);
+
+        if (hidden) return hidden;
         if (
           isMaisterError(error) &&
           error.details?.reason === "structured_ask_lookup_unavailable"

@@ -3,7 +3,7 @@ import type { ExecutionHosts } from "@/lib/execution-host";
 import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +12,20 @@ import { promisify } from "node:util";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { canonicalCommandJson } from "../../../../runtime/command-json";
+
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { resolveWorkspaceRefCommittish } from "@/lib/agents/launch";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { preserveWorktree } from "@/lib/gc/preserve";
+import {
+  listVisibleProjectBranches,
+  resolveVisibleProjectBase,
+  scratchGitIsShared,
+} from "@/lib/scratch-runs/project-git-visibility";
+import { openTranscriptMessageContent } from "@/lib/runs/transcript-message-content";
 import {
   launchScratchRunStaged,
   type ScratchRunResponse,
@@ -31,6 +41,7 @@ import {
   linkScratchRunToTask,
   updateScratchRunVisibility,
 } from "@/lib/scratch-runs/visibility-service";
+import { resolveTaskLaunchBase } from "@/lib/tasks/launch-agent-resolution";
 import {
   seedProjectRow,
   seedRun,
@@ -742,6 +753,125 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     return step.value;
   }
 
+  it("authorizes local Scratch Git sources through their current visibility", async () => {
+    sessionState.userId = authorId;
+    const { runId } = await runStagedLaunch(
+      baseLaunchInput({ name: "Private draft" }),
+      authorId,
+    );
+    const [workspace] = await db
+      .select({
+        branch: schema.workspaces.branch,
+        path: schema.workspaces.worktreePath,
+      })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.runId, runId));
+
+    if (!workspace?.path) throw new Error("Missing Scratch worktree");
+    await git(
+      workspace.path,
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "Fixture revision",
+    );
+    const commit = (await git(workspace.path, "rev-parse", "HEAD")).trim();
+    const source = { db, projectId: launchProjectId, repoPath: launchRepoPath };
+    const reader = { ...source, viewerUserId: memberId };
+    const [project] = await db
+      .select()
+      .from(schema.projects)
+      .where(eq(schema.projects.id, launchProjectId));
+
+    if (!project) throw new Error("Missing Scratch project");
+    const taskBase = () =>
+      resolveTaskLaunchBase(
+        db,
+        project,
+        {
+          workspace: "worktree",
+          baseBranch: workspace.branch,
+          targetBranch: "main",
+        },
+        {},
+      );
+    const agentBase = () =>
+      resolveWorkspaceRefCommittish(db, {
+        projectId: launchProjectId,
+        repoPath: launchRepoPath,
+        agentId: "fixture",
+        workspaceRef: workspace.branch,
+        trigger: { source: "manual" },
+      });
+
+    expect(workspace.branch).toBe(`maister/private-scratch/${runId}`);
+    expect(await listVisibleProjectBranches(reader)).not.toContain(
+      workspace.branch,
+    );
+    await expect(taskBase()).rejects.toMatchObject({
+      details: { reason: "launch_target_unavailable" },
+    });
+    await expect(agentBase()).rejects.toMatchObject({
+      details: { reason: "project_git_source_unavailable" },
+    });
+    await expect(
+      resolveVisibleProjectBase(reader, commit),
+    ).rejects.toMatchObject({
+      details: { reason: "project_git_source_unavailable" },
+    });
+    sessionState.userId = memberId;
+    await expect(
+      runStagedLaunch(
+        baseLaunchInput({ baseBranch: workspace.branch }),
+        memberId,
+      ),
+    ).rejects.toMatchObject({
+      details: { reason: "project_git_source_unavailable" },
+    });
+
+    await expect(
+      resolveVisibleProjectBase(
+        { ...source, viewerUserId: authorId },
+        workspace.branch,
+      ),
+    ).resolves.toBe(commit);
+
+    const bare = join(tmpRoot, "scratch-archive-remote");
+
+    await execFileAsync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    await git(workspace.path, "remote", "add", "origin", bare);
+    try {
+      const archive = await preserveWorktree({
+        runId,
+        branch: workspace.branch,
+        worktreePath: workspace.path,
+        parentRepoPath: launchRepoPath,
+        baseRef: "main",
+        archivePush: true,
+        authorizeArchivePush: () => scratchGitIsShared(db, runId),
+      });
+
+      expect(archive).toMatchObject({ ok: true, archivedCommit: commit });
+      expect(await git(bare, "for-each-ref", "refs/heads")).toBe("");
+    } finally {
+      await git(workspace.path, "remote", "remove", "origin");
+    }
+    await updateScratchRunVisibility({
+      db,
+      runId,
+      viewerUserId: authorId,
+      visibility: "project",
+    });
+    expect(await listVisibleProjectBranches(reader)).toContain(
+      workspace.branch,
+    );
+    await expect(taskBase()).resolves.toMatchObject({ baseCommit: commit });
+    await expect(agentBase()).resolves.toBe(commit);
+    await expect(
+      resolveVisibleProjectBase(reader, workspace.branch),
+    ).resolves.toBe(commit);
+  });
+
   it("defaults new project scratch launch to 'private', respects explicit 'project', and defaults omitted visibility with linkedTaskId to 'project'", async () => {
     sessionState.userId = authorId;
     const linkedTaskId = randomUUID();
@@ -858,6 +988,32 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
+  it("replays a retained launch receipt written before visibility was added", async () => {
+    sessionState.userId = authorId;
+    const launchKey = randomUUID();
+    const original = baseLaunchInput({ launchKey });
+    const digest = createHash("sha256")
+      .update(canonicalCommandJson({ body: original, uploads: [] }))
+      .digest("hex");
+    const { runId } = await seedScratchRun(db, {
+      projectId: launchProjectId,
+      createdByUserId: authorId,
+      visibility: "project",
+    });
+
+    await db
+      .update(schema.scratchRuns)
+      .set({ launchKey, launchDigest: digest })
+      .where(eq(schema.scratchRuns.runId, runId));
+    const replay = await runStagedLaunch(original, authorId);
+
+    expect(replay.runId).toBe(runId);
+    expect(replay.status.visibility).toBe("project");
+    await expect(
+      runStagedLaunch({ ...original, visibility: "private" }, authorId),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("enforces visibility in sendScratchUserMessage: denies non-author and global admin on private with 404 run_unavailable, allows author and project teammates", async () => {
     const privateSeed = await seedScratchRun(db, {
       projectId: launchProjectId,
@@ -944,5 +1100,110 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
 
     expect(memberSent.ok).toBe(true);
     expect(memberSent.delivery).toBe("queued");
+  });
+
+  it("rejects a teammate's pending message after the author hides the conversation", async () => {
+    const { runId } = await seedScratchRun(db, {
+      projectId: launchProjectId,
+      createdByUserId: authorId,
+      visibility: "project",
+      dialogStatus: "Running",
+      repoPath: launchRepoPath,
+    });
+
+    await db.insert(schema.runSessions).values({
+      id: randomUUID(),
+      runId,
+      sessionName: "default",
+      hostSessionId: `sup-${runId}`,
+      capabilityAgent: "claude",
+    });
+
+    const enteredHostBinding = Promise.withResolvers<void>();
+    const continueHostBinding = Promise.withResolvers<void>();
+    const delayedHosts: ExecutionHosts = {
+      ...hosts,
+      async executionFor(id, options) {
+        enteredHostBinding.resolve();
+        await continueHostBinding.promise;
+
+        return hosts.executionFor(id, options);
+      },
+    };
+
+    sessionState.userId = memberId;
+    const sending = sendScratchUserMessage({
+      runId,
+      body: {
+        content: "Follow up on the shared conversation",
+        attachments: [],
+      },
+      executionHosts: delayedHosts,
+    });
+
+    try {
+      await Promise.race([
+        enteredHostBinding.promise,
+        sending.then(() => {
+          throw new Error("Message admission finished before host binding");
+        }),
+      ]);
+      await updateScratchRunVisibility({
+        db,
+        runId,
+        viewerUserId: authorId,
+        visibility: "private",
+      });
+    } finally {
+      continueHostBinding.resolve();
+    }
+
+    await expect(sending).rejects.toSatisfy(isRunUnavailableError);
+    expect(
+      await db
+        .select()
+        .from(schema.runMessages)
+        .where(eq(schema.runMessages.runId, runId)),
+    ).toHaveLength(0);
+  });
+
+  it("revokes a teammate's transcript download before releasing the next chunk", async () => {
+    const { runId } = await seedScratchRun(db, {
+      projectId: launchProjectId,
+      createdByUserId: authorId,
+      visibility: "project",
+    });
+    const messageId = randomUUID();
+    const content = `${"x".repeat(16 * 1024)}Tail of conversation`;
+
+    await db.insert(schema.runMessages).values({
+      id: messageId,
+      runId,
+      sequence: 1,
+      role: "assistant",
+      content,
+    });
+    const download = await openTranscriptMessageContent({
+      userId: memberId,
+      runId,
+      messageId,
+      attempt: undefined,
+      signal: new AbortController().signal,
+      onError: () => {},
+    });
+    const reader = download.body.getReader();
+    const first = await reader.read();
+
+    expect(first.done).toBe(false);
+    expect(first.value?.length).toBeGreaterThan(0);
+    expect(first.value?.length).toBeLessThan(download.bytes);
+    await updateScratchRunVisibility({
+      db,
+      runId,
+      viewerUserId: authorId,
+      visibility: "private",
+    });
+
+    await expect(reader.read()).rejects.toSatisfy(isRunUnavailableError);
   });
 });

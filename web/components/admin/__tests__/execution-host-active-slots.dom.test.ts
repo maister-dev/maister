@@ -54,7 +54,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(): Promise<void> {
+async function mount(
+  slots: readonly AdminActiveSlot[] = [slot],
+): Promise<void> {
   vi.stubGlobal("matchMedia", (media: string) => ({
     media,
     matches: false,
@@ -76,7 +78,7 @@ async function mount(): Promise<void> {
     children: createElement(
       FeedbackProvider,
       null,
-      createElement(ExecutionHostActiveSlots, { slots: [slot] }),
+      createElement(ExecutionHostActiveSlots, { slots }),
     ),
   };
 
@@ -101,7 +103,7 @@ describe("ExecutionHostActiveSlots", () => {
       expect(host.textContent).toContain(text);
     }
     expect(host.querySelector("a")).toBeNull();
-    expect(host.textContent).not.toContain(slot.runId);
+    expect(host.textContent).toContain(slot.runId);
   });
 
   it("stops a slot only after confirmation, then refreshes the view", async () => {
@@ -115,15 +117,16 @@ describe("ExecutionHostActiveSlots", () => {
     );
 
     vi.stubGlobal("fetch", fetcher);
-    await mount();
+    await mount([slot, { ...slot, runId: "second-private-slot" }]);
     const stop = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Stop run"]',
+      'button[aria-label="Stop run second-private-slot"]',
     )!;
 
     await act(async () => stop.click());
     const dialog = document.querySelector('[role="dialog"]')!;
 
     expect(dialog.textContent).toContain("Stop this run?");
+    expect(dialog.textContent).toContain("second-private-slot");
     expect(fetcher).not.toHaveBeenCalled();
     const confirm = Array.from(dialog.querySelectorAll("button")).find(
       (button) => button.textContent === "Stop run",
@@ -131,7 +134,7 @@ describe("ExecutionHostActiveSlots", () => {
 
     await act(async () => confirm.click());
     expect(fetcher).toHaveBeenCalledExactlyOnceWith(
-      "/api/admin/execution-host/slots/private-slot/stop",
+      "/api/admin/execution-host/slots/second-private-slot/stop",
       { method: "POST" },
     );
     expect(document.querySelector('[role="dialog"]')).toBeNull();

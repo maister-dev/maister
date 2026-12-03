@@ -76,6 +76,7 @@ import {
 } from "@/lib/execution-host";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { scratchGitIsShared } from "@/lib/scratch-runs/project-git-visibility";
 import { queuedConditionResumeExists } from "@/lib/waits/close";
 import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
 import {
@@ -319,6 +320,7 @@ export type WorkbenchLifecycleDeps = {
     baseRef: string;
     runId: string;
     archivePush?: boolean;
+    authorizeArchivePush?: () => Promise<boolean>;
   }) => Promise<PreserveResult>;
   worktreeExists: (worktreePath: string) => Promise<boolean>;
   recordArchive: (args: RecordArchiveInput) => Promise<void>;
@@ -734,6 +736,9 @@ async function preservePresentWorkspace(
     // ADR-181 D17: operator archive/drop honour MAISTER_GC_ARCHIVE_PUSH exactly
     // like GC — the archive ref stays local unless the operator opted in.
     archivePush,
+    ...(ctx.run.runKind === "scratch" && archivePush
+      ? { authorizeArchivePush: () => scratchGitIsShared(db(), runId) }
+      : {}),
   });
 
   if (!result.ok) {

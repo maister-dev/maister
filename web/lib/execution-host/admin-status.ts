@@ -16,7 +16,10 @@ import {
   configuredSelectedExecutionEndpoint,
 } from "./selected-endpoint";
 
+import { assertCompanyRunReadAccessInTransaction } from "@/lib/agents/company-run-read-access";
 import { requireGlobalRole } from "@/lib/authz";
+import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { collectExecutionEventLag } from "@/lib/execution-host/events/lag-read-model";
@@ -24,7 +27,10 @@ import { parseExecutionObservability } from "@/lib/execution-host/events/lag-obs
 import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { getSchedulerClockStatus } from "@/lib/queries/scheduler";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import {
+  isRunUnavailableError,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
 import {
   DEFAULT_SYSTEM_SWEEP_JOB_ID,
   TERMINAL_SCHEDULER_JOB_RUN_STATUSES,
@@ -335,6 +341,7 @@ async function settlePanel<T>(
 type ActiveSlotRow = {
   run_id: string;
   run_kind: "flow" | "agent" | "scratch";
+  company_id: string | null;
   status: string;
   started_at: Date | string;
   project_id: string | null;
@@ -351,6 +358,43 @@ type ActiveSlotRow = {
   cache_read_tokens: number | string | null;
   cache_creation_tokens: number | string | null;
 };
+
+async function readCompanySlotControls(
+  db: AdminStatusDb,
+  companyId: string,
+  runId: string,
+  viewerUserId: string | null,
+): Promise<Pick<AdminActiveSlot, "canOpen" | "canOperationalStop">> {
+  if (viewerUserId === null)
+    return { canOpen: false, canOperationalStop: false };
+
+  try {
+    return await db.transaction(async (tx) => {
+      await assertCompanyRunReadAccessInTransaction(tx, viewerUserId, runId);
+
+      try {
+        await authorizeCompanyUserAction(
+          tx,
+          viewerUserId,
+          companyId,
+          "assignments:cancel",
+        );
+
+        return { canOpen: true, canOperationalStop: true };
+      } catch (error) {
+        if (!isMaisterError(error) || error.code !== "UNAUTHORIZED")
+          throw error;
+
+        return { canOpen: true, canOperationalStop: false };
+      }
+    });
+  } catch (error) {
+    if (!isRunUnavailableError(error) && !isRunKnowledgeUnavailable(error))
+      throw error;
+
+    return { canOpen: false, canOperationalStop: false };
+  }
+}
 
 async function listActiveSlots(
   db: AdminStatusDb,
@@ -380,6 +424,7 @@ async function listActiveSlots(
     SELECT
       r.id AS run_id,
       r.run_kind,
+      r.company_id,
       r.status,
       r.started_at,
       p.id AS project_id,
@@ -424,9 +469,10 @@ async function listActiveSlots(
     now,
   );
 
-  let anonymizedPrivateCount = 0;
+  const slots: AdminActiveSlot[] = [];
 
-  const slots = rows.map((row): AdminActiveSlot => {
+  // Each Company check takes short-lived authority locks under its own transaction.
+  for (const row of rows) {
     const type: AdminActiveSlotType =
       row.run_kind === "scratch"
         ? row.is_project_scratch
@@ -434,10 +480,15 @@ async function listActiveSlots(
           : "private_scratch"
         : row.run_kind;
 
-    if (type === "private_scratch" && !row.can_open) {
-      anonymizedPrivateCount += 1;
-    }
-
+    const controls =
+      row.company_id === null
+        ? { canOpen: row.can_open, canOperationalStop: true }
+        : await readCompanySlotControls(
+            db,
+            row.company_id,
+            row.run_id,
+            viewerUserId,
+          );
     const timing = timings.get(row.run_id);
     const startedDate =
       row.started_at instanceof Date
@@ -451,7 +502,7 @@ async function listActiveSlots(
     const cacheReadTokens = Number(row.cache_read_tokens ?? 0);
     const cacheCreationTokens = Number(row.cache_creation_tokens ?? 0);
 
-    return {
+    slots.push({
       runId: row.run_id,
       type,
       status: row.status,
@@ -482,22 +533,23 @@ async function listActiveSlots(
         totalTokens:
           inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens,
       },
-      title: row.can_open ? row.slot_title : null,
-      href: row.can_open
+      title: controls.canOpen ? row.slot_title : null,
+      href: controls.canOpen
         ? row.run_kind === "scratch"
           ? `/scratch-runs/${row.run_id}`
           : `/runs/${row.run_id}`
         : null,
-      canOpen: Boolean(row.can_open),
-      canOperationalStop: true,
-    };
-  });
+      ...controls,
+    });
+  }
 
   logger.debug(
     {
       adminUserId: viewerUserId,
       totalActiveSlots: slots.length,
-      anonymizedPrivateCount,
+      anonymizedPrivateCount: slots.filter(
+        (slot) => slot.type === "private_scratch" && !slot.canOpen,
+      ).length,
     },
     "admin active slots collected",
   );

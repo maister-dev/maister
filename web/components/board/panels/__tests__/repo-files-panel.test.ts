@@ -26,7 +26,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RepoFilesPanel } from "@/components/board/panels/repo-files-panel";
 import { requireProjectAction } from "@/lib/authz";
-import { localBranchHead, readBlob } from "@/lib/worktree";
+import { MaisterError } from "@/lib/errors";
+import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
+import { readBlob } from "@/lib/worktree";
 
 const labels = {
   forbidden: "You do not have access to repository files",
@@ -53,7 +55,11 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/authz", () => ({
-  requireProjectAction: vi.fn(async () => ({ role: "member" })),
+  requireProjectAction: vi.fn(),
+}));
+vi.mock("@/lib/db/client", () => ({ getDb: vi.fn() }));
+vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
+  resolveVisibleProjectBase: vi.fn(),
 }));
 
 // Keep the REAL repoRelPathSchema (so a `../` path is rejected BEFORE readBlob);
@@ -65,7 +71,6 @@ vi.mock("@/lib/worktree", async () => {
   return {
     repoRelPathSchema: actual.repoRelPathSchema,
     readBlob: vi.fn(),
-    localBranchHead: vi.fn(async () => "a".repeat(40)),
   };
 });
 
@@ -77,7 +82,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(requireProjectAction).mockResolvedValue({
     role: "member",
-  } as unknown as Awaited<ReturnType<typeof requireProjectAction>>);
+    user: {
+      id: "user-1",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    },
+  });
+  vi.mocked(resolveVisibleProjectBase).mockResolvedValue("a".repeat(40));
 });
 
 async function render(args: {
@@ -110,13 +122,17 @@ describe("RepoFilesPanel — viewer gate (canReadRepoFiles=false)", () => {
     expect(html).not.toContain('data-testid="file-tree"');
     expect(requireProjectAction).not.toHaveBeenCalled();
     expect(readBlob).not.toHaveBeenCalled();
-    expect(localBranchHead).not.toHaveBeenCalled();
+    expect(resolveVisibleProjectBase).not.toHaveBeenCalled();
   });
 });
 
 describe("RepoFilesPanel — member access (canReadRepoFiles=true)", () => {
   it("shows a local error when the branch has no commit yet", async () => {
-    vi.mocked(localBranchHead).mockResolvedValueOnce(null);
+    vi.mocked(resolveVisibleProjectBase).mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Git source is unavailable", {
+        details: { reason: "project_git_source_unavailable" },
+      }),
+    );
     const html = await render({ canReadRepoFiles: true, file: null });
 
     expect(html).toContain(labels.loadError);
@@ -186,9 +202,13 @@ describe("RepoFilesPanel — member access (canReadRepoFiles=true)", () => {
       path: "src/x.ts",
       maxBytes: 524288,
     });
-    expect(localBranchHead).toHaveBeenCalledWith({
-      projectRepoPath: "/repos/acme",
-      branch: "feature-x",
-    });
+    expect(resolveVisibleProjectBase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoPath: "/repos/acme",
+        projectId: "project-1",
+        viewerUserId: "user-1",
+      }),
+      "feature-x",
+    );
   });
 });

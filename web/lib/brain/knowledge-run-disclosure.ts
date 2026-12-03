@@ -364,14 +364,19 @@ async function cancelUnservedContent(
   throw error;
 }
 
-/** Native streams authorize each requested chunk after its asynchronous read, without holding DB locks over network waits. */
+/** Recheck source and caller-supplied content authority before releasing delayed bytes. */
 export async function protectRunKnowledgeStream(
   db: SqlDatabase,
   recipient: KnowledgeRecipient,
   runId: string,
   body: ReadableStream<Uint8Array>,
+  authorizeContent?: () => Promise<void>,
 ): Promise<ReadableStream<Uint8Array>> {
   let governed: boolean;
+  const authorize = async (): Promise<void> => {
+    if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
+    await authorizeContent?.();
+  };
 
   try {
     const [run] = (
@@ -386,11 +391,11 @@ export async function protectRunKnowledgeStream(
 
     if (!run) throw unavailableKnowledgeReference();
     governed = run.governed === true;
-    if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
+    await authorize();
   } catch (error) {
     return cancelUnservedContent(body, error);
   }
-  if (!governed) return body;
+  if (!governed && !authorizeContent) return body;
   const reader = body.getReader();
   let cancelled = false;
 
@@ -408,7 +413,7 @@ export async function protectRunKnowledgeStream(
 
             return;
           }
-          await assertRunKnowledgeDisclosure(db, recipient, runId);
+          await authorize();
           if (!cancelled) controller.enqueue(chunk.value);
         } catch (error) {
           if (cancelled) return;

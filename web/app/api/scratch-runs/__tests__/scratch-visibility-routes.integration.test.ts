@@ -15,7 +15,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schema from "@/lib/db/schema";
-import { releaseAssignmentForRun } from "@/lib/execution-host";
+import {
+  releaseAssignmentForRun,
+  setDefaultTransportForTests,
+} from "@/lib/execution-host";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import {
   launchScratchRunStaged,
@@ -76,6 +79,7 @@ type Routes = {
   interruptPost: typeof import("@/app/api/scratch-runs/[runId]/interrupt/route").POST;
   discardPost: typeof import("@/app/api/scratch-runs/[runId]/discard/route").POST;
   recoverPost: typeof import("@/app/api/scratch-runs/[runId]/recover/route").POST;
+  adminStopPost: typeof import("@/app/api/admin/execution-host/slots/[runId]/stop/route").POST;
 };
 
 let routes: Routes;
@@ -89,7 +93,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 function jsonReq(url: string, method: string, body?: unknown): NextRequest {
   return new NextRequest(`http://localhost${url}`, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://localhost" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
@@ -277,6 +281,7 @@ beforeAll(async () => {
     interruptMod,
     discardMod,
     recoverMod,
+    adminStopMod,
   ] = await Promise.all([
     import("@/app/api/scratch-runs/route"),
     import("@/app/api/scratch-runs/[runId]/route"),
@@ -288,6 +293,7 @@ beforeAll(async () => {
     import("@/app/api/scratch-runs/[runId]/interrupt/route"),
     import("@/app/api/scratch-runs/[runId]/discard/route"),
     import("@/app/api/scratch-runs/[runId]/recover/route"),
+    import("@/app/api/admin/execution-host/slots/[runId]/stop/route"),
   ]);
 
   routes = {
@@ -302,6 +308,7 @@ beforeAll(async () => {
     interruptPost: interruptMod.POST,
     discardPost: discardMod.POST,
     recoverPost: recoverMod.POST,
+    adminStopPost: adminStopMod.POST,
   };
 }, 180_000);
 
@@ -700,6 +707,84 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
         runCtx(runId),
       ),
     );
+  });
+
+  it("requires same-origin authority before changing visibility or linking a task", async () => {
+    const runId = await launchPrivateScratch();
+    const taskId = randomUUID();
+
+    await db.insert(schema.tasks).values({
+      id: taskId,
+      projectId,
+      number: 901,
+      title: "Same-origin task",
+      prompt: "Review",
+    });
+
+    for (const [handler, route, method, payload] of [
+      [
+        routes.visibilityPatch,
+        "visibility",
+        "PATCH",
+        { visibility: "project" },
+      ],
+      [routes.linkTaskPost, "link-task", "POST", { taskId }],
+    ] as const) {
+      const res = await handler(
+        new NextRequest(`http://localhost/api/scratch-runs/${runId}/${route}`, {
+          method,
+          headers: {
+            "content-type": "application/json",
+            origin: "https://foreign.example",
+          },
+          body: JSON.stringify(payload),
+        }),
+        runCtx(runId),
+      );
+
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({
+        code: "UNAUTHORIZED",
+        details: { reason: "launch_interactive_origin_required" },
+      });
+    }
+    const row = await testDatabase.pool.query(
+      "SELECT visibility, linked_task_id FROM scratch_runs WHERE run_id = $1",
+      [runId],
+    );
+
+    expect(row.rows).toEqual([{ visibility: "private", linked_task_id: null }]);
+  });
+
+  it("admin stops an assigned private Scratch session and releases its execution assignment", async () => {
+    const runId = await launchPrivateScratch();
+    const before = fake.callsOf("deleteSession").length;
+
+    sessionState.userId = globalAdminId;
+    setDefaultTransportForTests(hosts.transport);
+    try {
+      const stopped = await routes.adminStopPost(
+        jsonReq(`/api/admin/execution-host/slots/${runId}/stop`, "POST"),
+        runCtx(runId),
+      );
+
+      expect(stopped.status, await stopped.clone().text()).toBe(200);
+      expect(await stopped.json()).toEqual({
+        ok: true,
+        runId,
+        runStatus: "Review",
+        supervisorStopped: true,
+      });
+      expect(fake.callsOf("deleteSession")).toHaveLength(before + 1);
+      const claims = await testDatabase.pool.query<{ state: string }>(
+        "SELECT state FROM execution_assignments WHERE run_id = $1",
+        [runId],
+      );
+
+      expect(claims.rows).toEqual([{ state: "released" }]);
+    } finally {
+      setDefaultTransportForTests(null);
+    }
   });
 
   it("Suite C (VIS-03, VIS-13, VIS-14, EDGE-VIS-06, EDGE-VIS-07): PATCH /visibility shares, denies non-author, hides, and blocks linked/material scratches", async () => {

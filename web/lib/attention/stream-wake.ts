@@ -22,7 +22,7 @@ const notification = z.union([
     runId: z.string().min(1).optional(),
   }),
   z.strictObject({
-    kind: z.literal("project"),
+    kind: z.enum(["project", "conversation"]),
     projectId: z.string().min(1),
   }),
   z.strictObject({
@@ -145,6 +145,7 @@ function openListener(): Listener {
             : [...owners.values()].flatMap((members) => [...members]);
 
       for (const subscriber of recipients) {
+        if (hint.kind === "conversation") subscriber.version++;
         if (hint.kind === "authority" || hint.kind === "policy") {
           subscriber.version++;
           for (const id of subscriber.projects)

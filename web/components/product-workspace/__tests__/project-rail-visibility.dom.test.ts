@@ -10,8 +10,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AttentionStreamProvider } from "@/components/attention/attention-stream-provider";
 import { ProjectRail } from "@/components/product-workspace/project-rail";
-import { PRODUCT_PROJECT_CONVERSATIONS_CHANGED } from "@/lib/scratch-runs/visibility-contract";
 import en from "@/messages/en.json";
 
 const route = vi.hoisted(() => ({ pathname: "/product/projects/fixture" }));
@@ -74,11 +74,23 @@ const teammate: ProjectConversation = {
 
 const host = document.createElement("div");
 let root: ReturnType<typeof createRoot> | undefined;
+const sources: EventTarget[] = [];
+
+class AttentionSource extends EventTarget {
+  constructor() {
+    super();
+    sources.push(this);
+  }
+
+  close(): void {}
+}
 
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = undefined;
   host.remove();
+  sources.length = 0;
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -93,12 +105,17 @@ async function mount(
   });
   actions.readProjectConversations.mockResolvedValue(page);
   actions.readArchivedProjectConversations.mockResolvedValue([]);
+  vi.stubGlobal("EventSource", AttentionSource);
   document.body.append(host);
   root = createRoot(host);
   const providerProps = {
     locale: "en",
     messages: en,
-    children: createElement(ProjectRail, { projects: [project] }),
+    children: createElement(
+      AttentionStreamProvider,
+      null,
+      createElement(ProjectRail, { projects: [project] }),
+    ),
   };
 
   await act(async () =>
@@ -166,20 +183,49 @@ describe("ProjectRail conversation visibility", () => {
     ).not.toBeNull();
   });
 
-  it("reloads visible rows after the conversation visibility changes", async () => {
-    await mount();
+  it("drops hidden conversation rows from open lists on an attention tick", async () => {
+    await mount(teammate.href);
+    expect(row(teammate.href)).not.toBeNull();
+    const archivedRun = {
+      ...teammate,
+      id: "archived",
+      href: "/scratch-runs/archived",
+    };
+
+    actions.readArchivedProjectConversations.mockResolvedValueOnce([
+      {
+        projectId: project.id,
+        projectName: project.name,
+        projectSlug: project.slug,
+        items: [archivedRun],
+      },
+    ]);
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="product-discussions-archive"] button',
+        )!
+        .click();
+    });
+    expect(row(archivedRun.href)).not.toBeNull();
     actions.readProjectConversations.mockResolvedValueOnce({
-      items: [{ ...mine[0], visibility: "project" }, mine[1]],
+      items: mine,
       next: null,
     });
 
-    await act(async () =>
-      window.dispatchEvent(new Event(PRODUCT_PROJECT_CONVERSATIONS_CHANGED)),
-    );
+    expect(sources).toHaveLength(1);
+    await act(async () => {
+      for (const changed of [["conversations"], ["activity"]]) {
+        sources[0].dispatchEvent(
+          new MessageEvent("attention.tick", {
+            data: JSON.stringify({ changed }),
+          }),
+        );
+      }
+    });
 
-    expect(
-      row(mine[0].href)?.querySelector('[aria-label="Project team"]'),
-    ).not.toBeNull();
+    expect(row(teammate.href)).toBeNull();
+    expect(row(archivedRun.href)).toBeNull();
     expect(
       host.querySelector('button[aria-label="Team conversations"]'),
     ).toBeNull();

@@ -560,7 +560,7 @@ export async function removeBranch(args: BranchRefArgs): Promise<void> {
 
 export async function listBranches(
   projectRepoPath: string,
-  opts?: { includeRemotes?: boolean },
+  opts?: { includeRemotes?: boolean; containsCommit?: string },
 ): Promise<string[]> {
   const repo = validate(absolutePathSchema, projectRepoPath, "projectRepoPath");
 
@@ -568,6 +568,11 @@ export async function listBranches(
     const { stdout } = await runGit(repo, [
       "for-each-ref",
       "--format=%(refname)",
+      ...(opts?.containsCommit === undefined
+        ? []
+        : [
+            `--contains=${validate(gitCommitSchema, opts.containsCommit, "containsCommit")}`,
+          ]),
       "refs/heads",
       ...(opts?.includeRemotes ? ["refs/remotes/origin"] : []),
     ]);

@@ -64,6 +64,7 @@ import {
 } from "@/lib/agents/carrier-launch-authority";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { assertAcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import {
   capabilityRefIdSetsFromRecords,
@@ -178,7 +179,6 @@ import { fetchProjectRemote, listProjectRemotes } from "@/lib/git-remotes";
 import {
   addWorktree,
   assertBaseCommitReachable,
-  listBranches,
   removeWorktree,
   resolveBaseCommit,
 } from "@/lib/worktree";
@@ -1773,7 +1773,12 @@ async function* executeFlowLaunch(
       }
 
       const knownBranches = new Set(
-        await listBranches(project.repoPath, { includeRemotes: true }),
+        await listVisibleProjectBranches({
+          db: _db as ExecutionDb,
+          repoPath: project.repoPath,
+          projectId: project.id,
+          viewerUserId: null,
+        }),
       );
 
       if (!knownBranches.has(base)) {

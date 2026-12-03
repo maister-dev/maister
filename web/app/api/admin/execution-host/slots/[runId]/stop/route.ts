@@ -12,6 +12,7 @@ import {
   isRunUnavailableError,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const log = pino({
   name: "api-admin-slot-stop",
@@ -46,13 +47,14 @@ function httpStatusForAdminStop(code: string, reason?: unknown): number {
 }
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
     await requireGlobalRole("admin");
+    assertInteractiveLaunchOrigin(req);
 
     if (!runIdSchema.safeParse(runId).success) {
       throw unavailableScratchRun();

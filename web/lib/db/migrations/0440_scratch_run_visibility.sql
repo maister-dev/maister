@@ -96,3 +96,17 @@ BEGIN
   RETURN NULL;
 END;
 $$;
+--> statement-breakpoint
+CREATE FUNCTION notify_attention_conversation_visibility() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('maister_attention_wake', jsonb_build_object(
+    'kind', 'conversation', 'projectId', NEW.project_id
+  )::text);
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER attention_conversation_visibility_wake
+  AFTER UPDATE OF visibility ON scratch_runs FOR EACH ROW
+  WHEN (NEW.project_id IS NOT NULL AND NEW.visibility IS DISTINCT FROM OLD.visibility)
+  EXECUTE FUNCTION notify_attention_conversation_visibility();

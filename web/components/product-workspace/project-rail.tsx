@@ -39,6 +39,7 @@ import {
 } from "react";
 
 import { CreateSpaceModal } from "@/components/spaces/create-space-modal";
+import { useConversationAttentionTick } from "@/components/attention/attention-stream-provider";
 import { Button } from "@/components/ui/button";
 import {
   changePersonalArchive,
@@ -817,9 +818,12 @@ function ArchivedDiscussionsFooter({
   );
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const open = expanded ?? hasActiveArchived;
-  const [projectGroups, setProjectGroups] = useState<
-    ArchivedProjectConversationGroup[] | null
-  >(null);
+  const [loaded, setLoaded] = useState<{
+    version: number;
+    groups: ArchivedProjectConversationGroup[];
+  } | null>(null);
+  const projectGroups =
+    loaded?.version === archiveVersion ? loaded.groups : null;
   const [failed, setFailed] = useState(false);
   const [restoreFailed, setRestoreFailed] = useState(false);
   const [busy, startTransition] = useTransition();
@@ -837,7 +841,7 @@ function ArchivedDiscussionsFooter({
 
       return;
     }
-    setProjectGroups(loaded);
+    setLoaded({ version: archiveVersion, groups: loaded });
   }
 
   const loadOnOpen = useEffectEvent((): void => {
@@ -847,20 +851,9 @@ function ArchivedDiscussionsFooter({
     });
   });
 
-  const reloadOnChange = useEffectEvent((): void => {
-    if (!open && projectGroups === null) return;
-    startTransition(async () => {
-      await loadProjectArchives();
-    });
-  });
-
   useEffect(() => {
     if (open) loadOnOpen();
-  }, [open]);
-
-  useEffect(() => {
-    if (archiveVersion > 0) reloadOnChange();
-  }, [archiveVersion]);
+  }, [open, archiveVersion]);
 
   function restoreRun(runId: string): void {
     setRestoreFailed(false);
@@ -1069,6 +1062,7 @@ export function ProjectRail({
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveVersion, setArchiveVersion] = useState(0);
   const [projectRefreshVersion, setProjectRefreshVersion] = useState(0);
+  const conversationTick = useConversationAttentionTick();
   const drag = useRef<{ startX: number; width: number } | null>(null);
   const slug = /^\/(?:product\/)?projects\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
   const activeDiscussionId = /^\/product\/discussions\/([^/]+)$/.exec(
@@ -1093,7 +1087,7 @@ export function ProjectRail({
     return () => {
       current = false;
     };
-  }, [pathname]);
+  }, [pathname, conversationTick]);
 
   useEffect(() => {
     function refreshConversations(): void {
@@ -1203,7 +1197,7 @@ export function ProjectRail({
           activeDiscussionId={activeDiscussionId}
           activeProjectSlug={slug}
           mobile={mobile}
-          refreshVersion={projectRefreshVersion}
+          refreshVersion={projectRefreshVersion + conversationTick}
           runProject={runProject}
           spaces={spaces}
           onArchiveChange={() => setArchiveVersion((v) => v + 1)}
@@ -1227,7 +1221,7 @@ export function ProjectRail({
                 !runProject.project.isOwn
               }
               project={project}
-              refreshVersion={projectRefreshVersion}
+              refreshVersion={projectRefreshVersion + conversationTick}
               onArchiveChange={() => setArchiveVersion((v) => v + 1)}
             />
           ))}
@@ -1243,7 +1237,7 @@ export function ProjectRail({
 
       <ArchivedDiscussionsFooter
         activeDiscussionId={activeDiscussionId}
-        archiveVersion={archiveVersion}
+        archiveVersion={archiveVersion + conversationTick}
         discussions={archivedDiscussions}
         mobile={mobile}
         onRestored={() => setProjectRefreshVersion((v) => v + 1)}

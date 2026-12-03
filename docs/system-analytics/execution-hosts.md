@@ -1502,14 +1502,13 @@ exposing private scratch contents to global administrators:
   `canOpen: false`, and `canOperationalStop: true`. Zero private titles,
   prompts, diffs, or branch names reach the admin DTO or logs.
 - **Operational stop route (`POST /api/admin/execution-host/slots/{runId}/stop`):**
-  Calls `requireGlobalRole("admin")` and `stopOperationalSlotAsAdmin`
-  (`web/lib/runs/stop.ts`, passing the internal-only
+  Requires a same-origin session with `requireGlobalRole("admin")` and uses `stopOperationalSlotAsAdmin`.
+  The service applies scope-specific stop rules, passing the internal-only
   `allowAdminPrivateScratchOperationalStop: true` flag after validating the
-  stoppable status allow-list `{Pending, Running, NeedsInput, NeedsInputIdle, HumanWorking}`),
-  honors `promoteNextPending` concurrency slot release, logs
-  `admin.operational_stop`, and returns strictly
-  `{ ok, runId, runStatus, supervisorStopped }` with zero content fields while
-  all content routes continue returning `404 PRECONDITION { reason: "run_unavailable" }`.
+  stoppable status allow-list `{Pending, Running, NeedsInput, NeedsInputIdle, HumanWorking}`. Company Run controls require current read, source and cancellation authority. Company stop records its native cancellation intent before draining host sessions.
+  Stop invokes `promoteNextPending` for the appropriate pool, logs
+  `admin.operational_stop`, and returns
+  `{ ok, runId, runStatus, supervisorStopped }`. The confirmation identifies the slot by its opaque Run ID. Scratch content routes still enforce their unavailable-resource contract.
 
 ## Expectations
 

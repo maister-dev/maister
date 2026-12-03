@@ -1031,135 +1031,12 @@ describe("Ext-API /api/v1/ext/** scratch visibility (VIS-06)", () => {
     expect(opMsgRes.status, await opMsgRes.clone().text()).toBe(202);
   });
 
-  it("denies non-author personal token, global-admin personal token, and non-personal project token with 404 + omits private scratch from /ext/activity", async () => {
-    const params = Promise.resolve({ runId: privateRunId });
-    const deniedTokens = [
+  it("includes shared runs and omits private runs in the activity pulse for every non-author token", async () => {
+    for (const token of [
       memberPersonalProjectToken,
       adminPersonalProjectToken,
       projectServiceToken,
-    ];
-
-    for (const token of deniedTokens) {
-      expect(
-        (
-          await extRunGet(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}`,
-              "GET",
-              { token },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extRunActivityGet(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/activity`,
-              "GET",
-              { token },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extRunHitlGet(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/hitl`,
-              "GET",
-              { token },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extHitlRespondPost(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/hitl/${privateHitlId}/respond`,
-              "POST",
-              { token, body: { optionId: "allow_once" } },
-            ),
-            {
-              params: Promise.resolve({
-                runId: privateRunId,
-                hitlRequestId: privateHitlId,
-              }),
-            },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extOperatorMsgPost(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/operator-message`,
-              "POST",
-              {
-                token,
-                body: { message: "intrude" },
-                headers: { "idempotency-key": randomUUID() },
-              },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extRunStopPost(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/stop`,
-              "POST",
-              {
-                token,
-                body: {},
-                headers: { "idempotency-key": randomUUID() },
-              },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extRunDiscardPost(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/discard`,
-              "POST",
-              { token },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
-      expect(
-        (
-          await extRunRecoverPost(
-            makeJsonReq(
-              `http://localhost/api/v1/ext/runs/${privateRunId}/recover`,
-              "POST",
-              {
-                token,
-                headers: { "idempotency-key": randomUUID() },
-              },
-            ),
-            { params },
-          )
-        ).status,
-      ).toBe(404);
-
+    ]) {
       const pulseRes = await extActivityGet(
         makeJsonReq("http://localhost/api/v1/ext/activity", "GET", { token }),
       );
@@ -1269,6 +1146,19 @@ describe("Ext-API /api/v1/ext/** scratch visibility (VIS-06)", () => {
 describe("Admin Operational Stop POST /api/admin/execution-host/slots/[runId]/stop (VIS-11)", () => {
   let adminStopPost: typeof import("@/app/api/admin/execution-host/slots/[runId]/stop/route").POST;
 
+  function stopSlot(
+    runId: string,
+    headers: HeadersInit = { origin: "http://localhost" },
+  ): Promise<Response> {
+    return adminStopPost(
+      new Request(
+        `http://localhost/api/admin/execution-host/slots/${runId}/stop`,
+        { method: "POST", headers },
+      ),
+      { params: Promise.resolve({ runId }) },
+    );
+  }
+
   beforeAll(async () => {
     ({ POST: adminStopPost } =
       await import("@/app/api/admin/execution-host/slots/[runId]/stop/route"));
@@ -1277,19 +1167,13 @@ describe("Admin Operational Stop POST /api/admin/execution-host/slots/[runId]/st
   it("rejects non-admins (member and viewer) with 403", async () => {
     for (const nonAdminId of [memberId, viewerId]) {
       sessionState.userId = nonAdminId;
-      const res = await adminStopPost(
-        makeJsonReq(
-          `http://localhost/api/admin/execution-host/slots/${privateRunId}/stop`,
-          "POST",
-        ),
-        { params: Promise.resolve({ runId: privateRunId }) },
-      );
+      const res = await stopSlot(privateRunId);
 
       expect(res.status).toBe(403);
     }
   });
 
-  it("allows global admin to operationally stop an active private scratch with strictly 4 keys, releases slot, and keeps content routes 404", async () => {
+  it("requires same-origin authority to stop a private scratch without exposing content", async () => {
     const activePrivate = await seedScratchRun(db, {
       projectId,
       createdByUserId: authorId,
@@ -1301,13 +1185,19 @@ describe("Admin Operational Stop POST /api/admin/execution-host/slots/[runId]/st
     });
 
     sessionState.userId = globalAdminId;
-    const res = await adminStopPost(
-      makeJsonReq(
-        `http://localhost/api/admin/execution-host/slots/${activePrivate.runId}/stop`,
-        "POST",
-      ),
-      { params: Promise.resolve({ runId: activePrivate.runId }) },
-    );
+    for (const headers of [
+      new Headers(),
+      new Headers({ origin: "https://foreign.example" }),
+    ]) {
+      const denied = await stopSlot(activePrivate.runId, headers);
+
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({
+        code: "UNAUTHORIZED",
+        details: { reason: "launch_interactive_origin_required" },
+      });
+    }
+    const res = await stopSlot(activePrivate.runId);
 
     expect(res.status).toBe(200);
     const json = (await res.json()) as Record<string, unknown>;
@@ -1352,13 +1242,7 @@ describe("Admin Operational Stop POST /api/admin/execution-host/slots/[runId]/st
     });
 
     sessionState.userId = globalAdminId;
-    const res = await adminStopPost(
-      makeJsonReq(
-        `http://localhost/api/admin/execution-host/slots/${donePrivate.runId}/stop`,
-        "POST",
-      ),
-      { params: Promise.resolve({ runId: donePrivate.runId }) },
-    );
+    const res = await stopSlot(donePrivate.runId);
 
     expect(res.status).toBe(409);
   });
@@ -2212,7 +2096,11 @@ describe("Iteration 2 Remediation — Oracle & 404 Parity Regression Suite", () 
     const missingHitlId = randomUUID();
     const gateId = "gate-1";
 
-    for (const token of [memberPersonalProjectToken, projectServiceToken]) {
+    for (const token of [
+      memberPersonalProjectToken,
+      adminPersonalProjectToken,
+      projectServiceToken,
+    ]) {
       const missingParams = Promise.resolve({ runId: missingRunId });
       const privateParams = Promise.resolve({ runId: privateRunId });
 

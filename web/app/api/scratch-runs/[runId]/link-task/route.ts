@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { linkScratchTaskSchema } from "@/lib/scratch-runs/visibility-contract";
 import { linkScratchRunToTask } from "@/lib/scratch-runs/visibility-service";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const log = pino({
   name: "api-scratch-link-task",
@@ -28,6 +29,7 @@ export async function POST(
   try {
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
     log.debug(
       {
         route: "POST /api/scratch-runs/[runId]/link-task",

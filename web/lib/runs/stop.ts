@@ -305,7 +305,7 @@ async function authorizeCompanyStop(
   db: Db,
   userId: string,
   runId: string,
-): Promise<Run> {
+): Promise<Run & { companyId: string }> {
   try {
     return await db.transaction(async (tx) => {
       const [run] = await tx
@@ -335,7 +335,7 @@ async function authorizeCompanyStop(
           },
         );
 
-      return run;
+      return { ...run, companyId: run.companyId };
     });
   } catch (error) {
     if (isMaisterError(error) && error.details?.reason === "run_unavailable")
@@ -349,7 +349,7 @@ export async function claimCompanyStop(
   db: Db,
   userId: string,
   runId: string,
-): Promise<Run> {
+): Promise<Run & { companyId: string }> {
   return db.transaction(async (tx) => {
     const run = await authorizeCompanyStop(tx, userId, runId);
 
@@ -394,7 +394,7 @@ export async function claimCompanyStop(
       "company cancellation intent retained before session teardown",
     );
 
-    return claimed;
+    return { ...claimed, companyId: run.companyId };
   });
 }
 
@@ -433,7 +433,16 @@ export async function stopRunForUser(
     return stopWorkbenchRun(runId, {
       deps: workbenchLifecycleDepsForUser(user.id),
     });
-  const run = await claimCompanyStop(db, user.id, runId);
+
+  return stopCompanyRunForUser(db, user.id, runId);
+}
+
+async function stopCompanyRunForUser(
+  db: Db,
+  userId: string,
+  runId: string,
+): Promise<StopWorkbenchRunResult> {
+  const run = await claimCompanyStop(db, userId, runId);
 
   if (run.status === "Abandoned")
     return {
@@ -451,7 +460,7 @@ export async function stopRunForUser(
 
     for (const session of await client.sessionsForRun()) {
       if (session.status !== "live") continue;
-      await authorizeCompanyStop(db, user.id, runId);
+      await authorizeCompanyStop(db, userId, runId);
       await client.deleteSession(session.sessionId);
       supervisorStopped = true;
     }
@@ -465,7 +474,7 @@ export async function stopRunForUser(
         rootDb: db,
         runId,
         requested: "Abandoned",
-        userId: user.id,
+        userId,
         errorCode: null,
         reason: "operator",
         driverToken: run.flowDriverToken ?? undefined,
@@ -480,11 +489,11 @@ export async function stopRunForUser(
 
       // A concurrent stop can finalize and release the assignment while this
       // request is proving quiescence against its earlier snapshot.
-      const current = await authorizeCompanyStop(db, user.id, runId);
+      const current = await authorizeCompanyStop(db, userId, runId);
 
       if (
         current.status !== "Abandoned" ||
-        current.companyCancellationIntent?.userId !== user.id
+        current.companyCancellationIntent?.userId !== userId
       )
         throw error;
 
@@ -493,8 +502,8 @@ export async function stopRunForUser(
   } else {
     const actor = await ensureCompanyUserActor({
       db,
-      companyId: owner.companyId,
-      userId: user.id,
+      companyId: run.companyId,
+      userId,
     });
     const prepared = await prepareAgentRunFinalization(runId, "Abandoned", {
       db,
@@ -508,7 +517,7 @@ export async function stopRunForUser(
       },
     });
     const result = await db.transaction(async (tx) => {
-      await authorizeCompanyStop(tx, user.id, runId);
+      await authorizeCompanyStop(tx, userId, runId);
 
       return prepared.apply(tx);
     });
@@ -517,7 +526,7 @@ export async function stopRunForUser(
     finalized = result.finalized;
   }
   if (!finalized) {
-    const current = await authorizeCompanyStop(db, user.id, runId);
+    const current = await authorizeCompanyStop(db, userId, runId);
 
     if (current.status !== "Abandoned")
       throw new MaisterError(
@@ -531,8 +540,8 @@ export async function stopRunForUser(
   log.info(
     {
       runId,
-      companyId: owner.companyId,
-      userId: user.id,
+      companyId: run.companyId,
+      userId,
       supervisorStopped,
       finalized,
     },
@@ -615,7 +624,6 @@ export async function stopOperationalSlotAsAdmin(
       runKind: runs.runKind,
       status: runs.status,
       executionAssignmentId: runs.executionAssignmentId,
-      flowDriverToken: runs.flowDriverToken,
       workspaceOwnership: workspaces.ownershipKind,
     })
     .from(runs)
@@ -656,9 +664,14 @@ export async function stopOperationalSlotAsAdmin(
 
   let runStatus: "Review" | "Abandoned";
   let supervisorStopped = false;
-  let poolToPromote: "flow" | "agent" = "flow";
+  const poolToPromote = run.runKind === "agent" ? "agent" : "flow";
 
-  if (run.runKind === "scratch") {
+  if (run.companyId !== null) {
+    const stopped = await stopCompanyRunForUser(db, adminUser.id, runId);
+
+    runStatus = stopped.runStatus;
+    supervisorStopped = stopped.supervisorStopped;
+  } else if (run.runKind === "scratch") {
     if (hasScratchRow) {
       const stopped = await stopActiveScratchSlot(db, runId, {
         allowAdminPrivateScratchOperationalStop: true,
@@ -689,7 +702,6 @@ export async function stopOperationalSlotAsAdmin(
       runStatus = "Abandoned";
     }
   } else if (run.runKind === "agent") {
-    poolToPromote = "agent";
     supervisorStopped =
       run.status === "Pending"
         ? false
@@ -724,40 +736,6 @@ export async function stopOperationalSlotAsAdmin(
       const txRes = await db.transaction(async (tx) => res.apply(tx));
 
       await res.afterCommit(txRes);
-    }
-    runStatus = "Abandoned";
-  } else if (run.companyId !== null) {
-    supervisorStopped =
-      run.status === "Pending"
-        ? false
-        : await stopLiveHostSessionsForSlot(
-            db,
-            runId,
-            run.executionAssignmentId,
-          );
-    if (run.status === "Pending") {
-      await db.transaction(async (tx) => {
-        await markAbandoned(runId, {
-          db: tx,
-          cause: { code: null, reason: "operator", source: "workbench" },
-        });
-        await systemCloseActiveAssignmentsForRun({
-          db: tx,
-          runId,
-          reason: "admin operational stop",
-        });
-      });
-    } else {
-      await finalizeCompanyFlowRun({
-        db,
-        rootDb: db,
-        runId,
-        requested: "Abandoned",
-        userId: adminUser.id,
-        errorCode: null,
-        reason: "operator",
-        driverToken: run.flowDriverToken ?? undefined,
-      });
     }
     runStatus = "Abandoned";
   } else if (

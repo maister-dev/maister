@@ -25,6 +25,10 @@ info:
     and opaque reviewVersion. Both fields travel together. Review-only changes
     can reuse the prior cursor and carry no project IDs.
 
+    A Scratch visibility change marks the `conversations` region for authorized
+    projects so open Product rails and archives can re-read their lists. The
+    invalidation contains no conversation identifier or content.
+
     Every frame is filtered through the reader's **current** visible projects; a
     project outside that set never appears in `projectIds` and never causes a
     frame. Worktree paths, diff bodies, prompts, credentials and raw ACP frames
@@ -192,6 +196,7 @@ components:
               - work
               - activity
               - reviews
+              - conversations
         projectIds:
           description: >-
             Visible projects whose state moved. Always a subset of the reader's
