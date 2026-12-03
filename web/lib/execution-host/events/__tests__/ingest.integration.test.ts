@@ -21,6 +21,8 @@ import {
 import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
 import { streamCanonicalSessionEvents } from "@/lib/execution-host/events/session-stream";
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
+import { declareExecutionHostRegistryWriter, retireHost } from "@/lib/execution-host/hosts";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import {
   applyMainMigration,
   startMainPostgresTestDb,
@@ -964,7 +966,7 @@ describe("runtime event ingestion", () => {
     });
   });
 
-  it("isolates a poisoned projector cursor while an independent view advances", async () => {
+  it("isolates a poisoned projector cursor while an independent view and another host advance", async () => {
     const lifecycle = await projectExecutionEvents({
       db: testDatabase.db,
       runId,
@@ -998,6 +1000,37 @@ describe("runtime event ingestion", () => {
       projector: { consumerName: "test-browser", project: async () => {} },
       owner: "projector-browser",
     });
+    const otherHostId = randomUUID();
+    const otherHostKey = `eh_${randomUUID().replaceAll("-", "")}`;
+    const otherRunId = randomUUID();
+    const otherAssignmentId = randomUUID();
+    await testDatabase.db.transaction(async (tx) => {
+      await declareExecutionHostRegistryWriter(tx);
+      await tx.execute(sql`insert into execution_hosts (id,host_key,kind,display_name,transport)
+        values (${otherHostId},${otherHostKey},'local_direct','independent event host','{"kind":"local_direct","role":"secondary"}')`);
+      await tx.execute(sql`insert into runs (id,project_id,run_kind,status,flow_version,flow_revision)
+        values (${otherRunId},${projectId},'scratch','Pending','scratch','manual')`);
+      await tx.execute(sql`insert into execution_assignments (id,run_id,execution_host_id,epoch,state,placement_reason)
+        values (${otherAssignmentId},${otherRunId},${otherHostId},1,'active','launch')`);
+      await tx.execute(sql`update runs set execution_assignment_id=${otherAssignmentId} where id=${otherRunId}`);
+    });
+    try {
+      const independentEvent = event("0", {
+        hostKey: otherHostKey, streamId: randomUUID(), runId: otherRunId, assignmentId: otherAssignmentId,
+      });
+      await ingestRuntimeEvent({ db: testDatabase.db, executionHostId: otherHostId, envelope: independentEvent });
+      const independent = await projectExecutionEvents({
+        db: testDatabase.db, runId: otherRunId,
+        projector: { consumerName: "test-lifecycle", project: async () => {} },
+        owner: "projector-lifecycle",
+      });
+      expect(independent).toMatchObject({ projected: 1, poisoned: false, lastRunSequence: "0" });
+    } finally {
+      await testDatabase.db.transaction(async (tx) => {
+        await releaseAssignmentForRun(tx, otherRunId, "run_terminal");
+        await retireHost(tx, otherHostId);
+      });
+    }
     const cursors = await testDatabase.pool.query(
       `select consumer_name, state, last_run_sequence::text, poison_event_id
        from execution_event_consumers

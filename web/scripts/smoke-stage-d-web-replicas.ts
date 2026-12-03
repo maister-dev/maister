@@ -3,7 +3,7 @@ import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
-import { createServer as httpServer, request as upstreamRequest } from "node:http";
+import { createServer as httpServer, request as upstreamRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,9 @@ import type { Duplex } from "node:stream";
 import { parseArgs, promisify } from "node:util";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 
+import { readWssReply } from "../../runtime/execution-host-control";
+import { deliveryRequestPaths } from "../../runtime/execution-host-http-proof";
+import { HOST_CONTROL_MAX_BYTES } from "../../runtime/execution-host-reads";
 import { seedAdmin, WORKER_ADMIN } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
@@ -28,9 +31,23 @@ const bootId = randomUUID();
 const storeId = randomUUID();
 const { values } = parseArgs({ options: {
   "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
+  "lose-https-acceptance": { type: "boolean" },
 } });
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
 assert(!values["previous-release-dir"] || values["third-host"], "An in-place upgrade requires the three-supervisor case");
+assert(!values["lose-https-acceptance"] || values["release-dir"], "An acceptance fault requires an installed release");
+
+async function readFaultProxyBody(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    assert(Buffer.isBuffer(chunk));
+    size += chunk.length;
+    assert(size <= HOST_CONTROL_MAX_BYTES, "HTTPS proxy reply exceeds the fixture limit");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 async function listen(server: Server, address: string | 0): Promise<void> {
   if (address === 0) server.listen(0, "127.0.0.1");
@@ -126,9 +143,11 @@ try {
   let upgradePort = firstPort;
   let apiPort = secondPort;
   let denyUpgrade = false;
+  let loseAcceptanceSession: { session_id: string; generation: string } | undefined;
+  const lostAcceptances: { correlationId: string; sessionId: string; generation: string }[] = [];
   const requested = { otherReplica: 0, upgrade: 0 };
   const headers = { host: hostname, "x-forwarded-host": hostname, "x-forwarded-proto": "https" };
-  const tls = httpsServer({ cert: await readFile(cert), key: await readFile(key) }, (incoming, response) => {
+  const forward = (incoming: IncomingMessage, response: ServerResponse, body?: Buffer): void => {
     requested.otherReplica += 1;
     const upstream = upstreamRequest({
       hostname: "127.0.0.1", port: apiPort, method: incoming.method, path: incoming.url,
@@ -139,8 +158,33 @@ try {
       reply.pipe(response);
     });
     upstream.on("error", () => response.destroy());
-    incoming.pipe(upstream);
+    if (body) upstream.end(body);
+    else incoming.pipe(upstream);
     response.once("close", () => upstream.destroy());
+  };
+  const tls = httpsServer({ cert: await readFile(cert), key: await readFile(key) }, (incoming, response) => {
+    const target = loseAcceptanceSession;
+    if (!target || incoming.url !== deliveryRequestPaths.send) {
+      forward(incoming, response);
+      return;
+    }
+    void readFaultProxyBody(incoming).then((body) => {
+      const { frames } = JSON.parse(body.toString("utf8")) as { frames: unknown[] };
+      const acceptance = frames.map(readWssReply).find((reply) => reply.sessionId === target.session_id &&
+        reply.generation === target.generation &&
+        reply.payload.operation === "sendWorkspaceWorkload" && reply.payload.result.status === 202);
+      if (!acceptance) {
+        forward(incoming, response, body);
+        return;
+      }
+      lostAcceptances.push({
+        correlationId: acceptance.correlationId, sessionId: acceptance.sessionId, generation: acceptance.generation,
+      });
+      response.destroy();
+    }).catch((error: unknown) => {
+      console.error("Fault proxy failed to read a bounded HTTPS reply", error);
+      response.destroy();
+    });
   });
   tls.on("upgrade", (incoming, socket, head) => {
     requested.upgrade += 1;
@@ -267,8 +311,8 @@ try {
     return { connectorEnvironment, connectorArgs, connector, workloadProcess };
   }
 
-  const readHostLease = async (key: string) => (await database.pool.query<{ host_id: string; generation: string; gateway_id: string; mode: string; boot_id: string; store_id: string }>(
-    `SELECT lease.host_id, lease.generation::text, lease.gateway_id, lease.mode, lease.boot_id, enrollment.store_id
+  const readHostLease = async (key: string) => (await database.pool.query<{ host_id: string; session_id: string; generation: string; gateway_id: string; mode: string; boot_id: string; store_id: string }>(
+    `SELECT lease.host_id, lease.session_id, lease.generation::text, lease.gateway_id, lease.mode, lease.boot_id, enrollment.store_id
        FROM execution_host_delivery lease JOIN execution_hosts host ON host.id=lease.host_id
        JOIN execution_host_enrollments enrollment ON enrollment.host_id=host.id
        WHERE host.host_key=$1 AND lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()`,
@@ -470,22 +514,33 @@ try {
   const polled = await diagnostics(lease.host_id);
   assert.equal(polled.status(), 200);
   assert.equal((await polled.json()).version, version);
-  const polledGeneration = (await readLease())?.generation;
+  const polledLease = await readLease();
+  assert(polledLease);
+  const polledGeneration = polledLease.generation;
   await expect(row.getByText(/Active: HTTPS long polling/u)).toBeVisible({ timeout: 15_000 });
   if (runId) assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
   let polledRunId: string | undefined;
   if (projectId) {
+    if (values["lose-https-acceptance"]) loseAcceptanceSession = polledLease;
     const receipt = await submitInstalledRun(page, projectId, pollingTaskTitle, busyRuns.length > 0 ? "Replica-owned supervisor" : undefined);
     polledRunId = await verifyInstalledRun(page, database, receipt.requestId, lease.host_id);
     assert.notEqual(polledRunId, runId);
     await verifyInstalledRunDiff(page, polledRunId);
-    assert.equal((await readLease())?.generation, polledGeneration);
+    if (values["lose-https-acceptance"]) {
+      assert.equal(lostAcceptances.length, 2, "Expected both reply attempts to be lost before Web receives acceptance");
+      assert.deepEqual(lostAcceptances[0], lostAcceptances[1], "The retry must carry the same command correlation");
+      await expect.poll(readLease, { timeout: 25_000 }).toMatchObject({
+        host_id: lease.host_id, generation: String(BigInt(polledGeneration) + 1n), mode: "httpsPoll",
+      });
+      loseAcceptanceSession = undefined;
+    } else assert.equal((await readLease())?.generation, polledGeneration);
   }
   let capacityGeneration: string | undefined;
   if (installed) {
-    assert(polledGeneration);
+    const activeGeneration = (await readLease())?.generation;
+    assert(activeGeneration);
     await exec(process.execPath, [...connectorArgs, "--connector-cli", "set-slots", "2"], { env: connectorEnvironment });
-    capacityGeneration = String(BigInt(polledGeneration) + 1n);
+    capacityGeneration = String(BigInt(activeGeneration) + 1n);
     await expect.poll(readLease, { timeout: 10_000 }).toMatchObject({
       host_id: lease.host_id, generation: capacityGeneration, mode: "httpsPoll",
     });
@@ -507,6 +562,7 @@ try {
     controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
     ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
     ...(partitionedRun ? { partitionedRun, retainedCommandId: acceptedBeforePartition[0].id, partitionRecoveryMode } : {}),
+    ...(lostAcceptances.length ? { lostAcceptances } : {}),
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   }));

@@ -28,7 +28,7 @@ export async function prepareInstalledRun(
 ) {
   const fixtureRoot = join(root, "source");
   await mkdir(fixtureRoot);
-  const fixture = await seedTaskLaunchFixture(database, fixtureRoot, `printf '%s\\n' '${proofOutput}' > ${proofFile}`);
+  const fixture = await seedTaskLaunchFixture(database, fixtureRoot, `printf '%s\\n' '${proofOutput}' >> ${proofFile}`);
   await writeFile(join(fixture.repo, proofFile), "Before the Run\n");
   await git(fixture.repo, "add", proofFile);
   await git(fixture.repo, "commit", "-qm", "Record initial tracked fixture");
@@ -279,7 +279,8 @@ export async function verifyInstalledRunDiff(page: Page, runId: string): Promise
   const response = await page.request.get(`/api/runs/${runId}/diff?scope=run&raw=1`);
   assert.equal(response.status(), 200, response.ok() ? undefined : await response.text());
   const body: { diff?: string } = await response.json();
-  assert(typeof body.diff === "string" && body.diff.includes(`+${proofOutput}`),
-    "Expected the enrolled workload's tracked change through Web");
+  assert(typeof body.diff === "string", "Expected the enrolled workload's tracked diff through Web");
+  assert.equal(body.diff.split("\n").filter((line) => line === `+${proofOutput}`).length, 1,
+    "Expected exactly one tracked change by the enrolled workload");
   return body.diff;
 }
