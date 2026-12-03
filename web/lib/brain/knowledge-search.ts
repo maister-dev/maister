@@ -3,6 +3,7 @@ import "server-only";
 import type { SQL } from "drizzle-orm";
 import type {
   KnowledgeDatabase,
+  KnowledgePrincipalIdentity,
   KnowledgeTransaction,
 } from "./knowledge-access";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
@@ -139,13 +140,15 @@ function searchSelection(
   return sql.join(conditions, sql` AND `);
 }
 
-async function embedKnowledgeQuery(
+export async function embedKnowledgeQuery(
   db: KnowledgeDatabase,
   query: string,
+  opts?: { timeoutMs: number; circuitBreakerKey: string },
 ): Promise<EmbedQueryFallbackResult | null> {
   return query.trim().length > 0
     ? await tryEmbedQueryWithFallback(query, {
         circuitBreakerKey: "knowledge-search",
+        ...opts,
         getClient: async () =>
           getBrainEmbeddingClient(
             db as unknown as Parameters<typeof getBrainEmbeddingClient>[0],
@@ -166,103 +169,85 @@ async function resolveRetrievalMode(
   return isEmbeddingConfigured(settings) ? "hybrid" : "lexical-only";
 }
 
-function rankedKnowledgeCte(
-  policy: SQL,
+export function rankedKnowledgeCte(
+  identity: KnowledgePrincipalIdentity,
+  selection: SQL,
   input: KnowledgeSearch,
   embedResult: EmbedQueryFallbackResult,
 ): { cte: SQL; activeLegs: HybridLegName[] } {
   const normalized = normalizeSearchQuery(input.q);
   const tsQuery = buildMultilingualTsQuerySql(normalized);
   const activeLegs: HybridLegName[] = [];
-  const vecLegLimit = Math.max(input.limit * 10, 200);
+  const noMatches = sql`SELECT NULL::text AS id, 0::float8 AS score WHERE false`;
+  let vectorMatches = noMatches;
+  let ftsMatches = noMatches;
+  let trigramMatches = noMatches;
 
-  if (embedResult?.mode === "hybrid") activeLegs.push("vector");
-  if (tsQuery !== null) activeLegs.push("fts");
-  if (!normalized.isEmpty) activeLegs.push("trigram");
+  if (embedResult.mode === "hybrid") {
+    activeLegs.push("vector");
+    const n = sql.raw(String(embedResult.dimensions));
+    const model = sql.raw(`'${embedResult.model.replace(/'/g, "''")}'`);
+    const distance = sql`(e.vector::vector(${n})) <=> ${toVectorLiteral(embedResult.vector)}::vector(${n})`;
 
-  const vecLegSql =
-    embedResult?.mode === "hybrid"
-      ? (() => {
-          const nRaw = sql.raw(String(embedResult.dimensions));
-          const modelLit = sql.raw(
-            `'${embedResult.model.replace(/'/g, "''")}'`,
-          );
-          const queryVec = toVectorLiteral(embedResult.vector);
-          const maxDist = sql.raw(String(MAX_VECTOR_COSINE_DISTANCE));
+    vectorMatches = sql`
+      SELECT i.id, 1 - min(${distance}) AS score
+      FROM brain_embeddings e JOIN brain_items i ON i.id = e.item_id AND i.content_hash = e.content_hash
+      WHERE ${selection} AND e.embedding_model = ${model} AND e.embedding_dimensions = ${n}
+        AND ${distance} <= ${MAX_VECTOR_COSINE_DISTANCE}
+      GROUP BY i.id
+    `;
+  }
+  if (tsQuery) {
+    activeLegs.push("fts");
+    ftsMatches = sql`
+      SELECT i.id, ${buildFtsRankSql(sql`i.tsv_multi`, tsQuery)} AS score
+      FROM brain_items i WHERE ${selection} AND ${buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery)}
+    `;
+  }
+  if (!normalized.isEmpty) {
+    activeLegs.push("trigram");
+    const columns = [sql`i.trgm_title`, sql`i.trgm_body`];
 
-          return sql`
-          SELECT e.item_id AS id,
-                 DENSE_RANK() OVER (ORDER BY MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) ASC) AS rnk
-          FROM brain_embeddings e
-          JOIN eligible i ON i.id = e.item_id
-          WHERE e.embedding_model = ${modelLit}
-            AND e.embedding_dimensions = ${nRaw}
-          GROUP BY e.item_id
-          HAVING MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) <= ${maxDist}
-          ORDER BY rnk ASC, e.item_id DESC
-          LIMIT ${vecLegLimit}
-        `;
-        })()
-      : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
-
-  const ftsLegSql =
-    tsQuery !== null
-      ? sql`
-        SELECT i.id,
-               DENSE_RANK() OVER (ORDER BY (${buildFtsRankSql(sql`i.tsv_multi`, tsQuery)}) DESC) AS rnk
-        FROM eligible i
-        WHERE ${buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery)}
-      `
-      : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
-
-  const trgmLegSql = !normalized.isEmpty
-    ? sql`
-      SELECT i.id,
-             DENSE_RANK() OVER (ORDER BY (${buildTrigramRankSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}) DESC) AS rnk
-      FROM eligible i
-      WHERE ${buildTrigramPredicateSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}
-    `
-    : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
-
-  const vecW = sql.raw(String(RRF_WEIGHTS.vector));
-  const ftsW = sql.raw(String(RRF_WEIGHTS.fts));
-  const trgmW = sql.raw(String(RRF_WEIGHTS.trigram));
-  const rrfK = sql.raw(String(RRF_K));
-  const rrfScale = sql.raw(String(RRF_SCORE_SCALE));
+    trigramMatches = sql`
+      SELECT i.id, ${buildTrigramRankSql(columns, normalized.trigramQuery)} AS score
+      FROM brain_items i WHERE ${selection} AND ${buildTrigramPredicateSql(columns, normalized.trigramQuery)}
+    `;
+  }
+  const policy = knowledgeReadPolicyCte(
+    identity,
+    sql`i.id IN (SELECT id FROM matched_ids)`,
+  );
+  const rank = (matches: SQL): SQL => sql`
+    SELECT m.id, dense_rank() OVER (ORDER BY m.score DESC) AS rnk
+    FROM ${matches} m JOIN eligible a USING (id)
+  `;
 
   return {
     activeLegs,
-    cte: sql`
-${policy},
-eligible AS MATERIALIZED (
-  SELECT i.id, i.created_at, i.tsv_multi, i.trgm_title, i.trgm_body,
-         to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
-  FROM knowledge_readable_records i
-),
-vec_leg AS (${vecLegSql}),
-fts_leg AS (${ftsLegSql}),
-trgm_leg AS (${trgmLegSql}),
-fused_ids AS (
-  SELECT id FROM vec_leg
-  UNION
-  SELECT id FROM fts_leg
-  UNION
-  SELECT id FROM trgm_leg
-),
-scored AS (
-  SELECT i.id, i.created_at, i.at,
-         round((
-           COALESCE(${vecW}::numeric / (${rrfK} + v.rnk), 0)
-           + COALESCE(${ftsW}::numeric / (${rrfK} + f.rnk), 0)
-           + COALESCE(${trgmW}::numeric / (${rrfK} + t.rnk), 0)
-         ) * ${rrfScale})::bigint AS score_scaled
-  FROM fused_ids u
-  JOIN eligible i ON i.id = u.id
-  LEFT JOIN vec_leg v ON v.id = u.id
-  LEFT JOIN fts_leg f ON f.id = u.id
-  LEFT JOIN trgm_leg t ON t.id = u.id
-)
-`,
+    cte: sql`WITH
+      vector_matches AS MATERIALIZED (${vectorMatches}),
+      fts_matches AS MATERIALIZED (${ftsMatches}),
+      trigram_matches AS MATERIALIZED (${trigramMatches}),
+      matched_ids AS (
+        SELECT id FROM vector_matches UNION SELECT id FROM fts_matches UNION SELECT id FROM trigram_matches
+      ),
+      eligible AS MATERIALIZED (
+        ${policy} SELECT i.id, i.created_at,
+          to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+        FROM knowledge_readable_records i
+      ),
+      vec_leg AS (${rank(sql`vector_matches`)} ORDER BY rnk, id DESC LIMIT ${Math.max(input.limit * 10, 200)}),
+      fts_leg AS (${rank(sql`fts_matches`)}),
+      trgm_leg AS (${rank(sql`trigram_matches`)}),
+      scored AS (
+        SELECT i.id, i.created_at, i.at, round((
+          COALESCE(${RRF_WEIGHTS.vector}::numeric / (${RRF_K} + v.rnk), 0)
+          + COALESCE(${RRF_WEIGHTS.fts}::numeric / (${RRF_K} + f.rnk), 0)
+          + COALESCE(${RRF_WEIGHTS.trigram}::numeric / (${RRF_K} + t.rnk), 0)
+        ) * ${RRF_SCORE_SCALE})::bigint AS score_scaled
+        FROM eligible i LEFT JOIN vec_leg v USING (id) LEFT JOIN fts_leg f USING (id) LEFT JOIN trgm_leg t USING (id)
+        WHERE v.id IS NOT NULL OR f.id IS NOT NULL OR t.id IS NOT NULL
+      )`,
   };
 }
 
@@ -323,9 +308,17 @@ export async function searchKnowledgeWithScores(
   principal: KnowledgePrincipal,
   input: KnowledgeSearch,
   spaceRead?: SpaceKnowledgeRead,
+  options?: {
+    embedding: EmbedQueryFallbackResult | null;
+    statementTimeoutMs: number;
+  },
 ): Promise<{
   page: KnowledgePage;
   scoresById: ReadonlyMap<string, number>;
+  restrictionsById: ReadonlyMap<
+    string,
+    ReturnType<typeof restrictionsForKnowledgeAccess>
+  >;
 }> {
   const startedAt = Date.now();
   const parsed = knowledgeSearchSchema.safeParse(input);
@@ -336,11 +329,15 @@ export async function searchKnowledgeWithScores(
   const hasQuery = filters.q.trim().length > 0;
 
   // Run embedding HTTP call outside the DB transaction so locks are never held across network IO.
-  const embedResult = await embedKnowledgeQuery(db, filters.q);
+  const embedResult = options
+    ? options.embedding
+    : await embedKnowledgeQuery(db, filters.q);
 
   try {
     return await db.transaction(async (tx) => {
-      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(
+        sql`SELECT set_config('statement_timeout', ${String(options?.statementTimeoutMs ?? 10000)}, true)`,
+      );
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       const selected = spaceRead
         ? await lockSpaceKnowledgeRead(tx, spaceRead)
@@ -360,6 +357,7 @@ export async function searchKnowledgeWithScores(
           return {
             page: { items: [], nextCursor: null },
             scoresById: new Map<string, number>(),
+            restrictionsById: new Map(),
           };
         }
       }
@@ -437,11 +435,12 @@ export async function searchKnowledgeWithScores(
             ).rows[0].at,
           );
 
-        const policy = knowledgeReadPolicyCte(
+        const ranking = rankedKnowledgeCte(
           identity,
           sql`${searchSelection(parsed.data, selected)} AND i.created_at<=${upper}::timestamptz`,
+          parsed.data,
+          embedResult,
         );
-        const ranking = rankedKnowledgeCte(policy, parsed.data, embedResult);
 
         activeLegs = ranking.activeLegs;
         const after =
@@ -462,6 +461,10 @@ export async function searchKnowledgeWithScores(
 
       const items: KnowledgeSearchSummaryDto[] = [];
       const scoresById = new Map<string, number>();
+      const restrictionsById = new Map<
+        string,
+        ReturnType<typeof restrictionsForKnowledgeAccess>
+      >();
       const disclosed: Parameters<
         typeof recordSpaceKnowledgeRead
       >[3][number][] = [];
@@ -510,11 +513,9 @@ export async function searchKnowledgeWithScores(
             normalizeRrfScore(rawRrf, activeLegs, RRF_K, RRF_WEIGHTS),
           );
         }
-        if (spaceRead)
-          disclosed.push({
-            ...summary,
-            restrictions: restrictionsForKnowledgeAccess(result.access),
-          });
+        const restrictions = restrictionsForKnowledgeAccess(result.access);
+        restrictionsById.set(summary.id, restrictions);
+        if (spaceRead) disclosed.push({ ...summary, restrictions });
         access = { visited, remaining: 256 - visited.length };
         lastRow = row;
         hasMore = wouldContinue;
@@ -567,6 +568,7 @@ export async function searchKnowledgeWithScores(
           ...(items.length > 0 ? { retrievalMode } : {}),
         },
         scoresById,
+        restrictionsById,
       };
     });
   } catch (error) {
@@ -604,13 +606,10 @@ export async function searchKnowledgeNumberedPage(
         "knowledge:read",
       );
       const retrievalMode = await resolveRetrievalMode(tx, embedResult);
-      const policy = knowledgeReadPolicyCte(
-        identity,
-        sql`${searchSelection(parsed.data, null)} AND i.created_at <= transaction_timestamp()`,
-      );
+      const selection = sql`${searchSelection(parsed.data, null)} AND i.created_at <= transaction_timestamp()`;
       const cte = embedResult
-        ? rankedKnowledgeCte(policy, parsed.data, embedResult).cte
-        : sql`${policy}, scored AS (
+        ? rankedKnowledgeCte(identity, selection, parsed.data, embedResult).cte
+        : sql`${knowledgeReadPolicyCte(identity, selection)}, scored AS (
             SELECT id, created_at, 0::bigint AS score_scaled FROM knowledge_readable_records
           )`;
       const rows = (

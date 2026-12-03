@@ -399,15 +399,6 @@ it("IT-CBE-06 inherited source restrictions are immutable, partition deduplicati
       JSON.stringify([{ kind: "company", companyId }]),
     ],
   );
-  expect(
-    (
-      await loadProjectBrainPanelData(
-        database.db,
-        project.id,
-        "source-classification-canary",
-      )
-    ).memory,
-  ).toEqual([]);
   const readerId = randomUUID();
   const principal = { kind: "user" as const, userId: readerId };
 
@@ -419,6 +410,15 @@ it("IT-CBE-06 inherited source restrictions are immutable, partition deduplicati
     "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
     [randomUUID(), project.id, readerId],
   );
+  expect(
+    (
+      await loadProjectBrainPanelData(
+        database.db,
+        { projectId: project.id, userId: readerId },
+        "source-classification-canary",
+      )
+    ).memory,
+  ).toEqual([]);
   await database.pool.query(
     "INSERT INTO company_grants(company_id,principal_type,principal_id,action,created_by) VALUES($1,'user',$2,'knowledge:read',$2)",
     [companyId, readerId],

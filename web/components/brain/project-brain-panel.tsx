@@ -100,6 +100,7 @@ interface ProjectBrainPanelProps {
   pendingReviews: number;
   sources: BrainSourceDto[];
   canManageSources?: boolean;
+  canConfigureEmbeddings?: boolean;
   brainEnabled?: boolean;
   healthStatus?: BrainHealthStatus;
   sourceQuery: string;
@@ -527,12 +528,12 @@ export function ProjectBrainPanel({
   selectedMemory,
   selectedMemoryId,
   canManageSources = true,
+  canConfigureEmbeddings = false,
   brainEnabled = true,
   healthStatus,
 }: ProjectBrainPanelProps): ReactElement {
   const reviewUrl = new URLSearchParams({ kind: "brain", projectId });
   const historyUrl = new URLSearchParams(reviewUrl);
-  const settingsHref = `/projects/${encodeURIComponent(slug)}?tab=settings#project-brain-settings`;
 
   historyUrl.set("view", "history");
   const projectUrl = `/projects/${encodeURIComponent(slug)}`;
@@ -579,7 +580,9 @@ export function ProjectBrainPanel({
       {healthStatus ? (
         <BrainStatusStrip
           projectSlug={canManageSources ? slug : undefined}
-          settingsHref={settingsHref}
+          settingsHref={
+            canConfigureEmbeddings ? "/settings#brain-settings" : undefined
+          }
           status={healthStatus}
         />
       ) : null}

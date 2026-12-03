@@ -257,6 +257,7 @@ describe("GET /api/v1/ext/activity", () => {
       since: 12n,
       salience: "normal",
       client: { name: "db" },
+      recipient: { kind: "token", tokenId: "tok-1" },
     });
     await expect(res.json()).resolves.toEqual({
       happened: {

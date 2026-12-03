@@ -6,7 +6,16 @@ BEGIN
   CASE TG_ARGV[0]
     WHEN 'policy', 'reauth' THEN
       PERFORM pg_notify('maister_attention_wake', jsonb_build_object('kind', TG_ARGV[0])::text);
-    WHEN 'project', 'activity' THEN
+    WHEN 'activity' THEN
+      IF TG_TABLE_NAME = 'task_activity' THEN
+        PERFORM attention_wake_activity(NEW.project_id, NULL);
+      ELSE
+        IF TG_OP = 'UPDATE' AND OLD.project_id IS DISTINCT FROM NEW.project_id THEN
+          PERFORM attention_wake_activity(OLD.project_id, OLD.run_id);
+        END IF;
+        PERFORM attention_wake_activity(NEW.project_id, NEW.run_id);
+      END IF;
+    WHEN 'project' THEN
       PERFORM attention_wake_scoped(TG_ARGV[0], 'projectId', OLD.project_id, NEW.project_id);
     WHEN 'company' THEN
       PERFORM attention_wake_scoped('company', 'companyId', OLD.company_id, NEW.company_id);

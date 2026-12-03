@@ -25,6 +25,7 @@ import { getDb } from "@/lib/db/client";
 import { searchKnowledgeNumberedPage } from "@/lib/brain/knowledge-search";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getKnowledgeStatus } from "@/lib/brain/knowledge-direct";
+import { directKnowledgeOwnerChoices } from "@/lib/brain/knowledge-owner-selection";
 import {
   knowledgeReferenceView,
   knowledgeOwnerChoices,
@@ -75,20 +76,22 @@ export default async function KnowledgePage({
   const startedAt = readServerClockMs();
   const principal = { kind: "user" as const, userId: user.id };
   const db = getDb();
-  const [page, owners, proposalOwners, status] = await Promise.all([
-    searchKnowledgeNumberedPage(db, principal, input, requestedPage),
-    knowledgeOwnerChoices(db, principal, "knowledge:read"),
-    knowledgeOwnerChoices(db, principal, "knowledge:propose"),
-    knowledgeReferenceView(() =>
-      getKnowledgeStatus(
-        db,
-        principal,
-        input.owner?.kind === "project"
-          ? { projectId: input.owner.projectId }
-          : {},
+  const [page, owners, proposalOwners, reviewOwners, status] =
+    await Promise.all([
+      searchKnowledgeNumberedPage(db, principal, input, requestedPage),
+      knowledgeOwnerChoices(db, principal, "knowledge:read"),
+      knowledgeOwnerChoices(db, principal, "knowledge:propose"),
+      knowledgeOwnerChoices(db, principal, "knowledge:review"),
+      knowledgeReferenceView(() =>
+        getKnowledgeStatus(
+          db,
+          principal,
+          input.owner?.kind === "project"
+            ? { projectId: input.owner.projectId }
+            : {},
+        ),
       ),
-    ),
-  ]);
+    ]);
   const provenanceMap = page.items.length
     ? await readKnowledgeProvenanceMap(
         db,
@@ -114,7 +117,11 @@ export default async function KnowledgePage({
       <KnowledgeHeader activeTab="browse">
         <KnowledgeAddNoteButton
           defaultOwner={input.owner}
-          owners={proposalOwners}
+          owners={directKnowledgeOwnerChoices(
+            owners,
+            proposalOwners,
+            reviewOwners,
+          )}
         />
         {proposalOwners.length > 0 ? (
           <Link
@@ -146,7 +153,9 @@ export default async function KnowledgePage({
         {status.state === "available" ? (
           <BrainStatusStrip
             className="mb-4"
-            settingsHref="/settings"
+            settingsHref={
+              user.role === "admin" ? "/settings#brain-settings" : undefined
+            }
             status={{
               ...status.value,
               retrievalMode: page.retrievalMode,

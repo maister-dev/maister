@@ -49,7 +49,7 @@ import { listSpaceDiscussionMessages } from "@/lib/spaces/conversations";
 import { isSpaceCompanyKnowledgeEnabled } from "@/lib/spaces/knowledge-disclosure";
 import { dispatchSpaceDiscussionTurn } from "@/lib/spaces/scoped-turns";
 import { gatherScopedTurnContext } from "@/lib/spaces/source-context";
-import { createSpace, setSpaceMember } from "@/lib/spaces/store";
+import { createSpace, setSpaceMember, updateSpace } from "@/lib/spaces/store";
 import { SPACE_LIBRARIAN_CONTEXT_MAX_CHARS } from "@/lib/spaces/types";
 import { evaluateVisibilityRefForViewer } from "@/lib/spaces/visibility-refs";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
@@ -873,15 +873,60 @@ describe("Task 15: Space Librarian query-aware hybrid, request-budget reservatio
     expect(gathered.prompt).toContain("## Current Request");
     expect(gathered.prompt).toContain(queryText);
 
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holding = db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE brain_items IN ACCESS EXCLUSIVE MODE`);
+      locked.resolve();
+      await release.promise;
+    });
+    await Promise.race([locked.promise, holding]);
+    const previousTimeout = process.env.MAISTER_AMBIENT_MEMORY_TIMEOUT_MS;
+    process.env.MAISTER_AMBIENT_MEMORY_TIMEOUT_MS = "300";
+    try {
+      const wait = AbortSignal.timeout(3_000);
+      const degraded = await Promise.race([
+        gatherScopedTurnContext(db as unknown as SpaceDb, {
+          turnId,
+          discussionId,
+          actor: owner,
+          selectedProjectIds: [proj.id],
+          queryText,
+          triggerMessageSeq: 36n,
+          expectedScopeGeneration: 1,
+        }),
+        new Promise<never>((_, reject) =>
+          wait.addEventListener(
+            "abort",
+            () => {
+              reject(
+                new Error("Space context waited for a locked Brain query"),
+              );
+            },
+            { once: true },
+          ),
+        ),
+      ]);
+
+      expect(degraded.prompt).toContain(queryText);
+      expect(degraded.ambientSnapshot).toBeNull();
+      expect(degraded.deliveredSources).toEqual([]);
+    } finally {
+      release.resolve();
+      await holding;
+      if (previousTimeout === undefined) delete process.env.MAISTER_AMBIENT_MEMORY_TIMEOUT_MS;
+      else process.env.MAISTER_AMBIENT_MEMORY_TIMEOUT_MS = previousTimeout;
+    }
+
     await db
       .update(spaceDiscussionTurns)
       .set({ status: "completed", finishedAt: new Date() })
       .where(eq(spaceDiscussionTurns.id, turnId));
 
-    const requestMarker = "REQUEST_TAIL_SURVIVAL_MARKER_98765";
+    const requestMarker = "?".repeat(128);
     const turnId2 = randomUUID();
     const triggerMsgId2 = randomUUID();
-    const queryWithMarker = `Verify request budget reservation ${requestMarker}`;
+    const queryWithMarker = requestMarker;
 
     await db.execute(sql`
       INSERT INTO space_discussion_messages
@@ -922,6 +967,8 @@ describe("Task 15: Space Librarian query-aware hybrid, request-budget reservatio
     expect(gatheredBudget.truncated).toBe(true);
     expect(gatheredBudget.prompt).toContain("## Current Request");
     expect(gatheredBudget.prompt).toContain(requestMarker);
+    expect(gatheredBudget.ambientSnapshot).toBeNull();
+    expect(gatheredBudget.deliveredSources).toEqual([]);
   });
 
   it("enforces all 4 Company-Knowledge gates, persists company_knowledge source + brain_snapshots, and masks reply for Space member without company grants", async () => {
@@ -945,8 +992,11 @@ describe("Task 15: Space Librarian query-aware hybrid, request-budget reservatio
     const companyRecordId = await insertCompanyKnowledgeRecord({
       companyId,
       title: "Production Incident Failover Runbook",
-      content:
+      content: [
         "Switch primary database DNS alias only after replica lag reaches zero.",
+        "Wait until the change window has been confirmed. ".repeat(14),
+        "This later sentence should not be in the prompt or disclosure.",
+      ].join(" "),
     });
 
     const space = await createSpace(
@@ -1041,6 +1091,15 @@ describe("Task 15: Space Librarian query-aware hybrid, request-budget reservatio
     expect(spaceSnapBeforePrompt).toBe(1);
     expect(prompts.at(-1)).toContain("Production Incident Failover Runbook");
     expect(prompts.at(-1)).toContain("Switch primary database DNS alias");
+    const snapshot = await db.execute<{
+      returned_items: { excerpt: string }[];
+    }>(
+      sql`SELECT returned_items FROM brain_snapshots WHERE space_discussion_turn_id = ${turnId}`,
+    );
+    const [captured] = snapshot.rows[0]!.returned_items;
+    expect(captured!.excerpt.length).toBeLessThanOrEqual(600);
+    expect(prompts.at(-1)).toContain(captured!.excerpt);
+    expect(captured!.excerpt).not.toContain("This later sentence");
 
     const turnSources = await db
       .select()
@@ -1109,9 +1168,18 @@ describe("Task 15: Space Librarian query-aware hybrid, request-budget reservatio
     });
 
     // Disabling spaces.ambient_company_knowledge_enabled skips Company Brain injection & disables Gate 3/4.
-    await db.execute(
-      sql`UPDATE spaces SET ambient_company_knowledge_enabled = false WHERE id = ${space.id}`,
+    const disabledSpace = await updateSpace(
+      db as unknown as SpaceDb,
+      owner,
+      space.id,
+      space.revision + 1,
+      {
+        action: "rename",
+        name: space.name,
+        ambientCompanyKnowledgeEnabled: false,
+      },
     );
+    expect(disabledSpace.ambientCompanyKnowledgeEnabled).toBe(false);
 
     const triggerMsgId2 = randomUUID();
     const turnId2 = randomUUID();

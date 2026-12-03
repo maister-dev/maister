@@ -540,6 +540,8 @@ status transaction. The sender and re-drive verify the snapshot under the
 ledger admission transaction; an older completed operation on the same
 incarnation does not block a later turn. An unsettled operation does.
 
+Queued Scratch delivery loads the oldest row’s exact message, sequence and sender. After ambient lookup, admission rechecks the same queue head before claiming it. A historical message with an unknown sender can be dispatched without ambient facts. New ambient source witnesses are retained before dispatch and rechecked when serving shared transcripts, live events and HITL content.
+
 | Durable state at a continuation visit | Required disposition |
 | --- | --- |
 | Running, current versioned intent, no command with its operation key | Under the run lock, use the frozen owner and payload in `issueOwnedPrompt`'s admission transaction; after commit, dispatch the original command once. Age only wakes the visit, never proves absence. |

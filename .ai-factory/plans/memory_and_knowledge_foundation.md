@@ -11,9 +11,9 @@ Refined: 2026-12-01 (SDD contract freeze, 14 audited schema/API/runtime fixes, s
 
 ## Recovery checkpoint
 
-Antigravity completed tasks 1–20 at `4644fc6d4`. Wave 5 completed on 2026-12-03 with the implementation qualified locally at `755afa79f`. Local master `3ebb171c7` was merged into the feature branch before qualification. Both migration journals retain their existing history. The foundation uses ADRs 233–235, main migration 0440 and Brain migrations 0014–0015.
+Antigravity completed tasks 1–20 at `4644fc6d4`. Wave 5 completed on 2026-12-03 with the implementation qualified locally at `755afa79f` against local master `3ebb171c7`. After rebase onto `2bd67d84d`, the foundation uses ADRs 234–236, main migrations 0441–0442 and Brain migrations 0014–0016.
 
-### Local release checks
+### Pre-review local release checks
 
 - Web typechecking and all 10,055 unit tests passed across 1,003 suites. Web lint reported zero errors and 4,602 warnings with automatic fixes disabled. Supervisor typechecking and its five startup tests passed.
 - The main affected integration run passed 229 tests in 26 suites. Separate runs passed all 52 native-entrypoint tests and all 147 existing Brain and vault tests. These runs overlap. Together they include every integration test file changed by the branch.
@@ -21,6 +21,20 @@ Antigravity completed tasks 1–20 at `4644fc6d4`. Wave 5 completed on 2026-12-0
 - Documentation and contract validation passed. The generated knowledge-tool schema, 272 canonical SQL files and 281-table ERD matched the checked-in artifacts. Drizzle found no schema drift. Ten upgrade tests and 19 migration-journal checks passed.
 - The four Playwright specs passed 27/27 in Chromium and 27/27 in Firefox with two workers and a fresh database per browser. They covered EN/RU in light and dark themes, concurrent reviews, disclosure curation and masking after revocation. An earlier Chromium run timed out under host load. The complete rerun passed at the same revision with the standard timeouts. Both browser runs reported zero leaked processes.
 - None of the 14 private disclosure fixture markers appeared in the unit, integration or browser acceptance logs. The browser logs also contained zero matches for the generated private fact titles and excerpts.
+
+### Review repairs
+
+The branch review found an existing Scratch queue regression outside the initial test selection. Its FIFO test passed on local master and failed on the feature with the second message still queued. The repair binds the selected message and its sender to the queue claim and records retained source access before delivery. A reader must retain access to captured sources before reading derived replies. Native Flow uses the current node's authority and keeps governed facts out of the shared workspace projection.
+
+The repair also covers exact and receipt-backed disclosure, bounded Space retrieval and source capture, vault pagination and full lexical retrieval, missed indexing jobs and stale vectors, direct edit audit history, atomic confirmation with mixed witness availability, and scoped health metrics. Brain migration 0016 preserves duplicate historical snapshots while enforcing uniqueness for new deliveries. Main migration 0442 records Scratch sender identity and retained ambient sources.
+
+The affected integration gate covered 65 suites. The broad run passed 63 suites. It exposed a strict argument check missing from the built MCP adapter and a Scratch upgrade fixture that used the current insert schema. Both owning suites passed in a 19-test rerun after those fixes, for 523 passing integration tests across the two runs. The built MCP contract suite passed all 503 tests, and the docs and contract validators passed.
+
+The full web unit run passed all 10,055 tests in 1,003 suites. After trimming overlapping disclosure assertions, both owning suites passed their seven tests. Chromium and Firefox each passed all 27 selected Playwright scenarios against PostgreSQL, with zero leaked processes. Web and MCP typechecking passed. Web lint reported zero errors and 4,725 warnings. These local runs used Node 26.13.1.
+
+The review and its repair used local master `3ebb171c7` as the baseline. The rebase onto `2bd67d84d` keeps Scratch visibility in ADR 233 and migration 0440. Scratch detail checks the conversation's current visibility and the current reader's access to the sources the reply drew on. The earlier qualification results above describe the pre-rebase runs.
+
+The post-rebase checks passed 124 focused unit tests and 145 PostgreSQL integration tests across 19 suites, including a rerun of the two disclosure suites after aligning the local-package fixture with the current Scratch writer. The migration tests cover populated upgrades through Scratch visibility, ambient defaults, and retained source witnesses. Both journal prefixes match `2bd67d84d`, and the main snapshots link from 0440 through 0442. Drizzle detected no schema drift. Documentation, contracts, web typechecking and focused lint passed against the combined branch. Chromium passed all 29 selected checks with two workers and zero leaked processes.
 
 ## Roadmap Linkage
 Milestone: "Memory & Knowledge completion — Wave 1 foundation for runner-agnostic, invisible-by-default memory"

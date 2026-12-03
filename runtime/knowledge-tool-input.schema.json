@@ -3661,8 +3661,8 @@
     "additionalProperties": false
   },
   "knowledge_decide": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
+    "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "expectedRevision": {
         "type": "integer",
@@ -3739,7 +3739,25 @@
       "idempotencyKey",
       "proposalId"
     ],
-    "additionalProperties": false
+    "additionalProperties": false,
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "const": "accept"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "acceptAndConfirm": {
+            "const": false
+          }
+        }
+      }
+    ]
   },
   "knowledge_confirm": {
     "$schema": "http://json-schema.org/draft-07/schema#",

@@ -248,6 +248,7 @@ export const brainSnapshots = pgTable("brain_snapshots", {
   spaceDiscussionTurnId: text("space_discussion_turn_id"),
   scratchMessageId: text("scratch_message_id"),
   scratchTurnSeq: integer("scratch_turn_seq"),
+  legacyDuplicate: boolean("legacy_duplicate").notNull().default(false),
   actorType: text("actor_type", {
     enum: ["user", "agent", "system"],
   }).notNull(),
@@ -540,6 +541,7 @@ export const brainRecordChanges = pgTable("brain_record_changes", {
     .default(sql`gen_random_uuid()::text`),
   recordId: text("record_id").notNull(),
   priorRevision: integer("prior_revision"),
+  editReason: text("edit_reason"),
   acceptedRevision: integer("accepted_revision").notNull(),
   proposalId: text("proposal_id"),
   actor: jsonb("actor").$type<KnowledgeAttribution>().notNull(),

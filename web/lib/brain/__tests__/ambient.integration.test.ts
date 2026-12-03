@@ -71,7 +71,7 @@ beforeEach(async () => {
 });
 
 describe("getAmbientBrainProjection (T4.3)", () => {
-  it("IT-CBE-06 native context injects ambient projection, records brain_snapshots, and retains structured knowledge in run.json", async () => {
+  it("keeps native ambient scoped to the bound attempt and publishes structured retrieval in run.json", async () => {
     const contract = buildFlowExportContract({
       flowRefId: "native-context",
       resolvedRevision: "a".repeat(40),
@@ -97,9 +97,8 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       client,
     });
 
-    expect(brain).toBeDefined();
-    expect(brain?.length).toBeGreaterThanOrEqual(1);
-    expect(await ambientSnapshotCount()).toBe(1);
+    expect(brain).toBeUndefined();
+    expect(await ambientSnapshotCount()).toBe(0);
     const worktreePath = await mkdtemp(join(tmpdir(), "native-run-context-"));
 
     try {
@@ -122,10 +121,9 @@ describe("getAmbientBrainProjection (T4.3)", () => {
           resultContract: "evidence_findings_v1",
           retrieval: "structured_tools",
         },
-        brain: expect.arrayContaining([
-          expect.objectContaining({ kind: "lesson" }),
-        ]),
+
       });
+      expect(context).not.toHaveProperty("brain");
     } finally {
       await rm(worktreePath, { recursive: true, force: true });
     }
@@ -285,6 +283,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       tier: "owned" as const,
       id: `item-${i}`,
       itemId: `item-${i}`,
+      revision: 1,
       kind: "lesson" as const,
       title: `Owned ${i}`,
       content: `owned ${i}`,
@@ -321,6 +320,7 @@ describe("getAmbientBrainProjection (T4.3)", () => {
       tier: "owned" as const,
       id: `item-${i}`,
       itemId: `item-${i}`,
+      revision: 1,
       kind: "lesson" as const,
       title: `Owned ${i}`,
       content: `owned ${i}`,

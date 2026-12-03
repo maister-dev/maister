@@ -7,6 +7,7 @@ import { parse } from "yaml";
 
 import { TOOL_SPECS, toolSpecForToolset } from "@/tools";
 import { isTaskLaunchTool } from "@/task-launch-tools";
+import { parseKnowledgeToolArguments } from "@/knowledge-tools";
 
 // Contract guard: the MCP facade `TOOL_SPECS` are a HAND-MAINTAINED mirror of
 // the ext route zod schemas, and `dispatchTool` silently drops unknown args —
@@ -744,6 +745,34 @@ function expectTargetUnionMirrors(
 describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
   it("maps every registered tool to an operation, and vice versa", () => {
     expect(Object.keys(TOOL_OP).sort()).toEqual(Object.keys(TOOL_SPECS).sort());
+  });
+
+  it("permits confirmation only when knowledge_decide accepts the proposal", () => {
+    const input = {
+      proposalId: "proposal",
+      expectedRevision: 1,
+      reason: "Evidence reviewed.",
+      idempotencyKey: "example-key",
+    };
+    for (const decision of ["accept", "reject"]) {
+      for (const acceptAndConfirm of [true, false, undefined]) {
+        const args = {
+          ...input,
+          decision,
+          ...(acceptAndConfirm === undefined ? {} : { acceptAndConfirm }),
+        };
+        expect(parseKnowledgeToolArguments("knowledge_decide", args)).toEqual(
+          decision === "reject" && acceptAndConfirm === true ? null : args,
+        );
+      }
+    }
+    expect(
+      parseKnowledgeToolArguments("knowledge_decide", {
+        ...input,
+        decision: "accept",
+        confirmer: { id: "external" },
+      }),
+    ).toBeNull();
   });
 
   it("every mapped operation exists in the spec", () => {

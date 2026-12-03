@@ -150,7 +150,7 @@ afterEach(() => {
 });
 
 describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
-  it("TranscriptView renders collapsed InjectedMemoryDisclosure when message.injectedMemory is present", async () => {
+  it("TranscriptView attaches disclosure to the message that carries it", async () => {
     const root = createRoot(container);
 
     try {
@@ -168,6 +168,12 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
             },
             messages: [
               {
+                id: "m0",
+                role: "user",
+                content: "Prompt text",
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+              {
                 id: "m1",
                 role: "assistant",
                 content: "Reply text",
@@ -179,15 +185,16 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
         );
       });
 
-      const disclosure = container.querySelector(
+      const disclosures = container.querySelectorAll(
         '[data-testid="injected-memory-disclosure"]',
       );
 
-      expect(disclosure).not.toBeNull();
+      expect(disclosures).toHaveLength(1);
       expect(
-        disclosure!.querySelector('button[aria-expanded="false"]'),
-      ).not.toBeNull();
-      expect(container.textContent).not.toContain("Flow Fact");
+        disclosures[0]
+          ?.closest("[data-transcript-message-id]")
+          ?.getAttribute("data-transcript-message-id"),
+      ).toBe("m1");
     } finally {
       await act(async () => root.unmount());
     }
@@ -377,10 +384,29 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
       },
     );
     let pausePageRead: Promise<void> | undefined;
+    let messageReads = 0;
+    let forgotten = false;
+    let markedStale = false;
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
 
+        if (
+          init?.method === "DELETE" &&
+          url === "/api/librarian/memory/personal-1"
+        ) {
+          forgotten = true;
+
+          return new Response(null, { status: 204 });
+        }
+        if (
+          init?.method === "POST" &&
+          url === "/api/knowledge/rec-1/freshness"
+        ) {
+          markedStale = true;
+
+          return Response.json({ state: "stale" });
+        }
         if (init?.method === "POST" && url === "/api/librarian/messages") {
           postCalls.push({ url, body: JSON.parse(String(init.body)) });
 
@@ -413,6 +439,30 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
           });
         }
         if (url.startsWith("/api/librarian/messages")) {
+          messageReads++;
+          const block = makeBlock("librarian", "Librarian Fact");
+          const personal: InjectedMemoryBlock["items"][number] = {
+            itemKey: "personal:personal-1",
+            scope: "personal",
+            masked: false,
+            title: "Personal fact",
+            excerpt: "Private excerpt",
+            statusBadge: "note",
+            sourceHref: null,
+            recordId: "personal-1",
+            recordRevision: 1,
+            canMarkStale: false,
+            canEdit: false,
+            canForget: true,
+            canDismiss: true,
+          };
+          const items = block.items.map((item) =>
+            !item.masked && markedStale
+              ? { ...item, statusBadge: "stale" as const }
+              : item,
+          );
+
+          if (!forgotten) items.push(personal);
           await pausePageRead;
 
           return Response.json({
@@ -435,7 +485,7 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
                 update: null,
                 taskChips: [],
                 usedMemoryItemIds: [],
-                injectedMemory: makeBlock("librarian", "Librarian Fact"),
+                injectedMemory: { ...block, items },
                 createdAt: "2026-12-01T00:00:00.000Z",
               },
             ],
@@ -482,6 +532,20 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
         );
 
       await act(async () => memoryToggle()!.click());
+      const beforeStale = messageReads;
+
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-action="mark-stale"]')!
+          .click(),
+      );
+      expect(markedStale).toBe(true);
+      expect(messageReads).toBeGreaterThan(beforeStale);
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-action="forget"]')!
+          .click(),
+      );
       let resumePageRead!: () => void;
 
       pausePageRead = new Promise<void>((resolve) => {
@@ -496,8 +560,25 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
       });
       expect(memoryToggle()).toBeNull();
       expect(container.textContent).not.toContain("Librarian Fact");
+      const forgetDialog = document.querySelector<HTMLElement>(
+        '[data-testid="memory-disclosure-confirm-forget"]',
+      );
+
+      expect(forgetDialog).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Private excerpt");
+      const beforeForget = messageReads;
+
+      await act(async () =>
+        forgetDialog!
+          .querySelector<HTMLButtonElement>('[data-action="confirm"]')!
+          .click(),
+      );
+      expect(forgotten).toBe(true);
+      expect(messageReads).toBeGreaterThan(beforeForget);
       await act(async () => resumePageRead());
       expect(memoryToggle()?.getAttribute("aria-expanded")).toBe("true");
+      expect(container.textContent).not.toContain("Private excerpt");
+      expect(container.textContent).toContain("disclosure.badge.stale");
 
       const toggle = container.querySelector<HTMLElement>(
         '[data-testid="librarian-include-workspace-knowledge"]',

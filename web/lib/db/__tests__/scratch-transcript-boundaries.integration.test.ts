@@ -47,32 +47,23 @@ beforeAll(async () => {
     runKind: "scratch",
     status: "Running",
   });
-  await db.insert(runMessages).values(
-    candidates.map((content, sequence) => ({
-      id: `message-${sequence}`,
-      runId,
-      sequence,
-      role: "user" as const,
-      content,
-    })),
-  );
-  await db.insert(runMessages).values([
-    {
-      id: "private",
-      runId,
-      sequence: 100,
-      role: "user",
-      viaOperationId: "scratch-ask:hidden",
-      content: "/clear",
-    },
-    {
-      id: "answer",
-      runId,
-      sequence: 101,
-      role: "assistant",
-      content: "response",
-    },
-  ]);
+  // Seed with the predecessor column list. Current Drizzle insert shapes also
+  // include the later Scratch sender column.
+  await db.execute(sql`
+    INSERT INTO run_messages (id, run_id, sequence, role, content)
+    VALUES ${sql.join(
+      candidates.map(
+        (content, sequence) =>
+          sql`(${`message-${sequence}`}, ${runId}, ${sequence}, 'user', ${content})`,
+      ),
+      sql`, `,
+    )}
+  `);
+  await db.execute(sql`
+    INSERT INTO run_messages (id, run_id, sequence, role, via_operation_id, content)
+    VALUES ('private', ${runId}, 100, 'user', 'scratch-ask:hidden', '/clear'),
+           ('answer', ${runId}, 101, 'assistant', NULL, 'response')
+  `);
   await db.execute(sql`
     INSERT INTO run_messages (id, run_id, sequence, role, content)
     SELECT 'tool-' || n, ${runId}, n, 'tool', 'tool result'

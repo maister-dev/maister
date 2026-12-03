@@ -491,17 +491,37 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
       vector: topicVector("рестарт"),
     });
 
+    const viewerId = await seedActiveUser(ctx.db, { role: "admin" });
+    const restrictedId = await insertProjectItem({
+      projectId,
+      title: "Restricted restart",
+      content: "restricted private restart",
+      visibility: "restricted",
+    });
+
+    await insertProjectItem({
+      projectId,
+      title: "Expired restart",
+      content: "expired private restart",
+      expiresAt: "2000-01-01T00:00:00Z",
+    });
+    const beforeGrant = await loadBrainHealthStatus(
+      ctx.db as unknown as BrainUiDb,
+      { projectId, userId: viewerId },
+    );
+
+    expect(beforeGrant.indexedCount).toBe(1);
     const emptyData = await loadProjectBrainPanelData(
       ctx.db as unknown as BrainUiDb,
-      projectId,
+      { projectId, userId: viewerId },
       "",
     );
 
-    expect(emptyData.memory.map((m) => m.id)).toContain(itemId);
+    expect(emptyData.memory.map((m) => m.id)).toEqual([itemId]);
 
     const queryData = await loadProjectBrainPanelData(
       ctx.db as unknown as BrainUiDb,
-      projectId,
+      { projectId, userId: viewerId },
       "рестарт сервиса",
     );
 
@@ -509,13 +529,30 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
     expect(queryData.memory[0]?.id).toBe(itemId);
     expect(queryData.memory[0]?.snippet?.some((s) => s.match)).toBe(true);
 
+    await ctx.db.execute(sql`
+      INSERT INTO brain_record_grants(record_id,principal_type,principal_id,action,created_by)
+      VALUES (${restrictedId},'user',${viewerId},'knowledge:read',jsonb_build_object('kind','user','id',${viewerId}::text,'runId',null,'attemptId',null))
+    `);
+    const afterGrant = await loadProjectBrainPanelData(
+      ctx.db,
+      { projectId, userId: viewerId },
+      "restart",
+      "",
+      1,
+      restrictedId,
+    );
+
+    expect(afterGrant.memory.map((item) => item.id)).toContain(restrictedId);
+    expect(afterGrant.selectedMemory?.id).toBe(restrictedId);
+
     const health = await loadBrainHealthStatus(ctx.db as unknown as BrainUiDb, {
       projectId,
+      userId: viewerId,
     });
 
     expect(health).toMatchObject({
       retrievalMode: "hybrid",
-      indexedCount: 1,
+      indexedCount: 2,
       chunkCount: 0,
       embeddingModel: "wiring-embed-v1",
       embeddingDimensions: DIMS,

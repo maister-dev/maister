@@ -622,6 +622,7 @@ export async function writeKnowledgeRevision(
     recordId: string;
     revision: number;
     priorRevision: number | null;
+    editReason?: string;
     restrictions: readonly KnowledgeAccessRestriction[];
     provenance?: "submitted" | "human_direct";
     confidence?: number;
@@ -687,7 +688,7 @@ export async function writeKnowledgeRevision(
   }
   const change = (
     await tx.execute(
-      sql`INSERT INTO brain_record_changes(record_id,prior_revision,accepted_revision,proposal_id,actor,originating_work) VALUES(${input.recordId},${input.priorRevision},${input.revision},${input.proposalId},${JSON.stringify(input.reviewer)}::jsonb,${originatingWork === null ? null : JSON.stringify(originatingWork)}::jsonb) RETURNING id`,
+      sql`INSERT INTO brain_record_changes(record_id,prior_revision,accepted_revision,proposal_id,actor,originating_work,edit_reason) VALUES(${input.recordId},${input.priorRevision},${input.revision},${input.proposalId},${JSON.stringify(input.reviewer)}::jsonb,${originatingWork === null ? null : JSON.stringify(originatingWork)}::jsonb,${input.editReason ?? null}) RETURNING id`,
     )
   ).rows[0];
 
@@ -868,9 +869,10 @@ export type ConfirmKnowledgeReceipt = Readonly<{
 export async function confirmKnowledgeRecordInTransaction(
   tx: KnowledgeTransaction,
   input: ConfirmKnowledgeInput,
-  options: Readonly<{ mode?: "standalone" | "accept_and_confirm" }> = {},
+  selection:
+    "standalone" | "atomic_explicit" | "atomic_available" = "standalone",
 ): Promise<ConfirmKnowledgeReceipt> {
-  const mode = options.mode ?? "standalone";
+  const atomic = selection !== "standalone";
 
   if (
     !postgresTextSchema.min(1).max(128).safeParse(input.recordId).success ||
@@ -894,30 +896,25 @@ export async function confirmKnowledgeRecordInTransaction(
     reason: input.reason,
   });
 
-  const current =
-    mode === "accept_and_confirm"
-      ? await authorizeAcceptAndConfirmRecord(
+  const current = atomic
+    ? await authorizeAcceptAndConfirmRecord(tx, input.principal, input.recordId)
+    : await (async () => {
+        const access = await recordAccess(
           tx,
           input.principal,
           input.recordId,
-        )
-      : await (async () => {
-          const access = await recordAccess(
-            tx,
-            input.principal,
-            input.recordId,
-            "knowledge:confirm",
-          );
+          "knowledge:confirm",
+        );
 
-          await recordAccess(
-            tx,
-            input.principal,
-            input.recordId,
-            "knowledge:read",
-          );
+        await recordAccess(
+          tx,
+          input.principal,
+          input.recordId,
+          "knowledge:read",
+        );
 
-          return access;
-        })();
+        return access;
+      })();
 
   const prior = (
     await tx.execute(
@@ -963,14 +960,6 @@ export async function confirmKnowledgeRecordInTransaction(
   const evidence: Record<string, unknown>[] = [];
 
   if (input.decision === "confirm") {
-    if (input.witnessIds.length === 0)
-      throw new MaisterError(
-        mode === "accept_and_confirm" ? "CONFLICT" : "PRECONDITION",
-        "Confirmation requires available supporting evidence",
-        mode === "accept_and_confirm"
-          ? { details: { reason: "knowledge_evidence_unavailable" } }
-          : undefined,
-      );
     for (const id of new Set(input.witnessIds)) {
       const linked = (
         await tx.execute(
@@ -980,9 +969,9 @@ export async function confirmKnowledgeRecordInTransaction(
 
       if (!linked)
         throw new MaisterError(
-          mode === "accept_and_confirm" ? "CONFLICT" : "PRECONDITION",
+          atomic ? "CONFLICT" : "PRECONDITION",
           "Confirmation evidence must support this exact assertion revision",
-          mode === "accept_and_confirm"
+          atomic
             ? { details: { reason: "knowledge_evidence_unavailable" } }
             : undefined,
         );
@@ -992,7 +981,7 @@ export async function confirmKnowledgeRecordInTransaction(
         inspection = await inspectKnowledgeWitness(tx, input.principal, id);
       } catch (error) {
         if (
-          mode === "accept_and_confirm" &&
+          atomic &&
           isMaisterError(error) &&
           error.code === "PRECONDITION" &&
           error.details?.reason === "knowledge_reference_unavailable"
@@ -1005,14 +994,24 @@ export async function confirmKnowledgeRecordInTransaction(
         throw error;
       }
 
-      if (inspection.witness.availability !== "available")
+      if (inspection.witness.availability !== "available") {
+        if (selection === "atomic_available") continue;
         throw new MaisterError(
-          mode === "accept_and_confirm" ? "CONFLICT" : "PRECONDITION",
+          atomic ? "CONFLICT" : "PRECONDITION",
           "Factual confirmation requires currently available supporting evidence",
           { details: { reason: "knowledge_evidence_unavailable" } },
         );
+      }
       evidence.push(await witness(tx, input.principal, id));
     }
+    if (evidence.length === 0)
+      throw new MaisterError(
+        atomic ? "CONFLICT" : "PRECONDITION",
+        "Confirmation requires available supporting evidence",
+        atomic
+          ? { details: { reason: "knowledge_evidence_unavailable" } }
+          : undefined,
+      );
   }
   const id = randomUUID();
 
@@ -1037,7 +1036,7 @@ export async function confirmKnowledgeRecordInTransaction(
       recordId: input.recordId,
       revision: input.expectedRevision,
       decision: input.decision,
-      mode,
+      selection,
       policyId: current.authority.policy.authorityId,
       evidenceCount: evidence.length,
     },
@@ -1082,8 +1081,7 @@ export async function reviewKnowledgeProposal(
       ...(input.confirmReason !== undefined && {
         confirmReason: input.confirmReason,
       }),
-    }).success ||
-    (input.acceptAndConfirm === true && input.decision !== "accept")
+    }).success
   )
     throw new MaisterError(
       "CONFIG",
@@ -1317,7 +1315,9 @@ export async function reviewKnowledgeProposal(
             reason: input.confirmReason ?? input.reason,
             idempotencyKey: confirmKey,
           },
-          { mode: "accept_and_confirm" },
+          input.confirmWitnessIds === undefined
+            ? "atomic_available"
+            : "atomic_explicit",
         );
 
         confirmation = {
@@ -1388,9 +1388,7 @@ export async function confirmKnowledgeRecord(
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       await lockKnowledgeWriteConsumer(tx, input.principal);
 
-      return confirmKnowledgeRecordInTransaction(tx, input, {
-        mode: "standalone",
-      });
+      return confirmKnowledgeRecordInTransaction(tx, input);
     });
   } catch (error) {
     throw redactQueryError(error);

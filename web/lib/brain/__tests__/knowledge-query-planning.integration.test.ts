@@ -11,6 +11,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
+import { rankedKnowledgeCte } from "../knowledge-search";
 import { knowledgeConflictEdges } from "../knowledge-conflict-query";
 import { lockKnowledgeReadConsumer } from "../knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "../knowledge-query-policy";
@@ -190,4 +191,56 @@ it("human admission applies the same query policy before its early return and re
   expect(
     (await database.pool.query<{ jit: string }>("SHOW jit")).rows[0]!.jit,
   ).toBe("on");
+});
+
+it("uses the search GIN indexes before source closure on a populated authorized owner", async () => {
+  // This corpus measures the production search plan. The sibling JIT tests deliberately force compilation.
+  await database.pool.query("SET jit=off");
+  const {
+    rows: [company],
+  } = await database.pool.query<{ id: string }>("SELECT id FROM companies");
+  await database.pool.query(
+    `
+    INSERT INTO brain_items(id,company_id,kind,title,content,confidence,content_hash)
+    SELECT 'rank-plan-' || n,$1,'assertion','Planning row ' || md5(n::text),
+      CASE WHEN n = 1 THEN 'quasarxylophone' ELSE 'Documentation for ' || md5((n+1)::text) END,
+      0.8,'rank-plan-' || n
+    FROM generate_series(1, 4000) n
+  `,
+    [company!.id],
+  );
+  await database.pool.query("VACUUM ANALYZE brain_items");
+  await database.db.transaction(async (tx) => {
+    await lockKnowledgeReadConsumer(tx, {
+      kind: "user",
+      userId: "planning-reader",
+    });
+    const { cte } = rankedKnowledgeCte(
+      userIdentity,
+      sql`i.company_id=${company!.id} AND i.status='active' AND (i.expires_at IS NULL OR i.expires_at>now())`,
+      { q: "quasarxylophone", limit: 5 },
+      {
+        mode: "lexical-only",
+        vector: null,
+        model: null,
+        dimensions: null,
+        reason: "unconfigured",
+      },
+    );
+    const query = sql`${cte} SELECT id FROM scored ORDER BY score_scaled DESC,created_at DESC,id DESC LIMIT 5`;
+    expect((await tx.execute(query)).rows.map((row) => row.id)).toEqual([
+      "rank-plan-1",
+    ]);
+    const { rows } = await tx.execute(
+      sql`EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ${query}`,
+    );
+    const plan = rows[0]!["QUERY PLAN"] as readonly QueryPlan[];
+    const serialized = JSON.stringify(plan);
+    expect(serialized).toContain("brain_items_tsv_multi_gin");
+    expect(serialized).toContain("brain_items_trgm_body_gin");
+    log.info(
+      { items: 4000, executionMs: plan[0]!["Execution Time"] },
+      "Authorized ranked search plan",
+    );
+  });
 });

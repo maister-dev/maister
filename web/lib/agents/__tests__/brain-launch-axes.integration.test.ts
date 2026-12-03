@@ -129,7 +129,7 @@ afterEach(async () => {
 
 // A workspace:none agent (no worktree needed), attached+trusted, so
 // launchAgentRun reaches the runs insert without a git worktree.
-async function seedAgent(): Promise<string> {
+async function seedAgent(ambientMemoryEnabled?: boolean): Promise<string> {
   const installedPath = path.join(cacheRoot, `pkg-${randomUUID().slice(0, 8)}`);
 
   await mkdir(path.join(installedPath, "maister-agents"), { recursive: true });
@@ -143,7 +143,7 @@ mode: session
 triggers:
   - manual
 risk_tier: read_only
----
+${ambientMemoryEnabled === undefined ? "" : `ambient_memory_enabled: ${ambientMemoryEnabled}\n`}---
 Classify the task.
 `,
     "utf8",
@@ -223,6 +223,28 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
 
     expect(result.status).toBe("Pending");
     expect(await runBrainContext(result.runId)).toBe(true);
+  });
+
+  it("uses the pinned definition default and gives an explicit launch override precedence", async () => {
+    const agentId = await seedAgent(false);
+    const inherited = await launchAgentRun({
+      agentId,
+      projectId,
+      trigger: { source: "manual" },
+      db,
+    });
+    const overridden = await launchAgentRun({
+      agentId,
+      projectId,
+      trigger: { source: "manual" },
+      brainContext: true,
+      db,
+    });
+
+    if ("deduped" in inherited || "deduped" in overridden)
+      throw new Error("unexpected dedup");
+    expect(await runBrainContext(inherited.runId)).toBe(false);
+    expect(await runBrainContext(overridden.runId)).toBe(true);
   });
 });
 

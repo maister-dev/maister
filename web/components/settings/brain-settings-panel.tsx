@@ -9,6 +9,7 @@ import { useTranslations } from "next-intl";
 
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { PanelSection } from "@/components/settings/panel-section";
 
@@ -19,6 +20,7 @@ type Props = { settings: BrainSettings };
 // (null); a dimension must be a positive integer (else the PATCH returns CONFIG,
 // surfaced inline).
 type FormState = {
+  ambientMemoryEnabled: boolean;
   embeddingBaseUrl: string;
   embeddingModel: string;
   embeddingDimensions: string;
@@ -29,7 +31,7 @@ type FormState = {
 };
 
 type FieldSpec = {
-  key: keyof FormState;
+  key: Exclude<keyof FormState, "ambientMemoryEnabled">;
   label: string;
   placeholder?: string;
   numeric?: boolean;
@@ -37,6 +39,7 @@ type FieldSpec = {
 
 function toForm(s: BrainSettings): FormState {
   return {
+    ambientMemoryEnabled: s.ambientMemoryEnabled ?? true,
     embeddingBaseUrl: s.embeddingBaseUrl ?? "",
     embeddingModel: s.embeddingModel ?? "",
     embeddingDimensions:
@@ -50,6 +53,7 @@ function toForm(s: BrainSettings): FormState {
 
 function formKey(f: FormState): string {
   return [
+    f.ambientMemoryEnabled,
     f.embeddingBaseUrl.trim(),
     f.embeddingModel.trim(),
     f.embeddingDimensions.trim(),
@@ -78,6 +82,7 @@ function toPatch(f: FormState): Record<string, unknown> | "invalid" {
     v.trim() === "" ? null : v.trim();
 
   return {
+    ambientMemoryEnabled: f.ambientMemoryEnabled,
     embeddingBaseUrl: orNull(f.embeddingBaseUrl),
     embeddingModel: orNull(f.embeddingModel),
     embeddingDimensions,
@@ -205,11 +210,18 @@ export function BrainSettingsPanel({ settings }: Props): ReactElement {
   }
 
   return (
-    <PanelSection title={t("brainTitle")}>
+    <PanelSection id="brain-settings" title={t("brainTitle")}>
       <p className="m-0 mb-3 font-mono text-[10.5px] leading-[1.5] tracking-[0.02em] text-mute">
         {t("brainHint")}
       </p>
       <div className="grid gap-4">
+        <CheckboxField
+          isSelected={form.ambientMemoryEnabled}
+          disabled={pending}
+          onChange={(ambientMemoryEnabled) => edit({ ambientMemoryEnabled })}
+        >
+          {t("brainAmbientMemoryEnabled")}
+        </CheckboxField>
         <div className="grid gap-2">
           <h3 className={FIELD_LABEL_CLASS}>{t("brainEmbeddingSection")}</h3>
           <div className="flex flex-wrap items-end gap-3">

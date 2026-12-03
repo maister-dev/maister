@@ -152,6 +152,7 @@ erDiagram
         integer rendered_chars "Implemented (0015)"
         jsonb scope_counts "Implemented (0015)"
         jsonb dismissed_refs "Implemented (0015)"
+        boolean legacy_duplicate "0016 preserves older repeated ambient receipts"
         text ranker_version "NOT NULL"
         timestamptz created_at
     }
@@ -351,10 +352,11 @@ The Project Brain model above is extended by the implemented [Company Brain pers
 
 ## Multilingual hybrid search, ambient defaults, and surface snapshots (Implemented — ADR-236, ADR-234)
 
-Main migration `0441_ambient_memory_defaults` and Brain migrations `0014_multilingual_hybrid_search` and `0015_ambient_snapshots_and_direct_authoring` extend the tables above without breaking standalone main-only installations (Implemented):
+Main migration `0441_ambient_memory_defaults` and Brain migrations `0014_multilingual_hybrid_search`, `0015_ambient_snapshots_and_direct_authoring` and `0016_snapshot_history_and_edit_reason` extend the tables above without breaking standalone main-only installations (Implemented):
 
 - **Main `0441_ambient_memory_defaults`:** Enables `pg_trgm`, defines `IMMUTABLE` `maister_build_multilingual_tsv(title text, body text, extra_a text, extra_b text)`, adds `platform_runtime_settings.ambient_memory_enabled` (`boolean NOT NULL DEFAULT true`), `projects.ambient_memory_enabled` (`boolean NULL` — `null` inherits platform default), and `spaces.ambient_company_knowledge_enabled` (`boolean NOT NULL DEFAULT true`), and widens `space_discussion_turn_sources_kind_check` with `'company_knowledge'`.
 - **Brain `0014_multilingual_hybrid_search`:** Enables `pg_trgm`, `CREATE OR REPLACE`s `maister_build_multilingual_tsv` and `brain_jsonb_tags_text(jsonb)`, adds `GENERATED ALWAYS AS (...) STORED` `tsv_multi`, `trgm_title`, and `trgm_body` columns + GIN `tsv_multi` and `gin_trgm_ops` indexes on `brain_items` and `brain_chunks` (zero table-wide `UPDATE` backfill), and updates `brain_index_jobs` (`project_id DROP NOT NULL`, `company_id REFERENCES companies(id) ON DELETE RESTRICT`, `CHECK ((project_id IS NULL) <> (company_id IS NULL))`, `CHECK (company_id IS NULL OR source_id IS NULL)`, `attempts`, `next_attempt_at`, `last_error`, preserving `brain_check_source_owner()`).
-- **Brain `0015_ambient_snapshots_and_direct_authoring`:** Replaces `brain_snapshots_owner_check` with surface-aware owner and anchor checks (`NOT (project_id IS NOT NULL AND company_id IS NOT NULL)`), drops `NOT NULL` on `embedding_model` with `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`, adds `surface`, `librarian_turn_id` (`ON DELETE CASCADE`), `space_discussion_turn_id` (`ON DELETE CASCADE`), `scratch_message_id`, `scratch_turn_seq`, `retrieval_mode`, `rendered_chars`, `scope_counts`, and `dismissed_refs`, and creates partial/NULL-distinct dedup indexes + surface lookup indexes.
+- **Brain `0015_ambient_snapshots_and_direct_authoring`:** Replaces `brain_snapshots_owner_check` with surface-aware owner and anchor checks (`NOT (project_id IS NOT NULL AND company_id IS NOT NULL)`), drops `NOT NULL` on `embedding_model` with `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`, adds `surface`, `librarian_turn_id` (`ON DELETE CASCADE`), `space_discussion_turn_id` (`ON DELETE CASCADE`), `scratch_message_id`, `scratch_turn_seq`, `retrieval_mode`, `rendered_chars`, `scope_counts`, and `dismissed_refs`, and creates deduplication indexes for Librarian turns, Space turns and Scratch messages, plus surface lookup indexes.
+- **Brain `0016_snapshot_history_and_edit_reason`.** When multiple predecessor run snapshots share an ambient key, the earliest row retains the key and later historical rows are marked `legacy_duplicate`. All their original returned items remain inspectable. New deliveries use the unique key. `brain_record_changes.edit_reason` retains the rationale on new direct edit revisions.
 
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).

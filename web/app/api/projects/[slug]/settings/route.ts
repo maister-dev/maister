@@ -55,6 +55,7 @@ const patchBodySchema = z
     taskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
     // ADR-122: toggle the Project Brain for this repo.
     brainEnabled: z.boolean().optional(),
+    ambientMemoryEnabled: z.boolean().nullable().optional(),
     // ADR-126: auto-promotion lane config. `null` clears to shipped defaults +
     // master OFF. `.strict()` rejects unknown keys → 422.
     autoPromotion: autoPromotionConfigSchema.nullable().optional(),
@@ -234,6 +235,9 @@ export async function PATCH(
     if (body.brainEnabled !== undefined) {
       update.brainEnabled = body.brainEnabled;
     }
+    if (body.ambientMemoryEnabled !== undefined) {
+      update.ambientMemoryEnabled = body.ambientMemoryEnabled;
+    }
     // SET/CLEAR symmetry: null clears to defaults+OFF, a config sets it.
     if (body.autoPromotion !== undefined) {
       update.autoPromotion = body.autoPromotion;
@@ -359,6 +363,7 @@ export async function PATCH(
         runnerId: body.runnerId,
         deliveryPolicyDefault: body.deliveryPolicyDefault,
         homeResolutionChanged: body.homeResolution !== undefined,
+        ambientMemoryEnabled: body.ambientMemoryEnabled,
         brainIndexingProfileChanged: body.brainIndexingProfile !== undefined,
         projectionFlowChanged: body.projectionFlowId !== undefined,
         autonomyPolicyChanged: body.autonomyDefaults !== undefined,

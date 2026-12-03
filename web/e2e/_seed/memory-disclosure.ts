@@ -137,6 +137,15 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
   } finally {
     await signIn.close();
   }
+  const personalContent = `Personal preference ${viewerId}`;
+  const personalResponse = await page.request.post("/api/librarian/memory", {
+    data: { kind: "preference", scope: "general", content: personalContent },
+  });
+
+  expect(personalResponse.status()).toBe(201);
+  const { item: personal } = z
+    .object({ item: z.object({ id: z.string(), revision: z.number() }) })
+    .parse(await personalResponse.json());
   const revoked = await createFact(page, revokedProjectId, "Restricted source");
   const facts = new Map<DisclosureSurface, Fact>();
 
@@ -244,7 +253,28 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
         ],
       );
       for (const [surface, visible] of facts) {
-        const items = [snapshotItem(visible), snapshotItem(revoked)];
+        const items = [
+          snapshotItem(visible),
+          snapshotItem(revoked),
+          ...(surface === "librarian"
+            ? [
+                {
+                  scope: "personal",
+                  tier: "personal",
+                  ownerId: viewerId,
+                  recordId: personal.id,
+                  itemId: personal.id,
+                  itemKey: `personal:${personal.id}`,
+                  revision: personal.revision,
+                  title: personalContent,
+                  excerpt: personalContent,
+                  statusBadge: "note",
+                  kind: "preference",
+                  score: 1,
+                },
+              ]
+            : []),
+        ];
         const runId =
           surface === "agent" || surface === "flow" || surface === "scratch"
             ? ids[surface]
@@ -253,7 +283,7 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
         await client.query(
           `INSERT INTO brain_snapshots(id,project_id,run_id,node_attempt_id,librarian_turn_id,space_discussion_turn_id,scratch_message_id,scratch_turn_seq,
           surface,actor_type,actor_id,trigger,query,query_hash,retrieval_mode,embedding_model,returned_items,rendered_chars,scope_counts,ranker_version)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'user',$10,'ambient','fixture',$11,'lexical-only',NULL,$12,120,'{"project":2}','hybrid-rrf-v2')`,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'user',$10,'ambient','fixture',$11,'lexical-only',NULL,$12,120,$13::jsonb,'hybrid-rrf-v2')`,
           [
             randomUUID(),
             runId ? runProject : null,
@@ -267,6 +297,11 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
             viewerId,
             createHash("sha256").update("fixture").digest("hex"),
             JSON.stringify(items),
+            JSON.stringify(
+              surface === "librarian"
+                ? { project: 2, personal: 1 }
+                : { project: 2 },
+            ),
           ],
         );
       }
@@ -296,5 +331,5 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
 
   expect(removed.rowCount).toBe(1);
 
-  return { ids, revoked, facts };
+  return { ids, revoked, facts, personal, personalContent };
 }

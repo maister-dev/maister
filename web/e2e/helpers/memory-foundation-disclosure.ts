@@ -28,14 +28,11 @@ async function verifyDisclosure(
   title: string,
 ): Promise<void> {
   const copy = translations[locale].knowledge.disclosure;
-  const expand = block.getByRole("button", {
-    name: copy.toggleExpand,
-    exact: true,
-  });
-  const collapse = block.getByRole("button", {
-    name: copy.toggleCollapse,
-    exact: true,
-  });
+  const expand = block.getByRole("button", { expanded: false });
+  const collapse = block.getByRole("button", { expanded: true });
+
+  await expect(expand).toHaveAccessibleName(new RegExp(copy.scope.project));
+  await expect(expand).toHaveAccessibleName(new RegExp(copy.modeLexical));
 
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expect(block.getByRole("list")).toHaveCount(0);
@@ -82,7 +79,9 @@ async function updateDisclosure(
   recordId: string,
 ): Promise<void> {
   const copy = translations[locale].knowledge.disclosure;
-  const row = block.locator('[data-masked="false"]');
+  const row = block
+    .locator('[data-masked="false"]')
+    .filter({ has: page.locator(`a[href="/knowledge/${recordId}"]`) });
   const actionTimeout = { timeout: 15_000 };
   const [freshness] = await Promise.all([
     page.waitForResponse(
@@ -190,6 +189,53 @@ for (const locale of ["en", "ru"] as const) {
             .getByTestId("injected-memory-disclosure");
 
           await verifyDisclosure(block, locale, theme, fact.title);
+          if (surface === "librarian") {
+            const personalRow = block
+              .getByRole("listitem")
+              .filter({ hasText: history.personalContent });
+            const forget = personalRow.getByRole("button", {
+              name: translations[locale].knowledge.disclosure.forget,
+              exact: true,
+            });
+            const dialog = page.getByTestId("memory-disclosure-confirm-forget");
+
+            await forget.click({ timeout: 10_000 });
+            const cancel = dialog.locator('button[data-action="cancel"]');
+
+            await expect(cancel).toHaveAccessibleName(
+              translations[locale].knowledge.cancel,
+            );
+            await cancel.click({ timeout: 10_000 });
+            await expect(dialog).toBeHidden();
+            await expect(forget).toBeVisible();
+            await forget.click({ timeout: 10_000 });
+            const [receipt] = await Promise.all([
+              page.waitForResponse(
+                (response) =>
+                  response.request().method() === "DELETE" &&
+                  new URL(response.url()).pathname ===
+                    `/api/librarian/memory/${history.personal.id}`,
+                { timeout: 15_000 },
+              ),
+              dialog
+                .getByRole("button", {
+                  name: translations[locale].knowledge.disclosure.forget,
+                  exact: true,
+                })
+                .click(),
+            ]);
+
+            expect(receipt.ok()).toBe(true);
+            const personalMemory = await page.request.get(
+              "/api/librarian/memory",
+            );
+
+            expect(personalMemory.ok()).toBe(true);
+            expect(await personalMemory.text()).not.toContain(
+              history.personal.id,
+            );
+            await expect(personalRow).toHaveCount(0);
+          }
           if (surface === "flow" || surface === "agent") {
             const summary = main
               .getByTestId("run-memory-summary")

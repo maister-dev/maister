@@ -6,6 +6,7 @@ import { ArrowPathIcon, BoltIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { z } from "zod";
 
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,7 @@ async function sendJson(
   url: string,
   method: "POST" | "PATCH",
   body: unknown = {},
-): Promise<void> {
+): Promise<Response> {
   const response = await fetch(url, {
     method,
     headers: { "content-type": "application/json" },
@@ -34,6 +35,8 @@ async function sendJson(
       `request failed: ${response.status}`,
     );
   }
+
+  return response;
 }
 
 function actionErrorKey(
@@ -72,7 +75,10 @@ interface SourceActionProps {
   label: string;
 }
 
+const reindexReceiptSchema = z.object({ jobIds: z.array(z.string().min(1)) });
+
 interface SourceAllActionProps {
+  testId?: string;
   slug: string;
   label: string;
   disabled: boolean;
@@ -158,6 +164,7 @@ export function BrainSourceReindexAllAction({
   slug,
   label,
   disabled,
+  testId = "brain-source-reindex-all",
 }: SourceAllActionProps): ReactElement {
   const t = useTranslations("knowledge");
   const router = useRouter();
@@ -165,17 +172,27 @@ export function BrainSourceReindexAllAction({
   const [pending, setPending] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
 
+  const [noEnabledSources, setNoEnabledSources] = useState(false);
+
   async function run(): Promise<void> {
     if (pending) return;
     setPending(true);
     setErrorKey(null);
+    setNoEnabledSources(false);
 
     try {
-      await sendJson(
+      const response = await sendJson(
         `/api/projects/${encodeURIComponent(slug)}/brain/sources/reindex`,
         "POST",
       );
+      const receipt = reindexReceiptSchema.parse(await response.json());
+
       router.refresh();
+      if (receipt.jobIds.length === 0) {
+        setNoEnabledSources(true);
+
+        return;
+      }
       feedback.success({
         mutationId: `brain:source-reindex-all:${slug}:${crypto.randomUUID()}`,
         message: t("statusStrip.reindexStarted"),
@@ -196,7 +213,7 @@ export function BrainSourceReindexAllAction({
   return (
     <span className="inline-flex flex-col items-end gap-1">
       <Button
-        data-testid="brain-source-reindex-all"
+        data-testid={testId}
         isDisabled={disabled || pending}
         size="sm"
         type="button"
@@ -208,6 +225,11 @@ export function BrainSourceReindexAllAction({
         />
         {pending ? t("statusStrip.reindexing") : label}
       </Button>
+      {noEnabledSources ? (
+        <span className="text-xs text-mute" role="status">
+          {t("statusStrip.noEnabledSources")}
+        </span>
+      ) : null}
       {errorKey ? (
         <span className="text-[11px] text-danger" role="alert">
           {t(errorKey)}

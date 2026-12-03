@@ -15,6 +15,7 @@ import {
   resetAmbientFailureCache,
 } from "./ambient-context";
 import { isProjectBrainEnabled } from "./guard";
+import { usesNativeKnowledgeTransport } from "./knowledge-execution-access";
 import { BRAIN_POLICY } from "./policy";
 
 import { isMaisterError } from "@/lib/errors";
@@ -52,11 +53,20 @@ export async function getAmbientBrainProjection(
 ): Promise<BrainAmbientEntry[] | undefined> {
   const nowMs = args.nowMs ?? Date.now();
 
-  if (isAmbientNegativeCached(nowMs)) {
+  const failureKey = JSON.stringify([
+    "run_projection",
+    args.projectId,
+    args.runId,
+  ]);
+
+  if (isAmbientNegativeCached(failureKey, nowMs)) {
     return undefined;
   }
 
   try {
+    if (await usesNativeKnowledgeTransport(args.db, args.runId))
+      return undefined;
+
     const policy = await resolveAmbientMemoryEnabled(args.db, {
       projectId: args.projectId,
       runOverride: args.brainContext,
@@ -98,7 +108,7 @@ export async function getAmbientBrainProjection(
       tags: fact.chunkId ? ["indexed"] : [],
     }));
   } catch (err) {
-    markAmbientFailure(nowMs);
+    markAmbientFailure(failureKey, nowMs);
     log.warn(
       {
         code: isMaisterError(err) ? err.code : "UNKNOWN",

@@ -6931,6 +6931,10 @@ export type ScratchAdapterLaunch = {
   postArgs?: string[];
 };
 
+export type ScratchAmbientSource =
+  | { tier: "owned"; recordId: string; revision: number }
+  | { tier: "indexed"; projectId: string; chunkId: string };
+
 export const scratchRuns = pgTable(
   "scratch_runs",
   {
@@ -6949,6 +6953,10 @@ export const scratchRuns = pgTable(
       { onDelete: "cascade" },
     ),
     name: text("name"),
+    ambientSources:
+      jsonb("ambient_sources").$type<
+        readonly (ScratchAmbientSource | null)[]
+      >(),
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
@@ -7099,6 +7107,9 @@ export const runMessages = pgTable(
       onDelete: "cascade",
     }),
     sequence: integer("sequence").notNull(),
+    senderUserId: text("sender_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     role: text("role", {
       enum: ["user", "assistant", "tool", "system"],
     }).notNull(),

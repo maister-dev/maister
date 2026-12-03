@@ -416,6 +416,7 @@ async function insertCompanyAgentRun(
 
   const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
     projectId: null,
+    flowOrAgentDefault: definition.ambientMemoryEnabled,
   });
 
   await tx.insert(runs).values({

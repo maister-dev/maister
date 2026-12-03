@@ -45,6 +45,7 @@ import {
 import { spaceUuidSchema } from "./schemas";
 import {
   gatherScopedTurnContext,
+  recordDeliveredSpaceAmbient,
   sourcesWithinTurnScope,
 } from "./source-context";
 import { checkTurnCapsInTx, verifyActorTurnGrants } from "./turn-grants";
@@ -1445,8 +1446,29 @@ export async function dispatchSpaceDiscussionTurn(
 
     const hostSessionId = session.hostSessionId;
 
-    if (context.ambientSnapshot) {
-      await db.execute(sql`
+    const handle = await boundClient.prompt(
+      hostSessionId,
+      { stepId: SPACE_DISCUSSION_STEP_ID, prompt },
+      {
+        admitOwner: async (tx) => {
+          const admission = await admitSpaceDiscussionPrompt(
+            tx,
+            boundClient,
+            hostSessionId,
+            {
+              discussionId: prepared.discussionId,
+              turnId: prepared.turnId,
+              scopeGeneration: prepared.scopeGeneration,
+              promptOrdinal: 0,
+            },
+          );
+          await recordDeliveredSpaceAmbient(
+            tx as unknown as Parameters<typeof recordDeliveredSpaceAmbient>[0],
+            { turnId: prepared.turnId, userId: prepared.actor.id },
+            context.deliveredSources,
+          );
+          if (context.ambientSnapshot) {
+            await tx.execute(sql`
         INSERT INTO brain_snapshots (
           id, project_id, company_id, run_id, node_attempt_id,
           surface, librarian_turn_id, space_discussion_turn_id,
@@ -1471,19 +1493,10 @@ export async function dispatchSpaceDiscussionTurn(
         )
         ON CONFLICT DO NOTHING
       `);
-    }
+          }
 
-    const handle = await boundClient.prompt(
-      hostSessionId,
-      { stepId: SPACE_DISCUSSION_STEP_ID, prompt },
-      {
-        admitOwner: (tx) =>
-          admitSpaceDiscussionPrompt(tx, boundClient, hostSessionId, {
-            discussionId: prepared.discussionId,
-            turnId: prepared.turnId,
-            scopeGeneration: prepared.scopeGeneration,
-            promptOrdinal: 0,
-          }),
+          return admission;
+        },
       },
     );
 

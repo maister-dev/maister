@@ -27,8 +27,10 @@ import { writeKnowledgeRevision } from "./knowledge-proposals";
 import {
   knowledgeOwnerActionPolicy,
   knowledgeReadPolicyCte,
+  knowledgeSourceRestrictionsReadable,
 } from "./knowledge-query-policy";
 import { knowledgeRecordGrant } from "./knowledge-record-grant";
+import { directKnowledgeRequiresReview } from "./knowledge-owner-selection";
 import { readKnowledgeRecord } from "./knowledge-records";
 import {
   authorizeKnowledgeRecordRead,
@@ -148,7 +150,7 @@ async function authorizeDirectEdit(
   tx: KnowledgeTransaction,
   principal: Extract<KnowledgePrincipal, { kind: "user" }>,
   owner: Owner,
-  kind: string,
+  kind: DirectKnowledgeCreateInput["kind"],
 ) {
   await authorizeKnowledge(tx, principal, owner, "knowledge:read");
   const proposeAuth = await authorizeKnowledge(
@@ -158,7 +160,7 @@ async function authorizeDirectEdit(
     "knowledge:propose",
   );
 
-  if (owner.kind === "company" || kind === "procedure") {
+  if (directKnowledgeRequiresReview(owner, kind)) {
     await authorizeKnowledge(tx, principal, owner, "knowledge:review");
   }
 
@@ -479,7 +481,7 @@ export async function updateDirectKnowledgeRecord(
 
       if (row.visibility === "restricted") {
         const requiredActions: KnowledgeAction[] =
-          owner.kind === "company" || kind === "procedure"
+          directKnowledgeRequiresReview(owner, kind)
             ? ["knowledge:propose", "knowledge:review"]
             : ["knowledge:propose"];
 
@@ -597,6 +599,7 @@ export async function updateDirectKnowledgeRecord(
           recordId,
           revision: nextRevision,
           priorRevision: currentRevision,
+          editReason: data.reason,
           restrictions,
           provenance: "human_direct",
           confidence: 1.0,
@@ -707,36 +710,35 @@ export async function updateKnowledgeFreshness(
       const owner = knowledgeOwner(row);
       let authority;
 
-      try {
-        authority = await authorizeKnowledge(
-          tx,
-          principal,
-          owner,
-          "knowledge:review",
-        );
-      } catch (error) {
-        if (!isMaisterError(error) || error.code !== "UNAUTHORIZED")
-          throw error;
-        authority = await authorizeKnowledge(
-          tx,
-          principal,
-          owner,
-          "knowledge:propose",
-        );
-      }
-
-      if (row.visibility === "restricted") {
-        const [grant] = (
-          await tx.execute(
-            sql`SELECT (${knowledgeRecordGrant(sql`${recordId}`, authority.actor, "knowledge:review")} OR ${knowledgeRecordGrant(sql`${recordId}`, authority.actor, "knowledge:propose")}) AS allowed`,
-          )
-        ).rows;
-
-        if (grant?.allowed !== true)
-          throw new MaisterError(
-            "UNAUTHORIZED",
-            "Current restricted record edit or review authority is required",
+      for (const action of ["knowledge:review", "knowledge:propose"] as const) {
+        try {
+          const candidate = await authorizeKnowledge(
+            tx,
+            principal,
+            owner,
+            action,
           );
+
+          if (row.visibility === "restricted")
+            await assertRestrictedRecordActions(tx, recordId, candidate.actor, [
+              action,
+            ]);
+          authority = candidate;
+          break;
+        } catch (error) {
+          if (!isMaisterError(error) || error.code !== "UNAUTHORIZED")
+            throw error;
+        }
+      }
+      if (!authority) {
+        log.warn(
+          { recordId, ownerKind: owner.kind, principalKind: principal.kind },
+          "Knowledge freshness change refused",
+        );
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Current edit or review authority is required on this record",
+        );
       }
 
       await tx.execute(
@@ -873,10 +875,12 @@ export async function getKnowledgeStatus(
         sql`s.company_id`,
         "knowledge:read",
       );
-      const sourceFilter =
-        options.projectId !== undefined
-          ? sql`s.project_id=${options.projectId} AND (${ownerReadable})`
-          : ownerReadable;
+      const projectFilter =
+        options.projectId === undefined
+          ? sql`true`
+          : sql`s.project_id=${options.projectId}`;
+      const sourceFilter = sql`(${projectFilter}) AND s.enabled AND s.chunker_id <> 'native_submission'
+        AND (${ownerReadable}) AND (${knowledgeSourceRestrictionsReadable(identity, sql`s.source_restrictions`)})`;
 
       const row = (
         await tx.execute(sql`

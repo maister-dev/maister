@@ -30,7 +30,7 @@ vi.mock("@/components/feedback/feedback-provider", () => ({
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-  Response.json({ queued: true }, { status: 200 }),
+  Response.json({ jobIds: ["job-1"] }, { status: 202 }),
 );
 
 beforeEach(() => {
@@ -122,6 +122,15 @@ it("displays Lexical-only mode with settings link and triggers Reindex now with 
     expect(mockRefresh).toHaveBeenCalledOnce();
     expect(mockFeedbackSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ message: "statusStrip.reindexStarted" }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ jobIds: [] }, { status: 202 }),
+    );
+    mockFeedbackSuccess.mockClear();
+    await act(async () => reindexBtn.click());
+    expect(mockFeedbackSuccess).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      "statusStrip.noEnabledSources",
     );
   } finally {
     await act(async () => root.unmount());

@@ -2387,6 +2387,7 @@ async function launchAgentRunWithAdmission(
 
     const resolvedBrainContext = await resolveLaunchBrainContext(_db, {
       projectId: input.projectId,
+      flowOrAgentDefault: ctx.effective.parsed.ambientMemoryEnabled,
       runOverride: input.brainContext ?? null,
     });
     const runRow = {

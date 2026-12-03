@@ -411,7 +411,7 @@ export default async function ProjectBoardPage({
           const [data, reviews, healthStatus] = await Promise.all([
             loadProjectBrainPanelData(
               db,
-              project.id,
+              { projectId: project.id, userId: user.id },
               brainQuery,
               sourceQuery,
               sourcePage,
@@ -422,7 +422,10 @@ export default async function ProjectBoardPage({
               projectId: project.id,
               limit: 1,
             }),
-            loadBrainHealthStatus(db, { projectId: project.id }),
+            loadBrainHealthStatus(db, {
+              projectId: project.id,
+              userId: user.id,
+            }),
           ]);
 
           brainTabLog.debug(
@@ -732,6 +735,7 @@ export default async function ProjectBoardPage({
           <ProjectBrainPanel
             brainEnabled={project.brainEnabled}
             canManageSources={isAdmin}
+            canConfigureEmbeddings={user.role === "admin"}
             hasMoreSources={brainPanelData.hasMoreSources}
             healthStatus={brainPanelData.healthStatus}
             indexStatus={brainPanelData.indexStatus}

@@ -69,11 +69,6 @@ CREATE UNIQUE INDEX brain_snapshots_space_turn_uq
 CREATE UNIQUE INDEX brain_snapshots_scratch_msg_uq
   ON brain_snapshots(run_id, scratch_message_id) WHERE surface = 'scratch' AND scratch_message_id IS NOT NULL;
 --> statement-breakpoint
-CREATE UNIQUE INDEX brain_snapshots_run_ambient_dedup_uq
-  ON brain_snapshots(run_id, node_attempt_id, surface, query_hash, retrieval_mode, embedding_model)
-  NULLS NOT DISTINCT
-  WHERE trigger = 'ambient' AND run_id IS NOT NULL AND surface IN ('flow', 'agent', 'company_agent', 'company_flow');
---> statement-breakpoint
 ALTER TABLE brain_record_revisions DROP CONSTRAINT brain_record_revisions_provenance_check;
 --> statement-breakpoint
 ALTER TABLE brain_record_revisions ADD CONSTRAINT brain_record_revisions_provenance_check

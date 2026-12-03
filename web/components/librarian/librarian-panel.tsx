@@ -43,7 +43,11 @@ import {
 
 import { LibrarianQuestion } from "./librarian-question";
 
-import { useConversationMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
+import {
+  PersonalMemoryForgetDialog,
+  useConversationMemoryDisclosure,
+  type PersonalMemoryForgetTarget,
+} from "@/components/brain/injected-memory-disclosure";
 import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -970,12 +974,22 @@ function LibrarianPanelBody({
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<LibrarianWorkView | null>(null);
   const [messages, setMessages] = useState<LibrarianMessageDto[]>([]);
-  const renderMemoryDisclosure = useConversationMemoryDisclosure(ownerId);
   const [attachments, setAttachments] = useState<ReceiptAttachments>({});
   const [hasOlder, setHasOlder] = useState(false);
   const [readingOlder, setReadingOlder] = useState(false);
   const [appliedAccess, setAppliedAccess] = useState(-1);
   const [reconcileTick, setReconcileTick] = useState(0);
+  const [forgetTarget, setForgetTarget] =
+    useState<PersonalMemoryForgetTarget | null>(null);
+
+  function reconcileCuration(): void {
+    refreshIdRef.current++;
+    setReconcileTick((tick) => tick + 1);
+  }
+  const renderMemoryDisclosure = useConversationMemoryDisclosure(ownerId, {
+    onRequestForget: setForgetTarget,
+    onCurated: reconcileCuration,
+  });
   const generation = useRef<number | null>(null);
   const currentSegment = useRef<string | null>(null);
   const accessVersion = useRef(accessTick);
@@ -2021,6 +2035,13 @@ function LibrarianPanelBody({
             </Button>
           </div>
         </ConfirmDialog>
+      ) : null}
+      {open && forgetTarget ? (
+        <PersonalMemoryForgetDialog
+          target={forgetTarget}
+          onClose={() => setForgetTarget(null)}
+          onCurated={reconcileCuration}
+        />
       ) : null}
       <LibrarianMemoryDialog
         open={memoryOpen}

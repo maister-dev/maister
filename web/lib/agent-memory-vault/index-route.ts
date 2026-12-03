@@ -45,11 +45,12 @@ const searchQuery = z
       .transform(memoryLookupKey)
       .pipe(z.string().min(1).max(128))
       .optional(),
-    mode: z.enum(["lexical", "vector"]).default("lexical"),
+    mode: z.enum(["hybrid", "lexical", "vector"]).optional(),
   })
   .refine(
     ({ q, mode, tag }) =>
-      q !== undefined || (mode === "lexical" && tag !== undefined),
+      q !== undefined ||
+      (tag !== undefined && (mode === undefined || mode === "lexical")),
   );
 const backlinksQuery = z.strictObject({
   ...paging,

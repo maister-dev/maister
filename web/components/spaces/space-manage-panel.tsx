@@ -22,6 +22,7 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Button } from "@/components/ui/button";
 import { TextField, TextareaField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
@@ -55,6 +56,8 @@ export function SpaceManagePanel({
 
   const [nameDraft, setNameDraft] = useState(space.name);
   const [descDraft, setDescDraft] = useState(space.description);
+  const [ambientCompanyKnowledgeEnabled, setAmbientCompanyKnowledgeEnabled] =
+    useState(space.ambientCompanyKnowledgeEnabled ?? true);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [roleLabelDraft, setRoleLabelDraft] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
@@ -93,6 +96,7 @@ export function SpaceManagePanel({
     if (!keepDrafts) {
       setNameDraft(latest.name);
       setDescDraft(latest.description);
+      setAmbientCompanyKnowledgeEnabled(latest.ambientCompanyKnowledgeEnabled);
     }
     setStalePrompt(false);
     startTransition(() => router.refresh());
@@ -123,6 +127,7 @@ export function SpaceManagePanel({
           action: "rename",
           name: nameDraft.trim(),
           description: descDraft,
+          ambientCompanyKnowledgeEnabled,
         }),
       });
 
@@ -137,6 +142,7 @@ export function SpaceManagePanel({
       onSpaceUpdated(updated);
       setNameDraft(updated.name);
       setDescDraft(updated.description);
+      setAmbientCompanyKnowledgeEnabled(updated.ambientCompanyKnowledgeEnabled);
       feedback.success({
         message: t("toastUpdated"),
         mutationId: `space-rename-${updated.id}-${updated.revision}`,
@@ -473,6 +479,13 @@ export function SpaceManagePanel({
           value={descDraft}
           onChange={(nextValue) => setDescDraft(nextValue)}
         />
+        <CheckboxField
+          isSelected={ambientCompanyKnowledgeEnabled}
+          disabled={!space.canEdit || busy}
+          onChange={setAmbientCompanyKnowledgeEnabled}
+        >
+          {t("ambientCompanyKnowledgeEnabled")}
+        </CheckboxField>
         {space.canEdit ? (
           <div>
             <Button

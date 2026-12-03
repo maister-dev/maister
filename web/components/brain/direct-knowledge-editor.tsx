@@ -1,7 +1,7 @@
 "use client";
 
 import type { FormEvent, MutableRefObject, ReactElement } from "react";
-import type { KnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
+import type { DirectKnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 import type { KnowledgeBasis, KnowledgeKind } from "@/lib/brain/record-types";
 import type { Owner } from "@/lib/company/types";
@@ -14,17 +14,13 @@ import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { TextareaField, TextField } from "@/components/ui/text-field";
-import {
-  knowledgeOwnerSelection,
-  knowledgeOwnerValue,
-} from "@/lib/brain/knowledge-owner-selection";
+import { knowledgeOwnerValue } from "@/lib/brain/knowledge-owner-selection";
 import { knowledgeRecordSchema } from "@/lib/brain/knowledge-read-types";
-import { KNOWLEDGE_KINDS } from "@/lib/brain/record-types";
 import { errorCodeFromUnknown } from "@/lib/error-presentation";
 import { isMaisterErrorCode, MaisterError } from "@/lib/errors-core";
 
 export interface DirectKnowledgeEditorProps {
-  owners?: readonly KnowledgeOwnerChoice[];
+  owners?: readonly DirectKnowledgeOwnerChoice[];
   fixedOwner?: Owner;
   record?: KnowledgeRecordDto;
   onSuccess?: (record: KnowledgeRecordDto) => void;
@@ -133,7 +129,7 @@ function directErrorMessageKey(error: unknown): string {
 }
 
 function ownerOptionLabel(
-  choice: KnowledgeOwnerChoice,
+  choice: DirectKnowledgeOwnerChoice,
   companyLabel: string,
 ): string {
   return choice.projectName ?? companyLabel;
@@ -162,7 +158,11 @@ export function DirectKnowledgeEditor({
   );
   const [title, setTitle] = useState(record?.title ?? "");
   const [content, setContent] = useState(record?.assertion ?? "");
-  const [tagsRaw, setTagsRaw] = useState("");
+  const initialTags = record?.tags?.join(", ") ?? "";
+  const [tagsRaw, setTagsRaw] = useState(initialTags);
+  const selectedChoice = owners.find(
+    (choice) => choice.value === selectedOwner,
+  );
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -188,13 +188,7 @@ export function DirectKnowledgeEditor({
     const trimmedContent = content.trim();
     const trimmedReason = reason.trim();
 
-    let resolvedOwner: Owner | undefined = record?.owner ?? fixedOwner;
-
-    if (!resolvedOwner) {
-      if (owners.some((o) => o.value === selectedOwner)) {
-        resolvedOwner = knowledgeOwnerSelection(selectedOwner);
-      }
-    }
+    const resolvedOwner = record?.owner ?? selectedChoice?.owner;
 
     let invalid = false;
 
@@ -220,8 +214,7 @@ export function DirectKnowledgeEditor({
     const tags = tagsRaw
       .split(",")
       .map((tag) => tag.trim())
-      .filter((tag) => tag.length > 0)
-      .slice(0, 10);
+      .filter((tag) => tag.length > 0);
 
     setBusy(true);
 
@@ -233,7 +226,7 @@ export function DirectKnowledgeEditor({
           expectedRevision: record.revision,
           title: trimmedTitle,
           content: trimmedContent,
-          ...(tags.length > 0 ? { tags } : {}),
+          ...(tagsRaw !== initialTags ? { tags } : {}),
           reason: trimmedReason,
         };
         const idempotencyKey = nextDeliveryKey(deliveryRef, {
@@ -324,6 +317,9 @@ export function DirectKnowledgeEditor({
           value={selectedOwner}
           onChange={(val) => {
             setSelectedOwner(val);
+            const choice = owners.find((entry) => entry.value === val);
+
+            if (choice && !choice.kinds.includes(kind)) setKind("lesson");
             setOwnerError(null);
           }}
         />
@@ -333,9 +329,10 @@ export function DirectKnowledgeEditor({
         <div className="grid gap-3 sm:grid-cols-2">
           <SelectField
             isRequired
+            isDisabled={!selectedChoice}
             label={t("directEditor.kindLabel")}
             name="kind"
-            options={KNOWLEDGE_KINDS.map((k) => ({
+            options={(selectedChoice?.kinds ?? []).map((k) => ({
               value: k,
               label: t(`kindValue.${k}`),
             }))}

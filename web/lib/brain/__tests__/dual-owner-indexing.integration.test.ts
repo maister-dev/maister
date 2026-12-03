@@ -52,6 +52,7 @@ import {
   seedBrainProject,
   seedPlatformSettings,
   startBrainTestDb,
+  fakeEmbeddingClient,
   stopBrainTestDb,
   type BrainTestDb,
 } from "@/lib/brain/__tests__/helpers";
@@ -60,6 +61,7 @@ import {
   agentMemoryEmbeddingIndexName,
   embeddingIndexName,
 } from "@/lib/brain/embedding-index";
+import { recall } from "@/lib/brain/recall";
 import {
   enqueueKnowledgeItemEmbedJob,
   runBrainReindexSweep,
@@ -68,10 +70,7 @@ import {
   createBrainSource,
   enqueueBrainSourceReindex,
 } from "@/lib/brain/sources";
-import {
-  reconcileBrainIndexJobs,
-  updateBrainSettings,
-} from "@/lib/brain/settings";
+import { updateBrainSettings } from "@/lib/brain/settings";
 import {
   DEFAULT_SYSTEM_SWEEP_JOB_ID,
   requestSchedulerJobNow,
@@ -354,9 +353,18 @@ describe("dual-owner indexing, stale-hash re-embed & vault parity (Task 6)", () 
       `);
     });
 
-    const reconciled = await reconcileBrainIndexJobs(ctx.db, { projectId });
+    const noStaleHit = await recall(projectId, "orthogonal-synonym", {
+      db: ctx.db,
+      client: fakeEmbeddingClient({ model: "dual-embed-v1", dimensions: 8 }),
+      queryEmbedding: [1, 0, 0, 0, 0, 0, 0, 0],
+    });
+    expect(noStaleHit).toEqual([]);
+    // Simulate a commit followed by a crash before publication could enqueue.
+    const jobs = await ctx.db.execute(
+      sql`SELECT id FROM brain_index_jobs WHERE project_id = ${projectId} AND source_id IS NULL`,
+    );
 
-    expect(reconciled).toBe(1);
+    expect(jobs.rows).toHaveLength(0);
 
     const tick = await triggerSystemSweep();
 

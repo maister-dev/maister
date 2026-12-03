@@ -8,7 +8,10 @@ vi.mock("next-intl", () => ({
 
 import { ProjectBrainSettingsControl } from "@/components/board/panels/project-brain-settings-control";
 
-function render(brainEnabled: boolean, platformConfigured: boolean): string {
+function render(
+  brainEnabled: boolean,
+  ambientMemoryEnabled: boolean | null,
+): string {
   return renderToStaticMarkup(
     createElement(ProjectBrainSettingsControl, {
       projectSlug: "demo",
@@ -18,7 +21,7 @@ function render(brainEnabled: boolean, platformConfigured: boolean): string {
       homeResolution: { decision: "indexed" },
       projectionFlowId: "flow-1",
       autonomyDefaults: { "rule.low": "auto_draft" },
-      platformConfigured,
+      ambientMemoryEnabled,
     }),
   );
 }
@@ -64,11 +67,11 @@ describe("ProjectBrainSettingsControl", () => {
     expect(html).not.toContain("settings.brainProjectSaved");
   });
 
-  it("hints that the platform must be configured when it is not (enable-gate)", () => {
-    expect(render(false, false)).toContain("settings.brainNotConfigured");
-  });
+  it("offers an inherited ambient default and allows lexical-only activation", () => {
+    const html = render(false, null);
 
-  it("omits the not-configured hint once the platform is configured", () => {
-    expect(render(false, true)).not.toContain("settings.brainNotConfigured");
+    expect(html).toContain("settings.brainAmbientLabel");
+    expect(html).toContain("settings.brainAmbientInherit");
+    expect(html).not.toContain("settings.brainNotConfigured");
   });
 });

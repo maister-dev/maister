@@ -22,7 +22,6 @@ import { ProjectRunnerSettingsControl } from "@/components/board/panels/project-
 import { QueueSettingsControl } from "@/components/board/panels/queue-settings-control";
 import { AutoPromotionSettingsControl } from "@/components/board/panels/auto-promotion-settings-control";
 import { AutonomousCompletionSettings } from "@/components/board/panels/autonomous-completion-settings";
-import { getBrainSettings, isBrainFullyConfigured } from "@/lib/brain/settings";
 import { getDb } from "@/lib/db/client";
 import { listProjectRemotes, reconcileOriginRepoUrl } from "@/lib/git-remotes";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
@@ -59,11 +58,6 @@ export async function SettingsPanel({
   // origin's repo_url/provider cache is healed best-effort on this read
   // (invariant B). A non-git repo / git error degrades to an empty table.
   let gitRemotes: RemoteItem[] = [];
-  // ADR-122: the project Brain toggle is enable-gated on the platform embedding
-  // provider + distillation model being configured; dedicated distillation
-  // provider fields are optional overrides. Read here so the control can hint
-  // when enabling would refuse.
-  let brainPlatformConfigured = false;
   let brainAutonomyDefaults: BrainAutonomyPolicy = {};
   let brainHomeResolution: BrainHomeResolution = {};
   let brainProjectionFlowId: string | null = null;
@@ -87,9 +81,6 @@ export async function SettingsPanel({
     }
 
     try {
-      brainPlatformConfigured = isBrainFullyConfigured(
-        await getBrainSettings(),
-      );
       const brainProjectConfig = await getBrainProjectConfig(
         getDb() as any,
         project.id,
@@ -100,7 +91,6 @@ export async function SettingsPanel({
       brainProjectionFlowId = brainProjectConfig.projectionFlowId;
       brainIndexingProfile = brainProjectConfig.indexingProfile;
     } catch {
-      brainPlatformConfigured = false;
       brainAutonomyDefaults = {};
       brainHomeResolution = {};
       brainProjectionFlowId = null;
@@ -217,12 +207,12 @@ export async function SettingsPanel({
       ) : null}
       {isAdmin ? (
         <ProjectBrainSettingsControl
+          ambientMemoryEnabled={project.ambientMemoryEnabled}
           autonomyDefaults={brainAutonomyDefaults}
           brainEnabled={project.brainEnabled ?? false}
           flows={flows}
           homeResolution={brainHomeResolution}
           indexingProfile={brainIndexingProfile}
-          platformConfigured={brainPlatformConfigured}
           projectionFlowId={brainProjectionFlowId}
           projectSlug={project.slug}
         />

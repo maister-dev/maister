@@ -522,17 +522,15 @@ export async function GET(
       ),
     ]);
 
-    if (scratch.productSource) {
-      try {
-        await assertRunKnowledgeDisclosure(
-          getDb(),
-          { kind: "user", userId: sessionUser.id },
-          runId,
-        );
-      } catch (error) {
-        if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
-        throw error;
-      }
+    try {
+      await assertRunKnowledgeDisclosure(
+        getDb(),
+        { kind: "user", userId: sessionUser.id },
+        runId,
+      );
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
+      throw error;
     }
     const auth = run.projectId ? await authorizeProjectRead() : null;
     const createdByUserId = auth

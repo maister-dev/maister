@@ -111,6 +111,8 @@ export const knowledgeRecordSchema = z
     owner: ownerSchema,
     revision: knowledgeRevisionSchema,
     title: postgresTextSchema.min(1).max(256),
+    tags: z.array(z.string()).optional(),
+    editReason: postgresTextSchema.min(1).max(2000).optional(),
     assertion: postgresTextSchema.min(1).max(32000),
     assertionTruncated: z.boolean(),
     kind: z.enum(KNOWLEDGE_KINDS),

@@ -32,6 +32,7 @@ export async function GET(
       validRunId,
     );
 
+    await authorizeRunMemoryContextAccess(getDb(), user.id, validRunId);
     return privateJson(body);
   } catch (error) {
     return peekFailure(error, {

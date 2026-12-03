@@ -937,9 +937,13 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     } finally {
       releaseReject.resolve();
     }
-    await expect(competingSurface.getByRole("alert")).toContainText(
-      "Changed during review",
-    );
+    await expect(
+      competingSurface.getByRole("alert").filter({
+        has: competingReview.getByRole("button", {
+          name: "Reload reviewed version",
+        }),
+      }),
+    ).toContainText("Changed during review");
     await competingSurface
       .getByRole("button", { name: "Reload reviewed version" })
       .click();

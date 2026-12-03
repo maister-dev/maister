@@ -29,6 +29,7 @@ import { configureKnowledgeReadExecution } from "./knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "./knowledge-query-policy";
 import { authorizeSourceRestrictions } from "./knowledge-restrictions";
 
+import { escapeMemoryProtocolMarkers } from "@/lib/agent-memory-vault/protocol";
 import { companyExecutionSnapshotSchema } from "@/lib/agents/company-execution-types";
 import { projectRolesForActions } from "@/lib/authz";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
@@ -36,6 +37,7 @@ import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { unavailablePeekRun } from "@/lib/runs/peek-read-model";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 import { authorizeDiscussionAccessInTx } from "@/lib/spaces/conversations";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { truncateUtf16 } from "@/lib/utf8";
@@ -132,6 +134,8 @@ interface NormalizedSnapshotItem {
   readonly scope: InjectedMemoryScope;
   readonly tier: "owned" | "indexed" | "personal" | "vault";
   readonly capturedRevision?: number;
+  readonly legacy?: true;
+  readonly manifestEntry?: "index" | "path";
   readonly itemKey: string;
   readonly recordId: string | null;
   readonly chunkId: string | null;
@@ -320,6 +324,7 @@ function normalizeReturnedItem(
     return {
       scope: "project",
       tier: "indexed",
+      legacy: true,
       itemKey: `project:indexed:${entry.chunkId}`,
       recordId: null,
       chunkId: entry.chunkId,
@@ -520,6 +525,7 @@ async function fetchTargetSnapshots(
 async function fetchRunVaultInjectionBlocks(
   tx: SqlTransaction,
   runId: string,
+  filter: SQL = sql`true`,
 ): Promise<SnapshotRow[]> {
   const runRows = (
     await tx.execute(sql`
@@ -545,7 +551,8 @@ async function fetchRunVaultInjectionBlocks(
     await tx.execute(sql`
       SELECT id, vault_id, node_attempt_id, tree, index_note_id, index_revision_id, rendered_chars
       FROM agent_memory_injections
-      WHERE run_id = ${runId} AND application_state <> 'retired'
+      WHERE run_id = ${runId} AND application_state = 'applied'
+        AND application_receipt_id IS NOT NULL AND ${filter}
       ORDER BY created_at ASC, id ASC
     `)
   ).rows;
@@ -583,6 +590,11 @@ async function fetchRunVaultInjectionBlocks(
           vaultId: ref.vaultId,
           noteId: ref.noteId,
           revisionId: ref.revisionId,
+          manifestEntry:
+            ref.noteId === inj.index_note_id &&
+            ref.revisionId === inj.index_revision_id
+              ? "index"
+              : "path",
           fallbackTitle: ref.noteId,
           fallbackExcerpt: "",
           canDismiss: false,
@@ -605,7 +617,8 @@ async function fetchRunVaultInjectionBlocks(
         vaultId,
         noteId: inj.index_note_id,
         revisionId: inj.index_revision_id,
-        fallbackTitle: "MEMORY.md",
+        manifestEntry: "index",
+        fallbackTitle: "",
         fallbackExcerpt: "",
         canDismiss: false,
       });
@@ -956,9 +969,8 @@ async function evaluateIndexedChunksBatch(
     result.set(item.chunkId, {
       visible: true,
       maskReason: "",
-      title: item.fallbackTitle || (symbol ? `${symbol} (${path})` : path),
-      excerpt:
-        item.fallbackExcerpt || truncateUtf16(String(row.content ?? ""), 600),
+      title: symbol ? `${symbol} (${path})` : path,
+      excerpt: truncateUtf16(String(row.content ?? ""), 600),
       sourceHref: repoFileHref(slug, pointer),
     });
   }
@@ -1176,7 +1188,8 @@ async function evaluateVaultRevisionsBatch(
       r.source_restrictions,
       n.deleted_at,
       red.id AS redaction_id,
-      pld.content AS payload_content,
+      pld.revision_id IS NOT NULL AS has_payload,
+      CASE WHEN r.path = '/memories/index.md' THEN pld.content END AS index_content,
       v.project_id AS vault_project_id,
       v.company_id AS vault_company_id,
       p.archived_at AS project_archived_at,
@@ -1270,7 +1283,7 @@ async function evaluateVaultRevisionsBatch(
       row.kind === "redacted" ||
       row.kind === "deleted" ||
       row.deleted_at !== null ||
-      typeof row.payload_content !== "string"
+      row.has_payload !== true
     ) {
       result.set(key, {
         visible: false,
@@ -1399,17 +1412,14 @@ async function evaluateVaultRevisionsBatch(
       }
     }
 
-    const notePath = String(row.path ?? item.fallbackTitle);
-
     result.set(key, {
       visible: true,
       maskReason: "",
-      title:
-        item.fallbackTitle && item.fallbackTitle !== item.noteId
-          ? item.fallbackTitle
-          : notePath,
+      title: escapeMemoryProtocolMarkers(String(row.path)),
       excerpt:
-        item.fallbackExcerpt || truncateUtf16(String(row.payload_content), 600),
+        typeof row.index_content === "string"
+          ? truncateUtf16(escapeMemoryProtocolMarkers(row.index_content), 600)
+          : "",
       sourceHref: locationId
         ? `/knowledge/memory?locationId=${encodeURIComponent(locationId)}`
         : null,
@@ -1479,9 +1489,10 @@ export async function authorizeRunMemoryContextAccess(
     const user = await loadActiveUserInTx(tx, userId);
     const [run] = (
       await tx.execute(sql`
-        SELECT id, project_id, company_id, run_kind, created_by_user_id, local_package_id
+        SELECT runs.id, runs.project_id, runs.company_id, runs.run_kind, runs.created_by_user_id, runs.local_package_id
         FROM runs
-        WHERE id = ${runId}
+        LEFT JOIN scratch_runs ON scratch_runs.run_id = runs.id
+        WHERE runs.id = ${runId} AND ${scratchRunVisibleSql(userId)}
         LIMIT 1
       `)
     ).rows;
@@ -1947,8 +1958,10 @@ async function evaluateSnapshotBlocksForViewer(
             itemKey: item.itemKey,
             scope: "project",
             masked: false,
-            title: ev.title,
-            excerpt: ev.excerpt,
+            title: item.legacy
+              ? item.fallbackTitle || ev.title
+              : item.fallbackTitle,
+            excerpt: item.legacy ? ev.excerpt : item.fallbackExcerpt,
             statusBadge: "active",
             sourceHref: ev.sourceHref,
             recordId: null,
@@ -2017,8 +2030,9 @@ async function evaluateSnapshotBlocksForViewer(
           itemKey: item.itemKey,
           scope: "vault",
           masked: false,
-          title: ev.title,
-          excerpt: ev.excerpt,
+          title: item.manifestEntry ? ev.title : item.fallbackTitle,
+          excerpt:
+            item.manifestEntry === "index" ? ev.excerpt : item.fallbackExcerpt,
           statusBadge: "note",
           sourceHref: ev.sourceHref,
           recordId: ev.noteId,
@@ -2057,7 +2071,13 @@ export async function loadInjectedMemoryForViewer(
     const injectionBlocks =
       target.kind === "run"
         ? await fetchRunVaultInjectionBlocks(tx, target.runId)
-        : [];
+        : target.kind === "node_attempts" && target.attemptIds.length > 0
+          ? await fetchRunVaultInjectionBlocks(
+              tx,
+              target.runId,
+              sql`node_attempt_id IN (${inListSql(target.attemptIds)})`,
+            )
+          : [];
     const allRawBlocks = [...snapshots, ...injectionBlocks];
 
     if (allRawBlocks.length === 0) {
@@ -2105,6 +2125,89 @@ export async function loadInjectedMemoryForViewer(
 
     return blocks;
   });
+}
+
+/** Resolve stable message anchors before loading the current page’s authorized evidence. */
+export async function loadTranscriptMemoryForViewer(
+  tx: SqlTransaction,
+  viewerId: string,
+  runId: string,
+  page: readonly { id: string; nodeAttemptId: string | null }[],
+): Promise<Map<string, InjectedMemoryBlock>> {
+  if (!page.length) return new Map();
+  const attempts = [...new Set(page.map((row) => row.nodeAttemptId))];
+  const attemptValues = sql.join(
+    attempts.map((id) => sql`(${id}::text)`),
+    sql`,`,
+  );
+  const brain = await isBrainSchemaApplied(tx);
+  const { rows } = await tx.execute(sql`
+    WITH attempts(id) AS (VALUES ${attemptValues}),
+    blocks AS (
+      ${
+        brain
+          ? sql`SELECT id, node_attempt_id, created_at, false AS manifest
+        FROM brain_snapshots WHERE run_id = ${runId}
+        UNION ALL`
+          : sql``
+      }
+      SELECT id, node_attempt_id, created_at, true AS manifest
+      FROM agent_memory_injections WHERE run_id = ${runId}
+        AND application_state = 'applied' AND application_receipt_id IS NOT NULL
+        AND (index_note_id IS NOT NULL OR jsonb_array_length(tree->'references') > 0)
+    ),
+    ranked AS (
+      SELECT blocks.*, row_number() OVER (
+        PARTITION BY node_attempt_id ORDER BY manifest, created_at, blocks.id
+      ) AS position
+      FROM blocks JOIN attempts a ON blocks.node_attempt_id IS NOT DISTINCT FROM a.id
+    ),
+    counts AS (SELECT node_attempt_id, count(*) AS total FROM ranked GROUP BY node_attempt_id)
+    SELECT r.id, r.manifest, m.id AS message_id
+    FROM counts c CROSS JOIN LATERAL (
+      SELECT id, row_number() OVER (ORDER BY priority, horizon, dispatch, created, sequence, id) AS position
+      FROM (
+        SELECT id, sequence,
+          CASE role WHEN 'assistant' THEN 0 WHEN 'user' THEN 1 ELSE 2 END AS priority,
+          CASE WHEN c.node_attempt_id IS NOT NULL THEN coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint END AS horizon,
+          CASE WHEN c.node_attempt_id IS NOT NULL THEN prompt_dispatch_key IS NOT NULL END AS dispatch,
+          CASE WHEN c.node_attempt_id IS NULL THEN created_at END AS created
+        FROM run_messages WHERE run_id = ${runId}
+          AND node_attempt_id IS NOT DISTINCT FROM c.node_attempt_id
+        ORDER BY priority, horizon, dispatch, created, sequence, id LIMIT c.total
+      ) candidates
+    ) m JOIN ranked r ON r.node_attempt_id IS NOT DISTINCT FROM c.node_attempt_id AND r.position = m.position
+    WHERE m.id IN (${inListSql(page.map((row) => row.id))})
+  `);
+  if (!rows.length) return new Map();
+  const snapshots = rows.filter((r) => !r.manifest).map((r) => String(r.id));
+  const manifests = rows.filter((r) => r.manifest).map((r) => String(r.id));
+  const viewer = await loadActiveUserInTx(tx, viewerId);
+  const [ambient, vault] = await Promise.all([
+    snapshots.length
+      ? fetchTargetSnapshots(tx, { kind: "snapshots", snapshotIds: snapshots })
+      : [],
+    manifests.length
+      ? fetchRunVaultInjectionBlocks(
+          tx,
+          runId,
+          sql`id IN (${inListSql(manifests)})`,
+        )
+      : [],
+  ]);
+  const { blocks } = await evaluateSnapshotBlocksForViewer(tx, viewer, [
+    ...ambient,
+    ...vault,
+  ]);
+  const messageByBlock = new Map(
+    rows.map((row) => [
+      row.manifest ? `injection:${row.id}` : String(row.id),
+      String(row.message_id),
+    ]),
+  );
+  return new Map(
+    blocks.map((block) => [messageByBlock.get(block.snapshotId)!, block]),
+  );
 }
 
 export async function loadRunInjectedMemoryForViewer(

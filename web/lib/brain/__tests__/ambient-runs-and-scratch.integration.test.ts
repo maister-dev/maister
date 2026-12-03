@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { eq, sql } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import {
   afterAll,
   afterEach,
@@ -37,6 +38,8 @@ import {
 } from "@/lib/brain/ambient-context";
 import { ensureEmbeddingIndex } from "@/lib/brain/embedding-index";
 import { resetHybridSearchCircuitBreaker } from "@/lib/brain/hybrid-search";
+import { authorizeRunMemoryContextAccess, loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
+import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import { retain } from "@/lib/brain/retain";
 import { createCompanyGrants } from "@/lib/company/grants";
@@ -609,6 +612,7 @@ describe("Task 13: Ambient injection for Flow runs", () => {
       },
     );
 
+    await database.db.execute(sql`INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`);
     // Seed an Agent Memory Vault note for this agent
     const vaultInsert = await database.db.execute(sql`
       INSERT INTO agent_memory_vaults (project_id, agent_id)
@@ -732,7 +736,7 @@ describe("Task 13: Ambient injection for Flow runs", () => {
     });
 
     const { hosts, fake } = await fakeGraphHosts(database.db, runId, {
-      text: "```json maister:output\n{}\n```",
+      text: "Applied the native vault disclosure rule.\n```json maister:output\n{}\n```",
     });
     const sentPrompts: string[] = [];
 
@@ -957,6 +961,40 @@ describe("Task 13: Ambient injection for Flow runs", () => {
     );
 
     expect(Number(totalSnaps.rows[0]?.n)).toBe(1);
+
+    const authorizedPage = await readTranscriptPage(userId, runId, {
+      scope: "run",
+    });
+    expect(
+      authorizedPage.messages.some(
+        (m) =>
+          m.role === "assistant" &&
+          m.content.includes("Applied the native vault disclosure rule."),
+      ),
+    ).toBe(true);
+
+    await database.db.execute(sql`
+      UPDATE brain_items SET visibility = 'restricted' WHERE id = ${record.record.id}
+    `);
+    await authorizeRunMemoryContextAccess(database.db, userId, runId);
+    const masked = await loadRunInjectedMemoryForViewer(
+      database.db,
+      userId,
+      runId,
+    );
+    expect(masked.blocks.flatMap((block) => block.items)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ scope: "project", masked: true }),
+        expect.objectContaining({ scope: "vault", masked: false }),
+      ]),
+    );
+    expect(JSON.stringify(masked)).not.toContain(record.record.id);
+    await expect(
+      readTranscriptPage(userId, runId, { scope: "run" }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "knowledge_reference_unavailable" },
+    });
   });
 });
 
@@ -1005,6 +1043,7 @@ describe("Task 13: Ambient injection for Scratch runs (project-backed and projec
         body: {
           projectId,
           baseBranch: "main",
+          visibility: "project",
           prompt: "Check reversible migration and deployment checklist",
           reasoningEffort: "high",
           attachments: [],
@@ -1058,6 +1097,60 @@ describe("Task 13: Ambient injection for Scratch runs (project-backed and projec
       company_id: null,
       scratch_turn_seq: 2,
     });
+    const { GET } = await import("@/app/api/scratch-runs/[runId]/route");
+    const derivedReply = "Derived reply with company deployment facts";
+
+    await database.db.insert(schema.runMessages).values({
+      id: randomUUID(),
+      runId: launched.runId,
+      sequence: 3,
+      role: "assistant",
+      content: derivedReply,
+    });
+    const readDetail = () =>
+      GET(new Request(`http://localhost/api/scratch-runs/${launched.runId}`), {
+        params: Promise.resolve({ runId: launched.runId }),
+      });
+    const authorResponse = await readDetail();
+
+    expect(authorResponse.status).toBe(200);
+    expect(await authorResponse.text()).toContain(derivedReply);
+
+    const otherMember = await seedActiveUser(database.db, { role: "member" });
+    await database.db.insert(schema.projectMembers).values({
+      id: randomUUID(),
+      projectId,
+      userId: otherMember,
+      role: "member",
+    });
+    const [other] = await database.db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, otherMember));
+
+    authState.user = other!;
+    const teammateResponse = await readDetail();
+
+    expect(teammateResponse.status).toBe(404);
+    expect(await teammateResponse.text()).not.toContain(derivedReply);
+
+    const { GET: readMemoryContext } = await import(
+      "@/app/api/runs/[runId]/memory-context/route"
+    );
+    const readMemory = () =>
+      readMemoryContext(
+        new NextRequest(
+          `http://localhost/api/runs/${launched.runId}/memory-context`,
+        ),
+        { params: Promise.resolve({ runId: launched.runId }) },
+      );
+
+    expect((await readMemory()).status).toBe(200);
+    await database.db
+      .update(schema.scratchRuns)
+      .set({ visibility: "private" })
+      .where(eq(schema.scratchRuns.runId, launched.runId));
+    expect((await readMemory()).status).toBe(404);
   });
 
   it("injects authorized Company facts on initial and follow-up turns for project-less local-package Scratch runs", async () => {

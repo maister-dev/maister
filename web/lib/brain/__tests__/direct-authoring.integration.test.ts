@@ -283,6 +283,8 @@ it("creates and edits project knowledge directly with human_direct provenance, t
     revision: 3,
     title: updateBody.title,
     assertion: updateBody.content,
+    editReason: updateBody.reason,
+    tags: updateBody.tags,
     confirmation: { state: "unconfirmed", decisionId: null },
   });
 
@@ -294,6 +296,38 @@ it("creates and edits project knowledge directly with human_direct provenance, t
   ).rows[0];
 
   expect(rev3Row.provenance).toBe("human_direct");
+
+  const clearTags = await updateDirectRoute(
+    jsonRequest(
+      `/api/knowledge/${created.id}`,
+      {
+        ...updateBody,
+        expectedRevision: 3,
+        tags: [],
+        reason: "Clear obsolete tags",
+        idempotencyKey: randomUUID(),
+      },
+      "PATCH",
+    ),
+    { params: Promise.resolve({ recordId: created.id }) },
+  );
+
+  expect(clearTags.status).toBe(200);
+  expect(await clearTags.json()).toMatchObject({
+    revision: 4,
+    tags: [],
+    editReason: "Clear obsolete tags",
+  });
+  const historicalResponse = await getRecordRoute(
+    new NextRequest(`http://localhost/api/knowledge/${created.id}?revision=3`),
+    { params: Promise.resolve({ recordId: created.id }) },
+  );
+
+  expect(historicalResponse.status).toBe(200);
+  const historical = await historicalResponse.json();
+
+  expect(historical.editReason).toBe(updateBody.reason);
+  expect(historical).not.toHaveProperty("tags");
 
   const jobs = (
     await database.pool.query(
@@ -474,6 +508,44 @@ it("refuses non-user principals, project members authoring procedures, stale CAS
     runId,
     db: database.db,
   });
+
+  const signedIn = session;
+
+  session = null;
+  for (const { secret } of [userToken, agentToken]) {
+    const recordId = randomUUID();
+    const createRequest = jsonRequest("/api/knowledge/records", {
+      owner: { kind: "project", projectId: project.id },
+      kind: "assertion",
+      title: "Session required",
+      content: "Bearer-only write",
+      idempotencyKey: `${readerId}_bearer_create`,
+    });
+    const editRequest = jsonRequest(
+      `/api/knowledge/${recordId}`,
+      {
+        expectedRevision: 1,
+        title: "Session required",
+        content: "Bearer-only write",
+        reason: "Check direct editing authority",
+        idempotencyKey: `${readerId}_bearer_edit`,
+      },
+      "PATCH",
+    );
+
+    createRequest.headers.set("Authorization", `Bearer ${secret}`);
+    editRequest.headers.set("Authorization", `Bearer ${secret}`);
+    for (const response of [
+      await createDirectRoute(createRequest),
+      await updateDirectRoute(editRequest, {
+        params: Promise.resolve({ recordId }),
+      }),
+    ]) {
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ code: "UNAUTHENTICATED" });
+    }
+  }
+  session = signedIn;
 
   for (const tokenId of [userToken.tokenId, agentToken.tokenId]) {
     await expect(
@@ -840,6 +912,51 @@ it("marks records stale and current non-destructively via brain_freshness_overri
 
   expect(companyViewerDenied.status).toBe(403);
 
+  const restrictedId = companyRec.record.id;
+
+  await database.pool.query(
+    "UPDATE brain_items SET visibility='restricted' WHERE id=$1",
+    [restrictedId],
+  );
+  await database.pool.query(
+    "INSERT INTO brain_record_grants(record_id,principal_type,principal_id,action,created_by) VALUES ($1,'user',$2,'knowledge:read',jsonb_build_object('kind','user','id',$3::text))",
+    [restrictedId, viewerId, readerId],
+  );
+  for (const [ownerAction, recordAction, expected] of [
+    ["knowledge:propose", "knowledge:review", 403],
+    ["knowledge:review", "knowledge:propose", 403],
+    ["knowledge:propose", "knowledge:propose", 200],
+    ["knowledge:review", "knowledge:review", 200],
+  ] as const) {
+    await database.pool.query(
+      "UPDATE company_grants SET revoked_at=now() WHERE principal_id=$1 AND action IN ('knowledge:propose','knowledge:review') AND revoked_at IS NULL",
+      [viewerId],
+    );
+    await database.pool.query(
+      "UPDATE brain_record_grants SET revoked_at=now() WHERE record_id=$1 AND principal_id=$2 AND action IN ('knowledge:propose','knowledge:review') AND revoked_at IS NULL",
+      [restrictedId, viewerId],
+    );
+    await database.pool.query(
+      "INSERT INTO company_grants(company_id,principal_type,principal_id,action,created_by) VALUES($1,'user',$2,$3,$4)",
+      [companyId, viewerId, ownerAction, readerId],
+    );
+    await database.pool.query(
+      "INSERT INTO brain_record_grants(record_id,principal_type,principal_id,action,created_by) VALUES($1,'user',$2,$3,jsonb_build_object('kind','user','id',$4::text))",
+      [restrictedId, viewerId, recordAction, readerId],
+    );
+    const response = await updateFreshnessRoute(
+      jsonRequest(`/api/knowledge/${restrictedId}/freshness`, {
+        state: "stale",
+        expectedRevision: 1,
+        reason: "Review freshness",
+        idempotencyKey: randomUUID(),
+      }),
+      { params: Promise.resolve({ recordId: restrictedId }) },
+    );
+
+    expect(response.status, `${ownerAction} / ${recordAction}`).toBe(expected);
+  }
+
   // Admin marks stale
   session = {
     id: readerId,
@@ -960,14 +1077,12 @@ it("GET /api/knowledge/status returns authorized counts, retrievalMode, and reje
 
   const principal = { kind: "user" as const, userId: readerId };
 
-  const existingCompanyCount = Number(
-    (
-      await database.pool.query(
-        "SELECT count(*)::int AS n FROM brain_items WHERE company_id=$1 AND status='active'",
-        [companyId],
-      )
-    ).rows[0].n,
+  const initialStatus = await getKnowledgeStatusRoute(
+    new NextRequest("http://localhost/api/knowledge/status"),
   );
+
+  expect(initialStatus.status).toBe(200);
+  const baseline = await initialStatus.json();
 
   await createDirectKnowledgeRecord(database.db, principal, {
     owner: { kind: "project", projectId: authorizedProject.id },
@@ -990,6 +1105,20 @@ it("GET /api/knowledge/status returns authorized counts, retrievalMode, and reje
     [randomUUID(), unauthorizedProject.id, randomUUID()],
   );
 
+  const hiddenSourceId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO brain_sources(id,project_id,kind,path,chunker_id,chunker_version,last_indexed_at,source_restrictions) VALUES($1,$2,'markdown','private.md','md','1','2099-01-01T00:00:00Z',$3::jsonb)",
+    [
+      hiddenSourceId,
+      authorizedProject.id,
+      JSON.stringify([{ kind: "project", projectId: unauthorizedProject.id }]),
+    ],
+  );
+  await database.pool.query(
+    "INSERT INTO brain_chunks(id,source_id,project_id,stable_id,kind,title,path,content,metadata,content_hash) VALUES($1,$2,$3,'private','markdown_section','hidden','private.md','hidden','{}'::jsonb,'private')",
+    [randomUUID(), hiddenSourceId, authorizedProject.id],
+  );
   // Seed source + chunk in authorizedProject
   const sourceId = randomUUID();
 
@@ -1013,7 +1142,7 @@ it("GET /api/knowledge/status returns authorized counts, retrievalMode, and reje
   assertContract("KnowledgeStatusResponse", globalStatus);
   expect(globalStatus).toMatchObject({
     retrievalMode: "lexical-only",
-    indexedCount: existingCompanyCount + 2,
+    indexedCount: baseline.indexedCount + 2,
     chunkCount: 1,
     lastIndexedAt: "2026-12-01T10:00:00.000Z",
     embeddingModel: null,

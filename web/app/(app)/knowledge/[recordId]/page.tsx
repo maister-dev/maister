@@ -28,6 +28,7 @@ import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
 import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
+import { directKnowledgeRequiresReview } from "@/lib/brain/knowledge-owner-selection";
 import { listKnowledgeRevisions } from "@/lib/brain/knowledge-revisions";
 import { getKnowledgeConflictsPage } from "@/lib/brain/knowledge-conflicts";
 import {
@@ -112,11 +113,8 @@ export default async function KnowledgeRecordPage({
     !isHistorical &&
     !record.assertionTruncated &&
     actions.propose &&
-    (record.owner.kind === "project"
-      ? record.kind === "procedure"
-        ? actions.review
-        : true
-      : actions.review);
+    (!directKnowledgeRequiresReview(record.owner, record.kind) ||
+      actions.review);
   const canToggleFreshness =
     !isHistorical && (actions.propose || actions.review);
   const path = `/knowledge/${encodeURIComponent(recordId)}`;
@@ -230,6 +228,16 @@ export default async function KnowledgeRecordPage({
             <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-ink">
               {record.assertion}
             </p>
+            {record.editReason ? (
+              <dl className="mt-3 text-sm">
+                <dt className={FIELD_LABEL_CLASS}>
+                  {t("directEditor.reasonLabel")}
+                </dt>
+                <dd className="whitespace-pre-wrap break-words text-ink">
+                  {record.editReason}
+                </dd>
+              </dl>
+            ) : null}
             {record.assertionTruncated ? (
               <p className="mt-2 text-[12px] text-mute">
                 {t("previewTruncated")}

@@ -31,6 +31,7 @@ import pino from "pino";
 
 import {
   readableKnowledgeRunIds,
+  runDisclosureGovernedSql,
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -544,7 +545,7 @@ export async function getHitlInbox(
     .select({
       hitlRequestId: hitlRequests.id,
       runId: hitlRequests.runId,
-      nativeKnowledge: sql<boolean>`${runs.knowledgeAccess} IS NOT NULL OR ${runs.resultContract}->>'nativeContract'='evidence_findings_v1'`,
+      nativeKnowledge: runDisclosureGovernedSql(runs),
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,

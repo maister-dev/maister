@@ -8548,7 +8548,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Required unless a tag is supplied in lexical mode.
+          description: A text query defaults to hybrid retrieval and uses lexical results when embeddings are unavailable. Supply a tag alone with mode omitted or lexical.
           schema:
             type: string
             minLength: 1
@@ -8566,6 +8566,7 @@ paths:
           schema:
             type: string
             enum:
+              - hybrid
               - lexical
               - vector
         - name: cursor
@@ -8872,7 +8873,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Required unless a tag is supplied in lexical mode.
+          description: A text query defaults to hybrid retrieval and uses lexical results when embeddings are unavailable. Supply a tag alone with mode omitted or lexical.
           schema:
             type: string
             minLength: 1
@@ -8890,6 +8891,7 @@ paths:
           schema:
             type: string
             enum:
+              - hybrid
               - lexical
               - vector
         - name: cursor
@@ -19537,6 +19539,15 @@ components:
           type: string
           minLength: 1
           maxLength: 256
+        editReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Rationale retained with this exact human edit, when available.
+        tags:
+          type: array
+          items: { type: string }
+          description: Editable tags on the current head. Historical exact revisions omit this field.
         assertion:
           type: string
           minLength: 1
@@ -20161,6 +20172,11 @@ components:
         - decision
         - reason
         - idempotencyKey
+      not:
+        required: [acceptAndConfirm]
+        properties:
+          decision: { enum: [reject] }
+          acceptAndConfirm: { enum: [true] }
       properties:
         expectedRevision:
           type: integer

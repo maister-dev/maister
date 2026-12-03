@@ -22,8 +22,8 @@ import {
   type BrainTestDb,
 } from "@/lib/brain/__tests__/helpers";
 
-// T5.2 — the project settings enable-gate. auth + getDb are mocked; the gate
-// (getBrainSettings + isBrainFullyConfigured) runs against the real container.
+// Project settings are persisted against the migrated database using a fixed
+// session and a test-owned PostgreSQL connection.
 
 let ctx: BrainTestDb;
 let dbRef: NodePgDatabase;
@@ -296,6 +296,25 @@ describe("project settings brain enable-gate (T5.2)", () => {
 
     expect(res.status).toBe(200);
     expect(await brainEnabledOf(projectId)).toBe(false);
+  });
+
+  it("disables ambient memory explicitly and restores inheritance without changing Brain activation", async () => {
+    const projectId = await seedBrainProject(ctx.db, { brainEnabled: true });
+    const slug = await slugOf(projectId);
+
+    for (const ambientMemoryEnabled of [false, null] as const) {
+      const response = await PATCH(patchReq(slug, { ambientMemoryEnabled }), {
+        params: Promise.resolve({ slug }),
+      });
+      expect(response.status).toBe(200);
+      const settings = await ctx.db.execute(sql`
+        SELECT ambient_memory_enabled, brain_enabled FROM projects WHERE id = ${projectId}
+      `);
+      expect(settings.rows[0]).toMatchObject({
+        ambient_memory_enabled: ambientMemoryEnabled,
+        brain_enabled: true,
+      });
+    }
   });
 
   it("saves and clears decision/direction home resolution without touching brainEnabled", async () => {

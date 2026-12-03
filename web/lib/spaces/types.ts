@@ -109,6 +109,7 @@ export interface SpaceDetail {
   slug: string;
   name: string;
   description: string;
+  ambientCompanyKnowledgeEnabled: boolean;
   status: SpaceStatus;
   scopeGeneration: number;
   revision: number;

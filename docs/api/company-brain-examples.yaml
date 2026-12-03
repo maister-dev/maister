@@ -763,6 +763,56 @@ cases:
       confirmWitnessIds: [witness_example]
       confirmReason: "   "
 
+  - id: rejected-proposal-cannot-be-confirmed
+    surfaces: [web, external]
+    schema: CBProposalDecision
+    valid: false
+    value:
+      expectedRevision: 1
+      decision: reject
+      reason: Evidence does not support publication.
+      idempotencyKey: reject_confirm_example_001
+      acceptAndConfirm: true
+
+  - id: rejected-inbox-proposal-cannot-be-confirmed
+    surfaces: [web]
+    schema: HumanKnowledgeDecisionInput
+    valid: false
+    value:
+      expectedVersion: "1"
+      decision: reject
+      reason: Evidence does not support publication.
+      requestKey: reject_confirm_example_002
+      acceptAndConfirm: true
+
+  - id: inbox-batch-atomic-confirmation-on-knowledge
+    surfaces: [web]
+    schema: AgentVaultReviewBatch
+    valid: true
+    value:
+      items:
+        - kind: knowledge
+          id: example-proposal
+          expectedVersion: "1"
+          decision: accept
+          requestKey: accept_knowledge_001
+          reason: Evidence supports publication.
+          acceptAndConfirm: true
+          confirmWitnessIds: [witness_example]
+
+  - id: inbox-batch-cannot-confirm-a-vault-proposal
+    surfaces: [web]
+    schema: AgentVaultReviewBatch
+    valid: false
+    value:
+      items:
+        - kind: vault
+          id: example-proposal
+          expectedVersion: "1"
+          decision: accept
+          requestKey: accept_vault_001
+          acceptAndConfirm: true
+
   - id: receipt-may-include-atomic-confirmation-fields
     surfaces: [web, external]
     schema: CBReceipt

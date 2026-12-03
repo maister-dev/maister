@@ -1581,7 +1581,9 @@ async function dispatchAgentStep(
 
   if (isProjectNode && ctx.resumeSessionId)
     await database.transaction((tx) =>
-      assertMemorySessionSources(tx, ctx.runId),
+      assertMemorySessionSources(tx, ctx.runId, {
+        recipientAttemptId: nodeAttemptId,
+      }),
     );
   const memory =
     isProjectNode && role.personaId && !ctx.resumeSessionId
@@ -1865,6 +1867,8 @@ async function resolveFlowNodeAmbientPrompt(args: {
     runRow.sourceAgentId ??
     runRow.agentId ??
     null;
+  if (isNative && !flowAgentId) return null;
+
   const queryParts =
     "task" in ctx.context
       ? [ctx.context.task.title, ctx.context.task.prompt]

@@ -74,6 +74,7 @@ const patchSchema = z
   .object({
     // A URL with embedded credentials would also leak into logs — require a
     // parseable URL shape up front.
+    ambientMemoryEnabled: z.boolean().optional(),
     embeddingBaseUrl: z.string().url().nullable().optional(),
     embeddingModel: z.string().min(1).nullable().optional(),
     embeddingDimensions: z

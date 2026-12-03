@@ -11,10 +11,11 @@ import type { SpaceDiscussionVisibilityRef } from "./types";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { hasProjectActionInTx } from "./access";
 import { SPACE_LIBRARIAN_CONTEXT_MAX_CHARS } from "./types";
 import {
   isSpaceCompanyKnowledgeEnabled,
+  lockSpaceKnowledgeRead,
+  recordSpaceKnowledgeRead,
   knowledgeSourcesWithinScope,
 } from "./knowledge-disclosure";
 import { sourceAccessRevokedError, verifyActorTurnGrants } from "./turn-grants";
@@ -23,7 +24,10 @@ import {
   evaluateVisibilityRefForViewer,
 } from "./visibility-refs";
 
-import { resolveAmbientMemoryEnabled } from "@/lib/brain/ambient-config";
+import {
+  getAmbientRuntimeLimits,
+  resolveAmbientMemoryEnabled,
+} from "@/lib/brain/ambient-config";
 import {
   formatAmbientPromptBlock,
   type AmbientFact,
@@ -32,8 +36,14 @@ import {
   type AmbientStatusBadge,
 } from "@/lib/brain/ambient-context";
 import { MAX_QUERY_CHARS, type RetrievalMode } from "@/lib/brain/hybrid-search";
-import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
-import { searchKnowledge } from "@/lib/brain/knowledge-search";
+import { restrictionsForKnowledgeAccess } from "@/lib/brain/knowledge-restrictions";
+import { configureKnowledgeReadExecution } from "@/lib/brain/knowledge-disclosure";
+import { isBrainSchemaApplied } from "@/lib/brain/guard";
+import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
+import {
+  embedKnowledgeQuery,
+  searchKnowledgeWithScores,
+} from "@/lib/brain/knowledge-search";
 import { queryHash } from "@/lib/brain/recall";
 import * as schema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -140,7 +150,7 @@ const SPACE_CONVERSATIONAL_STOPWORDS = new Set([
 function extractSpaceSearchQuery(text: string): string {
   const trimmed = text.normalize("NFC").trim();
 
-  if (trimmed.length === 0) return "";
+  if (!/[\p{L}\p{N}]/u.test(trimmed)) return "";
 
   const tokens = trimmed
     .split(/\s+/u)
@@ -180,6 +190,7 @@ export type GatheredScopedTurnContext = {
   truncated: boolean;
   allowCompanyKnowledge: boolean;
   ambientSnapshot: SpaceAmbientSnapshotPayload | null;
+  deliveredSources: SpaceAmbientSource[];
 };
 
 function statusBadgeForSearchItem(item: {
@@ -215,28 +226,6 @@ function dedupeSources(
   }
 
   return result;
-}
-
-function truncateToBudget(
-  text: string,
-  maxChars: number,
-): { text: string; truncated: boolean } {
-  if (text.length <= maxChars) {
-    return { text, truncated: false };
-  }
-
-  const marker = "\n[Context truncated to bounded turn limit]";
-
-  if (maxChars <= marker.length) {
-    return { text: "", truncated: true };
-  }
-
-  const budget = maxChars - marker.length;
-
-  return {
-    text: `${text.slice(0, budget)}${marker}`,
-    truncated: true,
-  };
 }
 
 function fitLinesTail(
@@ -326,6 +315,220 @@ export async function sourcesWithinTurnScope(
     refs.flatMap(({ knowledgeRestrictions }) => knowledgeRestrictions ?? []),
     opts,
   );
+}
+
+type SpaceAmbientSource = Parameters<
+  typeof recordSpaceKnowledgeRead
+>[3][number];
+type SpaceAmbientCandidate = {
+  fact: AmbientFact;
+  item: AmbientReturnedItem;
+  source: SpaceAmbientSource;
+};
+
+async function loadSpaceAmbientWithinDeadline(
+  db: SpaceDb,
+  input: {
+    turnId: string;
+    userId: string;
+    query: string;
+    projects: readonly { id: string; slug: string }[];
+    selectedProjectIds: readonly string[];
+    allowCompanyKnowledge: boolean;
+    timeoutMs: number;
+  },
+): Promise<{
+  candidates: ReadonlyMap<string, SpaceAmbientCandidate>;
+  embeddingModel: string | null;
+} | null> {
+  const deadline = performance.now() + input.timeoutMs;
+  const signal = AbortSignal.timeout(input.timeoutMs);
+  const aborted = new Promise<null>((resolve) => {
+    signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const read = async () => {
+    if (!(await isBrainSchemaApplied(db)) || signal.aborted) return null;
+    const principal = { kind: "user", userId: input.userId } as const;
+    const selected = new Set(input.selectedProjectIds);
+    const scopes: { owner: SpaceAmbientSource["owner"]; label: string }[] =
+      input.projects.map(({ id, slug }) => ({
+        owner: { kind: "project", projectId: id },
+        label: slug,
+      }));
+
+    if (input.allowCompanyKnowledge) {
+      const { rows } = await db.execute<{ id: string }>(
+        sql`SELECT id FROM companies LIMIT 1`,
+      );
+      if (rows[0])
+        scopes.push({
+          owner: { kind: "company", companyId: rows[0].id },
+          label: "Company",
+        });
+    }
+
+    // Candidate queries have no disclosure side effects. Only the final fitted
+    // facts enter the turn ledger at prompt admission.
+    const candidates: SpaceAmbientCandidate[] = [];
+    // Reserve time for lexical retrieval when the provider consumes its budget.
+    const embedding = scopes.length
+      ? await embedKnowledgeQuery(
+          db as unknown as KnowledgeDatabase,
+          input.query,
+          {
+            timeoutMs: Math.max(1, Math.floor(input.timeoutMs / 3)),
+            circuitBreakerKey: "space-ambient-knowledge",
+          },
+        )
+      : null;
+
+    for (const { owner, label } of scopes) {
+      if (signal.aborted) return null;
+      try {
+        const { page, scoresById, restrictionsById } =
+          await searchKnowledgeWithScores(
+            db as unknown as KnowledgeDatabase,
+            principal,
+            { owner, q: input.query, limit: 8 },
+            undefined,
+            {
+              embedding,
+              statementTimeoutMs: Math.max(
+                1,
+                Math.ceil(deadline - performance.now()),
+              ),
+            },
+          );
+        for (const item of page.items) {
+          if (signal.aborted) return null;
+          const restrictions = restrictionsById.get(item.id);
+
+          if (!restrictions) continue;
+
+          if (
+            !(await knowledgeSourcesWithinScope(
+              db as unknown as KnowledgeTransaction,
+              selected,
+              restrictions,
+              { allowCompanyKnowledge: input.allowCompanyKnowledge },
+            ))
+          )
+            continue;
+
+          const scope = owner.kind;
+          const ownerId =
+            owner.kind === "project" ? owner.projectId : owner.companyId;
+          const itemKey = `${scope}:owned:${item.id}`;
+          const score = scoresById.get(item.id) ?? 0;
+          const statusBadge = statusBadgeForSearchItem(item);
+          const shared = {
+            itemKey,
+            scope,
+            ownerId,
+            recordId: item.id,
+            revision: item.revision,
+            kind: item.kind,
+            excerpt: item.assertionPreview,
+            score,
+            statusBadge,
+            sourceLabel: label,
+          };
+
+          candidates.push({
+            fact: {
+              ...shared,
+              title: `${item.title} [${label} knowledge:${item.id} rev ${item.revision}]`,
+              restrictions,
+            },
+            item: {
+              ...shared,
+              tier: "owned",
+              itemId: item.id,
+              title: item.title,
+            },
+            source: {
+              id: item.id,
+              revision: item.revision,
+              owner,
+              restrictions,
+            },
+          });
+        }
+      } catch (error) {
+        const code = isMaisterError(error) ? error.code : "UNKNOWN";
+
+        log.debug(
+          { turnId: input.turnId, ownerKind: owner.kind, code },
+          "[FIX] scoped ambient knowledge owner skipped",
+        );
+      }
+    }
+    const embeddingModel =
+      embedding?.mode === "hybrid" ? embedding.model : null;
+
+    candidates.sort(
+      (a, b) =>
+        b.fact.score - a.fact.score ||
+        a.fact.itemKey.localeCompare(b.fact.itemKey),
+    );
+
+    return {
+      candidates: new Map(
+        candidates.map((entry) => [entry.fact.itemKey, entry]),
+      ),
+      embeddingModel,
+    };
+  };
+  const result = await Promise.race([
+    read().catch((error: unknown) => {
+      log.warn(
+        {
+          turnId: input.turnId,
+          code: isMaisterError(error) ? error.code : "UNKNOWN",
+        },
+        "[FIX] scoped ambient knowledge lookup failed",
+      );
+      return null;
+    }),
+    aborted,
+  ]);
+
+  if (signal.aborted)
+    log.debug(
+      { turnId: input.turnId, timeoutMs: input.timeoutMs },
+      "[FIX] scoped ambient knowledge exceeded its deadline",
+    );
+
+  return result;
+}
+
+export async function recordDeliveredSpaceAmbient(
+  tx: KnowledgeTransaction,
+  consumer: { turnId: string; userId: string },
+  sources: readonly SpaceAmbientSource[],
+): Promise<void> {
+  if (sources.length === 0) return;
+  await configureKnowledgeReadExecution(tx, "user");
+  const selected = await lockSpaceKnowledgeRead(tx, consumer);
+  const allowCompanyKnowledge = await isSpaceCompanyKnowledgeEnabled(
+    tx,
+    consumer.turnId,
+  );
+  const exact: SpaceAmbientSource[] = [];
+  for (const source of sources) {
+    const result = await readKnowledgeRecord(
+      tx,
+      { kind: "user", userId: consumer.userId },
+      { recordId: source.id, revision: source.revision },
+    );
+    exact.push({
+      ...source,
+      restrictions: restrictionsForKnowledgeAccess(result.access),
+    });
+  }
+  await recordSpaceKnowledgeRead(tx, consumer, selected, exact, {
+    allowCompanyKnowledge,
+  });
 }
 
 /**
@@ -448,274 +651,21 @@ export async function gatherScopedTurnContext(
     }
   }
 
-  // 2. Query-aware hybrid Project Brain + Company Brain retrieval.
   const boundedQuery = extractSpaceSearchQuery(input.queryText);
-  const brainProjects = selectedProjectRows.filter((p) => p.brainEnabled);
-  const ambientFacts: AmbientFact[] = [];
-  const returnedItemByKey = new Map<string, AmbientReturnedItem>();
-  let anyHybridMode = false;
-  let projectFactCount = 0;
-  let companyFactCount = 0;
-
-  if (
-    brainProjects.length > 0 ||
-    (allowCompanyKnowledge && platformAmbient.effective)
-  ) {
-    const regCheck = await db.execute<{ t: string | null }>(
-      sql`SELECT to_regclass('public.brain_items') AS t`,
-    );
-
-    if (regCheck.rows[0]?.t) {
-      for (const proj of brainProjects) {
-        const canReadBrain = await hasProjectActionInTx(db, proj.id, actor, [
-          "readBrain",
-        ]);
-
-        if (!canReadBrain) continue;
-
-        const projAmbient = await resolveAmbientMemoryEnabled(db, {
-          projectId: proj.id,
-          runOverride: null,
-        });
-
-        if (!projAmbient.effective) continue;
-
-        try {
-          const page = await searchKnowledge(
-            db as unknown as KnowledgeDatabase,
-            { kind: "user", userId: actor.id },
-            {
-              owner: { kind: "project", projectId: proj.id },
-              q: boundedQuery,
-              limit: 10,
-            },
-            { turnId: input.turnId, userId: actor.id },
-          );
-
-          if (page.retrievalMode === "hybrid") anyHybridMode = true;
-
-          page.items.forEach((item, idx) => {
-            const score = Math.max(0.4, 0.95 - idx * 0.05);
-            const itemKey = `project:owned:${item.id}`;
-            const statusBadge = statusBadgeForSearchItem(item);
-            const titleWithRef = `${item.title} [${proj.slug} knowledge:${item.id} rev ${item.revision}]`;
-
-            projectFactCount += 1;
-            ambientFacts.push({
-              itemKey,
-              scope: "project",
-              ownerId: proj.id,
-              recordId: item.id,
-              revision: item.revision,
-              kind: item.kind,
-              title: titleWithRef,
-              excerpt: item.assertionPreview,
-              score,
-              statusBadge,
-              sourceLabel: proj.slug,
-              ...(item.snippet && item.snippet.length > 0
-                ? { snippet: item.snippet }
-                : {}),
-              restrictions: [{ kind: "record", recordId: item.id }],
-            });
-            returnedItemByKey.set(itemKey, {
-              tier: "owned",
-              itemId: item.id,
-              scope: "project",
-              itemKey,
-              ownerId: proj.id,
-              recordId: item.id,
-              revision: item.revision,
-              title: item.title,
-              excerpt: item.assertionPreview,
-              statusBadge,
-              kind: item.kind,
-              sourceLabel: proj.slug,
-              score,
-            });
-          });
-        } catch (err) {
-          if (
-            isMaisterError(err) &&
-            (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
-          ) {
-            log.debug(
-              { projectId: proj.id, code: err.code },
-              "skipping unauthorized project knowledge in scoped context",
-            );
-          } else {
-            log.warn(
-              {
-                projectId: proj.id,
-                code: isMaisterError(err) ? err.code : "UNKNOWN",
-              },
-              "project knowledge search skipped during scoped context build",
-            );
-          }
-        }
-      }
-
-      if (
-        allowCompanyKnowledge &&
-        platformAmbient.effective &&
-        boundedQuery.length > 0
-      ) {
-        const companyRes = await db.execute(
-          sql`SELECT id FROM companies LIMIT 1`,
-        );
-        const companyId =
-          typeof companyRes.rows[0]?.id === "string"
-            ? companyRes.rows[0].id
-            : null;
-
-        if (companyId) {
-          try {
-            const page = await searchKnowledge(
-              db as unknown as KnowledgeDatabase,
-              { kind: "user", userId: actor.id },
-              {
-                owner: { kind: "company", companyId },
-                q: boundedQuery,
-                limit: 8,
-              },
-            );
-
-            if (page.retrievalMode === "hybrid") anyHybridMode = true;
-
-            for (let idx = 0; idx < page.items.length; idx += 1) {
-              const item = page.items[idx]!;
-
-              try {
-                await getKnowledgeRecord(
-                  db as unknown as KnowledgeDatabase,
-                  { kind: "user", userId: actor.id },
-                  { recordId: item.id, revision: item.revision },
-                  { turnId: input.turnId, userId: actor.id },
-                );
-              } catch (err) {
-                if (
-                  isMaisterError(err) &&
-                  (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
-                ) {
-                  continue;
-                }
-                throw err;
-              }
-
-              const score = Math.max(0.45, 0.96 - idx * 0.05);
-              const itemKey = `company:owned:${item.id}`;
-              const statusBadge = statusBadgeForSearchItem(item);
-              const titleWithRef = `${item.title} [company knowledge:${item.id} rev ${item.revision}]`;
-
-              companyFactCount += 1;
-              ambientFacts.push({
-                itemKey,
-                scope: "company",
-                ownerId: companyId,
-                recordId: item.id,
-                revision: item.revision,
-                kind: item.kind,
-                title: titleWithRef,
-                excerpt: item.assertionPreview,
-                score,
-                statusBadge,
-                sourceLabel: "Company",
-                ...(item.snippet && item.snippet.length > 0
-                  ? { snippet: item.snippet }
-                  : {}),
-                restrictions: [{ kind: "record", recordId: item.id }],
-              });
-              returnedItemByKey.set(itemKey, {
-                tier: "owned",
-                itemId: item.id,
-                scope: "company",
-                itemKey,
-                ownerId: companyId,
-                recordId: item.id,
-                revision: item.revision,
-                title: item.title,
-                excerpt: item.assertionPreview,
-                statusBadge,
-                kind: item.kind,
-                sourceLabel: "Company",
-                score,
-              });
-            }
-          } catch (err) {
-            if (
-              isMaisterError(err) &&
-              (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
-            ) {
-              log.debug(
-                { turnId: input.turnId, code: err.code },
-                "[SpaceSourceContext.ambient] company knowledge skipped due to authority/precondition",
-              );
-            } else {
-              log.warn(
-                {
-                  turnId: input.turnId,
-                  code: isMaisterError(err) ? err.code : "UNKNOWN",
-                },
-                "[SpaceSourceContext.ambient] company knowledge search skipped",
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-
-  ambientFacts.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-
-    return a.itemKey.localeCompare(b.itemKey);
-  });
-
-  const formattedAmbient = formatAmbientPromptBlock(ambientFacts);
-
-  let effectiveRetrievalMode: RetrievalMode = "lexical-only";
-  let effectiveEmbeddingModel: string | null = null;
-
-  if (anyHybridMode) {
-    const embRes = await db.execute(
-      sql`SELECT embedding_model FROM platform_runtime_settings WHERE id = 'singleton' LIMIT 1`,
-    );
-    const modelName =
-      typeof embRes.rows[0]?.embedding_model === "string" &&
-      embRes.rows[0].embedding_model.length > 0
-        ? embRes.rows[0].embedding_model
-        : null;
-
-    if (modelName) {
-      effectiveRetrievalMode = "hybrid";
-      effectiveEmbeddingModel = modelName;
-    }
-  }
-
-  const ambientScopeCounts: Record<AmbientScope, number> = {
-    personal: 0,
-    project: 0,
-    company: 0,
-    vault: 0,
-  };
-
-  for (const fact of formattedAmbient.includedFacts) {
-    ambientScopeCounts[fact.scope] += 1;
-  }
-
-  const ambientSnapshot: SpaceAmbientSnapshotPayload | null =
-    formattedAmbient.includedFacts.length > 0
-      ? {
+  const limits = getAmbientRuntimeLimits();
+  const knowledge =
+    boundedQuery && platformAmbient.effective
+      ? await loadSpaceAmbientWithinDeadline(db, {
+          turnId: input.turnId,
+          userId: actor.id,
           query: boundedQuery,
-          queryHash: queryHash(boundedQuery),
-          retrievalMode: effectiveRetrievalMode,
-          embeddingModel: effectiveEmbeddingModel,
-          returnedItems: formattedAmbient.includedFacts
-            .map((f) => returnedItemByKey.get(f.itemKey))
-            .filter((item): item is AmbientReturnedItem => item !== undefined),
-          renderedChars: formattedAmbient.renderedChars,
-          scopeCounts: ambientScopeCounts,
-        }
+          projects: selectedProjectRows.filter(
+            (p) => p.brainEnabled && p.ambientMemoryEnabled !== false,
+          ),
+          selectedProjectIds,
+          allowCompanyKnowledge,
+          timeoutMs: limits.timeoutMs,
+        })
       : null;
 
   // 3. Prior visible discussion messages filtered for THIS speaker (SDS-07).
@@ -834,31 +784,62 @@ export async function gatherScopedTurnContext(
   );
   let truncated = reservedChars > SPACE_LIBRARIAN_CONTEXT_MAX_CHARS;
 
-  const rawKnowledgeSection =
-    formattedAmbient.promptBlock.length > 0
-      ? `## Grounded Project & Company Knowledge\n${formattedAmbient.promptBlock}`
-      : null;
+  const knowledgeHeading = "## Grounded Project & Company Knowledge\n";
+  const formattedAmbient = formatAmbientPromptBlock(
+    knowledge ? [...knowledge.candidates.values()].map(({ fact }) => fact) : [],
+    {
+      maxChars: Math.min(
+        limits.maxChars,
+        remainingMiddleBudget - sep.length - knowledgeHeading.length,
+      ),
+    },
+  );
+  const knowledgeSection = formattedAmbient.promptBlock
+    ? knowledgeHeading + formattedAmbient.promptBlock
+    : null;
 
-  let knowledgeSection: string | null = null;
-
-  if (rawKnowledgeSection && remainingMiddleBudget > sep.length) {
-    const budget = remainingMiddleBudget - sep.length;
-
-    if (rawKnowledgeSection.length <= budget) {
-      knowledgeSection = rawKnowledgeSection;
-      remainingMiddleBudget -= knowledgeSection.length + sep.length;
-    } else {
-      const fitted = truncateToBudget(rawKnowledgeSection, budget);
-
-      if (fitted.text.length > 0) {
-        knowledgeSection = fitted.text;
-        remainingMiddleBudget -= knowledgeSection.length + sep.length;
-      }
-      truncated = true;
-    }
-  } else if (rawKnowledgeSection) {
+  if (knowledgeSection)
+    remainingMiddleBudget -= knowledgeSection.length + sep.length;
+  if (
+    knowledge &&
+    formattedAmbient.includedFacts.length < knowledge.candidates.size
+  )
     truncated = true;
+
+  const scopeCounts: Record<AmbientScope, number> = {
+    personal: 0,
+    project: 0,
+    company: 0,
+    vault: 0,
+  };
+  const returnedItems: AmbientReturnedItem[] = [];
+  const deliveredSources: SpaceAmbientSource[] = [];
+
+  if (knowledge) {
+    for (const fact of formattedAmbient.includedFacts) {
+      const candidate = knowledge.candidates.get(fact.itemKey)!;
+
+      scopeCounts[fact.scope] += 1;
+      returnedItems.push({ ...candidate.item, excerpt: fact.excerpt });
+      deliveredSources.push(candidate.source);
+    }
   }
+  const embeddingModel = knowledge?.embeddingModel ?? null;
+  const retrievalMode: RetrievalMode = embeddingModel
+    ? "hybrid"
+    : "lexical-only";
+  const ambientSnapshot: SpaceAmbientSnapshotPayload | null =
+    returnedItems.length
+      ? {
+          query: boundedQuery,
+          queryHash: queryHash(boundedQuery),
+          retrievalMode,
+          embeddingModel,
+          returnedItems,
+          renderedChars: formattedAmbient.renderedChars,
+          scopeCounts,
+        }
+      : null;
 
   let historySection: string | null = null;
 
@@ -916,10 +897,9 @@ export async function gatherScopedTurnContext(
       discussionId: discussion.id,
       scopeKind: discussion.scopeKind,
       allowCompanyKnowledge,
-      projectFactCount,
-      companyFactCount,
+      candidates: knowledge?.candidates.size ?? 0,
       includedAmbientFacts: formattedAmbient.includedFacts.length,
-      retrievalMode: effectiveRetrievalMode,
+      retrievalMode,
       truncated,
       charCount: prompt.length,
       durationMs: Date.now() - startedAt,
@@ -935,5 +915,6 @@ export async function gatherScopedTurnContext(
     truncated,
     allowCompanyKnowledge,
     ambientSnapshot,
+    deliveredSources,
   };
 }

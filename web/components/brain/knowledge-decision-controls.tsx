@@ -2,7 +2,7 @@
 
 import type { ReactElement } from "react";
 import type { KnowledgeDelivery } from "./knowledge-client";
-import type { KnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
+import type { DirectKnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 import type { Owner } from "@/lib/company/types";
 
@@ -22,6 +22,7 @@ import {
   knowledgeClientErrorKey,
 } from "./knowledge-client";
 
+import { knowledgeOwnerValue } from "@/lib/brain/knowledge-owner-selection";
 import { DirectKnowledgeEditor } from "@/components/brain/direct-knowledge-editor";
 import { LibrarianMemoryDialog } from "@/components/librarian/librarian-memory-dialog";
 import { Tabs } from "@/components/navigation/tabs";
@@ -178,14 +179,21 @@ export function KnowledgeAddNoteButton({
   owners,
   defaultOwner,
 }: {
-  owners: readonly KnowledgeOwnerChoice[];
+  owners: readonly DirectKnowledgeOwnerChoice[];
   defaultOwner?: Owner;
 }): ReactElement | null {
   const t = useTranslations("knowledge");
   const router = useRouter();
   const [open, setOpen] = useState(false);
 
-  if (owners.length === 0) return null;
+  if (
+    owners.length === 0 ||
+    (defaultOwner &&
+      !owners.some(
+        (choice) => choice.value === knowledgeOwnerValue(defaultOwner),
+      ))
+  )
+    return null;
 
   return (
     <>

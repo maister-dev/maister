@@ -8,6 +8,7 @@ import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { splitForEmbedding } from "./chunk";
+import { reconcileBrainIndexJobs } from "./settings";
 import { sha256, toVectorLiteral } from "./codec";
 import { ensureEmbeddingIndex } from "./embedding-index";
 import { processSourceIndexJob, type SourceIndexerDb } from "./indexer";
@@ -136,7 +137,15 @@ async function reindexItem(
   const vectors = await client.embed(segments);
   const n = client.dimensions;
 
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
+    const current = await tx.execute(sql`
+      SELECT id FROM brain_items
+      WHERE id = ${item.id} AND content_hash = ${contentHash} AND status = 'active'
+      FOR UPDATE
+    `);
+
+    if (current.rows.length === 0) return false;
+
     await tx.execute(sql`
       DELETE FROM brain_embeddings
       WHERE item_id = ${item.id}
@@ -158,9 +167,9 @@ async function reindexItem(
         DO NOTHING
       `);
     }
-  });
 
-  return true;
+    return true;
+  });
 }
 
 // Process one job: re-embed up to `maxItems` of its active items still missing an
@@ -308,6 +317,7 @@ export async function runBrainReindexSweep(
     };
   }
 
+  await reconcileBrainIndexJobs(db, { reason: "event" });
   const jobsResult = await db.execute(sql`
     SELECT j.id, j.project_id, j.company_id, j.source_id, j.status, j.attempts
     FROM brain_index_jobs j

@@ -54,6 +54,7 @@ export const spacePatchRenameBodySchema = z
   .object({
     action: z.literal("rename"),
     name: spaceNameSchema,
+    ambientCompanyKnowledgeEnabled: z.boolean().optional(),
     description: spaceDescriptionSchema.optional(),
   })
   .strict();

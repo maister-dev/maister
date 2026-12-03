@@ -8,8 +8,7 @@ Source components: `web/components/settings/*`, `web/app/api/admin/brain-setting
 ## JTBD
 
 When I administer the MAIster instance, I want to configure the embedding and
-distill providers, so projects can enable Brain without each project carrying
-provider secrets.
+distill providers, so projects can use vector search and harvest with centrally managed provider secrets.
 
 ## Roles & capabilities
 
@@ -35,6 +34,7 @@ flowchart TD
 
 ## Layout & regions
 
+- The ambient-memory switch controls injection across all projects and turns.
 - Embedding provider: base URL, model, dimensions, API key ref.
 - Distillation provider: base URL, model used by harvest, API key ref. If the
   distillation base/key fields are empty, distillation falls back to the

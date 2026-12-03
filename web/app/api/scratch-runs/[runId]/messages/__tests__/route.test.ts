@@ -25,6 +25,12 @@ const mocks = vi.hoisted(() => ({
 // These route controls use an in-memory DB seam. Allocator locking, retained
 // history and concurrent sequence claims are covered with real PostgreSQL in
 // run-message-allocation.integration.test.ts and transcript.integration.test.ts.
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  authorizeRunsKnowledgeDisclosure: vi.fn(async () => undefined),
+}));
 vi.mock(
   "@/lib/execution-host/events/run-message-store",
   async (importOriginal) => {

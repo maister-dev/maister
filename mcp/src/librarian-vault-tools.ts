@@ -14,6 +14,21 @@ const paging = {
   limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
 } as const;
 
+export const vaultSearchInput: Tool["inputSchema"] = {
+  type: "object",
+  additionalProperties: false,
+  anyOf: [
+    { required: ["q"] },
+    { required: ["tag"], properties: { mode: { const: "lexical" } } },
+  ],
+  properties: {
+    ...paging,
+    q: { type: "string", minLength: 1, maxLength: 2000 },
+    tag: { type: "string", minLength: 1, maxLength: 128 },
+    mode: { type: "string", enum: ["hybrid", "lexical", "vector"] },
+  },
+};
+
 const requestKey = {
   type: "string",
   minLength: 8,
@@ -79,17 +94,15 @@ export const librarianVaultToolSpecs = {
     { vaultId, path, ...paging },
     ["vaultId", "path"],
   ),
-  agent_vault_search: spec(
-    "Search the visible notes of a selected vault.",
-    {
-      vaultId,
-      q: { type: "string", minLength: 1, maxLength: 2000 },
-      tag: { type: "string", minLength: 1, maxLength: 128 },
-      mode: { type: "string", enum: ["lexical", "vector"], default: "lexical" },
-      ...paging,
+  agent_vault_search: {
+    description:
+      "Search visible notes in a selected vault. Text queries default to hybrid search with lexical fallback. A tag alone lists matching notes.",
+    inputSchema: {
+      ...vaultSearchInput,
+      properties: { vaultId, ...vaultSearchInput.properties },
+      required: ["vaultId"],
     },
-    ["vaultId"],
-  ),
+  },
   agent_vault_backlinks: spec(
     "List incoming links to a visible note.",
     { vaultId, path, ...paging },

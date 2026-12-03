@@ -27,6 +27,7 @@ import {
   buildTrigramPredicateSql,
   buildTrigramRankSql,
   fuseRrfRankings,
+  MAX_VECTOR_COSINE_DISTANCE,
   normalizeSearchQuery,
   tryEmbedQueryWithFallback,
   type HybridLegName,
@@ -54,7 +55,6 @@ type SearchRow = {
   revision_id: string;
   path: string;
   score: number;
-  snippet: string;
 };
 
 type MemoryProfile = Awaited<ReturnType<typeof currentMemoryEmbeddingProfile>>;
@@ -103,7 +103,11 @@ export async function searchMemory(
     strictVectorLiteral = memoryVectorLiteral(embedding);
     retrievalMode = "hybrid";
   } else if (mode === "hybrid" && hasQuery) {
-    const resolved = await resolveOptionalMemoryEmbeddingProfile(db);
+    const resolved = await db.transaction(async (tx) => {
+      await prepare(tx);
+
+      return resolveOptionalMemoryEmbeddingProfile(tx);
+    });
 
     if (resolved) {
       const embedResult = await tryEmbedQueryWithFallback(request.q, {
@@ -174,9 +178,8 @@ export async function searchMemory(
         note_id: string;
         revision_id: string;
         path: string;
-        content: string;
       }>(sql`
-        SELECT projection.note_id, projection.revision_id, projection.path, payload.content
+        SELECT projection.note_id, projection.revision_id, projection.path
         FROM agent_memory_note_index projection
         JOIN agent_memory_revision_payloads payload USING (vault_id, note_id, revision_id)
         WHERE ${baseWhere}
@@ -188,12 +191,10 @@ export async function searchMemory(
         revision_id: r.revision_id,
         path: r.path,
         score: 0,
-        snippet: formatMemorySnippet(r.content, ""),
       }));
     } else {
       const normalized = normalizeSearchQuery(request.q);
       const tsQuery = buildMultilingualTsQuerySql(normalized);
-      const legLimit = Math.max(request.limit * 5, 50);
 
       if (activeProfile || !normalized.isEmpty) {
         const rowMap = new Map<
@@ -202,7 +203,6 @@ export async function searchMemory(
             note_id: string;
             revision_id: string;
             path: string;
-            content: string;
           }
         >();
         const legs: RrfLegInput[] = [];
@@ -218,10 +218,9 @@ export async function searchMemory(
             note_id: string;
             revision_id: string;
             path: string;
-            content: string;
             leg_score: number;
           }>(sql`
-            SELECT projection.note_id, projection.revision_id, projection.path, payload.content,
+            SELECT projection.note_id, projection.revision_id, projection.path,
                    (1.0 - ((cache.vector::vector(${nRaw})) <=> ${activeVecLiteral}::vector(${nRaw})))::float8 AS leg_score
             FROM agent_memory_note_index projection
             JOIN agent_memory_revision_payloads payload USING (vault_id, note_id, revision_id)
@@ -232,9 +231,13 @@ export async function searchMemory(
               AND cache.dimensions = ${nRaw}
               AND cache.generation = ${activeProfile.generation}
               AND cache.state = 'ready'
+              ${
+                mode === "hybrid"
+                  ? sql`AND (cache.vector::vector(${nRaw})) <=> ${activeVecLiteral}::vector(${nRaw}) <= ${MAX_VECTOR_COSINE_DISTANCE}`
+                  : sql``
+              }
             ORDER BY (cache.vector::vector(${nRaw})) <=> ${activeVecLiteral}::vector(${nRaw}) ASC,
                      projection.path COLLATE "C", projection.revision_id
-            LIMIT ${legLimit}
           `);
 
           const items: RrfLegCandidate[] = vecRows.rows.map((r) => {
@@ -252,22 +255,20 @@ export async function searchMemory(
 
         if (tsQuery !== null) {
           activeLegs.push("fts");
-          const tsvExpr = sql`public.maister_build_multilingual_tsv(projection.path, coalesce(projection.body_snippet, ''), '', '')`;
+          const tsvExpr = sql`public.maister_build_multilingual_tsv(projection.path, projection.body_snippet, '', '')`;
           const ftsRows = await tx.execute<{
             note_id: string;
             revision_id: string;
             path: string;
-            content: string;
             leg_score: number;
           }>(sql`
-            SELECT projection.note_id, projection.revision_id, projection.path, payload.content,
-                   (${buildFtsRankSql(tsvExpr, tsQuery)})::float8 AS leg_score
+            SELECT projection.note_id, projection.revision_id, projection.path,
+                   (greatest(${buildFtsRankSql(tsvExpr, tsQuery)}, ${buildFtsRankSql(sql`projection.document`, tsQuery)}))::float8 AS leg_score
             FROM agent_memory_note_index projection
             JOIN agent_memory_revision_payloads payload USING (vault_id, note_id, revision_id)
             WHERE ${baseWhere}
-              AND ${buildFtsMatchPredicateSql(tsvExpr, tsQuery)}
+              AND (${buildFtsMatchPredicateSql(tsvExpr, tsQuery)} OR ${buildFtsMatchPredicateSql(sql`projection.document`, tsQuery)})
             ORDER BY leg_score DESC, projection.path COLLATE "C", projection.revision_id
-            LIMIT ${legLimit}
           `);
 
           const items: RrfLegCandidate[] = ftsRows.rows.map((r) => {
@@ -286,24 +287,22 @@ export async function searchMemory(
         if (!normalized.isEmpty) {
           activeLegs.push("trigram");
           const trgmCols = [
-            sql`left(lower(projection.path), 1000)`,
-            sql`left(lower(coalesce(projection.body_snippet, '')), 4000)`,
+            sql`projection.path`,
+            sql`left(projection.body_snippet, 4000)`,
           ];
           const trgmRows = await tx.execute<{
             note_id: string;
             revision_id: string;
             path: string;
-            content: string;
             leg_score: number;
           }>(sql`
-            SELECT projection.note_id, projection.revision_id, projection.path, payload.content,
+            SELECT projection.note_id, projection.revision_id, projection.path,
                    (${buildTrigramRankSql(trgmCols, normalized.trigramQuery)})::float8 AS leg_score
             FROM agent_memory_note_index projection
             JOIN agent_memory_revision_payloads payload USING (vault_id, note_id, revision_id)
             WHERE ${baseWhere}
               AND ${buildTrigramPredicateSql(trgmCols, normalized.trigramQuery)}
             ORDER BY leg_score DESC, projection.path COLLATE "C", projection.revision_id
-            LIMIT ${legLimit}
           `);
 
           const items: RrfLegCandidate[] = trgmRows.rows.map((r) => {
@@ -331,7 +330,6 @@ export async function searchMemory(
               path: r.path,
               score: hit.score,
               scoreScaled: hit.scoreScaled,
-              snippet: formatMemorySnippet(r.content, request.q),
             };
           })
           .sort((a, b) => {
@@ -368,6 +366,21 @@ export async function searchMemory(
     const page = pageIndexItems(rows, request, scope, generation);
     const delivered = new Set(page.items.map(({ revision_id }) => revision_id));
 
+    const contents = new Map<string, string>();
+    if (delivered.size) {
+      const payloads = await tx.execute<{
+        revision_id: string;
+        content: string;
+      }>(sql`
+        SELECT revision_id, content FROM agent_memory_revision_payloads
+        WHERE vault_id = ${vault.id} AND revision_id IN (${sql.join(
+          [...delivered].map((id) => sql`${id}`),
+          sql`, `,
+        )})
+      `);
+      for (const row of payloads.rows)
+        contents.set(row.revision_id, row.content);
+    }
     await access.capture(
       tx,
       visible.filter(({ id }) => delivered.has(id)),
@@ -379,7 +392,7 @@ export async function searchMemory(
         revisionId: row.revision_id,
         path: row.path,
         score: row.score,
-        snippet: row.snippet,
+        snippet: formatMemorySnippet(contents.get(row.revision_id)!, request.q),
       })),
       nextCursor: page.nextCursor,
     };

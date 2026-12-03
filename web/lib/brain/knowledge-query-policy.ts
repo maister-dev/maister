@@ -262,6 +262,17 @@ export function knowledgeSourceReadPolicy(
   SELECT NOT EXISTS (SELECT 1 FROM knowledge_source_dependencies d WHERE NOT (${sourceDependencyPolicy(identity)})))`;
 }
 
+/** Every restriction on a source must be readable, including transitive record and vault references. */
+export function knowledgeSourceRestrictionsReadable(
+  identity: KnowledgePrincipalIdentity,
+  restrictions: SQL,
+): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM native_knowledge_source_restrictions(${restrictions}) AS source_ref
+    WHERE NOT (${knowledgeSourceReadPolicy(identity, sql`source_ref`)})
+  )`;
+}
+
 /** Both the current policy head and the selected immutable revision constrain historical disclosure. */
 export function knowledgeRevisionReadPolicyCte(
   identity: KnowledgePrincipalIdentity,

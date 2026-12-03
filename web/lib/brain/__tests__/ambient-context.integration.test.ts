@@ -359,7 +359,14 @@ describe("assembleAmbientMemoryContext", () => {
     };
 
     const first = await assembleAmbientMemoryContext(input);
+    await ctx.db.execute(sql`
+      UPDATE brain_items SET title = 'Revised Migration Lock Order', content = 'Changed migrations Testcontainers rule'
+      WHERE id = ${first.facts[0]?.recordId}
+    `);
     const second = await assembleAmbientMemoryContext(input);
+    expect(second.promptBlock).toBe(first.promptBlock);
+    expect(second.returnedItems).toEqual(first.returnedItems);
+
 
     expect(first.retrievalMode).toBe("hybrid");
     expect(first.embeddingModel).toBe(TEST_EMBEDDING_MODEL);
@@ -414,12 +421,18 @@ describe("assembleAmbientMemoryContext", () => {
 
     expect(blocked.facts).toEqual([]);
 
+    await ctx.db.execute(sql`INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`);
+    await ctx.db.execute(sql`UPDATE agent_project_links SET memory_enabled=false WHERE project_id=${projectId} AND agent_id='pkg:a'`);
+    const { rows: [disabledVault] } = await ctx.db.execute(sql`
+      INSERT INTO agent_memory_vaults(project_id, agent_id) VALUES (${projectId}, 'pkg:a') RETURNING id
+    `);
     const unconfigured = await assembleAmbientMemoryContext({
       db: ctx.db,
       anchor: { surface: "agent", projectId, runId },
       actor: { type: "agent", id: "pkg:a", agentId: "pkg:a" },
       queryText: "multilingual tsvector pg_trgm",
       projectScopes: [{ projectId, slug: "lex-proj" }],
+      vaultScope: { projectId, vaultId: String(disabledVault.id) },
     });
 
     expect(unconfigured.retrievalMode).toBe("lexical-only");
@@ -538,6 +551,18 @@ describe("assembleAmbientMemoryContext", () => {
 
     expect(cachedSkip.facts).toEqual([]);
     expect(cachedSkip.skippedReason).toBe("negative_cache");
+
+    const otherRunId = await seedRun(projectId, null);
+    const independent = await assembleAmbientMemoryContext({
+      db: ctx.db,
+      anchor: { surface: "flow", projectId, runId: otherRunId, nodeAttemptId: null },
+      actor: { type: "system", id: otherRunId },
+      queryText: "recovery verification",
+      projectScopes: [{ projectId }],
+      client,
+      nowMs: 1_030_000,
+    });
+    expect(independent.facts.length).toBeGreaterThan(0);
 
     const recovered = await assembleAmbientMemoryContext({
       db: ctx.db,

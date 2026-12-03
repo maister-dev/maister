@@ -20,6 +20,7 @@ const log = pino({
 });
 
 export interface BrainSettings {
+  ambientMemoryEnabled?: boolean;
   embeddingBaseUrl: string | null;
   embeddingModel: string | null;
   embeddingDimensions: number | null;
@@ -40,6 +41,7 @@ function rowToSettings(
   row: Record<string, unknown> | undefined,
 ): BrainSettings {
   return {
+    ambientMemoryEnabled: row?.ambient_memory_enabled !== false,
     embeddingBaseUrl: (row?.embedding_base_url as string | null) ?? null,
     embeddingModel: (row?.embedding_model as string | null) ?? null,
     embeddingDimensions:
@@ -54,7 +56,7 @@ function rowToSettings(
 }
 
 const SETTINGS_SELECT = sql`
-  SELECT embedding_base_url, embedding_model, embedding_dimensions,
+  SELECT ambient_memory_enabled, embedding_base_url, embedding_model, embedding_dimensions,
          embedding_api_key_ref, distill_base_url, distill_model,
          distill_api_key_ref
   FROM platform_runtime_settings WHERE id = 'singleton'
@@ -76,13 +78,6 @@ export function isEmbeddingConfigured(s: BrainSettings): boolean {
   );
 }
 
-// The enable-gate contract (T5.2): a project may only be enabled when the
-// embedding config and distillation model are set. Distillation base/key may
-// fall back to the embedding provider for compatibility.
-export function isBrainFullyConfigured(s: BrainSettings): boolean {
-  return isEmbeddingConfigured(s) && Boolean(s.distillModel);
-}
-
 export const ENV_REF_RE = /^env:[A-Za-z_][A-Za-z0-9_]*$/;
 
 // pgvector HNSW indexes support at most 2000 dimensions — a larger value would
@@ -100,7 +95,7 @@ async function insertReconcileJobs(
   exec: SettingsTx,
   model: string,
   dimensions: number,
-  reason: "model_switch" | "manual",
+  reason: "model_switch" | "manual" | "event",
   projectId?: string,
 ): Promise<number> {
   const projectClause = projectId ? sql` AND p.id = ${projectId}` : sql``;
@@ -118,6 +113,11 @@ async function insertReconcileJobs(
       AND EXISTS (
         SELECT 1 FROM brain_items i
         WHERE i.project_id = p.id AND i.status = 'active'
+          AND (${reason} <> 'event' OR NOT EXISTS (
+            SELECT 1 FROM brain_index_jobs failed
+            WHERE failed.project_id = p.id AND failed.source_id IS NULL AND failed.status = 'failed'
+              AND failed.created_at >= i.updated_at
+          ))
           AND NOT EXISTS (
             SELECT 1 FROM brain_embeddings e
             WHERE e.item_id = i.id
@@ -145,6 +145,11 @@ async function insertReconcileJobs(
       AND EXISTS (
         SELECT 1 FROM brain_items i
         WHERE i.company_id = c.id AND i.status = 'active'
+            AND (${reason} <> 'event' OR NOT EXISTS (
+              SELECT 1 FROM brain_index_jobs failed
+              WHERE failed.company_id = c.id AND failed.source_id IS NULL AND failed.status = 'failed'
+                AND failed.created_at >= i.updated_at
+            ))
           AND NOT EXISTS (
             SELECT 1 FROM brain_embeddings e
             WHERE e.item_id = i.id
@@ -167,7 +172,10 @@ async function insertReconcileJobs(
 // Brain is not provisioned.
 export async function reconcileBrainIndexJobs(
   db: SettingsDb,
-  opts: { projectId?: string; reason?: "model_switch" | "manual" } = {},
+  opts: {
+    projectId?: string;
+    reason?: "model_switch" | "manual" | "event";
+  } = {},
 ): Promise<number> {
   if (!(await isBrainSchemaApplied(db))) return 0;
 
@@ -205,7 +213,7 @@ export async function updateBrainSettings(
 
   const apply = async (tx: SettingsTx): Promise<BrainSettings> => {
     const locked = await tx.execute(
-      sql`SELECT embedding_base_url, embedding_model, embedding_dimensions,
+      sql`SELECT ambient_memory_enabled, embedding_base_url, embedding_model, embedding_dimensions,
                  embedding_api_key_ref, distill_base_url, distill_model,
                  distill_api_key_ref
           FROM platform_runtime_settings WHERE id = 'singleton' FOR UPDATE`,
@@ -244,7 +252,8 @@ export async function updateBrainSettings(
 
     await tx.execute(sql`
       UPDATE platform_runtime_settings
-      SET embedding_base_url = ${merged.embeddingBaseUrl},
+      SET ambient_memory_enabled = ${merged.ambientMemoryEnabled ?? true},
+          embedding_base_url = ${merged.embeddingBaseUrl},
           embedding_model = ${merged.embeddingModel},
           embedding_dimensions = ${merged.embeddingDimensions},
           embedding_api_key_ref = ${merged.embeddingApiKeyRef},

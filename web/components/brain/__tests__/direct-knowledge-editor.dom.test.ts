@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
-import type { KnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
+import type { DirectKnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { directKnowledgeOwnerChoices } from "@/lib/brain/knowledge-owner-selection";
 import { DirectKnowledgeEditor } from "@/components/brain/direct-knowledge-editor";
 
 const mockPush = vi.fn();
@@ -86,10 +87,11 @@ async function choose(field: HTMLButtonElement, value: string): Promise<void> {
   await act(async () => item.click());
 }
 
-const ownerChoice: KnowledgeOwnerChoice = {
+const ownerChoice: DirectKnowledgeOwnerChoice = {
   value: "p:proj-1",
   owner: { kind: "project", projectId: "proj-1" },
   projectName: "Project Alpha",
+  kinds: ["lesson"],
 };
 
 const existingRecord: KnowledgeRecordDto = {
@@ -97,6 +99,7 @@ const existingRecord: KnowledgeRecordDto = {
   owner: { kind: "project", projectId: "proj-1" },
   revision: 3,
   title: "Initial title",
+  tags: ["postgres", "pooling"],
   assertion: "Initial content",
   assertionTruncated: false,
   kind: "lesson",
@@ -134,6 +137,27 @@ const existingRecord: KnowledgeRecordDto = {
   },
   updatedAt: "2026-12-01T10:00:00.000Z",
 };
+
+it("offers direct authoring only for owner and kind combinations allowed by current grants", () => {
+  const company = {
+    value: "c:company-1",
+    projectName: null,
+    owner: { kind: "company" as const, companyId: "company-1" },
+  };
+  const readable = [ownerChoice, company];
+  const proposable = [ownerChoice, company];
+  const member = directKnowledgeOwnerChoices(readable, proposable, []);
+
+  expect(member.map(({ value }) => value)).toEqual([ownerChoice.value]);
+  expect(member[0]?.kinds).toContain("lesson");
+  expect(member[0]?.kinds).not.toContain("procedure");
+  expect(
+    directKnowledgeOwnerChoices(readable, proposable, readable).every(
+      ({ kinds }) => kinds.includes("procedure"),
+    ),
+  ).toBe(true);
+  expect(directKnowledgeOwnerChoices([], proposable, readable)).toEqual([]);
+});
 
 it("validates visible-label fields and submits POST /api/knowledge/records on create", async () => {
   fetchMock.mockResolvedValueOnce(
@@ -249,6 +273,10 @@ it("submits PATCH /api/knowledge/[recordId] in edit mode and branches errors on 
     );
 
     // Edit mode requires a change reason
+    const tags = host.querySelector<HTMLInputElement>('input[name="tags"]')!;
+
+    expect(tags.value).toBe("postgres, pooling");
+    change(tags, "");
     await submit(host);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(host.textContent).toContain("directEditor.validationReason");
@@ -268,6 +296,7 @@ it("submits PATCH /api/knowledge/[recordId] in edit mode and branches errors on 
       expectedRevision: 3,
       title: "Initial title",
       content: "Initial content",
+      tags: [],
       reason: "Clarify PgBouncer defaults",
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(

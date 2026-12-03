@@ -10,6 +10,7 @@ import {
   type BrainTestDb,
 } from "./helpers";
 
+import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   loadProjectBrainPanelData,
   type BrainUiDb,
@@ -82,15 +83,37 @@ describe("Project Brain UI queries", () => {
       updatedAt: "2026-07-04T17:25:14.000Z",
     });
 
+    const userId = await seedActiveUser(ctx.db, { role: "admin" });
+    const jobId = randomUUID();
+
+    await ctx.db.execute(sql`
+      INSERT INTO brain_index_jobs (id, project_id, reason, status)
+      VALUES (${jobId}, ${projectId}, 'manual', 'queued')
+    `);
     const data = await loadProjectBrainPanelData(
       ctx.db as unknown as BrainUiDb,
-      projectId,
+      { projectId, userId },
       "getAdminAcpRunners",
     );
 
     expect(data.memory[0]).toMatchObject({
       kind: "openapi_operation",
       title: "getAdminAcpRunners",
+    });
+    expect(data.sources).toHaveLength(2);
+    expect(data.indexStatus.activeJobs.map((job) => job.id)).toContain(jobId);
+
+    const nonmemberId = await seedActiveUser(ctx.db);
+    const denied = await loadProjectBrainPanelData(
+      ctx.db as unknown as BrainUiDb,
+      { projectId, userId: nonmemberId },
+      "getAdminAcpRunners",
+    );
+
+    expect(denied).toMatchObject({
+      memory: [],
+      sources: [],
+      indexStatus: { activeJobs: [], queued: 0, indexedChunkCount: 0 },
     });
   });
 });

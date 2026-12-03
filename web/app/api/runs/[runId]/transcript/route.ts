@@ -184,7 +184,7 @@ export async function GET(
       const db = getDb();
 
       if (typeof (db as { select?: unknown })?.select !== "function") {
-        return NextResponse.json({ message: "not found" }, { status: 404 });
+        throw unavailableScratchRun();
       }
 
       const [companyRun] = await db
@@ -203,7 +203,7 @@ export async function GET(
         companyRun.runKind === "librarian" ||
         companyRun.runKind === "space_librarian"
       ) {
-        return NextResponse.json({ message: "not found" }, { status: 404 });
+        throw unavailableScratchRun();
       }
 
       const access = await authorizePeekRun(user.id, runId);
@@ -227,9 +227,6 @@ export async function GET(
     if (!nodeId) {
       const transcript = await getAgentRunTranscript(runId);
 
-      await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-      await authorizeScratchRead?.();
-
       const blocks =
         transcript.messages.length > 0
           ? await loadInjectedMemoryForViewer(getDb(), user.id, {
@@ -242,6 +239,9 @@ export async function GET(
         attemptId: m.attemptId ?? null,
       }));
       const memoryByMessageId = mapInjectedMemoryAnchors(withAttemptId, blocks);
+
+      await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+      await authorizeScratchRead?.();
 
       log.debug(
         {
@@ -288,9 +288,6 @@ export async function GET(
     await projectRunTranscript(runId);
     const transcript = await getRunNodeTranscript(runId, nodeId);
 
-    await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-    await authorizeScratchRead?.();
-
     const rawMessages = transcript?.messages ?? [];
     const blocks =
       rawMessages.length > 0
@@ -311,6 +308,9 @@ export async function GET(
       attemptId: m.attemptId ?? transcript?.attemptId ?? null,
     }));
     const memoryByMessageId = mapInjectedMemoryAnchors(withAttemptId, blocks);
+
+    await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    await authorizeScratchRead?.();
 
     log.debug(
       {

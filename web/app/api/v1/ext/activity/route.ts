@@ -54,6 +54,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           salience,
           client: db,
           ...(viewerUserId !== null ? { viewerUserId } : {}),
+          recipient: { kind: "token", tokenId: ctx.actor.tokenId },
         });
 
         log.debug(

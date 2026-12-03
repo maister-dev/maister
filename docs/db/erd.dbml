@@ -3475,6 +3475,7 @@ table run_messages {
   run_id text [not null]
   node_attempt_id text
   sequence integer [not null]
+  sender_user_id text
   role text [not null]
   content text [not null]
   first_supervisor_event_id text
@@ -4107,6 +4108,7 @@ table scratch_runs {
   project_id text
   local_package_id text
   name text
+  ambient_sources jsonb
   initial_prompt text [not null]
   launch_key text
   launch_digest text
@@ -6255,6 +6257,7 @@ table brain_record_changes {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   record_id text [not null]
   prior_revision integer
+  edit_reason text
   accepted_revision integer [not null]
   proposal_id text
   actor jsonb [not null]
@@ -6318,6 +6321,7 @@ table brain_snapshots {
   space_discussion_turn_id text
   scratch_message_id text
   scratch_turn_seq integer
+  legacy_duplicate boolean [not null, default: false]
   actor_type text [not null]
   actor_id text [not null]
   trigger text [not null]
@@ -7065,6 +7069,8 @@ ref run_cost_rollups_flow_id_flows_id_fk: run_cost_rollups.flow_id > flows.id [d
 ref run_messages_run_id_runs_id_fk: run_messages.run_id > runs.id [delete: cascade, update: no action]
 
 ref run_messages_node_attempt_id_node_attempts_id_fk: run_messages.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
+
+ref run_messages_sender_user_id_users_id_fk: run_messages.sender_user_id > users.id [delete: set null, update: no action]
 
 ref run_messages_steer_command_id_execution_commands_id_fk: run_messages.steer_command_id > execution_commands.id [delete: restrict, update: no action]
 

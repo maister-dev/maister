@@ -58,6 +58,7 @@ export type CompanyFlowAdmissionContext = CompanySpecialistContext &
     flowInstallPath: string;
     flowVersion: string;
     flowDefaultRunnerId: string | null;
+    flowAmbientMemoryEnabled?: boolean;
   }>;
 
 /** Current exact pins and authority are checked again inside native reservation; this inspection creates no execution. */
@@ -217,6 +218,7 @@ export type ReviewedCompanyFlowSource = Pick<
   | "flowInstallPath"
   | "flowVersion"
   | "flowDefaultRunnerId"
+  | "flowAmbientMemoryEnabled"
 >;
 
 /** Resolve the installed manifest, routing and required export of the exact reviewed Flow. */
@@ -300,6 +302,7 @@ export async function resolveReviewedCompanyFlowSource(
     flowInstallPath: revision.installed_path,
     flowVersion: revision.version_label,
     flowDefaultRunnerId: revision.default_runner_id,
+    flowAmbientMemoryEnabled: current.manifest.ambient_memory_enabled,
   };
 }
 

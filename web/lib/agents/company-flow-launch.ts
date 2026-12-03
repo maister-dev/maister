@@ -399,6 +399,7 @@ async function insertCompanyFlowRun(
   const definition = context.effective.parsed;
   const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
     projectId: null,
+    flowOrAgentDefault: definition.ambientMemoryEnabled ?? context.flowAmbientMemoryEnabled,
   });
 
   await tx.insert(runs).values({

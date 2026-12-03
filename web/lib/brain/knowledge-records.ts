@@ -163,8 +163,10 @@ export async function readKnowledgeRecord(
   const row = (
     await tx.execute(sql`
     SELECT i.id,i.project_id,i.company_id,i.status,i.visibility,i.updated_at,
+      CASE WHEN r.revision=i.current_revision THEN i.tags END AS tags,c.edit_reason,
       r.revision,r.title,r.assertion,r.kind,r.basis,r.attribution,r.freshness,r.limitations,r.missing_evidence,r.source_restrictions,r.provenance
-    FROM brain_items i JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=${revision} WHERE i.id=${selector.recordId}
+    FROM brain_items i JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=${revision}
+    LEFT JOIN brain_record_changes c ON c.record_id=r.record_id AND c.accepted_revision=r.revision WHERE i.id=${selector.recordId}
   `)
   ).rows[0];
 
@@ -226,6 +228,8 @@ export async function readKnowledgeRecord(
     owner: knowledgeOwner(row),
     revision,
     title: row.title,
+    ...(row.tags != null && { tags: row.tags }),
+    ...(row.edit_reason != null && { editReason: row.edit_reason }),
     assertion,
     assertionTruncated,
     kind: row.kind,

@@ -326,6 +326,7 @@ async function loadSpaceDetailsBatch(
       slug: space.slug,
       name: space.name,
       description: space.description,
+      ambientCompanyKnowledgeEnabled: space.ambientCompanyKnowledgeEnabled,
       status: space.status,
       scopeGeneration: space.scopeGeneration,
       revision: space.revision,
@@ -746,6 +747,9 @@ export async function updateSpace(
         .update(spaces)
         .set({
           name: body.name.trim(),
+          ambientCompanyKnowledgeEnabled:
+            body.ambientCompanyKnowledgeEnabled ??
+            space.ambientCompanyKnowledgeEnabled,
           ...(body.description !== undefined
             ? { description: body.description }
             : {}),

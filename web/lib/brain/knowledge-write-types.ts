@@ -43,7 +43,12 @@ export const knowledgeProposalDecisionSchema = z
     confirmWitnessIds: z.array(identity).max(64).optional(),
     confirmReason: reason.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ decision, acceptAndConfirm }) =>
+      decision === "accept" || acceptAndConfirm !== true,
+    "Only an accepted proposal can be confirmed",
+  );
 export const knowledgeConfirmationInputSchema = z
   .object({
     expectedRevision: knowledgeRevisionSchema,

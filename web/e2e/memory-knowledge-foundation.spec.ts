@@ -7,6 +7,7 @@ import { generateToken } from "../lib/tokens/secret";
 import en from "../messages/en.json" with { type: "json" };
 import ru from "../messages/ru.json" with { type: "json" };
 
+import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import "./helpers/memory-foundation-disclosure";
@@ -32,7 +33,7 @@ for (const locale of ["en", "ru"] as const) {
     await withE2EDb(async (pool) => {
       await pool.query(
         `INSERT INTO projects(id,slug,name,repo_path,task_key,brain_enabled)
-         VALUES ($1,$2,$3,$4,$5,true)`,
+         VALUES ($1,$2,$3,$4,$5,false)`,
         [
           projectId,
           slug,
@@ -41,15 +42,42 @@ for (const locale of ["en", "ru"] as const) {
           `MK${projectId.slice(0, 7).toUpperCase()}`,
         ],
       );
-      await pool.query(
-        `INSERT INTO brain_sources (id,project_id,kind,path,chunker_id,chunker_version)
-         VALUES ($1,$2,'markdown','README.md','markdown','1')`,
-        [randomUUID(), projectId],
-      );
     });
     await context.addCookies([
       { name: "NEXT_LOCALE", value: locale, url: baseURL! },
     ]);
+    await page.goto(`/projects/${slug}?tab=brain`);
+    await main.getByTestId("brain-enable-cta-button").click();
+    await expect(main.getByTestId("brain-enable-cta")).toHaveCount(0);
+    await page.goto(`/projects/${slug}?tab=settings#project-brain-settings`);
+    const projectSettings = main.locator("#project-brain-settings");
+    const settingsCopy = locales[locale].settings;
+
+    for (const [value, label] of [
+      ["off", settingsCopy.brainEnabledOff],
+      ["on", settingsCopy.brainEnabledOn],
+      ["inherit", settingsCopy.brainAmbientInherit],
+    ] as const) {
+      await chooseSelectOption(
+        projectSettings,
+        new RegExp(settingsCopy.brainAmbientLabel),
+        { value },
+      );
+      await projectSettings
+        .getByRole("button", { name: settingsCopy.save, exact: true })
+        .click();
+      await expect(
+        projectSettings.getByRole("status", {
+          name: settingsCopy.brainProjectSaved,
+        }),
+      ).toBeVisible();
+      await page.reload();
+      await expect(
+        projectSettings.getByRole("button", {
+          name: new RegExp(settingsCopy.brainAmbientLabel),
+        }),
+      ).toContainText(label);
+    }
     await page.goto(`/knowledge?${ownerQuery}`);
     await main.getByRole("button", { name: copy.addNote, exact: true }).click();
     const editor = page.getByRole("dialog");
@@ -60,6 +88,11 @@ for (const locale of ["en", "ru"] as const) {
     await editor
       .getByRole("textbox", { name: copy.directEditor.contentLabel })
       .fill("Original checkpoint.");
+    const tags = editor.getByRole("textbox", {
+      name: copy.directEditor.tagsLabel,
+    });
+
+    await tags.fill("release, checkpoint");
     await editor
       .getByRole("button", { name: copy.directEditor.submitCreate })
       .click();
@@ -80,6 +113,8 @@ for (const locale of ["en", "ru"] as const) {
     const body =
       "После перезапуска проверьте соединения. Check the renewal checkpoint with refreshLeaseState.";
 
+    await expect(tags).toHaveValue("release, checkpoint");
+    await tags.fill("");
     await editor
       .getByRole("textbox", { name: copy.directEditor.contentLabel })
       .fill(body);
@@ -91,6 +126,19 @@ for (const locale of ["en", "ru"] as const) {
       .click();
     await expect(editor).toBeHidden();
     await expect(main.getByText(body, { exact: true })).toBeVisible();
+    await expect(
+      main.getByText("Add the bilingual verification procedure.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await main
+      .getByRole("button", { name: copy.editRecord, exact: true })
+      .click();
+    await expect(tags).toHaveValue("");
+    await editor
+      .getByRole("button", { name: copy.cancel, exact: true })
+      .last()
+      .click();
 
     for (const surface of ["knowledge", "project"] as const) {
       await page.goto(
@@ -147,9 +195,11 @@ for (const locale of ["en", "ru"] as const) {
         const response = await queued;
 
         expect(response.status()).toBe(202);
-        expect(await response.json()).toMatchObject({
-          jobIds: [expect.any(String)],
-        });
+        expect(
+          z
+            .object({ jobIds: z.array(z.string().min(1)).nonempty() })
+            .safeParse(await response.json()).success,
+        ).toBe(true);
         await expect(
           page
             .getByText(copy.statusStrip.reindexStarted, { exact: true })
@@ -272,12 +322,31 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     .object({ id: z.string(), sourceVersion: z.string(), sha256: z.string() })
     .parse(await source.json());
 
+  const cited = await page.request.post("/api/knowledge/records", {
+    data: {
+      owner: { kind: "company", companyId },
+      kind: "observation",
+      title: "Reference",
+      content: `Reference for ${title}`,
+      idempotencyKey: randomUUID(),
+    },
+  });
+
+  expect(cited.status(), await cited.text()).toBe(201);
+  const { id: citedId } = z
+    .object({ id: z.string() })
+    .parse(await cited.json());
+
   const draft = {
     title,
     kind: "observation",
     assertion: title,
     basis: "observed",
     evidence: [
+      {
+        relation: "supports",
+        reference: { kind: "knowledge", id: citedId, revision: 1 },
+      },
       {
         relation: "supports",
         reference: {
@@ -308,6 +377,18 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   const { id: proposalId } = z
     .object({ id: z.string() })
     .parse(await submitted.json());
+
+  const correction = await page.request.patch(`/api/knowledge/${citedId}`, {
+    data: {
+      expectedRevision: 1,
+      title: "Updated reference",
+      content: `Updated reference for ${title}`,
+      reason: "Replace outdated reference.",
+      idempotencyKey: randomUUID(),
+    },
+  });
+
+  expect(correction.status(), await correction.text()).toBe(200);
 
   testInfo.annotations.push({ type: "proposalId", description: proposalId });
   await page.goto(`/knowledge/proposals/${proposalId}`);
@@ -367,4 +448,69 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   await expect(
     details.getByText(confirmationId, { exact: true }),
   ).toBeVisible();
+
+  const inboxDraft = await page.request.post(
+    "/api/v1/ext/knowledge/proposals",
+    {
+      headers: { authorization: `Bearer ${agentToken.secret}` },
+      data: {
+        idempotencyKey: randomUUID(),
+        content: {
+          ...draft,
+          title: `Inbox ${title}`,
+          assertion: `Inbox ${title}`,
+          change: "add",
+          owner: { kind: "company", companyId },
+        },
+      },
+    },
+  );
+
+  expect(inboxDraft.status(), await inboxDraft.text()).toBe(201);
+  const { id: inboxId } = z
+    .object({ id: z.string() })
+    .parse(await inboxDraft.json());
+
+  await page.goto(
+    `/knowledge/reviews?${new URLSearchParams({ kind: "knowledge", proposalKind: "knowledge", proposalId: inboxId })}`,
+  );
+  const inboxBar = page.getByTestId("knowledge-proposal-decision-bar");
+
+  await inboxBar
+    .getByRole("textbox")
+    .fill("Checked the current supporting observation.");
+  const inboxDecision = page.waitForResponse(
+    (response) =>
+      response
+        .url()
+        .endsWith(`/api/inbox/reviews/knowledge/${inboxId}/decision`) &&
+      response.request().method() === "POST",
+  );
+
+  await inboxBar.getByTestId("accept-and-confirm-btn").click();
+  const inboxReceipt = await inboxDecision;
+
+  expect(inboxReceipt.status(), await inboxReceipt.text()).toBe(200);
+  const { confirmationId: inboxConfirmationId } = z
+    .object({
+      confirmationId: z.string(),
+      confirmationStatus: z.literal("confirmed"),
+    })
+    .parse(await inboxReceipt.json());
+  const rows = await withE2EDb(
+    async (pool) =>
+      (
+        await pool.query(
+          "SELECT evidence_witnesses FROM brain_confirmations WHERE id = ANY($1::text[])",
+          [[inboxConfirmationId, confirmationId]],
+        )
+      ).rows,
+  );
+
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(
+      z.array(z.object({ id: z.string() })).parse(row.evidence_witnesses),
+    ).toEqual([{ id: witness.id }]);
+  }
 });

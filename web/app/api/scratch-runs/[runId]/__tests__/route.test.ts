@@ -84,6 +84,12 @@ const dbOperations = {
   }),
 };
 
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  assertRunKnowledgeDisclosure: vi.fn(async () => undefined),
+}));
 vi.mock("@/lib/db/client", () => ({
   getDb: () => ({
     ...dbOperations,

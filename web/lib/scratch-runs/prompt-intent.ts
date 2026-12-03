@@ -14,6 +14,8 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 import { admitScratchPrompt, scratchPromptOperationKey } from "./prompt-owner";
 import { lockScratchRunRows } from "./turn-completion";
 
+import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
+import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
 import { executionCommands, runMessages, scratchRuns } from "@/lib/db/schema";
 import { PromptPayloadSchema } from "@/lib/execution-host/command-request";
 import { ScratchPromptOwnerSchema } from "@/lib/execution-host/prompt-owner-contract";
@@ -120,7 +122,7 @@ export async function freezeScratchPromptIntent(
     payload: input.payload,
   });
 
-  await assertScratchIntentSource(tx, intent);
+  await scratchIntentSender(tx, intent);
   // Measure PostgreSQL's actual JSONB text encoding, including its spaces and
   // UTF-8 bytes, rather than assuming compact JavaScript JSON has the same size.
   const size = await tx.execute<{ bytes: number }>(
@@ -154,7 +156,11 @@ export async function admitFrozenScratchPrompt(
     throw staleSessionBinding(client.assignment.runId, client.assignment.id);
   await lockScratchRunRows(tx, client.assignment.runId);
   const [scratch] = await tx
-    .select({ intent: scratchRuns.activePromptIntent })
+    .select({
+      intent: scratchRuns.activePromptIntent,
+      ambientSources: scratchRuns.ambientSources,
+      launcherId: scratchRuns.createdByUserId,
+    })
     .from(scratchRuns)
     .where(eq(scratchRuns.runId, client.assignment.runId));
   const operationKey = scratchPromptOperationKey(owner, assignment.id);
@@ -189,7 +195,19 @@ export async function admitFrozenScratchPrompt(
         details: { reason: "prompt_owner_superseded" },
       },
     );
-  await assertScratchIntentSource(tx, intent);
+  const senderUserId = await scratchIntentSender(tx, intent);
+  if (scratch?.ambientSources != null) {
+    const initial =
+      intent.owner.ref.variant === "initial" ||
+      intent.owner.ref.variant === "package_initial";
+    const actor = senderUserId ?? (initial ? scratch.launcherId : null);
+    if (!actor) throw unavailableKnowledgeReference();
+    await authorizeScratchAmbientSources(
+      tx,
+      { kind: "user", userId: actor },
+      scratch.ambientSources,
+    );
+  }
 
   if (
     intent.hostSessionId !== hostSessionId ||
@@ -249,13 +267,13 @@ export async function findScratchPromptObligation(
   return command?.id ?? null;
 }
 
-async function assertScratchIntentSource(
+async function scratchIntentSender(
   tx: Db,
   intent: ScratchPromptIntent,
-): Promise<void> {
-  if (!intent.sourceMessageId) return;
+): Promise<string | null> {
+  if (!intent.sourceMessageId) return null;
   const [source] = await tx
-    .select({ id: runMessages.id })
+    .select({ senderUserId: runMessages.senderUserId })
     .from(runMessages)
     .where(
       and(
@@ -269,4 +287,5 @@ async function assertScratchIntentSource(
     .limit(1);
 
   if (!source) throw new PromptOwnerInvariantError("scratch_intent_source");
+  return source.senderUserId;
 }

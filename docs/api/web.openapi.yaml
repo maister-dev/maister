@@ -23249,7 +23249,7 @@ paths:
     patch:
       operationId: knowledgeUpdateDirect
       summary: Direct human edit of an accessible record (Implemented — ADR-235)
-      description: Session-human-only direct authoring (403 human_only_direct_authoring for agent/machine principals).
+      description: Requires an active human session. A bearer credential alone receives 401 UNAUTHENTICATED. A signed-in user without edit authority receives 403 UNAUTHORIZED.
         Derives owner strictly from server state (brain_items FOR UPDATE), enforces live edit grant and
         current_revision === expectedRevision CAS (409 stale_record_revision), writes provenance=human_direct.
       x-implementation-status: Implemented
@@ -23296,7 +23296,7 @@ paths:
     post:
       operationId: knowledgeCreateDirect
       summary: Direct human creation of a knowledge record (Implemented — ADR-235)
-      description: Session-human-only direct authoring (403 human_only_direct_authoring for agent/machine principals).
+      description: Requires an active human session. A bearer credential alone receives 401 UNAUTHENTICATED. A signed-in user without edit authority receives 403 UNAUTHORIZED.
         Derives singleton companyId server-side, verifies live domain edit authority inside transaction,
         writes provenance=human_direct and source_restrictions=[], and maps duplicate content_hash (23505) to 409 CONFLICT.
       x-implementation-status: Implemented
@@ -26030,7 +26030,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Required unless a tag is supplied in lexical mode.
+          description: A text query defaults to hybrid retrieval and uses lexical results when embeddings are unavailable. Supply a tag alone with mode omitted or lexical.
           schema:
             type: string
             minLength: 1
@@ -26048,6 +26048,7 @@ paths:
           schema:
             type: string
             enum:
+              - hybrid
               - lexical
               - vector
         - name: cursor
@@ -26585,7 +26586,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Required unless a tag is supplied in lexical mode.
+          description: A text query defaults to hybrid retrieval and uses lexical results when embeddings are unavailable. Supply a tag alone with mode omitted or lexical.
           schema:
             type: string
             minLength: 1
@@ -26603,6 +26604,7 @@ paths:
           schema:
             type: string
             enum:
+              - hybrid
               - lexical
               - vector
         - name: cursor
@@ -30544,6 +30546,11 @@ components:
       type: object
       additionalProperties: false
       required: [ expectedVersion, requestKey, decision ]
+      not:
+        required: [acceptAndConfirm]
+        properties:
+          decision: { enum: [reject] }
+          acceptAndConfirm: { enum: [true] }
       properties:
         expectedVersion: { type: string, minLength: 1, maxLength: 128 }
         requestKey: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]{8,128}$" }
@@ -30559,6 +30566,7 @@ components:
           }
         acceptAndConfirm:
           type: boolean
+          description: True only when accepting a structured knowledge proposal.
         confirmWitnessIds:
           type: array
           items:
@@ -31464,6 +31472,13 @@ components:
               - expectedVersion
               - decision
               - requestKey
+            allOf:
+              - anyOf:
+                  - properties: { kind: { enum: [brain, vault] } }
+                  - required: [reason]
+              - anyOf:
+                  - properties: { acceptAndConfirm: { enum: [false] } }
+                  - properties: { kind: { enum: [knowledge] }, decision: { enum: [accept] } }
             properties:
               kind:
                 type: string
@@ -31493,7 +31508,18 @@ components:
                 type: string
                 minLength: 1
                 maxLength: 2000
-                description: Required for knowledge reviews and optional for Brain reviews.
+                description: Required for structured knowledge reviews.
+              acceptAndConfirm:
+                type: boolean
+              confirmWitnessIds:
+                type: array
+                maxItems: 64
+                items: { type: string, minLength: 1, maxLength: 128 }
+              confirmReason:
+                type: string
+                minLength: 1
+                maxLength: 2000
+                pattern: '^(?=[\s\S]*\S)(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$'
           minItems: 1
           maxItems: 50
     AgentVaultReviewResults:
@@ -36487,6 +36513,10 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        ambientMemoryEnabled:
+          type: boolean
+          nullable: true
+          description: Project ambient-memory default. Null inherits the platform default. The platform switch can disable all ambient injection.
         autonomousCompletion:
           type: object
           additionalProperties: false
@@ -44315,13 +44345,16 @@ components:
       type: object
       description: |
         (ADR-122/128) Platform Project-Brain embedding + distillation config on the
-        singleton `platform_runtime_settings` row. All fields nullable; API keys
+        singleton `platform_runtime_settings` row, including the ambient-memory switch. Provider fields are nullable. API keys
         are `env:NAME` references only (never the secrets). Project autonomy
         policy is stored per project, not on this platform singleton. GET returns
         the current values; PATCH sets them (a `null` value clears nullable
         fields).
       additionalProperties: false
       properties:
+        ambientMemoryEnabled:
+          type: boolean
+          description: Installation-wide ambient-memory switch. False disables injection for every run and turn.
         embeddingBaseUrl:
           type: string
           format: uri
@@ -46178,6 +46211,15 @@ components:
           type: string
           minLength: 1
           maxLength: 256
+        editReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Rationale retained with this exact human edit, when available.
+        tags:
+          type: array
+          items: { type: string }
+          description: Editable tags on the current head. Historical exact revisions omit this field.
         assertion:
           type: string
           minLength: 1
@@ -46756,6 +46798,11 @@ components:
         - decision
         - reason
         - idempotencyKey
+      not:
+        required: [acceptAndConfirm]
+        properties:
+          decision: { enum: [reject] }
+          acceptAndConfirm: { enum: [true] }
       properties:
         expectedRevision:
           type: integer
@@ -53260,6 +53307,9 @@ components:
       additionalProperties: false
       required: [id, slug, name, description, status, scopeGeneration, revision, ownerFrozen, projects, members, references, canEdit, canManageMembers]
       properties:
+        ambientCompanyKnowledgeEnabled:
+          type: boolean
+          description: Allow authorized company knowledge in this Space's ambient discussion context.
         id: { type: string, format: uuid }
         slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$" }
         name: { type: string, minLength: 1, maxLength: 120 }
@@ -53310,6 +53360,9 @@ components:
       additionalProperties: false
       required: [action, name]
       properties:
+        ambientCompanyKnowledgeEnabled:
+          type: boolean
+          description: Allow authorized company knowledge in this Space's ambient discussion context.
         action: { type: string, enum: [rename] }
         name: { type: string, minLength: 1, maxLength: 120, pattern: "\\S" }
         description: { type: string, maxLength: 4000 }
@@ -54381,7 +54434,9 @@ components:
         scope: { $ref: "#/components/schemas/InjectedMemoryScope" }
         masked: { type: boolean, enum: [false] }
         title: { type: string }
-        excerpt: { type: string }
+        excerpt:
+          type: string
+          description: Bounded authorized text from this delivery. A path-only vault manifest entry has an empty excerpt.
         statusBadge: { type: string, enum: [note, active, verified, stale, null], nullable: true }
         sourceHref: { type: string, nullable: true }
         recordId: { type: string, nullable: true }

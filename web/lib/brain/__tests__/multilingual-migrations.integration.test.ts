@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import {
   declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbUpTo,
+  applyMainMigration,
 } from "@/test-support/pg-container";
 
 const BRAIN_MIGRATIONS_DIR = "./lib/db/brain-migrations";
@@ -28,6 +29,7 @@ let preUpgradeChunkId: string;
 let preUpgradeCompanySourceId: string;
 let preUpgradeExplicitSnapId: string;
 let preUpgradeAmbientSnapId: string;
+let duplicateAmbientSnapshotId: string;
 let librarianTurnId: string;
 let librarianConversationId: string;
 let spaceTurnId: string;
@@ -97,9 +99,13 @@ async function applyPre0014BrainMigrations(
 }
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
-    databaseName: "brain_multilingual_upgrade",
-  });
+  database = await startMainPostgresTestDbUpTo(
+    {
+      databaseName: "brain_multilingual_upgrade",
+    },
+    "0441_ambient_memory_defaults",
+  );
+  await database.pool.query("CREATE SCHEMA IF NOT EXISTS drizzle");
   await declareCurrentTestDatabaseWriter(database);
 
   await applyPre0014BrainMigrations(database);
@@ -226,10 +232,12 @@ beforeAll(async () => {
   );
 
   preUpgradeAmbientSnapId = randomUUID();
+  duplicateAmbientSnapshotId = randomUUID();
   await database.pool.query(
     `INSERT INTO brain_snapshots (id, project_id, run_id, actor_type, actor_id, trigger, query, query_hash, embedding_model, returned_items, ranker_version)
-     VALUES ($1, $2, $3, 'system', 'runner', 'ambient', 'q2', 'h2', 'text-embedding-3-small', '[]'::jsonb, 'v1')`,
-    [preUpgradeAmbientSnapId, projectId, flowRunId],
+     VALUES ($1, $2, $3, 'system', 'runner', 'ambient', 'q2', 'h2', 'text-embedding-3-small', '[]'::jsonb, 'v1'),
+            ($4, $2, $3, 'system', 'runner', 'ambient', 'q2', 'h2', 'text-embedding-3-small', '[]'::jsonb, 'v1')`,
+    [preUpgradeAmbientSnapId, projectId, flowRunId, duplicateAmbientSnapshotId],
   );
 
   // Upgrade across 0014 and 0015 and verify idempotent re-run.
@@ -241,13 +249,65 @@ beforeAll(async () => {
     migrationsFolder: BRAIN_MIGRATIONS_DIR,
     migrationsTable: BRAIN_MIGRATIONS_TABLE,
   });
+  await database.pool.query(
+    `INSERT INTO scratch_runs(run_id, project_id, initial_prompt, base_branch, base_commit, created_by_user_id)
+     VALUES ($1,$2,'test','main','abcdef',$3)`,
+    [scratchRunId, projectId, userId],
+  );
+  const owned = {
+    tier: "owned",
+    recordId: preUpgradeProjItemId,
+    revision: 1,
+    excerpt: "private text",
+  };
+  const indexed = {
+    tier: "indexed",
+    ownerId: projectId,
+    chunkId: preUpgradeChunkId,
+    excerpt: "private text",
+  };
+  await database.pool.query(
+    `INSERT INTO brain_snapshots(id,project_id,run_id,surface,scratch_message_id,actor_type,actor_id,trigger,
+        query,query_hash,embedding_model,retrieval_mode,returned_items,ranker_version)
+     VALUES ($1,$2,$3,'scratch','first','user',$4,'ambient','q','h',NULL,'lexical-only',$5::jsonb,'v2'),
+       ($6,$2,$3,'scratch','second','user',$4,'ambient','q','h',NULL,'lexical-only',$7::jsonb,'v2')`,
+    [
+      randomUUID(),
+      projectId,
+      scratchRunId,
+      userId,
+      JSON.stringify([owned, indexed]),
+      randomUUID(),
+      JSON.stringify([owned, { tier: "unexpected" }]),
+    ],
+  );
+  await applyMainMigration(database.db, "0442_scratch_ambient_sources");
 }, 180_000);
 
 afterAll(async () => {
   await database?.stop();
 });
 
-describe("Brain migrations 0014 and 0015 populated upgrade", () => {
+describe("populated multilingual and ambient migration upgrade", () => {
+  it("retains the union of Scratch source identities without excerpts and fails closed on unexpected sources", async () => {
+    const result = await database.pool.query<{
+      ambient_sources: unknown[];
+      visibility: string;
+    }>(
+      "SELECT ambient_sources, visibility FROM scratch_runs WHERE run_id=$1",
+      [scratchRunId],
+    );
+
+    expect(result.rows[0]!.visibility).toBe("private");
+    expect(result.rows[0]!.ambient_sources).toHaveLength(3);
+    expect(result.rows[0]!.ambient_sources).toEqual(
+      expect.arrayContaining([
+        { tier: "owned", recordId: preUpgradeProjItemId, revision: 1 },
+        { tier: "indexed", projectId, chunkId: preUpgradeChunkId },
+        null,
+      ]),
+    );
+  });
   it("generates tsv_multi, trgm_title, trgm_body on brain_items and brain_chunks without tripping brain_items_revision_consistent", async () => {
     const itemMatch = await database.pool.query<{
       id: string;
@@ -378,7 +438,13 @@ describe("Brain migrations 0014 and 0015 populated upgrade", () => {
       retrieval_mode: string;
     }>(
       "SELECT id, surface, retrieval_mode FROM brain_snapshots WHERE id = ANY($1::text[])",
-      [[preUpgradeExplicitSnapId, preUpgradeAmbientSnapId]],
+      [
+        [
+          preUpgradeExplicitSnapId,
+          preUpgradeAmbientSnapId,
+          duplicateAmbientSnapshotId,
+        ],
+      ],
     );
     const byId = new Map(preRows.rows.map((r) => [r.id, r]));
 
@@ -389,6 +455,12 @@ describe("Brain migrations 0014 and 0015 populated upgrade", () => {
     });
     expect(byId.get(preUpgradeAmbientSnapId)).toEqual({
       id: preUpgradeAmbientSnapId,
+      surface: "flow",
+      retrieval_mode: "hybrid",
+    });
+
+    expect(byId.get(duplicateAmbientSnapshotId)).toEqual({
+      id: duplicateAmbientSnapshotId,
       surface: "flow",
       retrieval_mode: "hybrid",
     });

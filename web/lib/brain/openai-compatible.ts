@@ -332,9 +332,8 @@ export function makeEmbeddingClient(
   };
 }
 
-// Load settings and build the client. Throws CONFIG when the embedding config is
-// missing (unreachable in steady state given the T5.2 enable-gate; on the
-// harvest path a cleared config is treated as transient → cursor holds).
+// Lexical-only projects have no embedding client. Embedding callers receive
+// CONFIG when the platform provider has not been configured.
 export async function getBrainEmbeddingClient(
   db?: Parameters<typeof getBrainSettings>[0],
 ): Promise<OpenAiCompatibleClient> {

@@ -1901,6 +1901,10 @@ are for the host web service and its environment template.
 
 ### Ambient memory injection (Implemented — ADR-234)
 
+Global administrators set `ambientMemoryEnabled` through `PATCH /api/admin/brain-settings`. False disables ambient injection installation-wide. When enabled, `PATCH /api/projects/{slug}/settings` accepts true, false or null to inherit. The optional `ambient_memory_enabled` boolean in `flow.yaml` and agent definition frontmatter overrides the project default. Omission preserves inheritance. Company coordinator launches use the reviewed agent setting ahead of the Flow setting when both exist. An explicit run override takes precedence among enabled defaults. Launch stores the resolved value in `runs.brain_context`.
+
+A Space owner can change `ambientCompanyKnowledgeEnabled` in the existing `rename` operation on `PATCH /api/spaces/{spaceId}`, with the current `If-Match` revision. Each company record still requires current read access.
+
 | Setting | Default | Purpose |
 | --- | ---: | --- |
 | `MAISTER_AMBIENT_MEMORY_MAX_CHARS` | `6000` | Hard character cap on the bounded untrusted ambient memory block (`--- BEGIN INJECTED MEMORY CONTEXT ... ---`) injected across Flow, Scratch, Agent, Company Specialist, Personal Librarian, and Space Librarian prompts (max 8 facts, 600 chars/excerpt). |

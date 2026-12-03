@@ -1556,141 +1556,50 @@ Inspect the target stand carefully.
       )
     `);
 
-    // Reverse: initial page gets M2 in full; ?before gets M1 in full (not truncated to preview!)
-    const revPage1 = await readTranscriptPage(memberId, multiRunId, {
+    // The earliest assistant and earliest user keep their respective disclosures
+    // in forward, backward, and anchor windows, regardless of the page budget.
+    const reverse = await readTranscriptPage(memberId, multiRunId, {
       node: "implement",
       limit: "20",
     });
-
-    expect(revPage1.messages.map((m) => m.id)).toEqual([m2Id]);
-    expect(revPage1.messages[0]!.preview).toBeUndefined();
-    expect(revPage1.hasEarlier).toBe(true);
-
-    const revPage2 = await readTranscriptPage(memberId, multiRunId, {
+    expect(
+      reverse.messages.map((m) => [m.id, m.injectedMemory?.snapshotId]),
+    ).toEqual([
+      [m1Id, b0Id],
+      [m2Id, undefined],
+    ]);
+    expect(reverse.messages[0]!.preview).toBeUndefined();
+    expect(reverse.hasEarlier).toBe(true);
+    const earlier = await readTranscriptPage(memberId, multiRunId, {
       node: "implement",
-      before: revPage1.beforeCursor!,
+      before: reverse.beforeCursor!,
       limit: "20",
     });
+    expect(
+      earlier.messages.map((m) => [m.id, m.injectedMemory?.snapshotId]),
+    ).toEqual([[m0Id, b1Id]]);
+    const forward = await readTranscriptPage(memberId, multiRunId, {
+      node: "implement",
+      after: earlier.afterCursor!,
+      limit: "20",
+    });
+    expect(forward.messages).toEqual(reverse.messages);
+    expect(forward.hasLater).toBe(false);
 
-    expect(revPage2.messages.map((m) => m.id)).toEqual([m1Id]);
-    expect(revPage2.messages[0]!.preview).toBeUndefined();
-    expect(revPage2.messages[0]!.injectedMemory?.snapshotId).toBe(b0Id);
-
-    // Forward: anchor at M0, ?after gets M1 in full, then M2 in full
-    const anchorPage = await readTranscriptPage(memberId, multiRunId, {
+    // Historical snapshots can be larger than today's bounded ambient bundles.
+    await database.db.execute(sql`
+      UPDATE brain_snapshots SET returned_items = ${JSON.stringify(buildSizedItems(700))}::jsonb
+      WHERE id = ${b1Id}
+    `);
+    const oversized = await readTranscriptPage(memberId, multiRunId, {
       node: "implement",
       anchor: m0Id,
       limit: "1",
     });
-    const fwdPage1 = await readTranscriptPage(memberId, multiRunId, {
-      node: "implement",
-      after: anchorPage.afterCursor!,
-      limit: "20",
-    });
-
-    expect(fwdPage1.messages.map((m) => m.id)).toEqual([m1Id]);
-    expect(fwdPage1.messages[0]!.preview).toBeUndefined();
-    expect(fwdPage1.messages[0]!.injectedMemory?.snapshotId).toBe(b0Id);
-    expect(fwdPage1.hasLater).toBe(true);
-
-    const fwdPage2 = await readTranscriptPage(memberId, multiRunId, {
-      node: "implement",
-      after: fwdPage1.afterCursor!,
-      limit: "20",
-    });
-
-    expect(fwdPage2.messages.map((m) => m.id)).toEqual([m2Id]);
-    expect(fwdPage2.messages[0]!.preview).toBeUndefined();
-    expect(fwdPage2.hasLater).toBe(false);
-
-    // 3. Forward non-demotion guard: M1 (user, 355,000 B) + M2 (assistant, 200 B)
-    //    with B0 (~400 B) and B1 (~40,000 B). Stepping forward from M0 admits M1
-    //    in full with B0; adding M2 would reassign B1 onto M1 and demote it to
-    //    preview, so the page breaks cleanly after M1.
-    const guardRunId = await seedRun(database.db, {
-      projectId: project.id,
-      runKind: "flow",
-      status: "Done",
-    });
-
-    await database.db.execute(sql`
-      UPDATE runs SET flow_id = ${flowId} WHERE id = ${guardRunId}
-    `);
-    const guardAttemptId = randomUUID();
-
-    await database.db.execute(sql`
-      INSERT INTO node_attempts (id, run_id, node_id, node_type, attempt, status)
-      VALUES (${guardAttemptId}, ${guardRunId}, 'implement', 'ai_coding', 1, 'Succeeded')
-    `);
-    const gm0Id = randomUUID();
-    const gm1Id = randomUUID();
-    const gm2Id = randomUUID();
-
-    await database.db.execute(sql`
-      INSERT INTO run_messages (id, run_id, node_attempt_id, sequence, role, content, supervisor_event_id)
-      VALUES
-        (${gm0Id}, ${guardRunId}, ${guardAttemptId}, 1, 'user', ${"0".repeat(200)}, '1'),
-        (${gm1Id}, ${guardRunId}, ${guardAttemptId}, 2, 'user', ${"u".repeat(355_000)}, '2'),
-        (${gm2Id}, ${guardRunId}, ${guardAttemptId}, 3, 'assistant', ${"a".repeat(200)}, '3')
-    `);
-
-    const gb0Id = randomUUID();
-    const gb1Id = randomUUID();
-
-    await database.db.execute(sql`
-      INSERT INTO brain_snapshots (
-        id, project_id, run_id, node_attempt_id, surface, actor_type, actor_id,
-        trigger, query, query_hash, retrieval_mode, embedding_model, returned_items,
-        rendered_chars, scope_counts, ranker_version, created_at
-      ) VALUES
-      (
-        ${gb0Id}, ${project.id}, ${guardRunId}, ${guardAttemptId}, 'flow', 'user', ${memberId},
-        'ambient', 'small', ${sha256("small")}, 'lexical-only', NULL,
-        ${JSON.stringify([
-          buildOwnedSnapshotItem({
-            scope: "project",
-            ownerId: project.id,
-            recordId: record.record.id,
-            title: "PAGING_FACT",
-            excerpt: "short",
-            sourceLabel: project.slug,
-          }),
-        ])}::jsonb,
-        5, '{"personal":0,"project":1,"company":0,"vault":0}'::jsonb, 'hybrid-rrf-v2',
-        '2026-06-01T00:00:00.000Z'
-      ),
-      (
-        ${gb1Id}, ${project.id}, ${guardRunId}, ${guardAttemptId}, 'flow', 'user', ${memberId},
-        'ambient', 'large', ${sha256("large")}, 'lexical-only', NULL,
-        ${JSON.stringify(buildSizedItems(48))}::jsonb,
-        40000, '{"personal":0,"project":48,"company":0,"vault":0}'::jsonb, 'hybrid-rrf-v2',
-        '2026-06-01T00:00:01.000Z'
-      )
-    `);
-
-    const guardAnchor = await readTranscriptPage(memberId, guardRunId, {
-      node: "implement",
-      anchor: gm0Id,
-      limit: "1",
-    });
-    const guardFwd1 = await readTranscriptPage(memberId, guardRunId, {
-      node: "implement",
-      after: guardAnchor.afterCursor!,
-      limit: "20",
-    });
-
-    expect(guardFwd1.messages.map((m) => m.id)).toEqual([gm1Id]);
-    expect(guardFwd1.messages[0]!.preview).toBeUndefined();
-    expect(guardFwd1.messages[0]!.injectedMemory?.snapshotId).toBe(gb0Id);
-
-    const guardFwd2 = await readTranscriptPage(memberId, guardRunId, {
-      node: "implement",
-      after: guardFwd1.afterCursor!,
-      limit: "20",
-    });
-
-    expect(guardFwd2.messages.map((m) => m.id)).toEqual([gm2Id]);
-    expect(guardFwd2.messages[0]!.preview).toBeUndefined();
-    expect(guardFwd2.messages[0]!.injectedMemory?.snapshotId).toBe(gb0Id);
+    expect(oversized.messages.map((m) => [m.id, m.injectedMemory])).toEqual([
+      [m0Id, null],
+    ]);
+    expect(oversized.afterCursor).toBeTruthy();
+    expect(oversized.hasLater).toBe(true);
   });
 });

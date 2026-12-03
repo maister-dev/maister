@@ -9,7 +9,7 @@ import type { ContextSnapshot } from "./context-snapshot";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
+import { loadTranscriptMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
@@ -22,7 +22,6 @@ import {
   readCurrentAttemptId,
 } from "@/lib/runs/context-reader";
 import {
-  mapInjectedMemoryAnchors,
   projectRunTranscript,
 } from "@/lib/runs/run-transcript-projector";
 import { readTranscriptStructuredAsks, resolveTranscriptAskReferences } from "@/lib/runs/structured-ask-transcript";
@@ -428,139 +427,57 @@ async function readWindow(
     afterCursor: encode(last, "after"),
     window: { before: encode(first, "lower"), after: encode(last, "upper") },
   });
-  const injectedBlocks =
-    rows.rows.length > 0
-      ? await loadInjectedMemoryForViewer(
-          db as unknown as Parameters<typeof loadInjectedMemoryForViewer>[0],
-          userId,
-          attemptId
-            ? { kind: "node_attempts", runId, attemptIds: [attemptId] }
-            : { kind: "run", runId },
-        )
-      : [];
-  const blockBytesBySnapshotId = new Map<string, number>();
-
-  for (const block of injectedBlocks) {
-    blockBytesBySnapshotId.set(
-      block.snapshotId,
-      Buffer.byteLength(JSON.stringify(block)),
-    );
-  }
-
-  type AdmittedRow = {
-    row: Metadata;
-    baseBytes: number;
-    individualEnvelope: number;
-    preview: boolean;
-  };
-  let chronological: AdmittedRow[] = [];
+  const memoryByMessageId = await loadTranscriptMemoryForViewer(
+    db,
+    userId,
+    runId,
+    rows.rows,
+  );
+  const admitted: { row: Metadata; preview: boolean }[] = [];
   let messageBytes = 0;
 
-  // Admit in the database's traversal direction. In particular the initial
-  // DESC read spends its budget on the newest records, not the oldest of 100.
+  // Spend the budget in traversal order. Keep an oversized disclosure available
+  // in the Inspector without preventing this message or its cursor from advancing.
   for (const row of rows.rows) {
-    const baseBytes =
-      Buffer.byteLength(JSON.stringify(messageOf(row, ""))) - 2 + row.wireBytes;
     const individualEnvelope = Buffer.byteLength(
       JSON.stringify(pageBoundary(row, row)),
     );
-
-    if (injectedBlocks.length === 0) {
-      const preview = baseBytes + individualEnvelope > TRANSCRIPT_PAGE_BYTES;
-      const size = preview ? PREVIEW_MESSAGE_BYTES : baseBytes;
-      const first = ascending ? (chronological[0]?.row ?? row) : row;
-      const last = ascending ? row : (chronological.at(-1)?.row ?? row);
-      const responseBytes =
-        Buffer.byteLength(JSON.stringify(pageBoundary(first, last))) +
-        messageBytes +
-        size +
-        chronological.length;
-
-      // A cumulative limit is a page boundary, never a reason to replace an
-      // otherwise complete record with an empty or partial preview.
-      if (responseBytes > TRANSCRIPT_PAGE_BYTES) break;
-      const entry: AdmittedRow = {
-        row,
-        baseBytes,
-        individualEnvelope,
-        preview,
-      };
-
-      chronological = ascending
-        ? [...chronological, entry]
-        : [entry, ...chronological];
-      messageBytes += size;
-      continue;
+    const baseBytes =
+      Buffer.byteLength(JSON.stringify(messageOf(row, ""))) - 2 + row.wireBytes;
+    const block = memoryByMessageId.get(row.id);
+    let blockBytes = block ? Buffer.byteLength(JSON.stringify(block)) - 4 : 0;
+    if (
+      block &&
+      individualEnvelope +
+        Math.min(PREVIEW_MESSAGE_BYTES, baseBytes) +
+        blockBytes >
+        TRANSCRIPT_PAGE_BYTES
+    ) {
+      memoryByMessageId.delete(row.id);
+      blockBytes = 0;
     }
-
-    const candidateEntry: AdmittedRow = {
-      row,
-      baseBytes,
-      individualEnvelope,
-      preview: false,
-    };
-    const candidateChronological = ascending
-      ? [...chronological, candidateEntry]
-      : [candidateEntry, ...chronological];
-    const anchored = mapInjectedMemoryAnchors(
-      candidateChronological.map((item) => ({
-        id: item.row.id,
-        role: item.row.role,
-        attemptId: item.row.nodeAttemptId,
-      })),
-      injectedBlocks,
-    );
-
-    let demoted = false;
-    let nextMessageBytes = 0;
-    const nextChronological: AdmittedRow[] = [];
-
-    for (let idx = 0; idx < candidateChronological.length; idx += 1) {
-      const item = candidateChronological[idx]!;
-      const isNewRow = ascending
-        ? idx === candidateChronological.length - 1
-        : idx === 0;
-      const block = anchored.get(item.row.id);
-      const blockBytes = block
-        ? (blockBytesBySnapshotId.get(block.snapshotId) ?? 0)
-        : 0;
-      const fullBytes = item.baseBytes + blockBytes;
-      const preview =
-        fullBytes + item.individualEnvelope > TRANSCRIPT_PAGE_BYTES;
-
-      if (!isNewRow && !item.preview && preview) {
-        demoted = true;
-        break;
-      }
-
-      nextMessageBytes += preview
-        ? PREVIEW_MESSAGE_BYTES + blockBytes
-        : fullBytes;
-      nextChronological.push({ ...item, preview });
-    }
-
-    if (demoted) break;
-
-    const first = nextChronological[0]!.row;
-    const last = nextChronological.at(-1)!.row;
+    const preview =
+      individualEnvelope + baseBytes + blockBytes > TRANSCRIPT_PAGE_BYTES;
+    const size = (preview ? PREVIEW_MESSAGE_BYTES : baseBytes) + blockBytes;
+    const first = ascending ? (admitted[0]?.row ?? row) : row;
+    const last = ascending ? row : (admitted[0]?.row ?? row);
     const responseBytes =
       Buffer.byteLength(JSON.stringify(pageBoundary(first, last))) +
-      nextMessageBytes +
-      (nextChronological.length - 1);
-
-    // A cumulative limit is a page boundary, never a reason to replace an
-    // otherwise complete record with an empty or partial preview.
+      messageBytes +
+      size +
+      admitted.length;
     if (responseBytes > TRANSCRIPT_PAGE_BYTES) break;
-    chronological = nextChronological;
-    messageBytes = nextMessageBytes;
+    admitted.push({ row, preview });
+    messageBytes += size;
   }
+  const chronological = ascending ? admitted : admitted.reverse();
   if (!chronological.length) return envelope;
   const messages = await readMessageBodies(
     db,
     runId,
     chronological,
     query.scope === "run" ? "run" : "native",
-    injectedBlocks,
+    memoryByMessageId,
   );
   const first = chronological[0].row;
   const last = chronological.at(-1)!.row;
@@ -643,7 +560,7 @@ async function readMessageBodies(
   runId: string,
   records: { row: Metadata; preview: boolean }[],
   scope: "run" | "native",
-  injectedBlocks: readonly InjectedMemoryBlock[],
+  memoryByMessageId: ReadonlyMap<string, InjectedMemoryBlock>,
 ): Promise<TranscriptPageMessage[]> {
   const bodies = await db.execute<{ id: string; content: string }>(
     sql`SELECT m.id,CASE WHEN a.preview THEN ${previewContent()} ELSE m.content END AS content FROM run_messages m JOIN (VALUES ${sql.join(
@@ -656,14 +573,6 @@ async function readMessageBodies(
     db,
     runId,
     records.map(({ row }) => row.id),
-  );
-  const memoryByMessageId = mapInjectedMemoryAnchors(
-    records.map(({ row }) => ({
-      id: row.id,
-      role: row.role,
-      attemptId: row.nodeAttemptId,
-    })),
-    injectedBlocks,
   );
   const asks = await readTranscriptStructuredAsks(
     db,

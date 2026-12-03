@@ -17,6 +17,7 @@ import { useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
@@ -69,11 +70,18 @@ export type InjectedMemoryBlockView = Readonly<{
   items: readonly InjectedMemoryItemView[];
 }>;
 
+export type PersonalMemoryForgetTarget = Readonly<{
+  itemKey: string;
+  recordId: string;
+}>;
+
 export interface InjectedMemoryDisclosureProps {
   block: InjectedMemoryBlockView;
   className?: string;
   defaultExpanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+  onCurated?: () => void;
+  onRequestForget?: (target: PersonalMemoryForgetTarget) => void;
   onMarkStale?: (item: VisibleInjectedMemoryItemView) => Promise<void> | void;
   onEdit?: (item: VisibleInjectedMemoryItemView) => Promise<void> | void;
   onForget?: (item: VisibleInjectedMemoryItemView) => Promise<void> | void;
@@ -98,6 +106,10 @@ function publishDisclosureChange(change: DisclosureChange): void {
 /** Keep only expansion choices while a live conversation rechecks access and replaces its rows. */
 export function useConversationMemoryDisclosure(
   viewerId: string,
+  actions?: Pick<
+    InjectedMemoryDisclosureProps,
+    "onRequestForget" | "onCurated"
+  >,
 ): (
   block: InjectedMemoryBlockView | null | undefined,
   className: string,
@@ -116,6 +128,7 @@ export function useConversationMemoryDisclosure(
         block={block}
         className={className}
         defaultExpanded={expanded.has(key)}
+        onCurated={actions?.onCurated}
         onExpandedChange={(open) =>
           setExpanded((current) => {
             const next = new Set(current);
@@ -126,6 +139,7 @@ export function useConversationMemoryDisclosure(
             return next;
           })
         }
+        onRequestForget={actions?.onRequestForget}
       />
     );
   };
@@ -193,6 +207,8 @@ export function InjectedMemoryDisclosure({
   block,
   className,
   defaultExpanded = false,
+  onCurated,
+  onRequestForget,
   onExpandedChange,
   onDismiss,
   onEdit,
@@ -203,6 +219,10 @@ export function InjectedMemoryDisclosure({
   const router = useRouter();
   const feedback = useFeedback();
   const panelId = useId();
+  const [forgetTarget, setForgetTarget] = useState<{
+    snapshotId: string;
+    itemKey: string;
+  } | null>(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [dismissedKeys, setDismissedKeys] = useState<readonly string[]>([]);
   const [staleItems, setStaleItems] = useState(
@@ -251,6 +271,14 @@ export function InjectedMemoryDisclosure({
   );
 
   if (activeItems.length === 0) return null;
+  const pendingForget = activeItems.find(
+    (item): item is VisibleInjectedMemoryItemView =>
+      !item.masked &&
+      item.canForget === true &&
+      !!item.recordId &&
+      forgetTarget?.snapshotId === block.snapshotId &&
+      item.itemKey === forgetTarget.itemKey,
+  );
 
   const activeScopeCounts = activeItems.reduce<
     Record<InjectedMemoryScopeView, number>
@@ -308,6 +336,7 @@ export function InjectedMemoryDisclosure({
         itemKey: item.itemKey,
         revision: item.recordRevision,
       });
+      onCurated?.();
       feedback.success({
         mutationId: `brain:stale:success:${item.itemKey}:${crypto.randomUUID()}`,
         message: t("disclosure.markedStale"),
@@ -342,49 +371,6 @@ export function InjectedMemoryDisclosure({
     }
   }
 
-  async function handleForget(
-    item: VisibleInjectedMemoryItemView,
-  ): Promise<void> {
-    if (busyKey !== null) return;
-    setBusyKey(item.itemKey);
-
-    try {
-      if (onForget) {
-        await onForget(item);
-      } else if (item.recordId) {
-        const response = await fetch(
-          `/api/librarian/memory/${encodeURIComponent(item.recordId)}`,
-          { method: "DELETE" },
-        );
-
-        if (!response.ok) {
-          throw await readFailureError(
-            response,
-            "Failed to forget personal memory",
-          );
-        }
-      }
-      publishDisclosureChange({ action: "forget", itemKey: item.itemKey });
-      feedback.success({
-        mutationId: `brain:forget:success:${item.itemKey}:${crypto.randomUUID()}`,
-        message: t("disclosure.forgotten"),
-      });
-    } catch (error) {
-      const key =
-        error instanceof MaisterError &&
-        (error.code === "UNAUTHORIZED" || error.code === "UNAUTHENTICATED")
-          ? "errorAccess"
-          : "disclosure.actionError";
-
-      feedback.error({
-        mutationId: `brain:forget:error:${item.itemKey}:${crypto.randomUUID()}`,
-        message: t(key),
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
   async function handleDismiss(
     item: VisibleInjectedMemoryItemView,
   ): Promise<void> {
@@ -416,6 +402,7 @@ export function InjectedMemoryDisclosure({
         itemKey: item.itemKey,
         snapshotId: block.snapshotId,
       });
+      onCurated?.();
       feedback.success({
         mutationId: `brain:dismiss:success:${item.itemKey}:${crypto.randomUUID()}`,
         message: t("disclosure.dismissed"),
@@ -445,13 +432,8 @@ export function InjectedMemoryDisclosure({
       data-testid="injected-memory-disclosure"
     >
       <button
-        aria-controls={panelId}
+        aria-controls={expanded ? panelId : undefined}
         aria-expanded={expanded}
-        aria-label={
-          expanded
-            ? t("disclosure.toggleCollapse")
-            : t("disclosure.toggleExpand")
-        }
         className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-memory-surface-hover"
         type="button"
         onClick={toggleExpanded}
@@ -610,13 +592,25 @@ export function InjectedMemoryDisclosure({
                           : t("disclosure.dismiss")}
                       </Button>
                     ) : null}
-                    {item.canForget ? (
+                    {item.canForget && item.recordId ? (
                       <Button
                         data-action="forget"
                         isDisabled={isBusy}
                         size="sm"
                         variant="danger-soft"
-                        onClick={() => void handleForget(item)}
+                        onClick={() => {
+                          if (onRequestForget && item.recordId) {
+                            onRequestForget({
+                              itemKey: item.itemKey,
+                              recordId: item.recordId,
+                            });
+                          } else {
+                            setForgetTarget({
+                              snapshotId: block.snapshotId,
+                              itemKey: item.itemKey,
+                            });
+                          }
+                        }}
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
                         {isBusy
@@ -631,6 +625,104 @@ export function InjectedMemoryDisclosure({
           })}
         </ul>
       ) : null}
+      {pendingForget?.recordId ? (
+        <PersonalMemoryForgetDialog
+          target={{
+            itemKey: pendingForget.itemKey,
+            recordId: pendingForget.recordId,
+          }}
+          onClose={() => setForgetTarget(null)}
+          onCurated={onCurated}
+          onForget={onForget ? () => onForget(pendingForget) : undefined}
+        />
+      ) : null}
     </section>
+  );
+}
+
+export function PersonalMemoryForgetDialog({
+  target,
+  onClose,
+  onCurated,
+  onForget,
+}: {
+  target: PersonalMemoryForgetTarget;
+  onClose: () => void;
+  onCurated?: () => void;
+  onForget?: () => Promise<void> | void;
+}): ReactElement {
+  const titleId = useId();
+  const t = useTranslations("knowledge");
+  const feedback = useFeedback();
+  const [busy, setBusy] = useState(false);
+
+  async function confirm(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (onForget) {
+        await onForget();
+      } else {
+        const response = await fetch(
+          `/api/librarian/memory/${encodeURIComponent(target.recordId)}`,
+          { method: "DELETE" },
+        );
+
+        if (!response.ok)
+          throw await readFailureError(
+            response,
+            "Failed to forget personal memory",
+          );
+      }
+      publishDisclosureChange({ action: "forget", itemKey: target.itemKey });
+      onCurated?.();
+      feedback.success({
+        mutationId: `brain:forget:success:${target.itemKey}:${crypto.randomUUID()}`,
+        message: t("disclosure.forgotten"),
+      });
+      onClose();
+    } catch (error) {
+      const denied =
+        error instanceof MaisterError &&
+        (error.code === "UNAUTHORIZED" || error.code === "UNAUTHENTICATED");
+
+      feedback.error({
+        mutationId: `brain:forget:error:${target.itemKey}:${crypto.randomUUID()}`,
+        message: t(denied ? "errorAccess" : "disclosure.actionError"),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ConfirmDialog
+      body={t("disclosure.forgetConfirmBody")}
+      busy={busy}
+      cancelLabel={t("cancel")}
+      testId="memory-disclosure-confirm-forget"
+      title={t("disclosure.forget")}
+      titleId={titleId}
+      onClose={onClose}
+    >
+      <div className="flex justify-end gap-2">
+        <Button
+          data-action="cancel"
+          isDisabled={busy}
+          variant="secondary"
+          onPress={onClose}
+        >
+          {t("cancel")}
+        </Button>
+        <Button
+          data-action="confirm"
+          isDisabled={busy}
+          variant="danger"
+          onPress={() => void confirm()}
+        >
+          {t("disclosure.forget")}
+        </Button>
+      </div>
+    </ConfirmDialog>
   );
 }

@@ -2281,6 +2281,7 @@ async function* executeFlowLaunch(
           }));
         const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
           projectId: project.id,
+          flowOrAgentDefault: manifest.ambient_memory_enabled,
           runOverride: input.brainContext ?? null,
         });
         const insertedRun = await tx

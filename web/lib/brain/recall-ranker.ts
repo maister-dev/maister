@@ -44,6 +44,7 @@ export interface RankedOwnedBrainItem {
   tier: "owned";
   id: string;
   itemId: string;
+  revision: number;
   kind: BrainItemKind;
   title: string;
   content: string;
@@ -189,6 +190,7 @@ async function rankOwnedItems(
           AND EXISTS (
             SELECT 1 FROM brain_items i
             WHERE i.id = brain_embeddings.item_id
+                AND i.content_hash = brain_embeddings.content_hash
               AND ${baseFilter}
           )
         ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})
@@ -200,7 +202,7 @@ async function rankOwnedItems(
         GROUP BY item_id
         HAVING MIN(dist) <= ${maxDist}
       )
-      SELECT i.id, i.kind, i.title, i.content, i.tags,
+      SELECT i.id, i.current_revision, i.kind, i.title, i.content, i.tags,
              i.confidence::float8 AS confidence,
              i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
              (1.0 - v.dist)::float8 AS leg_score
@@ -230,7 +232,7 @@ async function rankOwnedItems(
     const ftsPred = buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery);
     const ftsRank = buildFtsRankSql(sql`i.tsv_multi`, tsQuery);
     const ftsRows = await db.execute(sql`
-      SELECT i.id, i.kind, i.title, i.content, i.tags,
+      SELECT i.id, i.current_revision, i.kind, i.title, i.content, i.tags,
              i.confidence::float8 AS confidence,
              i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
              (${ftsRank})::float8 AS leg_score
@@ -267,7 +269,7 @@ async function rankOwnedItems(
       normalized.trigramQuery,
     );
     const trgmRows = await db.execute(sql`
-      SELECT i.id, i.kind, i.title, i.content, i.tags,
+      SELECT i.id, i.current_revision, i.kind, i.title, i.content, i.tags,
              i.confidence::float8 AS confidence,
              i.created_at, i.expires_at, i.source_run_id, i.source_gate_kind,
              (${trgmRank})::float8 AS leg_score
@@ -302,6 +304,7 @@ async function rankOwnedItems(
       tier: "owned",
       id: hit.id,
       itemId: hit.id,
+      revision: Number(r.current_revision),
       kind: r.kind as BrainItemKind,
       title: String(r.title),
       content: String(r.content),

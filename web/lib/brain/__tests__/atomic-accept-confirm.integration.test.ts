@@ -584,6 +584,95 @@ it("rolls back ALL writes atomically with 409 knowledge_evidence_unavailable whe
 
   expect(assertionsAfter).toBe(assertionsBefore);
   expect(eventsAfter).toBe(eventsBefore);
+
+  // Both review surfaces can confirm a draft with one stale and one available witness.
+  const projectOwner = { kind: "project" as const, projectId: staleProj.id };
+  const available = (
+    await captureKnowledgeSource(database.db, principal, {
+      owner: projectOwner,
+      title: "Current reference",
+      content: "Verified reference",
+      idempotencyKey: randomUUID(),
+    })
+  ).witness;
+
+  for (const surface of ["native", "inbox"] as const) {
+    const proposal = await createBrainProposal(database.db, {
+      kind: "knowledge_add",
+      owner: projectOwner,
+      principal,
+      idempotencyKey: randomUUID(),
+      draft: {
+        title: "Mixed support",
+        assertion: `Mixed ${surface} ${randomUUID()}`,
+        kind: "assertion",
+        basis: "observed",
+        evidence: [projWitId, available.id].map((id) => ({
+          relation: "supports",
+          reference: { kind: "witness", id },
+        })),
+        missingEvidence: [],
+        limitations: [],
+      },
+    });
+    const preview = await inspectKnowledgeProposal(
+      database.db,
+      principal,
+      proposal.id,
+    );
+
+    expect(preview.canAcceptAndConfirm).toBe(true);
+    const ids = preview.proposal.evidence.flatMap((entry) =>
+      "witness" in entry && entry.witness.availability === "available"
+        ? [entry.witness.id]
+        : [],
+    );
+
+    expect(ids).toEqual([available.id]);
+    const decision = {
+      decision: "accept",
+      reason: "Checked current support",
+      acceptAndConfirm: true,
+    };
+    const accepted =
+      surface === "native"
+        ? await decideSessionRoute(
+            jsonRequest(`/api/knowledge/proposals/${proposal.id}/decision`, {
+              ...decision,
+              expectedRevision: 1,
+              idempotencyKey: randomUUID(),
+              confirmWitnessIds: ids,
+            }),
+            { params: Promise.resolve({ proposalId: proposal.id }) },
+          )
+        : await decideInboxRoute(
+            jsonRequest(
+              `/api/inbox/reviews/knowledge/${proposal.id}/decision`,
+              {
+                ...decision,
+                expectedVersion: "1",
+                requestKey: randomUUID(),
+              },
+            ),
+            {
+              params: Promise.resolve({
+                kind: "knowledge",
+                proposalId: proposal.id,
+              }),
+            },
+          );
+    const receipt = await accepted.json();
+
+    expect(accepted.status, JSON.stringify(receipt)).toBe(200);
+    const { rows } = await database.pool.query(
+      "SELECT evidence_witnesses FROM brain_confirmations WHERE id=$1",
+      [receipt.confirmationId],
+    );
+
+    expect(
+      rows[0].evidence_witnesses.map((entry: { id: string }) => entry.id),
+    ).toEqual([available.id]);
+  }
 });
 
 it("enforces confirm_authority_required, rejects reject+acceptAndConfirm, blocks agent self-confirm, and preserves solo human owner standalone confirm", async () => {

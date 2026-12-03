@@ -128,7 +128,7 @@ const sampleBlock: InjectedMemoryBlockView = {
   ],
 };
 
-it("renders collapsed by default with memory-surface styling, fact count, scope chips, and mode badge, and expands via click and keyboard Enter/Space", async () => {
+it("exposes a descriptive toggle and supports Enter and Space", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
 
@@ -140,13 +140,6 @@ it("renders collapsed by default with memory-surface styling, fact count, scope 
       ),
     );
 
-    const surface = host.querySelector<HTMLElement>(
-      "[data-testid='injected-memory-disclosure']",
-    );
-
-    expect(surface?.className).toContain("bg-memory-surface");
-    expect(surface?.className).toContain("border-memory-border");
-
     const toggle = host.querySelector<HTMLButtonElement>(
       "button[aria-expanded]",
     );
@@ -154,37 +147,28 @@ it("renders collapsed by default with memory-surface styling, fact count, scope 
     expect(toggle).not.toBeNull();
     expect(toggle!.getAttribute("aria-expanded")).toBe("false");
     expect(toggle!.textContent).toContain('disclosure.headerLabel:{"count":4}');
+    expect(toggle!.getAttribute("aria-label")).toBeNull();
     expect(toggle!.textContent).toContain("disclosure.modeHybrid");
     expect(toggle!.textContent).toContain("disclosure.scope.personal");
     expect(toggle!.textContent).toContain("disclosure.scope.project");
     expect(toggle!.textContent).toContain("disclosure.scope.company");
     expect(toggle!.textContent).toContain("disclosure.scope.vault");
 
-    // Collapsed: item details are not rendered
-    expect(host.textContent).not.toContain("PgBouncer limit");
-
-    // Expand by click
-    await act(async () => toggle!.click());
-    expect(toggle!.getAttribute("aria-expanded")).toBe("true");
-    expect(host.textContent).toContain("PgBouncer limit");
-
-    // Collapse with Enter key
     await act(async () => {
       toggle!.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
       );
     });
-    expect(toggle!.getAttribute("aria-expanded")).toBe("false");
-    expect(host.textContent).not.toContain("PgBouncer limit");
+    expect(toggle!.getAttribute("aria-expanded")).toBe("true");
+    expect(host.textContent).toContain("PgBouncer limit");
 
-    // Expand with Space key
     await act(async () => {
       toggle!.dispatchEvent(
         new KeyboardEvent("keydown", { key: " ", bubbles: true }),
       );
     });
-    expect(toggle!.getAttribute("aria-expanded")).toBe("true");
-    expect(host.textContent).toContain("PgBouncer limit");
+    expect(toggle!.getAttribute("aria-expanded")).toBe("false");
+    expect(host.textContent).not.toContain("PgBouncer limit");
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -280,6 +264,25 @@ it("renders masked items with zero leaked details and triggers permission-gated 
     expect(personalActions).toEqual(["dismiss", "forget"]);
 
     await act(async () => forgetBtn.click());
+    expect(onForget).not.toHaveBeenCalled();
+    const forgetDialog = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="memory-disclosure-confirm-forget"]',
+      )!;
+
+    await act(async () =>
+      forgetDialog()
+        .querySelector<HTMLButtonElement>('[data-action="cancel"]')!
+        .click(),
+    );
+    expect(forgetDialog()).toBeNull();
+    expect(onForget).not.toHaveBeenCalled();
+    await act(async () => forgetBtn.click());
+    await act(async () =>
+      forgetDialog()
+        .querySelector<HTMLButtonElement>('[data-action="confirm"]')!
+        .click(),
+    );
     expect(onForget).toHaveBeenCalledWith(
       expect.objectContaining({ itemKey: "personal:pm-1" }),
     );

@@ -28,7 +28,8 @@ import {
   type HighlightSnippetSegment,
   type RetrievalMode,
 } from "./hybrid-search";
-import { authorizeSourceRestrictions } from "./knowledge-restrictions";
+import { authorizeKnowledge } from "./knowledge-access";
+import { usesNativeKnowledgeTransport } from "./knowledge-execution-access";
 import { searchKnowledgeWithScores } from "./knowledge-search";
 import {
   getBrainEmbeddingClient,
@@ -38,9 +39,14 @@ import { BRAIN_POLICY } from "./policy";
 import { queryHash, recall } from "./recall";
 import { pgVectorRecallRanker } from "./recall-ranker";
 
-import { prepareHumanProjectVault } from "@/lib/agent-memory-vault/project-access";
+import { requireVaultActive } from "@/lib/agent-memory-vault/cutover";
+import {
+  canReadProjectExecutionRevision,
+  prepareHumanProjectVault,
+  requireEnabledAttachment,
+} from "@/lib/agent-memory-vault/project-access";
 import { searchMemory } from "@/lib/agent-memory-vault/search";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { truncateUtf16 } from "@/lib/utf8";
 
 const log = pino({
@@ -189,22 +195,31 @@ export const AMBIENT_PROMPT_FOOTER = "--- END INJECTED MEMORY CONTEXT ---";
 
 const MAX_EMBEDDING_CACHE = 500;
 const embeddingCache = new Map<string, number[]>();
-let lastFailureAtMs: number | null = null;
+const lastFailureByRecipient = new Map<string, number>();
 
 export function resetAmbientFailureCache(): void {
   embeddingCache.clear();
-  lastFailureAtMs = null;
+  lastFailureByRecipient.clear();
 }
 
 export function isAmbientNegativeCached(
-  nowMs: number = Date.now(),
+  key: string,
+  nowMs: number,
   ttlMs: number = getAmbientRuntimeLimits().failureTtlMs,
 ): boolean {
-  return lastFailureAtMs !== null && nowMs - lastFailureAtMs < ttlMs;
+  const failureAt = lastFailureByRecipient.get(key);
+  if (failureAt === undefined) return false;
+  if (nowMs - failureAt < ttlMs) return true;
+  lastFailureByRecipient.delete(key);
+  return false;
 }
 
-export function markAmbientFailure(nowMs: number = Date.now()): void {
-  lastFailureAtMs = nowMs;
+export function markAmbientFailure(key: string, nowMs: number): void {
+  if (lastFailureByRecipient.size >= MAX_EMBEDDING_CACHE) {
+    const oldest = lastFailureByRecipient.keys().next().value;
+    if (oldest !== undefined) lastFailureByRecipient.delete(oldest);
+  }
+  lastFailureByRecipient.set(key, nowMs);
 }
 
 function embeddingCacheKey(
@@ -578,7 +593,7 @@ async function canAgentReadProjectBrain(
   projectId: string,
 ): Promise<boolean> {
   const { rows } = await db.execute(sql`
-    SELECT can_read_brain
+    SELECT enabled AND can_read_brain AS can_read_brain
     FROM agent_project_links
     WHERE agent_id = ${agentId} AND project_id = ${projectId}
     LIMIT 1
@@ -608,7 +623,10 @@ async function resolveVaultAccessForAmbient(
     typeof vault.project_id === "string" ? vault.project_id : null;
   const vaultAgentId = String(vault.agent_id);
 
-  if (vaultProjectId === null) return null;
+  if (
+    vaultProjectId === null ||
+    (input.vaultScope?.projectId && vaultProjectId !== input.vaultScope.projectId)
+  ) return null;
 
   const userId =
     input.actor.userId ?? (input.actor.type === "user" ? input.actor.id : null);
@@ -636,25 +654,18 @@ async function resolveVaultAccessForAmbient(
     const runId = "runId" in input.anchor ? input.anchor.runId : null;
     const nodeAttemptId =
       "nodeAttemptId" in input.anchor ? input.anchor.nodeAttemptId : null;
-    const principal: KnowledgePrincipal | null = runId
-      ? { kind: "execution", runId, nodeAttemptId }
-      : userId
-        ? { kind: "user", userId }
-        : null;
-
-    if (!principal) return null;
+    if (!runId || input.actor.agentId !== vaultAgentId) return null;
 
     const prepare: PrepareVaultAccess = async (tx) => {
-      const linkRows = await tx.execute(sql`
-        SELECT enabled, memory_enabled
-        FROM agent_project_links
-        WHERE project_id = ${vaultProjectId} AND agent_id = ${vaultAgentId}
-        LIMIT 1
-      `);
-
-      if (!linkRows.rows[0]?.enabled || !linkRows.rows[0]?.memory_enabled) {
-        throw new Error("vault_attachment_disabled");
+      await requireVaultActive(tx);
+      await requireEnabledAttachment(tx, vaultProjectId, vaultAgentId);
+      if (!(await canAgentReadProjectBrain(tx, vaultAgentId, vaultProjectId))) {
+        throw new MaisterError("PRECONDITION", "Agent Brain access is disabled");
       }
+      const principal: KnowledgePrincipal | null =
+        (await usesNativeKnowledgeTransport(tx, runId))
+          ? { kind: "execution", runId, nodeAttemptId }
+          : null;
 
       const access: VaultAccess = {
         vaultId,
@@ -669,23 +680,8 @@ async function resolveVaultAccessForAmbient(
         sourceProjectIds: [vaultProjectId],
         sourceRestrictions: [],
         writeAdmission: "apply",
-        async canRead(readTx, revision) {
-          if (!revision.sourceProjectIds.includes(vaultProjectId)) return false;
-          try {
-            await authorizeSourceRestrictions(
-              readTx,
-              principal,
-              revision.sourceRestrictions,
-            );
-
-            return true;
-          } catch (error) {
-            if (isMaisterError(error) && error.code === "PRECONDITION") {
-              return false;
-            }
-            throw error;
-          }
-        },
+        canRead: (readTx, revision) =>
+          canReadProjectExecutionRevision(readTx, vaultProjectId, revision, principal),
         capture: async () => {},
       };
 
@@ -701,21 +697,21 @@ async function resolveVaultAccessForAmbient(
   return null;
 }
 
+function replayConflict(): MaisterError {
+  return new MaisterError(
+    "CONFLICT",
+    "The original ambient selection cannot be safely replayed",
+    {
+      details: { reason: "ambient_snapshot_replay_conflict" },
+    },
+  );
+}
+
 async function persistAmbientSnapshot(
-  db: AmbientContextDb,
-  args: {
-    anchor: AmbientContextAnchor;
-    actor: AssembleAmbientContextInput["actor"];
-    query: string;
-    qHash: string;
-    retrievalMode: RetrievalMode;
-    embeddingModel: string | null;
-    returnedItems: readonly AmbientReturnedItem[];
-    renderedChars: number;
-    scopeCounts: Record<AmbientScope, number>;
-  },
-): Promise<string | null> {
-  const { anchor } = args;
+  input: AssembleAmbientContextInput,
+  bundle: AmbientMemoryBundle,
+): Promise<AmbientMemoryBundle> {
+  const { db, anchor, actor } = input;
   const projectId =
     anchor.surface === "flow" ||
     anchor.surface === "agent" ||
@@ -740,10 +736,6 @@ async function persistAmbientSnapshot(
   const scratchTurnSeq =
     anchor.surface === "scratch" ? anchor.scratchTurnSeq : null;
 
-  const effectiveEmbeddingModel =
-    args.retrievalMode === "hybrid" ? args.embeddingModel : null;
-  const effectiveRetrievalMode: RetrievalMode =
-    effectiveEmbeddingModel !== null ? "hybrid" : "lexical-only";
   const snapshotId = randomUUID();
 
   const inserted = await db.execute(sql`
@@ -759,65 +751,120 @@ async function persistAmbientSnapshot(
       ${snapshotId}, ${projectId}, ${companyId}, ${runId}, ${nodeAttemptId},
       ${anchor.surface}, ${librarianTurnId}, ${spaceDiscussionTurnId},
       ${scratchMessageId}, ${scratchTurnSeq},
-      ${args.actor.type}, ${args.actor.id}, 'ambient',
-      ${args.query}, ${args.qHash}, ${effectiveRetrievalMode}, ${effectiveEmbeddingModel},
-      ${JSON.stringify(args.returnedItems)}::jsonb, ${args.renderedChars},
-      ${JSON.stringify(args.scopeCounts)}::jsonb, ${HYBRID_RANKER_VERSION}
+      ${actor.type}, ${actor.id}, 'ambient',
+      ${bundle.query}, ${bundle.queryHash}, ${bundle.retrievalMode}, ${bundle.embeddingModel},
+      ${JSON.stringify(bundle.returnedItems)}::jsonb, ${bundle.renderedChars},
+      ${JSON.stringify(bundle.scopeCounts)}::jsonb, ${HYBRID_RANKER_VERSION}
     )
     ON CONFLICT DO NOTHING
     RETURNING id
   `);
 
-  if (inserted.rows[0]?.id) {
-    return String(inserted.rows[0].id);
-  }
+  if (inserted.rows[0]?.id) return { ...bundle, snapshotId };
 
-  if (anchor.surface === "librarian") {
-    const existing = await db.execute(sql`
-      SELECT id FROM brain_snapshots
-      WHERE surface = 'librarian' AND librarian_turn_id = ${anchor.librarianTurnId}
-      LIMIT 1
-    `);
-
-    return existing.rows[0]?.id ? String(existing.rows[0].id) : null;
-  }
-
-  if (anchor.surface === "space_discussion") {
-    const existing = await db.execute(sql`
-      SELECT id FROM brain_snapshots
-      WHERE surface = 'space_discussion'
-        AND space_discussion_turn_id = ${anchor.spaceDiscussionTurnId}
-      LIMIT 1
-    `);
-
-    return existing.rows[0]?.id ? String(existing.rows[0].id) : null;
-  }
-
-  if (anchor.surface === "scratch") {
-    const existing = await db.execute(sql`
-      SELECT id FROM brain_snapshots
-      WHERE surface = 'scratch'
-        AND run_id = ${anchor.runId}
-        AND scratch_message_id = ${anchor.scratchMessageId}
-      LIMIT 1
-    `);
-
-    return existing.rows[0]?.id ? String(existing.rows[0].id) : null;
-  }
-
-  const existing = await db.execute(sql`
-    SELECT id FROM brain_snapshots
-    WHERE trigger = 'ambient'
-      AND run_id = ${runId}
-      AND node_attempt_id IS NOT DISTINCT FROM ${nodeAttemptId}
-      AND surface = ${anchor.surface}
-      AND query_hash = ${args.qHash}
-      AND retrieval_mode = ${effectiveRetrievalMode}
-      AND embedding_model IS NOT DISTINCT FROM ${effectiveEmbeddingModel}
-    LIMIT 1
+  const anchorFilter =
+    anchor.surface === "librarian"
+      ? sql`librarian_turn_id = ${librarianTurnId}`
+      : anchor.surface === "space_discussion"
+        ? sql`space_discussion_turn_id = ${spaceDiscussionTurnId}`
+        : anchor.surface === "scratch"
+          ? sql`run_id = ${runId} AND scratch_message_id = ${scratchMessageId}`
+          : sql`run_id = ${runId} AND node_attempt_id IS NOT DISTINCT FROM ${nodeAttemptId}
+            AND NOT legacy_duplicate AND query_hash = ${bundle.queryHash}
+            AND retrieval_mode = ${bundle.retrievalMode}
+            AND embedding_model IS NOT DISTINCT FROM ${bundle.embeddingModel}`;
+  const {
+    rows: [stored],
+  } = await db.execute(sql`
+    SELECT id, returned_items, rendered_chars, query_hash, retrieval_mode, embedding_model
+    FROM brain_snapshots WHERE trigger = 'ambient' AND surface = ${anchor.surface} AND ${anchorFilter}
+      AND actor_type = ${actor.type} AND actor_id = ${actor.id}
   `);
+  if (
+    !stored ||
+    !Array.isArray(stored.returned_items) ||
+    !stored.returned_items.length ||
+    stored.query_hash !== bundle.queryHash
+  )
+    throw replayConflict();
 
-  return existing.rows[0]?.id ? String(existing.rows[0].id) : null;
+  // Use live retrieval only to recheck eligibility. Text, order and revisions on
+  // retry come from the original committed selection, including its excerpt budget.
+  const items = stored.returned_items as AmbientReturnedItem[];
+  const current = new Map(bundle.facts.map((fact) => [fact.itemKey, fact]));
+  const facts: AmbientFact[] = [];
+  for (const item of items) {
+    const live = current.get(item.itemKey);
+    if (
+      !live ||
+      live.scope !== item.scope ||
+      live.ownerId !== item.ownerId ||
+      live.recordId !== item.recordId ||
+      typeof item.title !== "string" ||
+      typeof item.excerpt !== "string"
+    ) {
+      throw replayConflict();
+    }
+    if (live.revision !== item.revision) {
+      if (item.tier !== "owned" || typeof item.revision !== "number")
+        throw replayConflict();
+      // A current record capture also protects its unrestricted historical text.
+      // An old revision with separate evidence needs its own source authority.
+      const previous = await db.execute(sql`
+        SELECT 1 FROM brain_record_revisions v
+        WHERE v.record_id = ${item.recordId} AND v.revision = ${item.revision}
+          AND coalesce(v.source_restrictions,'[]'::jsonb) = '[]'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM brain_revision_evidence e
+            WHERE e.record_id = v.record_id AND e.revision = v.revision
+            AND coalesce(e.witness_snapshot->'restrictions','[]'::jsonb) <> '[]'::jsonb)
+      `);
+      if (!previous.rows.length) throw replayConflict();
+    }
+    facts.push({
+      scope: item.scope,
+      itemKey: item.itemKey,
+      ownerId: item.ownerId,
+      recordId: item.recordId,
+      revision: item.revision,
+      title: item.title,
+      excerpt: item.excerpt,
+      kind: item.kind,
+      score: item.score,
+      statusBadge: item.statusBadge,
+      restrictions: live.restrictions,
+      ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+      ...(item.tier === "indexed" ? { chunkId: item.chunkId } : {}),
+    });
+  }
+  const formatted = formatAmbientPromptBlock(facts, {
+    maxChars: input.maxChars,
+    maxFacts: input.maxFacts,
+  });
+  if (
+    formatted.renderedChars !== Number(stored.rendered_chars) ||
+    formatted.includedFacts.length !== items.length
+  )
+    throw replayConflict();
+  return {
+    ...bundle,
+    facts,
+    promptBlock: formatted.promptBlock,
+    returnedItems: items,
+    scopeCounts: scopeCountsOf(facts),
+    renderedChars: formatted.renderedChars,
+    restrictions: [
+      ...new Map(
+        facts.flatMap((f) => f.restrictions).map((r) => [JSON.stringify(r), r]),
+      ).values(),
+    ],
+    retrievalMode:
+      stored.retrieval_mode === "hybrid" ? "hybrid" : "lexical-only",
+    embeddingModel:
+      typeof stored.embedding_model === "string"
+        ? stored.embedding_model
+        : null,
+    snapshotId: String(stored.id),
+  };
 }
 
 /**
@@ -847,10 +894,13 @@ export async function assembleAmbientMemoryContext(
     });
   }
 
-  if (
-    lastFailureAtMs !== null &&
-    nowMs - lastFailureAtMs < limits.failureTtlMs
-  ) {
+  const failureKey = JSON.stringify([
+    surface, input.actor.type, input.actor.id, input.actor.userId ?? null,
+    "runId" in input.anchor ? input.anchor.runId : null,
+    input.projectScopes?.map((scope) => scope.projectId).sort(),
+    input.companyScope?.companyId, input.vaultScope?.vaultId,
+  ]);
+  if (isAmbientNegativeCached(failureKey, nowMs, limits.failureTtlMs)) {
     log.debug(
       {
         surface,
@@ -969,6 +1019,19 @@ export async function assembleAmbientMemoryContext(
             continue;
           }
 
+          if (input.actor.type === "user") {
+            try {
+              await authorizeKnowledge(
+                input.db,
+                { kind: "user", userId: input.actor.id },
+                { kind: "project", projectId: scope.projectId },
+                "knowledge:read",
+              );
+            } catch (error) {
+              if (isMaisterError(error) && ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)) continue;
+              throw error;
+            }
+          }
           if (input.actor.type === "agent" && input.actor.agentId) {
             const allowed = await canAgentReadProjectBrain(
               input.db,
@@ -1007,6 +1070,8 @@ export async function assembleAmbientMemoryContext(
           for (const hit of hits) {
             if (hit.tier === "owned") {
               const meta = ownedMeta.get(hit.itemId);
+
+              if (!meta || meta.revision !== hit.revision) continue;
               const snippet = buildSafeHighlightSnippet(
                 hit.content,
                 boundedQuery,
@@ -1019,12 +1084,12 @@ export async function assembleAmbientMemoryContext(
                   scope: "project",
                   ownerId: scope.projectId,
                   recordId: hit.itemId,
-                  revision: meta?.revision ?? 1,
+                  revision: hit.revision,
                   kind: hit.kind,
                   title: hit.title,
                   excerpt: hit.content,
                   score: hit.score,
-                  statusBadge: meta?.statusBadge ?? "active",
+                  statusBadge: meta.statusBadge,
                   sourceLabel,
                   ...(snippet.length > 0 ? { snippet } : {}),
                   restrictions: [{ kind: "record", recordId: hit.itemId }],
@@ -1370,19 +1435,9 @@ export async function assembleAmbientMemoryContext(
     if (timer) clearTimeout(timer);
     if (bundle.facts.length === 0) return bundle;
 
-    const snapshotId = persist
-      ? await persistAmbientSnapshot(input.db, {
-          anchor: input.anchor,
-          actor: input.actor,
-          query: bundle.query,
-          qHash: bundle.queryHash,
-          retrievalMode: bundle.retrievalMode,
-          embeddingModel: bundle.embeddingModel,
-          returnedItems: bundle.returnedItems,
-          renderedChars: bundle.renderedChars,
-          scopeCounts: bundle.scopeCounts,
-        })
-      : null;
+    const committed = persist
+      ? await persistAmbientSnapshot(input, bundle)
+      : bundle;
 
     log.info(
       {
@@ -1394,18 +1449,19 @@ export async function assembleAmbientMemoryContext(
             : input.anchor.surface === "space_discussion"
               ? input.anchor.spaceDiscussionTurnId
               : null,
-        factCount: bundle.facts.length,
-        renderedChars: bundle.renderedChars,
-        retrievalMode: bundle.retrievalMode,
-        snapshotId,
+        factCount: committed.facts.length,
+        renderedChars: committed.renderedChars,
+        retrievalMode: committed.retrievalMode,
+        snapshotId: committed.snapshotId,
         durationMs: Date.now() - startedAt,
       },
       "[AmbientContext.assemble] ambient memory bundle assembled",
     );
 
-    return { ...bundle, snapshotId };
+    return committed;
   } catch (err) {
-    lastFailureAtMs = nowMs;
+    if (isMaisterError(err) && err.details?.reason === "ambient_snapshot_replay_conflict") throw err;
+    markAmbientFailure(failureKey, nowMs);
     const reason =
       err instanceof Error && err.message === "AMBIENT_CONTEXT_TIMEOUT"
         ? "timeout"

@@ -61,7 +61,7 @@ export async function loadProjectVaultAttachment(
   return attachment;
 }
 
-async function requireEnabledAttachment(
+export async function requireEnabledAttachment(
   db: Db,
   projectId: string,
   agentId: string,
