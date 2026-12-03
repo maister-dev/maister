@@ -8,7 +8,7 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
-import { withE2EDb } from "./_seed/db";
+import { retireFixtureRuns, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
 // These journeys share the seeded main Run and deliberately change its state.
@@ -51,11 +51,11 @@ test.beforeEach(async () => {
     }
   });
 });
-test.afterEach(async () => {
-  await withE2EDb((pool) =>
-    pool.query("DELETE FROM runs WHERE id=ANY($1::text[])", [
-      [fixture.child, fixture.sibling, fixture.grandchild],
-    ]),
+test.afterEach(async ({ page }) => {
+  if (!page.isClosed()) await page.close();
+  await retireFixtureRuns(
+    [fixture.grandchild, fixture.child, fixture.sibling],
+    (description) => test.info().annotations.push({ type: "fixture-cleanup-retry", description }),
   );
 });
 async function openProjectReaderSession(page: Page): Promise<void> {

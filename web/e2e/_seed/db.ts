@@ -1,4 +1,6 @@
-import { Pool } from "pg";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { DatabaseError, Pool } from "pg";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
 import {
@@ -26,6 +28,34 @@ export async function withE2EDb<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
   } finally {
     await pool.end();
   }
+}
+
+export async function retireFixtureRuns(
+  runIds: readonly string[],
+  reportRetry: (description: string) => void,
+): Promise<void> {
+  await withE2EDb(async (pool) => {
+    await pool.query(
+      "UPDATE runs SET status='Done', ended_at=now() WHERE id=ANY($1::text[]) AND status='Running'",
+      [runIds],
+    );
+    for (const runId of runIds) {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+          break;
+        } catch (error) {
+          // A projector may still retire the last accepted event after the page closes.
+          if (!(error instanceof DatabaseError) || error.code !== "40P01" || attempt === 3)
+            throw error;
+          reportRetry(
+            `PostgreSQL rolled back fixture Run ${runId} cleanup (attempt ${attempt})`,
+          );
+          await delay(100 * attempt);
+        }
+      }
+    }
+  });
 }
 
 export async function countRows(
