@@ -2927,6 +2927,7 @@
       "launch_capacity_wait": "Waiting for an instance execution slot.",
       "launch_parent_capacity_wait": "Waiting for the parent Run to free a child slot.",
       "launch_execution_host_capacity": "Waiting for a slot on an eligible supervisor.",
+      "launch_execution_host_limit_required": "Configure a slot limit on the trusted direct supervisor to admit this Run.",
       "launch_execution_host_unavailable": "Waiting for an eligible supervisor to reconnect.",
       "launch_execution_host_draining": "The selected supervisor is draining.",
       "host_pressured": "Waiting for the supervisor’s event backlog to clear.",

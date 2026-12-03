@@ -23,6 +23,11 @@ Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) exp
 
 A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.
 
+A trusted direct host needs a configured finite slot limit to receive work
+through Stage D placement. It can still verify source revisions under its
+project grant. A queued request can report `launch_execution_host_limit_required`
+until an eligible supervisor is available.
+
 ## Process flows
 
 Board, external API, MCP and scheduled admissions converge on the same request identity. The scheduler ranks feasible requests under the existing lock and rechecks assignment, eligibility, readiness and limits. It rotates equal-ranked Flow and Agent pools for the same last slot and wakes after a committed release or readiness change. The claim pins shared-worktree children and re-entry to the retained owner. Company and Librarian admission use their existing authorities.

@@ -125,8 +125,9 @@ async function candidateFor(db: Db, demand: PlacementDemand, hostId: string, fir
       if (!direct || host.readiness !== "ready") return { reason: "launch_execution_host_unavailable" };
       if (!usesHostWorkspacePreparation(host)) return { reason: "host_transport_operations_unavailable" };
       if (direct.draining) return { reason: "launch_execution_host_draining" };
+      if (direct.maxConcurrentRuns === undefined) return { reason: "launch_execution_host_limit_required" };
       await readLaunchSourceHost(db, demand.projectId, hostId);
-      offered = { total: direct.maxConcurrentRuns ?? 1024, witness: { kind: "local_direct" } };
+      offered = { total: direct.maxConcurrentRuns, witness: { kind: "local_direct" } };
     }
     const slots = await occupancy(db, hostId, demand.intentId, firstEffect);
     return slots.occupied >= offered.total

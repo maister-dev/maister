@@ -404,6 +404,23 @@ it("promotes one pending source witness and serializes two claims against a sing
     });
     await dispatchQueuedWorkspaceCommand(database.db, { runId });
     expect(sendWorkspacePreparation).toHaveBeenCalledTimes(1);
+
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", undefined);
+    const uncappedTask = await body();
+    const uncappedPreview = await (await TASK_OPTIONS(new Request(
+      `http://localhost/api/task-launch-intents/options?taskId=${uncappedTask.taskId}&placement=anyEligible`,
+      { headers: { accept: media } },
+    ))).json();
+    const uncapped = await (await POST(write("http://localhost/api/task-launch-intents", {
+      ...uncappedTask, placement: { kind: "anyEligible" }, expectedSettingsToken: uncappedPreview.settingsToken,
+    }, randomUUID()))).json();
+    expect(uncapped.kind).toBe("pendingSource");
+    await reconcilePendingTaskLaunchSources(database.db);
+    expect(await claimTaskLaunchIntent(database.db, uncapped.requestId)).toBeNull();
+    const uncappedStatus = await GET(new Request(`http://localhost/api/task-launch-intents/${uncapped.requestId}`, {
+      headers: { Accept: media },
+    }), { params: Promise.resolve({ intentId: uncapped.requestId }) });
+    expect(await uncappedStatus.json()).toMatchObject({ kind: "accepted", queueReason: "launch_execution_host_limit_required" });
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", oldKey);
