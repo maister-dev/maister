@@ -375,6 +375,8 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     method: "get",
     path: "/api/v1/ext/runs/{runId}/artifacts/{artifactId}",
   },
+  run_media_get: { method: "get", path: "/api/v1/ext/runs/{runId}/attachments/{attachmentId}" },
+  run_media_list: { method: "get", path: "/api/v1/ext/runs/{runId}/attachments" },
   run_activity: {
     method: "get",
     path: "/api/v1/ext/runs/{runId}/activity",
@@ -443,6 +445,14 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
   hitl_lookup_options: {
     method: "get",
     path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/lookup/{questionId}",
+  },
+  hitl_media_upload_reserve: {
+    method: "post",
+    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads",
+  },
+  hitl_media_upload_status: {
+    method: "get",
+    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads",
   },
   hitl_inbox: { method: "get", path: "/api/v1/ext/hitl" },
   hitl_review_preview: {
@@ -813,6 +823,18 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     if (toolName === "run_changed_file") {
       delete queryFields.cursor;
       delete queryFields.limit;
+    }
+    if (toolName === "hitl_media_upload_status") {
+      const selectedPath = `${path}/{uploadId}`;
+      const selected = openapi.paths[selectedPath] as unknown as {
+        get?: object; parameters: OpParameter[];
+      };
+      it("also maps the optional selector to the scoped stage endpoint", () => {
+        expect(selected?.get).toBeDefined();
+        expect(pathParams(selectedPath)).toEqual([...params, "uploadId"]);
+      });
+      const uploadId = selected?.parameters.find((candidate) => candidate.in === "path" && candidate.name === "uploadId");
+      if (uploadId?.schema) queryFields.uploadId = uploadId.schema;
     }
 
     // Native MCP owner objects map to the two URL selector fields; nested ownership stays closed.

@@ -311,15 +311,18 @@ describe("IT-ASK-01 owner-scoped questions", () => {
     expect(JSON.parse(String(call().init.body))).toEqual(args);
   });
 
-  it("advertises v2 only for a qualified native Run origin", async () => {
+  it("advertises v2 for qualified Flow and Librarian owners and preserves their v1 defaults", async () => {
     const origin = "flow-node";
     const v1 = toolSpecForToolset("ask_human", origin);
     const qualified = toolSpecForToolset("ask_human", origin, undefined, "2");
 
     expect(qualified.description).toContain("Version 2");
     expect(qualified.inputSchema).not.toEqual(v1.inputSchema);
-    expect(toolSpecForToolset("ask_human", "librarian", undefined, "2").inputSchema)
-      .toEqual(toolSpecForToolset("ask_human", "librarian").inputSchema);
+    const librarianV1 = toolSpecForToolset("ask_human", "librarian");
+    const librarianV2 = toolSpecForToolset("ask_human", "librarian", undefined, "2");
+    expect(librarianV1.description).toContain("Structured Ask v1");
+    expect(librarianV2.description).toContain("Version 2");
+    expect(librarianV2.inputSchema).not.toEqual(librarianV1.inputSchema);
     const body = {
       requestKey: "layout",
       question: "Approve?",
