@@ -1,0 +1,495 @@
+// @vitest-environment jsdom
+
+import type { ComponentProps } from "react";
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
+import type {
+  SpaceDiscussionDetail,
+  SpaceDiscussionMessageDTO,
+} from "@/lib/spaces/types";
+import type { ScratchDetail } from "@/lib/scratch-runs/dialog";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { LibrarianPanel } from "@/components/librarian/librarian-panel";
+import { LibrarianProvider } from "@/components/librarian/librarian-provider";
+import { LibrarianTrigger } from "@/components/librarian/librarian-trigger";
+import { TranscriptView } from "@/components/run-transcript/transcript-view";
+import { ScratchConversation } from "@/components/scratch/scratch-conversation";
+import { DiscussionView } from "@/components/spaces/discussion-view";
+
+const { pathnameRef, spaceThreadState } = vi.hoisted(() => ({
+  pathnameRef: { value: "/" },
+  spaceThreadState: {
+    detail: null as SpaceDiscussionDetail | null,
+    messages: [] as SpaceDiscussionMessageDTO[],
+  },
+}));
+
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useFormatter: () => ({
+    number: (n: number) => String(n),
+  }),
+  useTranslations: (ns?: string) => {
+    const t = (key: string, values?: Record<string, unknown>) =>
+      values ? `${key}:${JSON.stringify(values)}` : key;
+
+    t.has = (key: string) => ns === "run.runStatus" && key === "Running";
+    t.raw = () => ({ codes: {} });
+
+    return t;
+  },
+}));
+vi.mock("next/navigation", () => ({
+  usePathname: () => pathnameRef.value,
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+}));
+vi.mock("@/components/feedback/feedback-provider", () => ({
+  useFeedback: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock("@/components/runs/run-stream-provider", () => ({
+  useRunPageStream: () => ({
+    eventCount: 0,
+    context: null,
+    liveness: "live",
+    reconnect: vi.fn(),
+  }),
+}));
+vi.mock("@/components/spaces/use-space-discussion", () => ({
+  readStoredSpaceDraft: () => "",
+  writeStoredSpaceDraft: () => {},
+  spaceNewDiscussionDraftKey: () => "draft-key",
+  useSpaceDiscussion: () => ({
+    detail: spaceThreadState.detail,
+    messages: spaceThreadState.messages,
+    hasMoreBefore: false,
+    loading: false,
+    loadingOlder: false,
+    accessLost: false,
+    sending: false,
+    turnBusy: false,
+    draft: "",
+    errorKey: null,
+    streamState: "live",
+    selectedProjectIds: [],
+    proposalAccessEpoch: 0,
+    retryableTurn: null,
+    setDraft: vi.fn(),
+    clearError: vi.fn(),
+    sendMessage: vi.fn(),
+    loadOlder: vi.fn(),
+    cancelTurn: vi.fn(),
+    retryTurn: vi.fn(),
+    toggleArchive: vi.fn(),
+    toggleProjectSelection: vi.fn(),
+    markReadThrough: vi.fn(),
+    previewBind: vi.fn(),
+    confirmBind: vi.fn(),
+  }),
+}));
+vi.mock("@/components/scratch/scratch-composer", () => ({
+  ScratchComposer: () =>
+    createElement("div", { "data-testid": "mock-composer" }),
+}));
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeBlock(
+  surface: InjectedMemoryBlock["surface"],
+  title = "Surface Fact",
+): InjectedMemoryBlock {
+  return {
+    snapshotId: `snap-${surface}`,
+    surface,
+    nodeAttemptId: null,
+    retrievalMode: "hybrid",
+    totalFacts: 1,
+    renderedChars: 80,
+    scopeCounts: { personal: 0, project: 1, company: 0, vault: 0 },
+    items: [
+      {
+        itemKey: `project:owned:${surface}`,
+        scope: "project",
+        masked: false,
+        title,
+        excerpt: "Excerpt text",
+        statusBadge: "note",
+        sourceHref: "/knowledge/rec-1",
+        recordId: "rec-1",
+        recordRevision: 1,
+        canMarkStale: true,
+        canEdit: false,
+        canForget: false,
+        canDismiss: true,
+      },
+    ],
+  };
+}
+
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  pathnameRef.value = "/";
+  container = document.createElement("div");
+  document.body.append(container);
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      close(): void {}
+    },
+  );
+});
+
+afterEach(() => {
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
+  it("TranscriptView renders collapsed InjectedMemoryDisclosure when message.injectedMemory is present", async () => {
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(TranscriptView, {
+            labels: {
+              thinking: "Thinking",
+              rawEvent: "Raw",
+              input: "Input",
+              result: "Result",
+              copy: "Copy",
+              copied: "Copied",
+              toolCount: (n, c) => `${n}:${c}`,
+            },
+            messages: [
+              {
+                id: "m1",
+                role: "assistant",
+                content: "Reply text",
+                createdAt: "2026-12-01T00:00:00.000Z",
+                injectedMemory: makeBlock("flow", "Flow Fact"),
+              },
+            ],
+          }),
+        );
+      });
+
+      const disclosure = container.querySelector(
+        '[data-testid="injected-memory-disclosure"]',
+      );
+
+      expect(disclosure).not.toBeNull();
+      expect(
+        disclosure!.querySelector('button[aria-expanded="false"]'),
+      ).not.toBeNull();
+      expect(container.textContent).not.toContain("Flow Fact");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("Space DiscussionView renders disclosure only on unrestricted assistant messages", async () => {
+    const detail: SpaceDiscussionDetail = {
+      discussion: {
+        id: "disc-1",
+        scopeKind: "space",
+        spaceId: "space-1",
+        projectId: null,
+        title: "Space Thread",
+        status: "open",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        lastEventSeq: "2",
+        archived: false,
+        readThroughSeq: "2",
+      },
+      activeTurn: null,
+      currentProposalId: null,
+      currentProposalRevision: null,
+      canSend: true,
+      canBind: false,
+    };
+
+    spaceThreadState.detail = detail;
+    spaceThreadState.messages = [
+      {
+        id: "sm-1",
+        discussionId: "disc-1",
+        seq: "1",
+        role: "assistant",
+        authorUserId: null,
+        turnId: "t-1",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        body: "Visible assistant reply",
+        restricted: false,
+        citations: [],
+        injectedMemory: makeBlock("space_discussion", "Space Fact"),
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+      {
+        id: "sm-2",
+        discussionId: "disc-1",
+        seq: "2",
+        role: "assistant",
+        authorUserId: null,
+        turnId: "t-2",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        body: "",
+        restricted: true,
+        citations: [],
+        injectedMemory: makeBlock("space_discussion", "Leaked Space Fact"),
+        createdAt: "2026-12-01T00:01:00.000Z",
+      },
+    ];
+
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(DiscussionView, {
+            viewerId: "user-1",
+            initialDetail: detail,
+            initialMessages: spaceThreadState.messages,
+            initialHasMoreBefore: false,
+            initialViewerRevision: 1,
+          }),
+        );
+      });
+
+      const disclosures = container.querySelectorAll(
+        '[data-testid="injected-memory-disclosure"]',
+      );
+
+      expect(disclosures).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("ScratchConversation renders disclosure from detail.messages", async () => {
+    const scratchDetail: ScratchDetail = {
+      run: {
+        id: "scr-1",
+        projectId: "proj-1",
+        projectSlug: "proj",
+        capabilityAgent: "claude",
+        runnerSnapshot: null,
+        status: "NeedsInput",
+        currentStepId: null,
+        startedAt: "2026-12-01T00:00:00.000Z",
+        endedAt: null,
+        createdByDisplayName: "Operator",
+      },
+      scratch: {
+        name: null,
+        workMode: "auto",
+        reasoningEffort: "high",
+        planMode: "off",
+        linkedIssueUrl: null,
+        baseBranch: "main",
+        baseCommit: "deadbeef",
+        targetBranch: null,
+        dialogStatus: "WaitingForUser",
+        errorCode: null,
+        errorMessage: null,
+      },
+      workspace: null,
+      messages: [
+        {
+          id: "u1",
+          runId: "scr-1",
+          sequence: 1,
+          role: "user",
+          content: "Explain the pool",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          delivery: "prompted",
+          injectedMemory: makeBlock("scratch", "Scratch Fact"),
+        },
+      ],
+      attachments: [],
+      pendingHitl: null,
+      terminalCause: null,
+      capabilityProfile: null,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(scratchDetail, { status: 200 })),
+    );
+
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ScratchConversation, { runId: "scr-1", canAct: true }),
+        );
+      });
+      await act(async () => {});
+
+      expect(
+        container.querySelector('[data-testid="injected-memory-disclosure"]'),
+      ).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("Personal Librarian renders InjectedMemoryDisclosure and sends includeWorkspaceKnowledge: false when toggled off", async () => {
+    const postCalls: Array<{ url: string; body: unknown }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+
+        if (init?.method === "POST" && url === "/api/librarian/messages") {
+          postCalls.push({ url, body: JSON.parse(String(init.body)) });
+
+          return Response.json({ message: {}, turn: null }, { status: 202 });
+        }
+        if (url.startsWith("/api/librarian/conversation")) {
+          return Response.json({
+            conversation: {
+              id: "c1",
+              runId: null,
+              resetState: "none",
+              readThroughSeq: "2",
+              lastSeq: "2",
+              historyGeneration: 1,
+              memoryEnabledNextSegment: true,
+              createdAt: "2026-12-01T00:00:00.000Z",
+            },
+            segment: {
+              id: "s1",
+              ordinal: 1,
+              startedAt: "2026-12-01T00:00:00.000Z",
+            },
+            indicator: { state: "none" },
+            availability: { state: "ready" },
+            currentWork: [],
+            attention: { count: 0, items: [] },
+            queuedMessages: [],
+            activeTurn: null,
+            pendingOperations: [],
+          });
+        }
+        if (url.startsWith("/api/librarian/messages")) {
+          return Response.json({
+            historyGeneration: 1,
+            currentSegmentId: "s1",
+            hasMore: false,
+            receiptAttachments: {},
+            messages: [
+              {
+                id: "lm-1",
+                seq: "1",
+                segmentId: "s1",
+                authorKind: "librarian",
+                body: "Here is the answer.",
+                masked: false,
+                deliveryState: "processed",
+                subject: null,
+                turnId: "lt-1",
+                card: null,
+                update: null,
+                taskChips: [],
+                usedMemoryItemIds: [],
+                injectedMemory: makeBlock("librarian", "Librarian Fact"),
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+          });
+        }
+
+        return new Response(null, { status: 204 });
+      },
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            LibrarianProvider,
+            {
+              ownerId: "owner-1",
+              initialIndicator: "none",
+            } as ComponentProps<typeof LibrarianProvider>,
+            createElement(LibrarianTrigger),
+            createElement(LibrarianPanel),
+          ),
+        );
+      });
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="librarian-trigger"]')
+          ?.click();
+      });
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {});
+      }
+
+      expect(
+        container.querySelector('[data-testid="injected-memory-disclosure"]'),
+      ).not.toBeNull();
+
+      const toggle = container.querySelector<HTMLElement>(
+        '[data-testid="librarian-include-workspace-knowledge"]',
+      );
+
+      expect(toggle).not.toBeNull();
+      const checkboxInput = toggle!.querySelector<HTMLInputElement>(
+        'input[type="checkbox"]',
+      );
+
+      expect(checkboxInput).not.toBeNull();
+      expect(checkboxInput!.checked).toBe(true);
+
+      await act(async () => {
+        checkboxInput!.click();
+      });
+      expect(checkboxInput!.checked).toBe(false);
+
+      const composer = container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="librarian-composer"]',
+      )!;
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!;
+
+      await act(async () => {
+        setValue.call(composer, "Remember my preference");
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      const sendBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="librarian-send"]',
+      )!;
+
+      await act(async () => {
+        sendBtn.click();
+      });
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {});
+      }
+
+      expect(postCalls).toHaveLength(1);
+      expect(postCalls[0]!.body).toMatchObject({
+        body: "Remember my preference",
+        subject: { includeWorkspaceKnowledge: false },
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});

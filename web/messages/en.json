@@ -425,7 +425,7 @@
     "switchProjects": "Projects",
     "switchLabel": "Home surface",
     "incoming": "Incoming requests",
-    "knowledge": "Knowledge"
+    "knowledge": "Memory & Knowledge"
   },
   "studio": {
     "catalog": {
@@ -2589,7 +2589,11 @@
     "rejectReason": "Reason",
     "reviewInInbox": "Open review in Inbox",
     "emptyProposals": "No proposals.",
-    "structuredKnowledge": "Structured knowledge records"
+    "structuredKnowledge": "Structured knowledge records",
+    "recentRecordsTitle": "Recent memory & indexed sources",
+    "enableBrainTitle": "Project Brain indexing is off",
+    "enableBrainBody": "Enable Project Brain to index project sources and populate ambient memory.",
+    "enableBrain": "Enable Project Brain"
   },
   "newtask": {
     "title": "New task",
@@ -3003,6 +3007,11 @@
     "closeAndSync": "Close & sync from upstream"
   },
   "run": {
+    "memorySummary": {
+      "title": "Memory context",
+      "attemptHeading": "Attempt {attemptId}",
+      "legacyHashNote": "Legacy agent memory hash: {hash}"
+    },
     "originalInput": {
       "title": "Original delegated input",
       "origin": "Originating execution",
@@ -7221,7 +7230,8 @@
     "memoryProjectSlug": "Project slug",
     "memorySave": "Save",
     "memoryCancelEdit": "Cancel edit",
-    "memoryError": "Memory could not be changed. Review its current state and try again."
+    "memoryError": "Memory could not be changed. Review its current state and try again.",
+    "includeWorkspaceKnowledge": "Include workspace knowledge"
   },
   "operationalAgents": {
     "title": "Operation result",
@@ -8133,10 +8143,11 @@
       "legacy": "Legacy memory before vault activation",
       "awaiting_cutover": "Awaiting vault activation"
     },
-    "reviewWorkspace": "Awaiting review",
+    "reviewWorkspace": "Reviews",
     "agentMemory": "Agent memory",
     "inboxLink": "Open Inbox",
-    "title": "Company Brain",
+    "title": "Memory & Knowledge",
+    "browseSearch": "Browse & Search",
     "eyebrow": "Knowledge and evidence",
     "subtitle": "Inspect assertions, their sources and review decisions. Ownership and access are separate.",
     "navigation": "Knowledge navigation",
@@ -8435,7 +8446,35 @@
       "errorDuplicateContent": "An active record with identical content already exists.",
       "errorHumanOnly": "Direct knowledge authoring is restricted to authenticated human users.",
       "errorIdempotencyMismatch": "This save key was already used with different content. Retry to save."
-    }
+    },
+    "addNote": "Add note",
+    "editRecord": "Edit",
+    "markStale": "Mark stale",
+    "markCurrent": "Mark current",
+    "markedCurrent": "Marked as current.",
+    "openPersonalMemory": "Open Personal Memory",
+    "verificationDetails": "Verification details",
+    "confirmationDecisionId": "Confirmation decision",
+    "acceptAndConfirm": "Accept & Confirm",
+    "acceptWithoutConfirming": "Accept without confirming",
+    "acceptedAndConfirmedToast": "Proposal accepted and confirmed.",
+    "acceptedToast": "Proposal accepted.",
+    "rejectedToast": "Proposal rejected.",
+    "decisionReasonPlaceholder": "Explain the review decision…",
+    "titlePlaceholder": "Short descriptive title",
+    "assertionPlaceholder": "Write the assertion or rule clearly…",
+    "witnessReferencePlaceholder": "Paste an exact witness ID or pick one above",
+    "sourceTitlePlaceholder": "Title for the captured source",
+    "sourceTextPlaceholder": "Paste supporting source text…",
+    "missingReasonPlaceholder": "Explain why supporting evidence is absent…",
+    "limitationsPlaceholder": "Note scope limits or caveats…",
+    "witnessPickerSearchLabel": "Search recent evidence",
+    "witnessPickerSearchPlaceholder": "Filter by ID, selector, or source version…",
+    "witnessPickerBrowse": "Search witnesses",
+    "witnessPickerResultsLabel": "Matching evidence witnesses",
+    "witnessPickerEmpty": "No accessible evidence witnesses matched.",
+    "witnessPickerError": "Could not load evidence witnesses.",
+    "enableBrainSuccess": "Project Brain enabled."
   },
   "findings": {
     "title": "Evidence-linked findings",

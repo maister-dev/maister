@@ -30,10 +30,18 @@ import {
   knowledgeProposalInputSchema,
   knowledgeMutationReceiptSchema,
 } from "@/lib/brain/knowledge-write-types";
-import { knowledgeWitnessSchema } from "@/lib/brain/knowledge-read-types";
+import {
+  knowledgeWitnessSchema,
+  knowledgeWitnessSummarySchema,
+} from "@/lib/brain/knowledge-read-types";
 import { MaisterError } from "@/lib/errors-core";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { useIsClient } from "@/lib/use-is-client";
+
+export type KnowledgeWitnessSummary = Omit<
+  KnowledgeWitnessDto,
+  "excerpt" | "excerptTruncated"
+>;
 
 type WitnessLink = Readonly<{
   relation: KnowledgeDraft["evidence"][number]["relation"];
@@ -73,10 +81,12 @@ export function KnowledgeProposalForm({
   owners,
   record,
   inheritedOwner,
+  initialWitnesses = [],
 }: {
   owners: readonly KnowledgeOwnerChoice[];
   record?: KnowledgeRecordDto;
   inheritedOwner?: KnowledgeOwnerChoice;
+  initialWitnesses?: readonly KnowledgeWitnessSummary[];
 }): ReactElement {
   const t = useTranslations("knowledge");
   const router = useRouter();
@@ -93,7 +103,73 @@ export function KnowledgeProposalForm({
   const [witnessStatus, setWitnessStatus] = useState<
     "idle" | "loading" | "unavailable"
   >("idle");
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerItems, setPickerItems] =
+    useState<readonly KnowledgeWitnessSummary[]>(initialWitnesses);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerError, setPickerError] = useState(false);
+  const [pickerSearched, setPickerSearched] = useState(
+    initialWitnesses.length > 0,
+  );
   const needsWitnessInspection = witnessId.trim() !== "" && witness === null;
+
+  async function searchWitnesses(): Promise<void> {
+    if (pickerBusy) return;
+    setPickerBusy(true);
+    setPickerError(false);
+    try {
+      const params = new URLSearchParams();
+      const q = pickerQuery.trim();
+
+      if (q) params.set("q", q);
+      const ownerParam = inheritedOwner?.value ?? selectedOwner;
+
+      if (ownerParam) params.set("owner", ownerParam);
+      const response = await fetch(
+        `/api/knowledge/witnesses${params.size ? `?${params.toString()}` : ""}`,
+        { cache: "no-store" },
+      );
+
+      if (!response.ok) {
+        setPickerError(true);
+
+        return;
+      }
+
+      const payload: unknown = await response.json();
+      const rawItems =
+        typeof payload === "object" &&
+        payload !== null &&
+        "items" in payload &&
+        Array.isArray(payload.items)
+          ? payload.items
+          : [];
+      const parsedItems: KnowledgeWitnessSummary[] = [];
+
+      for (const entry of rawItems) {
+        const parsed = knowledgeWitnessSummarySchema.safeParse(entry);
+
+        if (parsed.success) parsedItems.push(parsed.data);
+      }
+
+      setPickerItems(parsedItems);
+      setPickerSearched(true);
+    } catch {
+      setPickerError(true);
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
+  function selectPickerWitness(item: KnowledgeWitnessSummary): void {
+    setWitnessId(item.id);
+    setWitness({
+      ...item,
+      excerpt: null,
+      excerptTruncated: false,
+    });
+    setWitnessStatus("idle");
+  }
 
   async function inspectWitness() {
     if (!witnessId.trim() || witnessStatus === "loading") return;
@@ -268,8 +344,8 @@ export function KnowledgeProposalForm({
         ) : (
           <SelectField
             required
-            aria-label={t("owner")}
             errorMessage={ownerError ? t("chooseOwner") : undefined}
+            label={t("owner")}
             name="owner"
             options={[
               { value: "", label: t("chooseOwner"), disabled: true },
@@ -278,6 +354,7 @@ export function KnowledgeProposalForm({
                 label: owner.projectName ?? t("company"),
               })),
             ]}
+            placeholder={t("chooseOwner")}
             size="sm"
             value={selectedOwner}
             onChange={(nextValue) => {
@@ -289,14 +366,16 @@ export function KnowledgeProposalForm({
         <TextField
           required
           defaultValue={record?.title ?? ""}
+          font="sans"
           label={t("titleLabel")}
           maxLength={256}
           name="title"
+          placeholder={t("titlePlaceholder")}
         />
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField
-            aria-label={t("kind")}
             defaultValue={record?.kind ?? "assertion"}
+            label={t("kind")}
             name="kind"
             options={[
               ...KNOWLEDGE_KINDS.map((kind) => ({
@@ -307,8 +386,8 @@ export function KnowledgeProposalForm({
             size="sm"
           />
           <SelectField
-            aria-label={t("basis")}
             defaultValue={record?.basis ?? "inferred"}
+            label={t("basis")}
             name="basis"
             options={[
               ...["inferred", "observed", "unknown"].map((basis) => ({
@@ -321,18 +400,83 @@ export function KnowledgeProposalForm({
         </div>
         <TextareaField
           required
-          aria-label={t("assertion")}
           defaultValue={record?.assertion ?? ""}
+          font="sans"
+          label={t("assertion")}
           maxLength={32000}
           name="assertion"
+          placeholder={t("assertionPlaceholder")}
           rows={7}
           size="sm"
         />
-        <div className="space-y-2 rounded-lg border border-line p-3">
+        <div
+          className="space-y-3 rounded-lg border border-line p-3"
+          data-testid="witness-picker"
+        >
+          <div className="flex flex-wrap items-end gap-2">
+            <TextField
+              className="min-w-[220px] flex-1"
+              disabled={pickerBusy}
+              font="sans"
+              label={t("witnessPickerSearchLabel")}
+              maxLength={256}
+              placeholder={t("witnessPickerSearchPlaceholder")}
+              size="sm"
+              testId="witness-picker-search"
+              value={pickerQuery}
+              onChange={setPickerQuery}
+            />
+            <Button
+              data-testid="witness-picker-browse"
+              isPending={pickerBusy}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onPress={() => void searchWitnesses()}
+            >
+              {t("witnessPickerBrowse")}
+            </Button>
+          </div>
+          {pickerError ? (
+            <p className="text-xs text-danger" role="alert">
+              {t("witnessPickerError")}
+            </p>
+          ) : null}
+          {pickerItems.length > 0 ? (
+            <ul
+              aria-label={t("witnessPickerResultsLabel")}
+              className="max-h-44 divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas"
+            >
+              {pickerItems.map((item) => (
+                <li key={item.id}>
+                  <Button
+                    fullWidth
+                    className="h-auto flex-col items-start justify-start gap-0.5 rounded-none px-3 py-2 text-left text-xs font-normal whitespace-normal"
+                    data-testid={`witness-option-${item.id}`}
+                    type="button"
+                    variant="ghost"
+                    onPress={() => selectPickerWitness(item)}
+                  >
+                    <span className="font-medium text-ink">
+                      {item.selector || item.sourceVersion || item.id}
+                    </span>
+                    <span className="font-mono text-[11px] text-mute">
+                      {item.id} · {t(`state.${item.availability}`)}
+                    </span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : pickerSearched && !pickerBusy ? (
+            <p className="text-xs text-mute" role="status">
+              {t("witnessPickerEmpty")}
+            </p>
+          ) : null}
           <TextField
             disabled={witnessStatus === "loading"}
             label={t("witnessReference")}
             maxLength={128}
+            placeholder={t("witnessReferencePlaceholder")}
             value={witnessId}
             onChange={(value) => {
               setWitnessId(value);
@@ -380,22 +524,28 @@ export function KnowledgeProposalForm({
         </div>
         <p className="text-sm text-mute">{t("capturedHint")}</p>
         <TextField
+          font="sans"
           label={t("sourceTitle")}
           maxLength={256}
           name="sourceTitle"
+          placeholder={t("sourceTitlePlaceholder")}
         />
         <TextareaField
-          aria-label={t("sourceText")}
+          font="sans"
+          label={t("sourceText")}
           maxLength={32000}
           name="sourceText"
+          placeholder={t("sourceTextPlaceholder")}
           rows={5}
           size="sm"
         />
         <p className="text-sm text-mute">{t("missingHint")}</p>
         <TextareaField
-          aria-label={t("missingReason")}
+          font="sans"
+          label={t("missingReason")}
           maxLength={1000}
           name="missingReason"
+          placeholder={t("missingReasonPlaceholder")}
           rows={2}
           size="sm"
         />
@@ -416,9 +566,11 @@ export function KnowledgeProposalForm({
           >{`${t("retainLimitation")}: ${entry}`}</CheckboxField>
         ))}
         <TextareaField
-          aria-label={t("limitations")}
+          font="sans"
+          label={t("limitations")}
           maxLength={1000}
           name="limitations"
+          placeholder={t("limitationsPlaceholder")}
           rows={3}
           size="sm"
         />

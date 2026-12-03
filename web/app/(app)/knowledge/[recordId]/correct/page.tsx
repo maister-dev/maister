@@ -14,6 +14,7 @@ import { getDb } from "@/lib/db/client";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { knowledgeRecordActions } from "@/lib/brain/knowledge-ui";
 import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
+import { listKnowledgeWitnesses } from "@/lib/brain/knowledge-witnesses";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge");
@@ -34,29 +35,34 @@ export default async function KnowledgeCorrectionPage({
 
   const view = await knowledgeReferenceView(async () => {
     const record = await getKnowledgeRecord(db, principal, { recordId });
-    const actions = await knowledgeRecordActions(
-      db,
-      principal,
-      record.owner,
-      recordId,
-    );
+    const [actions, initialWitnesses] = await Promise.all([
+      knowledgeRecordActions(db, principal, record.owner, recordId),
+      listKnowledgeWitnesses(db, principal, {
+        owner: record.owner,
+        limit: 15,
+      }).catch(() => []),
+    ]);
 
-    return { record, actions };
+    return { record, actions, initialWitnesses };
   });
 
   if (view.state === "unavailable" || !view.value.actions.propose)
     return <KnowledgeUnavailable />;
-  const { record } = view.value;
+  const { record, initialWitnesses } = view.value;
 
   return (
     <>
-      <KnowledgeHeader title={t("correctionTitle")} />
+      <KnowledgeHeader activeTab="browse" title={t("correctionTitle")} />
       {record.assertionTruncated ? (
         <p className={`${knowledgePanelClass} text-sm text-mute`}>
           {t("truncatedCorrection")}
         </p>
       ) : (
-        <KnowledgeProposalForm owners={[]} record={record} />
+        <KnowledgeProposalForm
+          initialWitnesses={initialWitnesses}
+          owners={[]}
+          record={record}
+        />
       )}
     </>
   );

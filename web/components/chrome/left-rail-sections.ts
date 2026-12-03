@@ -17,7 +17,11 @@ type RailNavigationLabelKey =
   | "users"
   | "work";
 
-export const PRODUCT_RAIL_SECTION_IDS = ["inbox", "activity"] as const;
+export const PRODUCT_RAIL_SECTION_IDS = [
+  "inbox",
+  "knowledge",
+  "activity",
+] as const;
 
 export function selectProductRailSections(
   sections: readonly LeftRailNavSection[],

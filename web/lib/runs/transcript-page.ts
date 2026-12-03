@@ -2,12 +2,14 @@ import "server-only";
 
 import type { SQL } from "drizzle-orm";
 import type { TranscriptMessage } from "@/components/run-transcript/transcript-view";
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { ContextSnapshot } from "./context-snapshot";
 
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
@@ -19,9 +21,14 @@ import {
   readContextSnapshot,
   readCurrentAttemptId,
 } from "@/lib/runs/context-reader";
-import { projectRunTranscript } from "@/lib/runs/run-transcript-projector";
+import {
+  mapInjectedMemoryAnchors,
+  projectRunTranscript,
+} from "@/lib/runs/run-transcript-projector";
 
 export type TranscriptPageMessage = TranscriptMessage & {
+  attemptId: string | null;
+  injectedMemory?: InjectedMemoryBlock | null;
   preview?: { originalBytes: number; fullContentHref: string };
 };
 export type TranscriptPage = {
@@ -162,6 +169,7 @@ export async function readTranscriptPage(
     throw invalid("invalid_query");
   const node = query.node ?? null;
   const runScope = query.scope === "run";
+
   if (
     query.scope !== undefined &&
     (!runScope ||
@@ -203,6 +211,7 @@ export async function readTranscriptPage(
   const page = await db.transaction(
     (tx) =>
       readWindow(tx, {
+        userId,
         runId,
         node,
         query,
@@ -210,7 +219,7 @@ export async function readTranscriptPage(
         empty,
         contextForCurrentAttempt: runScope && access.run.runKind === "flow",
       }),
-    { isolationLevel: "repeatable read", accessMode: "read only" },
+    { isolationLevel: "repeatable read" },
   );
 
   await authorizePeekRun(userId, runId);
@@ -285,6 +294,7 @@ async function projectCapturedHead(
 async function readWindow(
   db: ReadDb,
   input: {
+    userId: string;
     runId: string;
     node: string | null;
     query: Record<string, string>;
@@ -293,7 +303,7 @@ async function readWindow(
     contextForCurrentAttempt: boolean;
   },
 ): Promise<TranscriptPage> {
-  const { runId, node, query, limit } = input;
+  const { userId, runId, node, query, limit } = input;
   const attempts = node
     ? await db.execute<{ id: string }>(
         sql`SELECT id FROM node_attempts WHERE run_id=${runId} AND node_id=${node} ORDER BY attempt DESC LIMIT 1`,
@@ -410,40 +420,139 @@ async function readWindow(
     afterCursor: encode(last, "after"),
     window: { before: encode(first, "lower"), after: encode(last, "upper") },
   });
-  const admitted: { row: Metadata; preview: boolean }[] = [];
+  const injectedBlocks =
+    rows.rows.length > 0
+      ? await loadInjectedMemoryForViewer(
+          db as unknown as Parameters<typeof loadInjectedMemoryForViewer>[0],
+          userId,
+          attemptId
+            ? { kind: "node_attempts", runId, attemptIds: [attemptId] }
+            : { kind: "run", runId },
+        )
+      : [];
+  const blockBytesBySnapshotId = new Map<string, number>();
+
+  for (const block of injectedBlocks) {
+    blockBytesBySnapshotId.set(
+      block.snapshotId,
+      Buffer.byteLength(JSON.stringify(block)),
+    );
+  }
+
+  type AdmittedRow = {
+    row: Metadata;
+    baseBytes: number;
+    individualEnvelope: number;
+    preview: boolean;
+  };
+  let chronological: AdmittedRow[] = [];
   let messageBytes = 0;
 
   // Admit in the database's traversal direction. In particular the initial
   // DESC read spends its budget on the newest records, not the oldest of 100.
   for (const row of rows.rows) {
-    const fullBytes =
+    const baseBytes =
       Buffer.byteLength(JSON.stringify(messageOf(row, ""))) - 2 + row.wireBytes;
     const individualEnvelope = Buffer.byteLength(
       JSON.stringify(pageBoundary(row, row)),
     );
-    const preview = fullBytes + individualEnvelope > TRANSCRIPT_PAGE_BYTES;
-    const size = preview ? PREVIEW_MESSAGE_BYTES : fullBytes;
-    const first = ascending ? (admitted[0]?.row ?? row) : row;
-    const last = ascending ? row : (admitted[0]?.row ?? row);
+
+    if (injectedBlocks.length === 0) {
+      const preview = baseBytes + individualEnvelope > TRANSCRIPT_PAGE_BYTES;
+      const size = preview ? PREVIEW_MESSAGE_BYTES : baseBytes;
+      const first = ascending ? (chronological[0]?.row ?? row) : row;
+      const last = ascending ? row : (chronological.at(-1)?.row ?? row);
+      const responseBytes =
+        Buffer.byteLength(JSON.stringify(pageBoundary(first, last))) +
+        messageBytes +
+        size +
+        chronological.length;
+
+      // A cumulative limit is a page boundary, never a reason to replace an
+      // otherwise complete record with an empty or partial preview.
+      if (responseBytes > TRANSCRIPT_PAGE_BYTES) break;
+      const entry: AdmittedRow = {
+        row,
+        baseBytes,
+        individualEnvelope,
+        preview,
+      };
+
+      chronological = ascending
+        ? [...chronological, entry]
+        : [entry, ...chronological];
+      messageBytes += size;
+      continue;
+    }
+
+    const candidateEntry: AdmittedRow = {
+      row,
+      baseBytes,
+      individualEnvelope,
+      preview: false,
+    };
+    const candidateChronological = ascending
+      ? [...chronological, candidateEntry]
+      : [candidateEntry, ...chronological];
+    const anchored = mapInjectedMemoryAnchors(
+      candidateChronological.map((item) => ({
+        id: item.row.id,
+        role: item.row.role,
+        attemptId: item.row.nodeAttemptId,
+      })),
+      injectedBlocks,
+    );
+
+    let demoted = false;
+    let nextMessageBytes = 0;
+    const nextChronological: AdmittedRow[] = [];
+
+    for (let idx = 0; idx < candidateChronological.length; idx += 1) {
+      const item = candidateChronological[idx]!;
+      const isNewRow = ascending
+        ? idx === candidateChronological.length - 1
+        : idx === 0;
+      const block = anchored.get(item.row.id);
+      const blockBytes = block
+        ? (blockBytesBySnapshotId.get(block.snapshotId) ?? 0)
+        : 0;
+      const fullBytes = item.baseBytes + blockBytes;
+      const preview =
+        fullBytes + item.individualEnvelope > TRANSCRIPT_PAGE_BYTES;
+
+      if (!isNewRow && !item.preview && preview) {
+        demoted = true;
+        break;
+      }
+
+      nextMessageBytes += preview
+        ? PREVIEW_MESSAGE_BYTES + blockBytes
+        : fullBytes;
+      nextChronological.push({ ...item, preview });
+    }
+
+    if (demoted) break;
+
+    const first = nextChronological[0]!.row;
+    const last = nextChronological.at(-1)!.row;
     const responseBytes =
       Buffer.byteLength(JSON.stringify(pageBoundary(first, last))) +
-      messageBytes +
-      size +
-      admitted.length;
+      nextMessageBytes +
+      (nextChronological.length - 1);
 
     // A cumulative limit is a page boundary, never a reason to replace an
     // otherwise complete record with an empty or partial preview.
     if (responseBytes > TRANSCRIPT_PAGE_BYTES) break;
-    admitted.push({ row, preview });
-    messageBytes += size;
+    chronological = nextChronological;
+    messageBytes = nextMessageBytes;
   }
-  if (!admitted.length) return envelope;
-  const chronological = ascending ? admitted : admitted.toReversed();
+  if (!chronological.length) return envelope;
   const messages = await readMessageBodies(
     db,
     runId,
     chronological,
     query.scope === "run" ? "run" : "native",
+    injectedBlocks,
   );
   const first = chronological[0].row;
   const last = chronological.at(-1)!.row;
@@ -483,8 +592,19 @@ function positionOf(row: Position): Position {
   };
 }
 
-function messageOf(row: Metadata, content: string): TranscriptPageMessage {
-  return { id: row.id, role: row.role, content, createdAt: row.createdAt };
+function messageOf(
+  row: Metadata,
+  content: string,
+  injectedMemory: InjectedMemoryBlock | null = null,
+): TranscriptPageMessage {
+  return {
+    id: row.id,
+    role: row.role,
+    content,
+    createdAt: row.createdAt,
+    attemptId: row.nodeAttemptId,
+    injectedMemory,
+  };
 }
 
 function previewContent(): SQL {
@@ -515,6 +635,7 @@ async function readMessageBodies(
   runId: string,
   records: { row: Metadata; preview: boolean }[],
   scope: "run" | "native",
+  injectedBlocks: readonly InjectedMemoryBlock[],
 ): Promise<TranscriptPageMessage[]> {
   const bodies = await db.execute<{ id: string; content: string }>(
     sql`SELECT m.id,CASE WHEN a.preview THEN ${previewContent()} ELSE m.content END AS content FROM run_messages m JOIN (VALUES ${sql.join(
@@ -527,6 +648,14 @@ async function readMessageBodies(
     db,
     runId,
     records.map(({ row }) => row.id),
+  );
+  const memoryByMessageId = mapInjectedMemoryAnchors(
+    records.map(({ row }) => ({
+      id: row.id,
+      role: row.role,
+      attemptId: row.nodeAttemptId,
+    })),
+    injectedBlocks,
   );
 
   return records.map(({ row, preview }): TranscriptPageMessage => {
@@ -550,9 +679,11 @@ async function readMessageBodies(
       measurement
         ? JSON.stringify({ ...JSON.parse(body), ...measurement })
         : body,
+      memoryByMessageId.get(row.id) ?? null,
     );
 
     const params = new URLSearchParams();
+
     if (scope === "run") params.set("scope", "run");
     if (row.nodeAttemptId) params.set("attempt", row.nodeAttemptId);
 

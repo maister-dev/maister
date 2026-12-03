@@ -59,11 +59,11 @@ describe("buildLeftRailSections", () => {
 });
 
 describe("selectProductRailSections", () => {
-  it("keeps only Inbox and Activity in that order and hides all engineering and admin sections", () => {
+  it("keeps Inbox, Memory & Knowledge, and Activity in that order and hides all engineering and admin sections", () => {
     const adminSections = buildLeftRailSections(label, "admin");
 
     expect(
       selectProductRailSections(adminSections).map((section) => section.id),
-    ).toEqual(["inbox", "activity"]);
+    ).toEqual(["inbox", "knowledge", "activity"]);
   });
 });

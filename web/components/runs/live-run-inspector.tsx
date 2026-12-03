@@ -66,6 +66,8 @@ export function LiveRunInspector({
   liveCost,
   liveWallClock,
   facts,
+  initialMemoryContext,
+  memorySummaryEnabled = true,
   ...rest
 }: LiveRunInspectorProps): ReactElement {
   const live = isLiveRunStatus(runStatus);
@@ -237,6 +239,9 @@ export function LiveRunInspector({
         {...rest}
         changeSummary={changeSummary}
         facts={liveFacts}
+        initialMemoryContext={initialMemoryContext}
+        memorySummaryEnabled={memorySummaryEnabled}
+        runStatus={runStatus}
         stale={stale}
       />
     </>

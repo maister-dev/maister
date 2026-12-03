@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ScratchDetail } from "@/lib/scratch-runs/dialog";
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 
 import { eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
@@ -9,6 +10,8 @@ import pino from "pino";
 import { isAcpContextFailureReason } from "../../../../../runtime/acp-context-failure";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { isBrainSchemaApplied } from "@/lib/brain/guard";
+import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -209,16 +212,19 @@ function publicCapabilityProfile(
 // The documented `ScratchMessage`: a message row also carries ledger and
 // projection handles (`steer_command_id`, `prompt_dispatch_key`) the browser
 // has no use for.
-function publicMessage(row: {
-  id: string;
-  runId: string;
-  sequence: number;
-  role: string;
-  content: string;
-  supervisorEventId: string | null;
-  createdAt: Date;
-  delivery: string | null;
-}) {
+function publicMessage(
+  row: {
+    id: string;
+    runId: string;
+    sequence: number;
+    role: string;
+    content: string;
+    supervisorEventId: string | null;
+    createdAt: Date;
+    delivery: string | null;
+  },
+  injectedMemory: InjectedMemoryBlock | null = null,
+) {
   return {
     id: row.id,
     runId: row.runId,
@@ -228,6 +234,7 @@ function publicMessage(row: {
     supervisorEventId: row.supervisorEventId,
     createdAt: row.createdAt,
     delivery: row.delivery,
+    injectedMemory,
   };
 }
 
@@ -392,12 +399,65 @@ export async function GET(
         (row: PendingHitlRow) => row.respondedAt === null,
       ) as PendingHitlRow | undefined) ?? null;
 
-    const messages = [...messageRows]
-      .sort(
-        (a: { sequence: number }, b: { sequence: number }) =>
-          a.sequence - b.sequence,
-      )
-      .map(publicMessage);
+    const sortedRows = [...messageRows].sort(
+      (a: { sequence: number }, b: { sequence: number }) =>
+        a.sequence - b.sequence,
+    );
+    const injectedMemoryByMessageId = new Map<string, InjectedMemoryBlock>();
+
+    if (sortedRows.length > 0 && (await isBrainSchemaApplied(getDb()))) {
+      const messageIds = sortedRows.map((row: { id: string }) => row.id);
+      const blocks = await loadInjectedMemoryForViewer(
+        getDb(),
+        sessionUser.id,
+        {
+          kind: "scratch_messages",
+          runId,
+          messageIds,
+        },
+      );
+
+      if (blocks.length > 0) {
+        const snapRows = (
+          await getDb().execute(sql`
+            SELECT id, scratch_message_id
+            FROM brain_snapshots
+            WHERE id IN (${sql.join(
+              blocks.map((block) => sql`${block.snapshotId}`),
+              sql`, `,
+            )})
+              AND run_id = ${runId}
+              AND scratch_message_id IS NOT NULL
+          `)
+        ).rows;
+        const blockBySnapId = new Map(blocks.map((b) => [b.snapshotId, b]));
+
+        for (const snapRow of snapRows) {
+          const messageId =
+            typeof snapRow.scratch_message_id === "string"
+              ? snapRow.scratch_message_id
+              : null;
+          const block = blockBySnapId.get(String(snapRow.id));
+
+          if (messageId && block) {
+            injectedMemoryByMessageId.set(messageId, block);
+          }
+        }
+      }
+    }
+
+    const messages = sortedRows.map(
+      (row: {
+        id: string;
+        runId: string;
+        sequence: number;
+        role: string;
+        content: string;
+        supervisorEventId: string | null;
+        createdAt: Date;
+        delivery: string | null;
+      }) => publicMessage(row, injectedMemoryByMessageId.get(row.id) ?? null),
+    );
     const markers = messages.flatMap((message) => {
       if (message.role !== "system") return [];
       const marker = parseScratchMessageContent("system", message.content);

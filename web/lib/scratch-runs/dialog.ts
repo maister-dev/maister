@@ -1,5 +1,6 @@
 import type { TerminalCause } from "@/lib/domain-events/taxonomy";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+import type { InjectedMemoryBlockView } from "@/components/brain/injected-memory-disclosure";
 import type { WorkbenchLifecycleActionId } from "@/lib/workbench-lifecycle/policy";
 import type { WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import type { HitlAnswerState } from "@/lib/hitl-response-contract";
@@ -36,6 +37,7 @@ export type ScratchMessage = {
   createdAt: string;
   // ADR-182: how a user row reached the agent (null on older and non-user rows).
   delivery?: ScratchMessageDelivery | null;
+  injectedMemory?: InjectedMemoryBlockView | null;
 };
 
 export type ScratchMessageDelivery = "queued" | "prompted" | "steered";

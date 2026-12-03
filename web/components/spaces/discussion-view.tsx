@@ -29,6 +29,7 @@ import { SpaceProposalCard } from "./space-proposal-card";
 import { DiscussionBindModal } from "./discussion-bind-modal";
 import { useSpaceDiscussion } from "./use-space-discussion";
 
+import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
 import { TextareaField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
@@ -415,6 +416,16 @@ export function DiscussionView({
                       </span>
                     ))}
                   </div>
+                ) : null}
+
+                {!message.restricted &&
+                message.role === "assistant" &&
+                message.injectedMemory &&
+                message.injectedMemory.items.length > 0 ? (
+                  <InjectedMemoryDisclosure
+                    block={message.injectedMemory}
+                    className="mt-2.5"
+                  />
                 ) : null}
               </article>
             );

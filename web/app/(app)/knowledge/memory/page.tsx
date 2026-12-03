@@ -11,6 +11,7 @@ import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { LegacyMemoryReader } from "@/components/agents/legacy-memory-reader";
+import { PersonalMemoryTrigger } from "@/components/brain/knowledge-decision-controls";
 import {
   KnowledgeHeader,
   knowledgePanelClass,
@@ -156,8 +157,11 @@ export default async function AgentMemoryPage({
 
   return (
     <>
-      <KnowledgeHeader title={t("agentMemory")} />
-      <p className="mb-4 text-sm text-mute">{t("personalMemoryLocation")}</p>
+      <KnowledgeHeader activeTab="memory" title={t("agentMemory")} />
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <PersonalMemoryTrigger />
+        <p className="text-sm text-mute">{t("personalMemoryLocation")}</p>
+      </div>
       {!location ? (
         <ListFilterControls
           applied={{

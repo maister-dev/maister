@@ -7,6 +7,7 @@ import type {
   KnowledgeTransaction,
 } from "./knowledge-access";
 
+import { cache } from "react";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
@@ -166,6 +167,62 @@ export async function knowledgeRecordActions(
       confirm: actions.confirm && grants.includes("knowledge:confirm"),
     };
   });
+}
+
+export const resolveKnowledgeOwnerName = cache(
+  async (db: KnowledgeDatabase, owner: Owner): Promise<string | null> => {
+    if (owner.kind === "company") return null;
+    try {
+      const row = (
+        await db.execute(
+          sql`SELECT name FROM projects WHERE id=${owner.projectId} LIMIT 1`,
+        )
+      ).rows[0];
+
+      return typeof row?.name === "string" && row.name.trim().length > 0
+        ? row.name
+        : null;
+    } catch {
+      return null;
+    }
+  },
+);
+
+export async function readKnowledgeProvenanceMap(
+  db: KnowledgeDatabase,
+  items: ReadonlyArray<{ id: string; revision: number }>,
+): Promise<ReadonlyMap<string, string>> {
+  const result = new Map<string, string>();
+
+  if (items.length === 0) return result;
+  const pairs = sql.join(
+    items.map((item) => sql`(${item.id}, ${item.revision})`),
+    sql`, `,
+  );
+
+  try {
+    const rows = (
+      await db.execute(
+        sql`SELECT record_id, provenance FROM brain_record_revisions WHERE (record_id, revision) IN (${pairs})`,
+      )
+    ).rows;
+
+    for (const row of rows) {
+      if (
+        typeof row.record_id === "string" &&
+        typeof row.provenance === "string"
+      ) {
+        result.set(row.record_id, row.provenance);
+      }
+    }
+  } catch (error) {
+    log.warn(
+      { err: error instanceof Error ? error.message : String(error) },
+      "[KnowledgeUi.provenance] failed to read provenance batch",
+    );
+  }
+
+  return result;
 }
 
 /** Existence-safe page state for an unavailable reference; unrelated failures reach the route boundary. */

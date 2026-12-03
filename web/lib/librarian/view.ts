@@ -1,10 +1,11 @@
 import "server-only";
 
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { Db } from "@/lib/execution-host/db";
 import type { LibrarianMessageRow, LibrarianTurnRow } from "@/lib/db/schema";
 import type { LibrarianSubject } from "./types";
 
-import { and, asc, desc, eq, gt, inArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 
 import { privateQuestionView } from "./questions";
 import { librarianTurnRef } from "./admission";
@@ -32,6 +33,7 @@ import {
 } from "./read-models";
 import { visibleLibrarianTurnSources } from "./disclosed-context";
 
+import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import {
   librarianCards,
   librarianConversations,
@@ -76,6 +78,7 @@ export type LibrarianMessageDto = {
   update: LibrarianUpdateDto | null;
   taskChips: never[];
   usedMemoryItemIds: string[];
+  injectedMemory: InjectedMemoryBlock | null;
   createdAt: string;
 };
 
@@ -118,6 +121,7 @@ export function librarianMessageDto(
     update?: LibrarianUpdateDto | null;
     card?: ReturnType<typeof privateQuestionView> | null;
     usedMemoryItemIds?: string[];
+    injectedMemory?: InjectedMemoryBlock | null;
     turnVariant?: LibrarianTurnRow["variant"];
   } = {},
 ): LibrarianMessageDto {
@@ -142,6 +146,10 @@ export function librarianMessageDto(
     update: options.masked ? null : (options.update ?? null),
     taskChips: [],
     usedMemoryItemIds: options.masked ? [] : (options.usedMemoryItemIds ?? []),
+    injectedMemory:
+      options.masked || row.authorKind !== "librarian"
+        ? null
+        : (options.injectedMemory ?? null),
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -342,11 +350,61 @@ export async function librarianMessageDtos(
     rows.flatMap(({ turnId }) => (turnId ? [turnId] : [])),
   );
 
-  return rows.map((row) => {
+  const rowMasked = new Map<string, boolean>();
+  const unmaskedLibrarianTurnIds = new Set<string>();
+
+  for (const row of rows) {
     const masked =
       row.authorKind !== "owner" &&
       (row.sourceProjectIds.some((projectId) => !visibleIds.has(projectId)) ||
         Boolean(row.turnId && disclosures.get(row.turnId) === null));
+
+    rowMasked.set(row.id, masked);
+    if (!masked && row.authorKind === "librarian" && row.turnId) {
+      unmaskedLibrarianTurnIds.add(row.turnId);
+    }
+  }
+
+  const injectedMemoryByTurnId = new Map<string, InjectedMemoryBlock>();
+
+  if (unmaskedLibrarianTurnIds.size > 0) {
+    const readDb = db as unknown as Parameters<
+      typeof loadInjectedMemoryForViewer
+    >[0];
+    const blocks = await loadInjectedMemoryForViewer(readDb, ownerId, {
+      kind: "librarian_turns",
+      turnIds: [...unmaskedLibrarianTurnIds],
+    });
+
+    if (blocks.length > 0) {
+      const snapRows = (
+        await readDb.execute(sql`
+          SELECT id, librarian_turn_id
+          FROM brain_snapshots
+          WHERE id IN (${sql.join(
+            blocks.map((block) => sql`${block.snapshotId}`),
+            sql`, `,
+          )})
+            AND librarian_turn_id IS NOT NULL
+        `)
+      ).rows;
+      const blockBySnapId = new Map(blocks.map((b) => [b.snapshotId, b]));
+
+      for (const snapRow of snapRows) {
+        const snapId = String(snapRow.id);
+        const turnId =
+          typeof snapRow.librarian_turn_id === "string"
+            ? snapRow.librarian_turn_id
+            : null;
+        const block = blockBySnapId.get(snapId);
+
+        if (turnId && block) injectedMemoryByTurnId.set(turnId, block);
+      }
+    }
+  }
+
+  return rows.map((row) => {
+    const masked = rowMasked.get(row.id) ?? false;
     const update = row.updateId ? updateById.get(row.updateId) : null;
     const task = update?.taskId ? taskById.get(update.taskId) : null;
     const slug = task ? visibleSlugs.get(task.projectId) : null;
@@ -392,6 +450,10 @@ export async function librarianMessageDtos(
             snapshotByTurnId.get(row.turnId)?.memoryItemRevisions ?? {},
           ).filter((id) => visibleMemoryIds.has(id))
         : [],
+      injectedMemory:
+        row.authorKind === "librarian" && !masked && row.turnId
+          ? (injectedMemoryByTurnId.get(row.turnId) ?? null)
+          : null,
       update:
         update && !masked
           ? {

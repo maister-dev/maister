@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { SessionUser } from "@/lib/authz";
 import type {
   SpaceDiscussionBindConfirmBody,
@@ -68,6 +69,7 @@ import {
 import { checkTurnCapsInTx } from "./turn-grants";
 import { evaluateVisibilityRefForViewer } from "./visibility-refs";
 
+import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
 import * as schema from "@/lib/db/schema";
@@ -689,6 +691,7 @@ async function projectMessageForViewerInTx(
       body: "",
       restricted: true,
       citations: [],
+      injectedMemory: null,
     };
   }
 
@@ -700,6 +703,7 @@ async function projectMessageForViewerInTx(
       body: msg.body,
       restricted: false,
       citations: [],
+      injectedMemory: null,
     };
   }
 
@@ -737,6 +741,7 @@ async function projectMessageForViewerInTx(
       body: "",
       restricted: true,
       citations,
+      injectedMemory: null,
     };
   }
 
@@ -745,6 +750,7 @@ async function projectMessageForViewerInTx(
     body: msg.body,
     restricted: false,
     citations,
+    injectedMemory: null,
   };
 }
 
@@ -1531,6 +1537,61 @@ export async function listSpaceDiscussionMessages(
       items.push(
         await projectMessageForViewerInTx(tx, viewer, discussion, msg),
       );
+    }
+
+    const assistantTurnIds = [
+      ...new Set(
+        items
+          .filter(
+            (item) =>
+              item.role === "assistant" &&
+              !item.restricted &&
+              item.turnId !== null,
+          )
+          .map((item) => item.turnId!),
+      ),
+    ];
+
+    if (assistantTurnIds.length > 0) {
+      const readDb = tx as unknown as Parameters<
+        typeof loadInjectedMemoryForViewer
+      >[0];
+      const blocks = await loadInjectedMemoryForViewer(readDb, viewer.id, {
+        kind: "space_turns",
+        turnIds: assistantTurnIds,
+      });
+
+      if (blocks.length > 0) {
+        const snapRows = (
+          await readDb.execute(sql`
+            SELECT id, space_discussion_turn_id
+            FROM brain_snapshots
+            WHERE id IN (${sql.join(
+              blocks.map((block) => sql`${block.snapshotId}`),
+              sql`, `,
+            )})
+              AND space_discussion_turn_id IS NOT NULL
+          `)
+        ).rows;
+        const blockBySnapId = new Map(blocks.map((b) => [b.snapshotId, b]));
+        const blockByTurnId = new Map<string, InjectedMemoryBlock>();
+
+        for (const snapRow of snapRows) {
+          const turnId =
+            typeof snapRow.space_discussion_turn_id === "string"
+              ? snapRow.space_discussion_turn_id
+              : null;
+          const block = blockBySnapId.get(String(snapRow.id));
+
+          if (turnId && block) blockByTurnId.set(turnId, block);
+        }
+
+        for (const item of items) {
+          if (item.role === "assistant" && !item.restricted && item.turnId) {
+            item.injectedMemory = blockByTurnId.get(item.turnId) ?? null;
+          }
+        }
+      }
     }
 
     return {

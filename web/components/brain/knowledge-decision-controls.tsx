@@ -2,10 +2,18 @@
 
 import type { ReactElement } from "react";
 import type { KnowledgeDelivery } from "./knowledge-client";
+import type { KnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
+import type { Owner } from "@/lib/company/types";
 
+import {
+  CheckCircleIcon,
+  ExclamationTriangleIcon,
+  PencilSquareIcon,
+  PlusIcon,
+} from "@heroicons/react/24/outline";
 import { useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import {
@@ -14,9 +22,14 @@ import {
   knowledgeClientErrorKey,
 } from "./knowledge-client";
 
+import { DirectKnowledgeEditor } from "@/components/brain/direct-knowledge-editor";
+import { LibrarianMemoryDialog } from "@/components/librarian/librarian-memory-dialog";
+import { Tabs } from "@/components/navigation/tabs";
 import { TextareaField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { knowledgeRecordSchema } from "@/lib/brain/knowledge-read-types";
 import { knowledgeMutationReceiptSchema } from "@/lib/brain/knowledge-write-types";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
@@ -150,7 +163,7 @@ export function KnowledgeConfirmation({
         >
           <Button
             isDisabled={busy}
-            variant="danger"
+            variant="danger-soft"
             onPress={() => void decide("revoke")}
           >
             {t("revokeConfirmation")}
@@ -158,5 +171,239 @@ export function KnowledgeConfirmation({
         </ConfirmDialog>
       ) : null}
     </div>
+  );
+}
+
+export function KnowledgeAddNoteButton({
+  owners,
+  defaultOwner,
+}: {
+  owners: readonly KnowledgeOwnerChoice[];
+  defaultOwner?: Owner;
+}): ReactElement | null {
+  const t = useTranslations("knowledge");
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+
+  if (owners.length === 0) return null;
+
+  return (
+    <>
+      <Button
+        data-testid="knowledge-add-note-btn"
+        size="sm"
+        variant="primary"
+        onPress={() => setOpen(true)}
+      >
+        <PlusIcon className="h-3.5 w-3.5" />
+        {t("addNote")}
+      </Button>
+      <ModalSurface
+        bodyClassName="space-y-4"
+        closeLabel={t("cancel")}
+        isOpen={open}
+        size="lg"
+        testId="knowledge-add-note-modal"
+        title={t("directEditor.createHeading")}
+        onClose={() => setOpen(false)}
+      >
+        <DirectKnowledgeEditor
+          fixedOwner={defaultOwner}
+          owners={owners}
+          onCancel={() => setOpen(false)}
+          onSuccess={() => {
+            setOpen(false);
+            router.refresh();
+          }}
+        />
+      </ModalSurface>
+    </>
+  );
+}
+
+export function KnowledgeRecordActions({
+  record,
+  canEdit,
+  canToggleFreshness,
+}: {
+  record: KnowledgeRecordDto;
+  canEdit: boolean;
+  canToggleFreshness: boolean;
+}): ReactElement | null {
+  const t = useTranslations("knowledge");
+  const router = useRouter();
+  const feedback = useFeedback();
+  const delivery = useRef<KnowledgeDelivery | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  if (!canEdit && !canToggleFreshness) return null;
+
+  const isStale = record.freshness.state === "stale";
+  const nextState = isStale ? "current" : "stale";
+
+  async function toggleFreshness(): Promise<void> {
+    if (busy) return;
+    const baseInput = {
+      state: nextState,
+      expectedRevision: record.revision,
+      reason: isStale
+        ? "Marked current from record detail"
+        : "Marked stale from record detail",
+    };
+    const idempotencyKey = knowledgeDeliveryKey(delivery, {
+      recordId: record.id,
+      ...baseInput,
+    });
+
+    setBusy(true);
+    try {
+      await sendKnowledgeRequest(
+        `/api/knowledge/${encodeURIComponent(record.id)}/freshness`,
+        "POST",
+        { ...baseInput, idempotencyKey },
+        knowledgeRecordSchema,
+      );
+      feedback.success({
+        message: isStale ? t("markedCurrent") : t("disclosure.markedStale"),
+        mutationId: idempotencyKey,
+      });
+      router.refresh();
+    } catch (failure) {
+      feedback.error({
+        message: t(knowledgeClientErrorKey(failure)),
+        mutationId: idempotencyKey,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      {canEdit ? (
+        <Button
+          data-testid="record-edit-btn"
+          size="sm"
+          variant="secondary"
+          onPress={() => setEditing(true)}
+        >
+          <PencilSquareIcon className="h-3.5 w-3.5" />
+          {t("editRecord")}
+        </Button>
+      ) : null}
+      {canToggleFreshness ? (
+        <Button
+          data-testid={
+            isStale ? "record-mark-current-btn" : "record-mark-stale-btn"
+          }
+          isDisabled={busy}
+          size="sm"
+          variant="secondary"
+          onPress={() => void toggleFreshness()}
+        >
+          {isStale ? (
+            <CheckCircleIcon className="h-3.5 w-3.5" />
+          ) : (
+            <ExclamationTriangleIcon className="h-3.5 w-3.5" />
+          )}
+          {busy ? t("busy") : isStale ? t("markCurrent") : t("markStale")}
+        </Button>
+      ) : null}
+      {editing ? (
+        <ModalSurface
+          bodyClassName="space-y-4"
+          closeLabel={t("cancel")}
+          isOpen={editing}
+          size="lg"
+          testId="record-edit-modal"
+          title={t("directEditor.editHeading")}
+          onClose={() => setEditing(false)}
+        >
+          <DirectKnowledgeEditor
+            record={record}
+            onCancel={() => setEditing(false)}
+            onSuccess={() => {
+              setEditing(false);
+              router.refresh();
+            }}
+          />
+        </ModalSurface>
+      ) : null}
+    </>
+  );
+}
+
+export function PersonalMemoryTrigger(): ReactElement {
+  const t = useTranslations("knowledge");
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <Button
+        data-testid="open-personal-memory"
+        size="sm"
+        variant="secondary"
+        onPress={() => setOpen(true)}
+      >
+        {t("openPersonalMemory")}
+      </Button>
+      <LibrarianMemoryDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
+function inferKnowledgeTab(pathname: string | null): string {
+  if (!pathname) return "";
+  if (
+    pathname.startsWith("/knowledge/reviews") ||
+    pathname.startsWith("/knowledge/proposals")
+  ) {
+    return "reviews";
+  }
+  if (pathname.startsWith("/knowledge/memory")) {
+    return "memory";
+  }
+  if (pathname === "/knowledge") {
+    return "browse";
+  }
+
+  return "";
+}
+
+export function KnowledgeNavTabs({
+  activeTab,
+}: {
+  activeTab?: "browse" | "reviews" | "memory";
+}): ReactElement {
+  const t = useTranslations("knowledge");
+  const pathname = usePathname();
+  const activeKey = activeTab ?? inferKnowledgeTab(pathname);
+
+  return (
+    <Tabs
+      activeKey={activeKey}
+      ariaLabel={t("navigation")}
+      items={[
+        {
+          key: "browse",
+          href: "/knowledge",
+          label: t("browseSearch"),
+        },
+        {
+          key: "reviews",
+          href: "/knowledge/reviews",
+          label: t("reviewWorkspace"),
+        },
+        {
+          key: "memory",
+          href: "/knowledge/memory",
+          label: t("agentMemory"),
+        },
+      ]}
+      mode="nav"
+      size="sm"
+      testId="knowledge-nav-tabs"
+    />
   );
 }

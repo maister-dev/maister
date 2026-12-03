@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { InjectedMemoryBlockView } from "@/components/brain/injected-memory-disclosure";
 import type { CompactionMarker } from "@/lib/run-transcript/compaction";
 import type { Components } from "react-markdown";
 import type {
@@ -15,10 +16,14 @@ import { useTranslations } from "next-intl";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { ProductArtifactSelection, productArtifactReference } from "@/components/product-workspace/artifact-selection";
 import { UserMessage } from "./user-message";
 import { isLongUserText, repeatedUserIds } from "./user-message-presentation";
 
+import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
+import {
+  ProductArtifactSelection,
+  productArtifactReference,
+} from "@/components/product-workspace/artifact-selection";
 import { isScratchTranscriptClearCommand } from "@/lib/scratch-runs/commands";
 import { parseScratchMessageContent } from "@/lib/run-transcript/transcript";
 
@@ -29,8 +34,10 @@ export type TranscriptMessage = {
   role: TranscriptRole;
   content: string;
   createdAt: string;
+  attemptId?: string | null;
   delivery?: "queued" | "prompted" | "steered" | null;
   preview?: { originalBytes: number; fullContentHref: string };
+  injectedMemory?: InjectedMemoryBlockView | null;
 };
 
 export type TranscriptAttachmentBadge = {
@@ -57,18 +64,27 @@ export type TranscriptLabels = {
   deliveryBadge?: (delivery: "queued" | "steered") => string;
 };
 
-function TranscriptLink({ children, href }: { children: React.ReactNode; href?: string }) {
+function TranscriptLink({
+  children,
+  href,
+}: {
+  children: React.ReactNode;
+  href?: string;
+}) {
   const selectArtifact = useContext(ProductArtifactSelection);
   const revisionId = productArtifactReference(href);
-  if (revisionId && selectArtifact) return (
-    <button
-      type="button"
-      className="rounded border border-line bg-ivory px-2 py-0.5 text-xs font-semibold text-ink"
-      onClick={(event) => selectArtifact(revisionId, event.currentTarget)}
-    >
-      {children}
-    </button>
-  );
+
+  if (revisionId && selectArtifact)
+    return (
+      <button
+        className="rounded border border-line bg-ivory px-2 py-0.5 text-xs font-semibold text-ink"
+        type="button"
+        onClick={(event) => selectArtifact(revisionId, event.currentTarget)}
+      >
+        {children}
+      </button>
+    );
+
   return (
     <a
       className="text-amber underline decoration-amber-line underline-offset-2 hover:text-amber-2"
@@ -82,7 +98,9 @@ function TranscriptLink({ children, href }: { children: React.ReactNode; href?: 
 }
 
 const markdownComponents: Components = {
-  a: ({ children, href }) => <TranscriptLink href={href}>{children}</TranscriptLink>,
+  a: ({ children, href }) => (
+    <TranscriptLink href={href}>{children}</TranscriptLink>
+  ),
   code: ({ className, children }) => {
     const isBlock = (className ?? "").includes("language-");
 
@@ -568,6 +586,7 @@ export function TranscriptView({
   renderAttachments,
   renderCustomMessage,
   renderFlowActionResult,
+  renderMessageFooter,
 }: {
   messages: TranscriptMessage[];
   labels: TranscriptLabels;
@@ -580,6 +599,7 @@ export function TranscriptView({
   renderFlowActionResult?: (
     payload: ScratchFlowActionResultPayload,
   ) => ReactElement | null;
+  renderMessageFooter?: (message: TranscriptMessage) => ReactElement | null;
 }): ReactElement {
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -807,6 +827,19 @@ export function TranscriptView({
   function renderAnchoredBlock(block: TranscriptBlock): ReactElement | null {
     if (block.kind === "tools") return renderBlock(block);
 
+    const footer =
+      renderMessageFooter?.(block.message) ??
+      (block.message.injectedMemory &&
+      block.message.injectedMemory.items.length > 0 ? (
+        <InjectedMemoryDisclosure
+          block={block.message.injectedMemory}
+          className={clsx(
+            "mt-2 max-w-[88%]",
+            block.message.role === "user" && "ml-auto",
+          )}
+        />
+      ) : null);
+
     return (
       <div
         key={block.message.id}
@@ -815,6 +848,7 @@ export function TranscriptView({
       >
         {renderBlock(block)}
         <PreviewNotice labels={labels} message={block.message} />
+        {footer}
       </div>
     );
   }

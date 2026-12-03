@@ -1,6 +1,7 @@
 "use client";
 
 import type { RunTiming } from "@/lib/runs/run-timing";
+import type { RunMemoryContextView } from "@/components/runs/run-memory-summary";
 import type { ComponentType, ReactElement, ReactNode } from "react";
 
 import { createElement, useState } from "react";
@@ -21,6 +22,7 @@ import {
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 
+import { RunMemorySummary } from "@/components/runs/run-memory-summary";
 import { RunTimingFacts } from "@/components/runs/run-timing-detail";
 import { useRunPeek } from "@/components/runs/run-peek-controller";
 import { Tabs } from "@/components/navigation/tabs";
@@ -155,6 +157,9 @@ export interface RunInspectorProps {
   // expandable "Spawned runs (N)" section renders only when non-empty.
   childRuns?: RunInspectorChildRun[];
   childRunsLabels?: RunInspectorChildRunsLabels;
+  initialMemoryContext?: RunMemoryContextView | null;
+  memorySummaryEnabled?: boolean;
+  runStatus?: string;
 }
 
 const TABS: readonly RunInspectorTab[] = [
@@ -245,6 +250,9 @@ export function RunInspector({
   stale = false,
   childRuns,
   childRunsLabels,
+  initialMemoryContext,
+  memorySummaryEnabled = false,
+  runStatus,
 }: RunInspectorProps): ReactElement {
   const peekAvailable = useRunPeek() !== null;
   const [activeTab, setActiveTab] = useState<RunInspectorTab>("overview");
@@ -314,6 +322,13 @@ export function RunInspector({
             </div>
           ) : null}
         </dl>
+        {initialMemoryContext !== undefined || memorySummaryEnabled ? (
+          <RunMemorySummary
+            initialMemoryContext={initialMemoryContext}
+            runId={runId}
+            runStatus={runStatus}
+          />
+        ) : null}
       </div>
 
       <div hidden={activeTab !== "changes"} role="tabpanel">

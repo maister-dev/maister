@@ -12,10 +12,15 @@ import {
   KnowledgeEvidence,
   KnowledgeHeader,
   KnowledgeOwner,
+  KnowledgeStatusBadge,
   KnowledgeUnavailable,
   knowledgePanelClass,
+  resolveKnowledgeStatusBadge,
 } from "@/components/brain/knowledge-view";
-import { KnowledgeConfirmation } from "@/components/brain/knowledge-decision-controls";
+import {
+  KnowledgeConfirmation,
+  KnowledgeRecordActions,
+} from "@/components/brain/knowledge-decision-controls";
 import { requireActiveSession } from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
@@ -23,13 +28,16 @@ import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { listKnowledgeRevisions } from "@/lib/brain/knowledge-revisions";
 import { getKnowledgeConflictsPage } from "@/lib/brain/knowledge-conflicts";
-import { knowledgeRecordActions } from "@/lib/brain/knowledge-ui";
+import {
+  knowledgeRecordActions,
+  knowledgeReferenceView,
+  readKnowledgeProvenanceMap,
+} from "@/lib/brain/knowledge-ui";
 import {
   knowledgeRecordSelector,
   requireKnowledgeQueryKeys,
 } from "@/lib/brain/knowledge-url";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
-import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge");
@@ -66,7 +74,7 @@ export default async function KnowledgeRecordPage({
 
   const view = await knowledgeReferenceView(async () => {
     const record = await getKnowledgeRecord(db, principal, selector);
-    const [actions, conflicts, history] = await Promise.all([
+    const [actions, conflicts, history, provenanceMap] = await Promise.all([
       knowledgeRecordActions(db, principal, record.owner, recordId),
       readBrowserCursorPage(conflictCursor, () =>
         getKnowledgeConflictsPage(
@@ -82,13 +90,33 @@ export default async function KnowledgeRecordPage({
           cursor: revisionCursor.value,
         }),
       ),
+      readKnowledgeProvenanceMap(db, [
+        { id: record.id, revision: record.revision },
+      ]),
     ]);
 
-    return { record, actions, conflicts, history };
+    return { record, actions, conflicts, history, provenanceMap };
   });
 
   if (view.state === "unavailable") return <KnowledgeUnavailable />;
-  const { record, actions, conflicts, history } = view.value;
+  const { record, actions, conflicts, history, provenanceMap } = view.value;
+  const statusBadge = resolveKnowledgeStatusBadge({
+    freshnessState: record.freshness.state,
+    confirmationState: record.confirmation.state,
+    provenance: provenanceMap.get(record.id) ?? null,
+  });
+  const isHistorical = query.has("revision");
+  const canDirectEdit =
+    !isHistorical &&
+    !record.assertionTruncated &&
+    actions.propose &&
+    (record.owner.kind === "project"
+      ? record.kind === "procedure"
+        ? actions.review
+        : true
+      : actions.review);
+  const canToggleFreshness =
+    !isHistorical && (actions.propose || actions.review);
   const path = `/knowledge/${encodeURIComponent(recordId)}`;
   const cursorHref = (
     key: "revisionCursor" | "conflictCursor",
@@ -106,10 +134,13 @@ export default async function KnowledgeRecordPage({
 
   return (
     <>
-      <KnowledgeHeader title={record.title}>
-        {actions.propose &&
-        !record.assertionTruncated &&
-        !query.has("revision") ? (
+      <KnowledgeHeader activeTab="browse" title={record.title}>
+        <KnowledgeRecordActions
+          canEdit={canDirectEdit}
+          canToggleFreshness={canToggleFreshness}
+          record={record}
+        />
+        {actions.propose && !record.assertionTruncated && !isHistorical ? (
           <Link href={`/knowledge/${encodeURIComponent(recordId)}/correct`}>
             {t("correct")}
           </Link>
@@ -177,7 +208,13 @@ export default async function KnowledgeRecordPage({
       <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-5">
           <section className={knowledgePanelClass}>
-            <h2 className="mb-3 font-semibold text-ink">{t("assertion")}</h2>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-ink">{t("assertion")}</h2>
+              <KnowledgeStatusBadge
+                label={t(`disclosure.badge.${statusBadge}`)}
+                status={statusBadge}
+              />
+            </div>
             <p className="whitespace-pre-wrap break-words text-[14px] leading-7 text-ink">
               {record.assertion}
             </p>
@@ -293,30 +330,6 @@ export default async function KnowledgeRecordPage({
                 </dd>
               </div>
               <div>
-                <dt className="text-mute">{t("identity")}</dt>
-                <dd className="break-all font-mono text-xs">{record.id}</dd>
-              </div>
-              <div>
-                <dt className="text-mute">{t("revision")}</dt>
-                <dd>{record.revision}</dd>
-              </div>
-              <div>
-                <dt className="text-mute">{t("submittedBy")}</dt>
-                <dd className="mt-1">
-                  <KnowledgeActor actor={record.attribution} />
-                </dd>
-              </div>
-              {record.confirmation.confirmer ? (
-                <div>
-                  <dt className="text-mute">{t("confirmedBy")}</dt>
-                  <dd className="mt-1">
-                    <KnowledgeActor actor={record.confirmation.confirmer} />
-                  </dd>
-                  <dt className="mt-2 text-mute">{t("policyVersion")}</dt>
-                  <dd>{record.confirmation.policyVersion}</dd>
-                </div>
-              ) : null}
-              <div>
                 <dt className="text-mute">{t("capturedAt")}</dt>
                 <dd>
                   <KnowledgeDate value={record.freshness.capturedAt} />
@@ -335,6 +348,69 @@ export default async function KnowledgeRecordPage({
                 </dd>
               </div>
             </dl>
+            <details
+              className="mt-4 border-t border-line pt-3"
+              data-testid="verification-details"
+            >
+              <summary className="cursor-pointer text-sm font-semibold text-ink">
+                {t("verificationDetails")}
+              </summary>
+              <dl className="mt-3 space-y-3 text-sm">
+                <div>
+                  <dt className="text-mute">{t("identity")}</dt>
+                  <dd className="break-all font-mono text-xs">{record.id}</dd>
+                </div>
+                <div>
+                  <dt className="text-mute">{t("revision")}</dt>
+                  <dd className="font-mono text-xs">{record.revision}</dd>
+                </div>
+                <div>
+                  <dt className="text-mute">{t("submittedBy")}</dt>
+                  <dd className="mt-1">
+                    <KnowledgeActor actor={record.attribution} />
+                  </dd>
+                </div>
+                {record.confirmation.decisionId ? (
+                  <div>
+                    <dt className="text-mute">{t("confirmationDecisionId")}</dt>
+                    <dd className="break-all font-mono text-xs">
+                      {record.confirmation.decisionId}
+                    </dd>
+                  </div>
+                ) : null}
+                {record.confirmation.confirmer ? (
+                  <div>
+                    <dt className="text-mute">{t("confirmedBy")}</dt>
+                    <dd className="mt-1">
+                      <KnowledgeActor actor={record.confirmation.confirmer} />
+                    </dd>
+                    <dt className="mt-2 text-mute">{t("policyVersion")}</dt>
+                    <dd className="font-mono text-xs">
+                      {record.confirmation.policyVersion}
+                    </dd>
+                  </div>
+                ) : null}
+                {record.evidence.some(
+                  (entry) => "witness" in entry && entry.witness.sha256,
+                ) ? (
+                  <div>
+                    <dt className="text-mute">{t("digest")}</dt>
+                    <dd className="mt-1 space-y-1">
+                      {record.evidence.map((entry, idx) =>
+                        "witness" in entry && entry.witness.sha256 ? (
+                          <div
+                            key={`${entry.witness.id}:${idx}`}
+                            className="break-all font-mono text-[11px] text-mute"
+                          >
+                            {entry.witness.sha256}
+                          </div>
+                        ) : null,
+                      )}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            </details>
           </section>
         </aside>
       </div>

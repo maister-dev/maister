@@ -425,7 +425,7 @@
     "switchProjects": "Проекты",
     "switchLabel": "Главный экран",
     "incoming": "Входящие задачи",
-    "knowledge": "Знания"
+    "knowledge": "Память и знания"
   },
   "studio": {
     "catalog": {
@@ -2589,7 +2589,11 @@
     "rejectReason": "Причина",
     "reviewInInbox": "Открыть проверку во входящих",
     "emptyProposals": "Предложений нет.",
-    "structuredKnowledge": "Структурированные записи знаний"
+    "structuredKnowledge": "Структурированные записи знаний",
+    "recentRecordsTitle": "Недавняя память и проиндексированные источники",
+    "enableBrainTitle": "Индексация Project Brain отключена",
+    "enableBrainBody": "Включите Project Brain для индексации источников и автоматического контекста памяти.",
+    "enableBrain": "Включить Project Brain"
   },
   "newtask": {
     "title": "Новая задача",
@@ -3003,6 +3007,11 @@
     "closeAndSync": "Закрыть и синхронизироваться"
   },
   "run": {
+    "memorySummary": {
+      "title": "Контекст памяти",
+      "attemptHeading": "Попытка {attemptId}",
+      "legacyHashNote": "Хэш памяти агента (устар.): {hash}"
+    },
     "originalInput": {
       "title": "Исходное поручение",
       "origin": "Исходное выполнение",
@@ -7221,7 +7230,8 @@
     "memoryProjectSlug": "Идентификатор проекта",
     "memorySave": "Сохранить",
     "memoryCancelEdit": "Отменить изменение",
-    "memoryError": "Не удалось изменить память. Проверьте текущее состояние и попробуйте ещё раз."
+    "memoryError": "Не удалось изменить память. Проверьте текущее состояние и попробуйте ещё раз.",
+    "includeWorkspaceKnowledge": "Учитывать знания пространства"
   },
   "operationalAgents": {
     "title": "Результат операции",
@@ -8136,7 +8146,8 @@
     "reviewWorkspace": "На рассмотрении",
     "agentMemory": "Память агентов",
     "inboxLink": "Открыть входящие",
-    "title": "Мозг компании",
+    "title": "Память и знания",
+    "browseSearch": "Обзор и поиск",
     "eyebrow": "Знания и доказательства",
     "subtitle": "Проверяйте утверждения, источники и решения рецензентов. Владение и доступ задаются отдельно.",
     "navigation": "Навигация по знаниям",
@@ -8435,7 +8446,35 @@
       "errorDuplicateContent": "Активная запись с таким же содержанием уже существует.",
       "errorHumanOnly": "Прямое редактирование знаний доступно только авторизованным пользователям.",
       "errorIdempotencyMismatch": "Ключ сохранения уже использован для другого содержимого. Повторите попытку."
-    }
+    },
+    "addNote": "Добавить заметку",
+    "editRecord": "Редактировать",
+    "markStale": "Отметить устаревшим",
+    "markCurrent": "Отметить актуальным",
+    "markedCurrent": "Отмечено как актуальное.",
+    "openPersonalMemory": "Открыть личную память",
+    "verificationDetails": "Детали верификации",
+    "confirmationDecisionId": "Идентификатор подтверждения",
+    "acceptAndConfirm": "Принять и подтвердить",
+    "acceptWithoutConfirming": "Принять без подтверждения",
+    "acceptedAndConfirmedToast": "Предложение принято и подтверждено.",
+    "acceptedToast": "Предложение принято.",
+    "rejectedToast": "Предложение отклонено.",
+    "decisionReasonPlaceholder": "Укажите обоснование решения…",
+    "titlePlaceholder": "Краткий заголовок",
+    "assertionPlaceholder": "Сформулируйте утверждение или правило…",
+    "witnessReferencePlaceholder": "Вставьте точный ID свидетельства или выберите выше",
+    "sourceTitlePlaceholder": "Название сохранённого источника",
+    "sourceTextPlaceholder": "Вставьте подтверждающий текст источника…",
+    "missingReasonPlaceholder": "Объясните, почему отсутствует подтверждение…",
+    "limitationsPlaceholder": "Укажите ограничения или оговорки…",
+    "witnessPickerSearchLabel": "Поиск недавних свидетельств",
+    "witnessPickerSearchPlaceholder": "Фильтр по ID, селектору или версии…",
+    "witnessPickerBrowse": "Найти свидетельства",
+    "witnessPickerResultsLabel": "Найденные свидетельства",
+    "witnessPickerEmpty": "Доступные свидетельства не найдены.",
+    "witnessPickerError": "Не удалось загрузить свидетельства.",
+    "enableBrainSuccess": "Project Brain включён."
   },
   "findings": {
     "title": "Выводы со ссылками на доказательства",

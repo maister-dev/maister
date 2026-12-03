@@ -95,7 +95,7 @@ it("links the missing-owner error and submits the chosen owner with existing pro
 
     expect(request).not.toHaveBeenCalled();
     const field = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="owner"][aria-haspopup="listbox"]',
+      'button[aria-haspopup="listbox"]',
     );
 
     expectFieldError(field!, "chooseOwner");
@@ -254,6 +254,121 @@ it("requires a current promotion target and submits the original note witness", 
         ownerId: "fixture-company",
       },
     });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("renders visible labels and placeholders on proposal inputs and lets users pick a witness via searchable Witness Picker", async () => {
+  request.mockImplementation(async (url: string) => {
+    if (url.startsWith("/api/knowledge/witnesses")) {
+      return Response.json({
+        items: [
+          {
+            id: "wit-99",
+            sourceId: "src-1",
+            sourceVersion: "sha256:" + "a".repeat(64),
+            sha256: "a".repeat(64),
+            selector: "docs/pgbouncer.md#L1-L20",
+            availability: "available",
+            capturedAt: "2026-12-01T10:00:00.000Z",
+            observedAt: "2026-12-01T10:00:00.000Z",
+            sourceAt: null,
+            independenceGroupId: null,
+            attribution: {
+              kind: "user",
+              id: "u-1",
+              runId: null,
+              attemptId: null,
+            },
+          },
+        ],
+      });
+    }
+
+    return Response.json(
+      { id: "prop-1", revision: 1, status: "pending", duplicate: false },
+      { status: 201 },
+    );
+  });
+
+  const host = document.createElement("div");
+  const root = createRoot(host);
+
+  document.body.append(host);
+  try {
+    await act(async () =>
+      root.render(createElement(KnowledgeProposalForm, { owners: [owner] })),
+    );
+
+    const visibleLabels = [...host.querySelectorAll("label, span.label")].map(
+      (el) => el.textContent?.trim(),
+    );
+
+    expect(visibleLabels).toContain("owner");
+    expect(visibleLabels).toContain("titleLabel");
+    expect(visibleLabels).toContain("kind");
+    expect(visibleLabels).toContain("basis");
+    expect(visibleLabels).toContain("assertion");
+    expect(visibleLabels).toContain("witnessReference");
+    expect(visibleLabels).toContain("sourceTitle");
+    expect(visibleLabels).toContain("sourceText");
+    expect(visibleLabels).toContain("missingReason");
+    expect(visibleLabels).toContain("limitations");
+
+    const titleInput = host.querySelector<HTMLInputElement>(
+      'input[name="title"]',
+    )!;
+    const assertionTextarea = host.querySelector<HTMLTextAreaElement>(
+      'textarea[name="assertion"]',
+    )!;
+
+    expect(titleInput.placeholder).toBeTruthy();
+    expect(assertionTextarea.placeholder).toBeTruthy();
+
+    const pickerSearch = host.querySelector<HTMLInputElement>(
+      '[data-testid="witness-picker-search"] input, input[data-testid="witness-picker-search"]',
+    )!;
+
+    expect(pickerSearch).not.toBeNull();
+    change(pickerSearch, "pgbouncer");
+    const browseBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="witness-picker-browse"]',
+    )!;
+
+    await act(async () => browseBtn.click());
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("/api/knowledge/witnesses"),
+      expect.any(Object),
+    );
+
+    const witnessOption = host.querySelector<HTMLButtonElement>(
+      '[data-testid="witness-option-wit-99"]',
+    )!;
+
+    expect(witnessOption).not.toBeNull();
+    await act(async () => witnessOption.click());
+
+    const ownerBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    )!;
+
+    await choose(ownerBtn, "c:fixture-company");
+    change(titleInput, "Pool cap");
+    change(assertionTextarea, "Use bounded pool size.");
+    await submit(host);
+
+    const postCall = request.mock.calls.find(
+      ([url]) => url === "/api/knowledge/proposals",
+    );
+
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall![1]?.body)).content.evidence).toEqual([
+      expect.objectContaining({
+        reference: expect.objectContaining({ id: "wit-99", kind: "witness" }),
+      }),
+    ]);
   } finally {
     await act(async () => root.unmount());
     host.remove();

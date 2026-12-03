@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
+import pino from "pino";
 
 import { IncomingRequests } from "@/components/agents/incoming-requests";
 import { incomingStates, maxIncomingPages } from "@/lib/queries/incoming";
@@ -39,11 +40,13 @@ import {
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
-import { isProjectBrainIndexingAvailable } from "@/lib/brain/availability";
+import { canShowProjectBrainTab } from "@/lib/brain/availability";
 import {
+  loadBrainHealthStatus,
   loadProjectBrainPanelData,
   type BrainUiDb,
 } from "@/lib/brain/ui-queries";
+import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { getActivityFeed } from "@/lib/queries/activity";
 import { getBoardData } from "@/lib/queries/board";
@@ -87,6 +90,11 @@ import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
 import { listTokens } from "@/lib/tokens/list";
 import { getProjectSpaceOriginContext } from "@/lib/spaces/overview";
 import { listBranches } from "@/lib/worktree";
+
+const brainTabLog = pino({
+  name: "app:project-brain",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const VALID_TABS: readonly ProjectTab[] = [
   "board",
@@ -233,11 +241,12 @@ export default async function ProjectBoardPage({
 
   if (role === null) notFound();
 
-  const brainIndexingAvailable = await isProjectBrainIndexingAvailable(project);
+  const brainSchemaApplied = await isBrainSchemaApplied(
+    getDb() as unknown as BrainUiDb,
+  );
+  const showBrainTab = canShowProjectBrainTab({ brainSchemaApplied });
   const tab =
-    requestedTab === "brain" && !brainIndexingAvailable
-      ? "board"
-      : requestedTab;
+    requestedTab === "brain" && !showBrainTab ? "board" : requestedTab;
 
   const canAct = role === "owner" || role === "admin" || role === "member";
   const isAdmin = role === "owner" || role === "admin";
@@ -341,9 +350,10 @@ export default async function ProjectBoardPage({
   const brainPanelData =
     tab === "brain"
       ? await (async () => {
+          const startedAt = readServerClockMs();
           const db = getDb() as unknown as BrainUiDb;
 
-          if (!(await isBrainSchemaApplied(db))) {
+          if (!brainSchemaApplied) {
             return {
               indexStatus: {
                 activeJobs: [],
@@ -363,12 +373,20 @@ export default async function ProjectBoardPage({
               hasMoreSources: false,
               pendingReviews: 0,
               selectedMemory: null,
+              healthStatus: {
+                retrievalMode: "lexical-only" as const,
+                indexedCount: 0,
+                chunkCount: 0,
+                lastIndexedAt: null,
+                embeddingModel: null,
+                embeddingDimensions: null,
+              },
             };
           }
 
           await requireProjectAction(project.id, "readBrain");
 
-          const [data, reviews] = await Promise.all([
+          const [data, reviews, healthStatus] = await Promise.all([
             loadProjectBrainPanelData(
               db,
               project.id,
@@ -382,9 +400,27 @@ export default async function ProjectBoardPage({
               projectId: project.id,
               limit: 1,
             }),
+            loadBrainHealthStatus(db, { projectId: project.id }),
           ]);
 
-          return { ...data, pendingReviews: reviews.total };
+          brainTabLog.debug(
+            {
+              ownerFilter: project.id,
+              retrievalMode: data.retrievalMode ?? healthStatus.retrievalMode,
+              resultCount: data.memory.length,
+              durationMs: readServerClockMs() - startedAt,
+            },
+            "[ProjectBrainTab.load] loaded project brain tab",
+          );
+
+          return {
+            ...data,
+            pendingReviews: reviews.total,
+            healthStatus: {
+              ...healthStatus,
+              retrievalMode: data.retrievalMode ?? healthStatus.retrievalMode,
+            },
+          };
         })()
       : {
           indexStatus: {
@@ -405,6 +441,7 @@ export default async function ProjectBoardPage({
           hasMoreSources: false,
           pendingReviews: 0,
           selectedMemory: null,
+          healthStatus: undefined,
         };
   const automationKind = automationListKindSchema.safeParse(search.kind).data;
   const automationsPage =
@@ -569,7 +606,7 @@ export default async function ProjectBoardPage({
       <ProjectTabs
         active={tab}
         boardCount={board.totalTasks}
-        showBrain={brainIndexingAvailable}
+        showBrain={showBrainTab}
         slug={slug}
       />
 
@@ -671,12 +708,18 @@ export default async function ProjectBoardPage({
             {tBrain("structuredKnowledge")}
           </Link>
           <ProjectBrainPanel
+            brainEnabled={project.brainEnabled}
             canManageSources={isAdmin}
             hasMoreSources={brainPanelData.hasMoreSources}
+            healthStatus={brainPanelData.healthStatus}
             indexStatus={brainPanelData.indexStatus}
             labels={{
               title: tBrain("title"),
               memoryTitle: tBrain("memoryTitle"),
+              recentMemoryTitle: tBrain("recentRecordsTitle"),
+              enableBrainTitle: tBrain("enableBrainTitle"),
+              enableBrainBody: tBrain("enableBrainBody"),
+              enableBrainAction: tBrain("enableBrain"),
               searchPlaceholder: tBrain("searchPlaceholder"),
               searchAction: tBrain("searchAction"),
               emptyMemory: tBrain("emptyMemory"),

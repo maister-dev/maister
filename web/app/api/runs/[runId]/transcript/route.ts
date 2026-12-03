@@ -1,13 +1,17 @@
 import "server-only";
 
+import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { peekQuery, peekResponse, parsePeekRunId } from "@/lib/runs/peek-http";
+import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { getRunDetail } from "@/lib/queries/run";
@@ -15,6 +19,7 @@ import { loadRunManifest } from "@/lib/queries/run-manifest";
 import {
   getAgentRunTranscript,
   getRunNodeTranscript,
+  mapInjectedMemoryAnchors,
   projectRunTranscript,
 } from "@/lib/runs/run-transcript-projector";
 
@@ -45,9 +50,14 @@ function httpStatusForCode(code: string): number {
 
 function errorResponse(err: unknown, runId: string): NextResponse {
   if (isMaisterError(err)) {
+    const status =
+      err.code === "PRECONDITION" && err.details?.reason === "run_unavailable"
+        ? 404
+        : httpStatusForCode(err.code);
+
     return NextResponse.json(
       { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      { status },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -131,14 +141,59 @@ export async function GET(
     const detail = await getRunDetail(runId);
 
     if (
-      !detail ||
-      (detail as { runKind?: string }).runKind === "librarian" ||
-      (detail as { runKind?: string }).runKind === "space_librarian"
+      (detail as { runKind?: string } | null)?.runKind === "librarian" ||
+      (detail as { runKind?: string } | null)?.runKind === "space_librarian"
     ) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    await requireProjectAction(detail.projectId, "readRepoFiles");
+    if (detail?.projectId) {
+      await requireProjectAction(detail.projectId, "readRepoFiles");
+    } else if (detail && detail.projectId === null) {
+      const access = await authorizePeekRun(user.id, runId);
+
+      if (!access.canReadTranscript) {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Transcript requires repository read access",
+        );
+      }
+    } else {
+      const db = getDb();
+
+      if (typeof (db as { select?: unknown })?.select !== "function") {
+        return NextResponse.json({ message: "not found" }, { status: 404 });
+      }
+
+      const [companyRun] = await db
+        .select({
+          id: runs.id,
+          runKind: runs.runKind,
+          companyId: runs.companyId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .limit(1);
+
+      if (
+        !companyRun ||
+        !companyRun.companyId ||
+        companyRun.runKind === "librarian" ||
+        companyRun.runKind === "space_librarian"
+      ) {
+        return NextResponse.json({ message: "not found" }, { status: 404 });
+      }
+
+      const access = await authorizePeekRun(user.id, runId);
+
+      if (!access.canReadTranscript) {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Transcript requires repository read access",
+        );
+      }
+    }
+    const hasCompanyOwner = !detail?.projectId;
     const recipient = { kind: "user" as const, userId: user.id };
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
@@ -152,8 +207,34 @@ export async function GET(
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
+      const blocks =
+        transcript.messages.length > 0
+          ? await loadInjectedMemoryForViewer(getDb(), user.id, {
+              kind: "run",
+              runId,
+            })
+          : [];
+      const withAttemptId = transcript.messages.map((m) => ({
+        ...m,
+        attemptId: m.attemptId ?? null,
+      }));
+      const memoryByMessageId = mapInjectedMemoryAnchors(withAttemptId, blocks);
+
+      log.debug(
+        {
+          runId,
+          scope: "agent",
+          hasCompanyOwner,
+          snapshotBlocks: blocks.length,
+        },
+        "[TranscriptRoute.get] loaded whole-run transcript",
+      );
+
       return NextResponse.json({
-        messages: transcript.messages,
+        messages: withAttemptId.map((m) => ({
+          ...m,
+          injectedMemory: memoryByMessageId.get(m.id) ?? null,
+        })),
         usage: transcript.usage,
       });
     }
@@ -186,10 +267,44 @@ export async function GET(
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
+    const rawMessages = transcript?.messages ?? [];
+    const blocks =
+      rawMessages.length > 0
+        ? await loadInjectedMemoryForViewer(
+            getDb(),
+            user.id,
+            transcript?.attemptId
+              ? {
+                  kind: "node_attempts",
+                  runId,
+                  attemptIds: [transcript.attemptId],
+                }
+              : { kind: "run", runId },
+          )
+        : [];
+    const withAttemptId = rawMessages.map((m) => ({
+      ...m,
+      attemptId: m.attemptId ?? transcript?.attemptId ?? null,
+    }));
+    const memoryByMessageId = mapInjectedMemoryAnchors(withAttemptId, blocks);
+
+    log.debug(
+      {
+        runId,
+        scope: "node",
+        hasCompanyOwner,
+        snapshotBlocks: blocks.length,
+      },
+      "[TranscriptRoute.get] loaded node transcript",
+    );
+
     return NextResponse.json({
       compatible: true,
       incompatibility: null,
-      messages: transcript?.messages ?? [],
+      messages: withAttemptId.map((m) => ({
+        ...m,
+        injectedMemory: memoryByMessageId.get(m.id) ?? null,
+      })),
       usage: transcript?.usage ?? null,
     });
   } catch (err) {

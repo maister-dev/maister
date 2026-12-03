@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Owner } from "@/lib/company/types";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type {
   KnowledgeTransaction,
@@ -8,27 +9,46 @@ import type {
 import type { KnowledgeAccessWalk } from "./knowledge-restrictions";
 import type { KnowledgeWitnessDto } from "./knowledge-read-types";
 
-import { sql } from "drizzle-orm";
+export type KnowledgeWitnessSummaryDto = Omit<
+  KnowledgeWitnessDto,
+  "excerpt" | "excerptTruncated"
+>;
 
-import { knowledgeOwner, resolveKnowledgePrincipal } from "./knowledge-access";
+import { sql } from "drizzle-orm";
+import pino from "pino";
+
+import {
+  authorizeKnowledge,
+  knowledgeOwner,
+  resolveKnowledgePrincipal,
+} from "./knowledge-access";
 import {
   lockKnowledgeReadConsumer,
   recordKnowledgeDisclosure,
 } from "./knowledge-disclosure";
+import { knowledgeOwnerActionPolicy } from "./knowledge-query-policy";
 import {
   authorizeSourceRestrictions,
   parseKnowledgeRestrictions,
   unavailableKnowledgeReference,
   restrictionsForKnowledgeAccess,
 } from "./knowledge-restrictions";
-import { knowledgeWitnessSchema } from "./knowledge-read-types";
+import {
+  knowledgeWitnessSchema,
+  knowledgeWitnessSummarySchema,
+} from "./knowledge-read-types";
 import { sha256 } from "./codec";
 
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { truncateUtf8 } from "@/lib/utf8";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { databaseTimestamp as knowledgeTimestamp } from "@/lib/db/timestamp";
+
+const log = pino({
+  name: "brain:knowledge-witnesses",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export { databaseTimestamp as knowledgeTimestamp } from "@/lib/db/timestamp";
 
@@ -230,4 +250,175 @@ async function witnessAvailability(
   }
 
   return content === null ? "unknown" : "available";
+}
+
+function escapeLikePattern(input: string): string {
+  return input.replace(/[!%_]/gu, (ch) => `!${ch}`);
+}
+
+/** Search recent accessible evidence witnesses for the Witness Picker. */
+export async function listKnowledgeWitnesses(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  options: Readonly<{ owner?: Owner; q?: string; limit?: number }> = {},
+): Promise<readonly KnowledgeWitnessSummaryDto[]> {
+  const startedAt = Date.now();
+  const rawQuery = options.q?.trim() ?? "";
+
+  if (
+    rawQuery.length > 0 &&
+    !postgresTextSchema.max(256).safeParse(rawQuery).success
+  ) {
+    throw new MaisterError("CONFIG", "Invalid witness search query");
+  }
+
+  const limit = Math.min(Math.max(1, options.limit ?? 20), 50);
+  const candidateLimit = limit * 3;
+  const likePattern = rawQuery ? `%${escapeLikePattern(rawQuery)}%` : null;
+
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      const consumer = await lockKnowledgeReadConsumer(tx, principal);
+      const identity = await resolveKnowledgePrincipal(
+        tx,
+        principal,
+        "knowledge:read",
+      );
+
+      if (options.owner) {
+        await authorizeKnowledge(
+          tx,
+          principal,
+          options.owner,
+          "knowledge:read",
+        );
+      }
+
+      const ownerScope = options.owner
+        ? options.owner.kind === "project"
+          ? sql`AND o.project_id=${options.owner.projectId}`
+          : sql`AND o.company_id=${options.owner.companyId}`
+        : sql``;
+      const searchFilter = likePattern
+        ? sql`AND (w.id ILIKE ${likePattern} ESCAPE '!' OR w.selector ILIKE ${likePattern} ESCAPE '!' OR coalesce(w.source_version, '') ILIKE ${likePattern} ESCAPE '!')`
+        : sql``;
+      const policy = knowledgeOwnerActionPolicy(
+        identity,
+        sql`o.project_id`,
+        sql`o.company_id`,
+        "knowledge:read",
+      );
+
+      const candidates = (
+        await tx.execute(sql`
+          SELECT w.id,w.source_version,w.content_sha256,w.selector,w.restrictions,w.capture_locator,w.captured_at,
+            o.source_id,o.project_id,o.company_id,o.attribution,o.observed_at,o.source_at,o.independence_group_id
+          FROM brain_evidence_witnesses w
+          JOIN brain_evidence_observations o ON o.id=w.observation_id
+          WHERE (${policy})
+            ${ownerScope}
+            ${searchFilter}
+          ORDER BY w.captured_at DESC, w.id DESC
+          LIMIT ${candidateLimit}
+        `)
+      ).rows;
+
+      let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
+      const items: KnowledgeWitnessSummaryDto[] = [];
+
+      for (const row of candidates) {
+        if (items.length >= limit) break;
+        const restrictions = parseKnowledgeRestrictions(row.restrictions);
+
+        try {
+          access = await authorizeSourceRestrictions(
+            tx,
+            principal,
+            [knowledgeOwner(row), ...(restrictions ?? [])],
+            access,
+          );
+        } catch (error) {
+          if (
+            isMaisterError(error) &&
+            (error.code === "UNAUTHORIZED" ||
+              error.details?.reason === "knowledge_reference_unavailable")
+          ) {
+            continue;
+          }
+          throw error;
+        }
+
+        const locator = row.capture_locator as Readonly<{
+          kind?: unknown;
+          content?: unknown;
+          recordId?: unknown;
+          revision?: unknown;
+          revisionId?: unknown;
+        }>;
+        let hasPayload = typeof locator.content === "string";
+
+        if (locator.kind === "vault_revision") {
+          const source = restrictions?.find(
+            (ref) =>
+              ref.kind === "agent_vault_revision_v1" &&
+              ref.revisionId === locator.revisionId,
+          );
+
+          if (source?.kind === "agent_vault_revision_v1") {
+            const payload = await tx.execute(
+              sql`SELECT 1 FROM agent_memory_revision_payloads WHERE (vault_id,note_id,revision_id)=(${source.vaultId},${source.noteId},${source.revisionId}) LIMIT 1`,
+            );
+
+            hasPayload = payload.rows.length > 0;
+          } else {
+            hasPayload = false;
+          }
+        }
+
+        const availability = await witnessAvailability(
+          tx,
+          row,
+          locator,
+          hasPayload ? "" : null,
+        );
+        const parsed = knowledgeWitnessSummarySchema.safeParse({
+          id: row.id,
+          sourceId: row.source_id,
+          sourceVersion: row.source_version,
+          sha256: row.content_sha256,
+          selector: row.selector,
+          availability,
+          capturedAt: knowledgeTimestamp(row.captured_at),
+          observedAt: knowledgeTimestamp(row.observed_at),
+          sourceAt: knowledgeTimestamp(row.source_at),
+          independenceGroupId: row.independence_group_id,
+          attribution: row.attribution,
+        });
+
+        if (parsed.success) items.push(parsed.data);
+      }
+
+      await recordKnowledgeDisclosure(
+        tx,
+        consumer,
+        restrictionsForKnowledgeAccess(access),
+      );
+
+      log.debug(
+        {
+          ownerKind: options.owner?.kind ?? "all",
+          hasQuery: rawQuery.length > 0,
+          count: items.length,
+          durationMs: Date.now() - startedAt,
+        },
+        "[KnowledgeWitnesses.list] listed accessible witnesses",
+      );
+
+      return items;
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
 }

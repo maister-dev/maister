@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
+import type { HighlightSnippetSegment } from "@/lib/brain/hybrid-search";
 import type {
   KnowledgeRecordEvidenceSummary,
   KnowledgeWitnessDto,
@@ -9,31 +10,124 @@ import type { Owner } from "@/lib/company/types";
 import Link from "next/link";
 import { getTranslations, getFormatter } from "next-intl/server";
 
+import { KnowledgeNavTabs } from "@/components/brain/knowledge-decision-controls";
 import { PageHeader } from "@/components/ui/page-header";
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
+import { resolveKnowledgeOwnerName } from "@/lib/brain/knowledge-ui";
+import { getDb } from "@/lib/db/client";
 
 export const knowledgePanelClass = "rounded-xl border border-line bg-paper p-5";
 
+export type KnowledgeStatusBadgeKind = "note" | "active" | "verified" | "stale";
+
+export function resolveKnowledgeStatusBadge(input: {
+  freshnessState: string;
+  confirmationState: string;
+  provenance?: string | null;
+}): KnowledgeStatusBadgeKind {
+  if (input.freshnessState === "stale") return "stale";
+  if (input.confirmationState === "confirmed") return "verified";
+  if (input.provenance === "human_direct") return "note";
+
+  return "active";
+}
+
+function badgeTone(status: KnowledgeStatusBadgeKind): StatusChipTone {
+  switch (status) {
+    case "verified":
+      return "good";
+    case "stale":
+      return "attention";
+    case "note":
+      return "info";
+    case "active":
+      return "neutral";
+  }
+}
+
+export function KnowledgeStatusBadge({
+  status,
+  label,
+}: {
+  status: KnowledgeStatusBadgeKind;
+  label: string;
+}): ReactElement {
+  return (
+    <StatusChip
+      casing="normal"
+      data-testid="knowledge-status-badge"
+      size="sm"
+      tone={badgeTone(status)}
+    >
+      {label}
+    </StatusChip>
+  );
+}
+
+export function HighlightedSnippet({
+  tokens,
+  fallback,
+  className,
+}: {
+  tokens?: readonly HighlightSnippetSegment[] | null;
+  fallback?: string;
+  className?: string;
+}): ReactElement | null {
+  if (tokens && tokens.length > 0) {
+    return (
+      <p className={className} data-testid="highlighted-snippet">
+        {tokens.map((segment, index) =>
+          segment.match ? (
+            <mark
+              key={index}
+              className="rounded-xs bg-amber/20 px-0.5 text-ink"
+            >
+              {segment.text}
+            </mark>
+          ) : (
+            <span key={index}>{segment.text}</span>
+          ),
+        )}
+      </p>
+    );
+  }
+
+  if (fallback !== undefined && fallback !== "") {
+    return <p className={className}>{fallback}</p>;
+  }
+
+  return null;
+}
+
 export async function KnowledgeHeader({
   title,
+  activeTab,
   children,
 }: {
   title?: string;
+  activeTab?: "browse" | "reviews" | "memory";
   children?: ReactNode;
 }): Promise<ReactElement> {
   const t = await getTranslations("knowledge");
+  const inferredTab =
+    activeTab ??
+    (title === t("reviewWorkspace")
+      ? "reviews"
+      : title === t("agentMemory")
+        ? "memory"
+        : undefined);
 
   return (
     <PageHeader
       actions={
-        <nav
-          aria-label={t("navigation")}
-          className="flex flex-wrap gap-4 text-sm text-ink"
-        >
-          <Link href="/knowledge">{t("records")}</Link>
-          <Link href="/knowledge/reviews">{t("reviewWorkspace")}</Link>
-          <Link href="/knowledge/memory">{t("agentMemory")}</Link>
-          {children}
-        </nav>
+        <div className="flex flex-wrap items-center gap-3">
+          <KnowledgeNavTabs activeTab={inferredTab} />
+          {children ? (
+            <div className="flex flex-wrap items-center gap-3 text-sm text-ink">
+              {children}
+            </div>
+          ) : null}
+        </div>
       }
       className="mb-6"
       eyebrow={t("eyebrow")}
@@ -61,18 +155,22 @@ export async function KnowledgeUnavailable(): Promise<ReactElement> {
 
 export async function KnowledgeOwner({
   owner,
+  projectName,
 }: {
   owner: Owner;
+  projectName?: string | null;
 }): Promise<ReactElement> {
   const t = await getTranslations("knowledge");
 
+  if (owner.kind === "company") {
+    return <span data-testid="knowledge-owner">{t("company")}</span>;
+  }
+
+  const resolvedName =
+    projectName ?? (await resolveKnowledgeOwnerName(getDb(), owner));
+
   return (
-    <span>
-      {owner.kind === "company" ? t("company") : t("project")}
-      <span className="ml-2 break-all font-mono text-[11px] text-mute">
-        {owner.kind === "company" ? owner.companyId : owner.projectId}
-      </span>
-    </span>
+    <span data-testid="knowledge-owner">{resolvedName ?? t("project")}</span>
   );
 }
 

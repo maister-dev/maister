@@ -2,6 +2,7 @@ import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { TranscriptMessage } from "@/components/run-transcript/transcript-view";
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 
@@ -107,6 +108,7 @@ export async function projectRunTranscript(
 }
 
 export type RunNodeTranscript = {
+  attemptId?: string | null;
   messages: TranscriptMessage[];
   // Latest usage of the node's most recent attempt, if the agent reported it.
   usage: { used: number; size: number } | null;
@@ -117,7 +119,62 @@ export type WholeRunTranscriptMessage = {
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   supervisorEventId: string;
+  attemptId?: string | null;
 };
+
+export function mapInjectedMemoryAnchors(
+  messages: ReadonlyArray<{
+    id: string;
+    role: string;
+    attemptId?: string | null;
+  }>,
+  blocks: readonly InjectedMemoryBlock[],
+): Map<string, InjectedMemoryBlock> {
+  const byMessageId = new Map<string, InjectedMemoryBlock>();
+
+  if (blocks.length === 0 || messages.length === 0) return byMessageId;
+
+  const blocksByKey = new Map<string, InjectedMemoryBlock[]>();
+
+  for (const block of blocks) {
+    const key = block.nodeAttemptId ?? "__run__";
+    const list = blocksByKey.get(key) ?? [];
+
+    list.push(block);
+    blocksByKey.set(key, list);
+  }
+
+  for (const [key, keyBlocks] of blocksByKey) {
+    const candidates = messages.filter(
+      (message) => (message.attemptId ?? "__run__") === key,
+    );
+
+    if (candidates.length === 0) continue;
+
+    const assistantMsgs = candidates.filter((m) => m.role === "assistant");
+    const userMsgs = candidates.filter((m) => m.role === "user");
+    const orderedAnchors = [
+      ...assistantMsgs,
+      ...userMsgs,
+      ...candidates.filter((m) => m.role !== "assistant" && m.role !== "user"),
+    ];
+    const sortedBlocks = [...keyBlocks].sort(
+      (a, b) =>
+        Number(a.snapshotId.startsWith("injection:")) -
+        Number(b.snapshotId.startsWith("injection:")),
+    );
+
+    for (
+      let i = 0;
+      i < sortedBlocks.length && i < orderedAnchors.length;
+      i += 1
+    ) {
+      byMessageId.set(orderedAnchors[i]!.id, sortedBlocks[i]!);
+    }
+  }
+
+  return byMessageId;
+}
 
 export type WholeRunTranscriptFeed = {
   messages: WholeRunTranscriptMessage[];
@@ -146,7 +203,7 @@ export async function getRunNodeTranscript(
 
   // No attempt yet (a pending node, or never-run) → empty transcript. The route
   // (T-B3) validates the nodeId against the compiled graph for unknown nodes.
-  if (!attempt) return { messages: [], usage: null };
+  if (!attempt) return { attemptId: null, messages: [], usage: null };
 
   const rows = await client
     .select({
@@ -192,6 +249,7 @@ export async function getRunNodeTranscript(
     role: r.role,
     content: r.content,
     createdAt: r.createdAt.toISOString(),
+    attemptId: attempt.id,
   }));
 
   let usage: { used: number; size: number } | null = null;
@@ -213,7 +271,7 @@ export async function getRunNodeTranscript(
     }
   }
 
-  return { messages, usage };
+  return { attemptId: attempt.id, messages, usage };
 }
 
 // Read model: the whole-run transcript for an agent or non-node session. Its
@@ -237,6 +295,7 @@ export async function getAgentRunTranscript(
     role: m.role,
     content: m.content,
     createdAt: "",
+    attemptId: m.attemptId ?? null,
   }));
 
   let usage: { used: number; size: number } | null = null;
@@ -258,7 +317,7 @@ export async function getAgentRunTranscript(
     }
   }
 
-  return { messages, usage };
+  return { attemptId: null, messages, usage };
 }
 
 /**
@@ -294,6 +353,7 @@ export async function getWholeRunTranscriptMessages(
       role: runMessages.role,
       content: runMessages.content,
       supervisorEventId: runMessages.supervisorEventId,
+      nodeAttemptId: runMessages.nodeAttemptId,
       createdAt: runMessages.createdAt,
     })
     .from(runMessages)
@@ -317,6 +377,7 @@ export async function getWholeRunTranscriptMessages(
       role: message.role,
       content: message.content,
       supervisorEventId: message.supervisorEventId ?? message.id,
+      attemptId: message.nodeAttemptId ?? null,
     })),
     lastEventAt: messages.at(-1)?.createdAt ?? null,
   };

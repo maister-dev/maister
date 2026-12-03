@@ -1,3 +1,4 @@
+import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 
 export const SPACE_ROLES = ["owner", "contributor", "reader"] as const;
@@ -313,6 +314,7 @@ export interface SpaceDiscussionMessageDTO {
   body: string;
   restricted: boolean;
   citations: SpaceDiscussionCitation[];
+  injectedMemory?: InjectedMemoryBlock | null;
   createdAt: string;
 }
 

@@ -467,7 +467,7 @@ flowchart TD
 ### Phase 5B (Wave 4 — Lanes F & G): 5-Surface Disclosure Wiring & Unified Memory & Knowledge UX
 > Parallelism: Lane F (transcripts/runs) and Lane G (knowledge/project/reviews pages) have zero file overlap and run concurrently!
 
-- [ ] **Task 18: Wire `<InjectedMemoryDisclosure>` across all 5 surfaces + expose `attemptId` & fix company transcript auth (TDD)** *(Wave 4 — Lane F)* (depends on 13, 14, 15, 16, 17)
+- [x] **Task 18: Wire `<InjectedMemoryDisclosure>` across all 5 surfaces + expose `attemptId` & fix company transcript auth (TDD)** *(Wave 4 — Lane F)* (depends on 13, 14, 15, 16, 17)
   - **Spec Ref**: ADR-232, SDD Contract Table D.
   - **RED** (Vitest `integration` — `web/lib/runs/__tests__/transcript-memory-disclosure.integration.test.ts`):
     - Write failing tests verifying:
@@ -483,7 +483,7 @@ flowchart TD
   - **Logging**: `[RunLayout.memorySummary]` DEBUG `{ runId, blockCount, totalFacts, maskedCount }`; `[TranscriptRoute.get]` DEBUG `{ runId, scope, hasCompanyOwner, snapshotBlocks }`.
   - **Files**: `web/lib/librarian/{view,conversation}.ts`, `web/lib/spaces/conversations.ts`, `web/app/api/scratch-runs/[runId]/route.ts`, `web/lib/scratch-runs/dialog.ts`, `web/lib/runs/{transcript-page,run-transcript-projector}.ts`, `web/app/api/runs/[runId]/transcript/route.ts`, `web/app/(app)/runs/[runId]/layout.tsx`, `web/components/librarian/librarian-panel.tsx`, `web/components/spaces/discussion-view.tsx`, `web/components/scratch/{scratch-transcript,scratch-conversation}.tsx`, `web/components/runs/{node-transcript-panel,agent-run-transcript,run-transcript-panel,run-inspector,run-memory-summary}.tsx`, `web/lib/runs/__tests__/transcript-memory-disclosure.integration.test.ts`.
 
-- [ ] **Task 19: Unified "Memory & Knowledge" navigation, Brain Status Strip & Browse/Search UX (TDD)** *(Wave 4 — Lane G, parallel with T18)* (depends on 8, 17)
+- [x] **Task 19: Unified "Memory & Knowledge" navigation, Brain Status Strip & Browse/Search UX (TDD)** *(Wave 4 — Lane G, parallel with T18)* (depends on 8, 17)
   - **Spec Ref**: ADR-233, `docs/screens/company-brain.md`, `docs/screens/projects/project-brain.md`.
   - **RED** (Vitest `unit` DOM tests — `web/components/brain/__tests__/project-brain-panel.test.ts` + `knowledge-view.dom.test.ts`):
     - Write failing tests verifying:
@@ -499,7 +499,7 @@ flowchart TD
   - **Logging**: `[KnowledgePage.load]` & `[ProjectBrainTab.load]` DEBUG `{ ownerFilter, retrievalMode, resultCount, durationMs }`.
   - **Files**: `web/components/chrome/{left-rail-sections,left-rail-nav}.ts*`, `web/app/(app)/layout.tsx`, `web/components/brain/{knowledge-view,project-brain-panel,project-brain-actions}.tsx`, `web/app/(app)/knowledge/{page,memory/page,proposals/page}.tsx`, `web/app/(app)/projects/[slug]/page.tsx`, `web/components/brain/__tests__/{project-brain-panel,knowledge-view.dom}.test.ts`.
 
-- [ ] **Task 20: Streamlined direct authoring, Witness Picker, inline Accept & Confirm & Verification Details disclosure (TDD)** *(Wave 4 — Lane G)* (depends on 10, 11, 17, 19)
+- [x] **Task 20: Streamlined direct authoring, Witness Picker, inline Accept & Confirm & Verification Details disclosure (TDD)** *(Wave 4 — Lane G)* (depends on 10, 11, 17, 19)
   - **Spec Ref**: ADR-233, `docs/screens/company-brain.md`.
   - **RED** (Vitest `unit` DOM tests — `web/components/brain/__tests__/knowledge-proposal-form.dom.test.ts`, `web/components/inbox/__tests__/proposal-reviews-accept-confirm.dom.test.ts`):
     - Write failing DOM tests asserting:

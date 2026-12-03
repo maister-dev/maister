@@ -11,7 +11,7 @@
 //        → 200 {messages, usage}, no internal handles leaked.
 
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
@@ -53,10 +53,24 @@ vi.mock("@/lib/authz", () => ({
 vi.mock("@/lib/queries/run", () => ({ getRunDetail: vi.fn() }));
 vi.mock("@/lib/queries/run-manifest", () => ({ loadRunManifest: vi.fn() }));
 vi.mock("@/lib/flows/graph/compile", () => ({ compileManifest: vi.fn() }));
-vi.mock("@/lib/runs/run-transcript-projector", () => ({
-  projectRunTranscript: vi.fn(),
-  getRunNodeTranscript: vi.fn(),
-  getAgentRunTranscript: vi.fn(),
+vi.mock("@/lib/runs/run-transcript-projector", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/runs/run-transcript-projector")
+    >();
+
+  return {
+    ...actual,
+    projectRunTranscript: vi.fn(),
+    getRunNodeTranscript: vi.fn(),
+    getAgentRunTranscript: vi.fn(),
+  };
+});
+vi.mock("@/lib/runs/peek-read-model", () => ({
+  authorizePeekRun: vi.fn(),
+}));
+vi.mock("@/lib/brain/injected-memory-read", () => ({
+  loadInjectedMemoryForViewer: vi.fn(async () => []),
 }));
 
 beforeEach(() => {
@@ -107,15 +121,20 @@ beforeEach(() => {
   });
 });
 
+let getRoute: typeof import("../route").GET;
+
+beforeAll(async () => {
+  ({ GET: getRoute } = await import("../route"));
+});
+
 async function invoke(runId: string, node?: string) {
-  const { GET } = await import("../route");
   const url =
     node === undefined
       ? `http://localhost/api/runs/${runId}/transcript`
       : `http://localhost/api/runs/${runId}/transcript?node=${encodeURIComponent(node)}`;
   const req = new NextRequest(new Request(url, { method: "GET" }));
 
-  return GET(req, { params: Promise.resolve({ runId }) });
+  return getRoute(req, { params: Promise.resolve({ runId }) });
 }
 
 describe("GET /api/runs/[runId]/transcript", () => {
@@ -317,5 +336,85 @@ describe("GET /api/runs/[runId]/transcript", () => {
 
     expect(text).not.toContain("acpSessionId");
     expect(text).not.toContain("acp_session_id");
+  });
+
+  it("authorizes company runs (projectId === null) via authorizePeekRun instead of crashing at requireProjectAction", async () => {
+    const { authorizePeekRun } = await import("@/lib/runs/peek-read-model");
+    const { loadInjectedMemoryForViewer } =
+      await import("@/lib/brain/injected-memory-read");
+
+    vi.mocked(getRunDetail).mockResolvedValueOnce({
+      runId: RUN_ID,
+      projectId: null,
+      companyId: "company-1",
+    } as unknown as Awaited<ReturnType<typeof getRunDetail>>);
+    vi.mocked(authorizePeekRun).mockResolvedValueOnce({
+      run: { id: RUN_ID, projectId: null, companyId: "company-1" },
+      user: { id: "user-1", role: "member" },
+      canReadTranscript: true,
+    } as unknown as Awaited<ReturnType<typeof authorizePeekRun>>);
+    vi.mocked(loadInjectedMemoryForViewer).mockResolvedValueOnce([
+      {
+        snapshotId: "snap-co-1",
+        surface: "company_agent",
+        nodeAttemptId: null,
+        retrievalMode: "hybrid",
+        totalFacts: 1,
+        renderedChars: 60,
+        scopeCounts: { personal: 0, project: 0, company: 1, vault: 0 },
+        items: [],
+      },
+    ]);
+
+    const res = await invoke(RUN_ID);
+    const body = (await res.json()) as {
+      messages: Array<{ injectedMemory?: { snapshotId: string } | null }>;
+    };
+
+    expect(res.status).toBe(200);
+    expect(requireProjectAction).not.toHaveBeenCalled();
+    expect(authorizePeekRun).toHaveBeenCalledWith("user-1", RUN_ID);
+    expect(body.messages[0]?.injectedMemory?.snapshotId).toBe("snap-co-1");
+  });
+
+  it("maps non-paged PRECONDITION reason run_unavailable to 404 while keeping knowledge_reference_unavailable at 409", async () => {
+    const { authorizePeekRun } = await import("@/lib/runs/peek-read-model");
+    const { assertRunKnowledgeDisclosure } =
+      await import("@/lib/brain/knowledge-run-disclosure");
+
+    vi.mocked(getRunDetail).mockResolvedValueOnce({
+      runId: RUN_ID,
+      projectId: null,
+      companyId: "company-1",
+    } as unknown as Awaited<ReturnType<typeof getRunDetail>>);
+    vi.mocked(authorizePeekRun).mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Run is unavailable", {
+        details: { reason: "run_unavailable" },
+      }),
+    );
+
+    const unavailableRes = await invoke(RUN_ID);
+    const unavailableBody = (await unavailableRes.json()) as { code?: string };
+
+    expect(unavailableRes.status).toBe(404);
+    expect(unavailableBody.code).toBe("PRECONDITION");
+
+    vi.mocked(getRunDetail).mockResolvedValueOnce({
+      runId: RUN_ID,
+      projectId: PROJECT_ID,
+    } as unknown as Awaited<ReturnType<typeof getRunDetail>>);
+    vi.mocked(assertRunKnowledgeDisclosure).mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Knowledge reference is unavailable", {
+        details: { reason: "knowledge_reference_unavailable" },
+      }),
+    );
+
+    const knowledgeDeniedRes = await invoke(RUN_ID, "implement");
+    const knowledgeDeniedBody = (await knowledgeDeniedRes.json()) as {
+      code?: string;
+    };
+
+    expect(knowledgeDeniedRes.status).toBe(409);
+    expect(knowledgeDeniedBody.code).toBe("PRECONDITION");
   });
 });

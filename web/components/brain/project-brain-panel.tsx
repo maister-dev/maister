@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import type {
+  BrainHealthStatus,
   BrainIndexPanelStatus,
   BrainMemorySearchRow,
 } from "@/lib/brain/ui-queries";
@@ -12,14 +13,17 @@ import type {
 
 import Link from "next/link";
 
-import { Button } from "@/components/ui/button";
-import { TextField } from "@/components/ui/text-field";
 import { BrainMemorySearch } from "@/components/brain/brain-memory-search";
+import { BrainStatusStrip } from "@/components/brain/brain-status-strip";
+import { HighlightedSnippet } from "@/components/brain/knowledge-view";
 import {
+  BrainEnableAction,
   BrainSourceReindexAction,
   BrainSourceReindexAllAction,
 } from "@/components/brain/project-brain-actions";
+import { Button } from "@/components/ui/button";
 import { StatusChip } from "@/components/ui/status-chip";
+import { TextField } from "@/components/ui/text-field";
 
 export interface ProjectBrainPanelLabels {
   title: string;
@@ -27,7 +31,7 @@ export interface ProjectBrainPanelLabels {
   searchPlaceholder: string;
   searchAction: string;
   emptyMemory: string;
-  memorySearchRequired: string;
+  memorySearchRequired?: string;
   tierOwned: string;
   tierIndexed: string;
   confidence: string;
@@ -80,6 +84,10 @@ export interface ProjectBrainPanelLabels {
   previousSources: string;
   filterSources: string;
   memoryUnavailable: string;
+  recentMemoryTitle?: string;
+  enableBrainTitle?: string;
+  enableBrainBody?: string;
+  enableBrainAction?: string;
 }
 
 interface ProjectBrainPanelProps {
@@ -92,6 +100,8 @@ interface ProjectBrainPanelProps {
   pendingReviews: number;
   sources: BrainSourceDto[];
   canManageSources?: boolean;
+  brainEnabled?: boolean;
+  healthStatus?: BrainHealthStatus;
   sourceQuery: string;
   sourcePage: number;
   hasMoreSources: boolean;
@@ -243,58 +253,75 @@ function MemorySection({
   return (
     <section className={sectionClass}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-        <h2 className={headingClass}>{labels.memoryTitle}</h2>
+        <div className="flex items-center gap-2">
+          <h2 className={headingClass}>
+            {!hasQuery && labels.recentMemoryTitle
+              ? labels.recentMemoryTitle
+              : labels.memoryTitle}
+          </h2>
+        </div>
         <BrainMemorySearch
           placeholder={labels.searchPlaceholder}
           query={query}
         />
       </div>
-      {!hasQuery || memory.length === 0 ? (
+      {memory.length === 0 ? (
         <div className="px-4 py-6 font-mono text-[12px] text-mute">
-          {hasQuery ? labels.emptyMemory : labels.memorySearchRequired}
+          {labels.emptyMemory}
         </div>
       ) : (
         <div className="divide-y divide-line">
-          {memory.map((item) => (
-            <article key={item.id} className="grid gap-2 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusChip tone="neutral">
-                  {item.tier === "owned"
-                    ? labels.tierOwned
-                    : labels.tierIndexed}
-                </StatusChip>
-                <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-                  {item.kind}
-                </span>
-                <span className="font-mono text-[10.5px] text-mute">
-                  {labels.confidence} {formatPercent(item.confidence)}
-                </span>
-              </div>
-              <div className="text-[13px] font-semibold text-ink">
-                {item.tier === "owned" ? (
-                  <Link
-                    className="underline"
-                    href={`/projects/${encodeURIComponent(slug)}?${new URLSearchParams({ tab: "brain", brain_query: query, brainItem: item.id })}#brain-item`}
-                  >
-                    {item.title}
-                  </Link>
-                ) : item.pointer ? (
-                  <Link
-                    className="underline"
-                    href={repoFileHref(slug, item.pointer)}
-                  >
-                    {item.title}
-                  </Link>
-                ) : (
-                  item.title
-                )}
-              </div>
-              <p className="m-0 text-[12px] leading-[1.45] text-body">
-                {item.preview}
-              </p>
-              {renderPointer(slug, item.pointer)}
-            </article>
-          ))}
+          {memory.map((item) => {
+            const detailParams = new URLSearchParams({
+              tab: "brain",
+              brainItem: item.id,
+            });
+
+            if (hasQuery) detailParams.set("brain_query", query);
+
+            return (
+              <article key={item.id} className="grid gap-2 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusChip tone="neutral">
+                    {item.tier === "owned"
+                      ? labels.tierOwned
+                      : labels.tierIndexed}
+                  </StatusChip>
+                  <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
+                    {item.kind}
+                  </span>
+                  <span className="font-mono text-[10.5px] text-mute">
+                    {labels.confidence} {formatPercent(item.confidence)}
+                  </span>
+                </div>
+                <div className="text-[13px] font-semibold text-ink">
+                  {item.tier === "owned" ? (
+                    <Link
+                      className="underline"
+                      href={`/projects/${encodeURIComponent(slug)}?${detailParams.toString()}#brain-item`}
+                    >
+                      {item.title}
+                    </Link>
+                  ) : item.pointer ? (
+                    <Link
+                      className="underline"
+                      href={repoFileHref(slug, item.pointer)}
+                    >
+                      {item.title}
+                    </Link>
+                  ) : (
+                    item.title
+                  )}
+                </div>
+                <HighlightedSnippet
+                  className="m-0 text-[12px] leading-[1.45] text-body"
+                  fallback={item.preview}
+                  tokens={item.snippet}
+                />
+                {renderPointer(slug, item.pointer)}
+              </article>
+            );
+          })}
         </div>
       )}
     </section>
@@ -500,9 +527,12 @@ export function ProjectBrainPanel({
   selectedMemory,
   selectedMemoryId,
   canManageSources = true,
+  brainEnabled = true,
+  healthStatus,
 }: ProjectBrainPanelProps): ReactElement {
   const reviewUrl = new URLSearchParams({ kind: "brain", projectId });
   const historyUrl = new URLSearchParams(reviewUrl);
+  const settingsHref = `/projects/${encodeURIComponent(slug)}?tab=settings#project-brain-settings`;
 
   historyUrl.set("view", "history");
   const projectUrl = `/projects/${encodeURIComponent(slug)}`;
@@ -525,6 +555,34 @@ export function ProjectBrainPanel({
           {labels.title}
         </h2>
       </div>
+      {brainEnabled === false ? (
+        <section
+          className={`${sectionClass} flex flex-wrap items-center justify-between gap-3 p-4`}
+          data-testid="brain-enable-cta"
+        >
+          <div className="space-y-1">
+            <h3 className={headingClass}>
+              {labels.enableBrainTitle ?? labels.title}
+            </h3>
+            {labels.enableBrainBody ? (
+              <p className="text-sm text-mute">{labels.enableBrainBody}</p>
+            ) : null}
+          </div>
+          {canManageSources ? (
+            <BrainEnableAction
+              label={labels.enableBrainAction ?? labels.title}
+              slug={slug}
+            />
+          ) : null}
+        </section>
+      ) : null}
+      {healthStatus ? (
+        <BrainStatusStrip
+          projectSlug={canManageSources ? slug : undefined}
+          settingsHref={settingsHref}
+          status={healthStatus}
+        />
+      ) : null}
       <MemorySection
         labels={labels}
         memory={memory}
@@ -536,9 +594,11 @@ export function ProjectBrainPanel({
           {selectedMemory ? (
             <>
               <h3 className={headingClass}>{selectedMemory.title}</h3>
-              <p className="whitespace-pre-wrap break-words text-sm">
-                {selectedMemory.preview}
-              </p>
+              <HighlightedSnippet
+                className="whitespace-pre-wrap break-words text-sm"
+                fallback={selectedMemory.preview}
+                tokens={selectedMemory.snippet}
+              />
               {renderPointer(slug, selectedMemory.pointer)}
             </>
           ) : (
