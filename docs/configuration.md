@@ -1366,6 +1366,7 @@ Read by Next.js (`web/`) and `supervisor/` at startup:
 > | `MAISTER_MCP_SECRET_<NAME>` | when referenced by a server | unset | Supervisor. Per-server credential referenced as `env:MAISTER_MCP_SECRET_<NAME>`. The prefix is filtered from inherited ACP child environments. |
 > | `MAISTER_STUDIO_CATALOG_REPOS` | no | Anthropic skills and Vercel agent skills | Web. JSON array of approved public GitHub repository entries containing `id`, `repo` and `kind`. A configured array replaces the built-in repository list. See [Studio catalog sources](#studio-catalog-sources). |
 > | `MAISTER_SUPERVISOR_PORT` | no | `7777` | Supervisor bind port (read by `supervisor/src/main.ts`) |
+> | `MAISTER_SUPERVISOR_BIND_ADDRESS` | no | `0.0.0.0` | IP address for the direct TCP listener. Use `127.0.0.1` for Web running on the same machine. |
 > | `MAISTER_RUNTIME_ROOT` | no | supervisor `cwd` | Root under which `.maister/<slug>/runs/...` is written |
 > | `MAISTER_HEARTBEAT_INTERVAL_MS` | no | `5000` | Supervisor orphan-child detection |
 > | `MAISTER_KILL_GRACE_MS` | no | `5000` | SIGTERM → SIGKILL grace per session |

@@ -18,7 +18,7 @@ it("reallocates a raced fixture port without adopting a competing supervisor's h
   );
   const listening = once(competing, "listening");
 
-  competing.listen(0, "0.0.0.0");
+  competing.listen(0, "127.0.0.1");
   await listening;
   const address = competing.address();
 

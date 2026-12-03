@@ -2,6 +2,7 @@ import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
 
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -188,13 +189,22 @@ export function bootExecutionHost(deps: {
 }
 
 type Listener =
-  { kind: "direct"; port: number } | { kind: "workload"; fd: number };
+  | { kind: "direct"; host: string; port: number }
+  | { kind: "workload"; fd: number };
+
+function configuredDirectListener(): Extract<Listener, { kind: "direct" }> {
+  const host = process.env.MAISTER_SUPERVISOR_BIND_ADDRESS ?? "0.0.0.0";
+  if (!isIP(host))
+    throw new Error("MAISTER_SUPERVISOR_BIND_ADDRESS must be an IP address");
+  return {
+    kind: "direct",
+    host,
+    port: envInt("MAISTER_SUPERVISOR_PORT", DEFAULT_PORT),
+  };
+}
 
 export async function start(
-  listener: Listener = {
-    kind: "direct",
-    port: envInt("MAISTER_SUPERVISOR_PORT", DEFAULT_PORT),
-  },
+  listener: Listener = configuredDirectListener(),
 ): Promise<void> {
   const importConfig = resolveImportAdmissionConfig(process.env);
   if (listener.kind === "workload" && importConfig) {
@@ -366,7 +376,7 @@ export async function start(
     await listenOnWorkloadSocket(app, listener.fd);
     logger.info("supervisor-workload-listening");
   } else {
-    const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
+    const host = process.argv.includes("--loopback") ? "127.0.0.1" : listener.host;
     await app.listen({ port: listener.port, host });
     logger.info({ port: listener.port, host }, "supervisor-listening");
   }

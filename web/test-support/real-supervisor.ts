@@ -246,6 +246,7 @@ async function startRealSupervisorAttempt(
     ...scrubbedEnv(),
     NODE_ENV: "production",
     LOG_LEVEL: "warn",
+    MAISTER_SUPERVISOR_BIND_ADDRESS: "127.0.0.1",
     MAISTER_SUPERVISOR_PORT: String(port),
     MAISTER_RUNTIME_ROOT: runtimeRoot,
     MAISTER_EXECUTION_HOST_STATE_DIR: stateDir,
