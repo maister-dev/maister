@@ -629,7 +629,7 @@ The routine integration lane includes bounded WebM playback and seeking. Run the
 | Qualification | Owning file and inputs |
 | --- | --- |
 | S3 version, migration and offline producer | `shared-media.integration.test.ts` with `MAISTER_R3_S3_QUALIFICATION_URL` for the versioned provider. |
-| Large recording on filesystem and S3 | `chunked-recording.integration.test.ts` with `MAISTER_R3_LARGE_RECORDING` and the same S3 endpoint. |
+| Large recording on filesystem and S3 | `chunked-recording.integration.test.ts` with `MAISTER_R3_LARGE_RECORDING` set to a finalized VP9 WebM above 146 MiB and at most 147 MiB, and the same S3 endpoint. |
 | AVC playback and seeking | `recording-mp4-qualification.integration.test.ts` with a finalized `MAISTER_R3_MP4_RECORDING` and a Chromium build that supports AVC. |
 | Production browser and live application | `live-preview.integration.test.ts` with `MAISTER_R3_LIVE_DEPLOYED=1`, `MAISTER_R3_LIVE_TEST_NETWORK=none` and `MAISTER_R3_LIVE_TEST_IMAGE` set to a locally available digest-pinned image with Node.js. |
 
@@ -641,7 +641,7 @@ In CI the integration remainder requires the PR's `integration` label. Studio de
 
 ### Local regression record
 
-The last product change is `e09601433`. Subsequent changes isolate browser fixtures and register the routine and qualification lanes. The packaged Linux build used `64f1b536c`. It passed the addressed two-supervisor smoke with separate service users, partition recovery, one-time replay and coordinated restore. The final browser lanes used `4268c68bf`.
+The initial regression checkpoint includes the product changes through `e09601433`, followed by browser fixture isolation and routine and qualification lane registration. The packaged Linux build used `64f1b536c`. It passed the addressed two-supervisor smoke with separate service users, partition recovery, one-time replay and coordinated restore. Browser lanes for that checkpoint used `4268c68bf`.
 
 | Gate | Passing tests |
 | --- | ---: |

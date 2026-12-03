@@ -452,4 +452,4 @@ Brain, Knowledge proposals and agent Memory screens link to the group.
 
 ## Media review (Designed)
 
-Recover the signed-in reviewer’s draft when opening the same question in Run. Show context links and attachment cards only after source authorization. Use the shared card for picker, drop, paste, removal and retry. [Media screen behavior and acceptance](../system-analytics/media-questions.md)
+Recover the signed-in reviewer’s draft when opening the same question in Run. Show context links and attachment cards only after source authorization. The shared card supports picker, drop, paste, removal and retry. Reviewers can edit choices and notes while files upload. After a failed upload or replacement, retry or remove the file before submitting. [Media screen behavior and acceptance](../system-analytics/media-questions.md)

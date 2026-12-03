@@ -4,7 +4,7 @@ export const FILESYSTEM_MEDIA_PROFILE = "host-filesystem";
 const profileName = /^[a-z][a-z0-9-]{0,47}$/;
 const environmentName = /^[A-Z][A-Z0-9_]{0,127}$/;
 
-export type MediaStorageRole = "managerRead" | "supervisorWrite" | "managerRetire";
+export type MediaStorageRole = "managerRead" | "managerWrite" | "managerRetire" | "supervisorWrite";
 export type MediaStorageEnvironment = Readonly<Record<string, string | undefined>>;
 
 type CredentialRefs = Readonly<{
@@ -24,7 +24,7 @@ export type SharedMediaProfile = Readonly<{
   credentials: Partial<Record<MediaStorageRole, CredentialRefs>>;
 }>;
 
-const roles: readonly MediaStorageRole[] = ["managerRead", "supervisorWrite", "managerRetire"];
+const roles: readonly MediaStorageRole[] = ["managerRead", "managerWrite", "managerRetire", "supervisorWrite"];
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))

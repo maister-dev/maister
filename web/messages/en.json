@@ -114,6 +114,7 @@
   "structuredAsk": {
     "backToRun": "Back to Run",
     "contextUnavailable": "The pinned change is no longer available.",
+    "contextStale": "The workspace changed after this question was asked. Ask the author to share the current version.",
     "context": "Question context",
     "brainReference": "Brain record {id}, revision {revision}",
     "changeReference": "{path}, lines {start}–{end}",
@@ -142,7 +143,7 @@
     "dropOrPaste": "Drop or paste a file here, or choose a file.",
     "uploadProgress": "Upload progress",
     "fileReady": "File ready",
-    "uploadFailed": "The file could not be uploaded.",
+    "uploadFailed": "Check, retry, or remove this upload before submitting.",
     "closeMedia": "Close attachment",
     "openMedia": "Open attachment",
     "loadingMedia": "Loading attachment",

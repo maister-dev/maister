@@ -2040,7 +2040,10 @@ through the manager's `MAISTER_MEDIA_DEFAULT_SHARED_PROFILE`.
 Credentials are references to service environment variables. Each role
 defines `accessKeyIdEnv`, `secretAccessKeyEnv` and an optional
 `sessionTokenEnv`. The supervisor reads `supervisorWrite`. Web reads
-`managerRead` and its retention worker uses `managerRetire`.
+`managerRead`, its shared-to-shared copy worker uses destination `managerWrite`,
+and its retention worker uses `managerRetire`. Configure `managerWrite` only
+for profiles that receive copies from another shared profile. Give each role
+its own service credential.
 
 Use an HTTPS endpoint and a private versioning-enabled bucket. The writer
 needs GetBucketVersioning, PutObject, GetObject and GetObjectVersion within
@@ -2049,19 +2052,22 @@ GetObjectVersion and ListBucket restricted to that profile's prefix for
 recovering a write whose acknowledgement was lost.
 For multipart, the writer additionally needs AbortMultipartUpload and the
 retirement identity needs DeleteObjectVersion, AbortMultipartUpload and
-ListBucketMultipartUploads restricted to the media namespace. Rotate credentials using
-the existing profile ID. A changed endpoint, bucket, prefix, region or
-addressing style requires a new ID so retained versions can still open.
+ListBucketMultipartUploads restricted to the media namespace. Rotate credentials
+using the existing profile ID. A changed endpoint, bucket, prefix, region or
+addressing style requires a new ID so retained versions can still open. A copy
+between shared profiles requires a different bucket or prefix, even when their
+endpoints differ.
 `MAISTER_MEDIA_S3_ALLOW_HTTP_LOCAL=1` permits loopback HTTP for local
 qualification.
 
 To schedule an existing publication for shared storage, run
 `pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/move-shared-media.ts PUBLICATION_ID PROFILE_ID`
-with the Web service configuration. The original supervisor must be
-reachable during the copy. The maintenance worker verifies and switches the
-primary, then retires any superseded shared version after active reads have
-had time to finish. A failed local read during a move leaves the verified
-shared primary available. Preserve the catalog
+with the Web service configuration. A filesystem primary is copied by the
+original supervisor. For a shared primary, Web reads its pinned provider
+version and copies it using the destination's `managerWrite` credential. This
+works while the original supervisor is offline. The worker verifies and
+switches the primary before retiring a superseded shared version after active
+reads have had time to finish. Preserve the catalog
 and bucket versions together in a backup. Keep the prior profile configured
 until its pending copies and retirement obligations settle.
 

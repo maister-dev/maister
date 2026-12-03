@@ -240,6 +240,20 @@ export function isUnavailableReferenceSource(error: unknown): boolean {
   );
 }
 
+/** Resolve the pinned owner and authorize its source without contacting Git or the host. */
+export async function authorizeExternalWorktreeSource(
+  db: Db,
+  run: typeof runs.$inferSelect,
+  recipient: KnowledgeRecipient,
+  workspaceId: string | undefined,
+) {
+  const selected = await selectWorkspace(db, run, workspaceId);
+  if (selected.workspace.runId !== run.id)
+    await assertRunKnowledgeDisclosure(db, recipient, selected.workspace.runId);
+
+  return selected;
+}
+
 export async function readExternalWorktree(input: {
   db: Db;
   run: typeof runs.$inferSelect;
@@ -250,17 +264,19 @@ export async function readExternalWorktree(input: {
 }): Promise<WorkspaceChangePreview> {
   const { db, run, principal: recipient, resource, params, signal } = input;
   const { workspaceId, query } = fromQuery(params, resource);
-  const { workspace, base } = await selectWorkspace(db, run, workspaceId);
-
-  if (workspace.runId !== run.id)
-    await assertRunKnowledgeDisclosure(db, recipient, workspace.runId);
-  const result = await readWorkspaceChange(db, workspace, base, query, signal);
-  const current = await selectWorkspace(db, run, workspace.id);
+  const { workspace, base } = await authorizeExternalWorktreeSource(db, run, recipient, workspaceId);
+  const result = await readWorkspaceChange(db, workspace, base, query, signal).catch((error: unknown) => {
+    // Addressed preview reads reported stale snapshots as FENCED. The shared
+    // transport classifies FENCED as an assignment error used by command paths.
+    if (workspace.ownershipKind === "host_owned" && isMaisterError(error) &&
+        error.code === "CONFLICT" && error.details?.reason === "assignment_fenced")
+      evidenceUnavailable("stale_source");
+    throw error;
+  });
+  const current = await authorizeExternalWorktreeSource(db, run, recipient, workspace.id);
 
   if (workspaceWitness(current.workspace) !== workspaceWitness(workspace))
     evidenceUnavailable("stale_source");
-  if (workspace.runId !== run.id)
-    await assertRunKnowledgeDisclosure(db, recipient, workspace.runId);
   log.debug(
     {
       runId: run.id,

@@ -603,6 +603,13 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     expect(context.status).toBe(200);
     expect(await context.text()).toBe(pinnedContent);
     expect((await readContext("undeclared.md")).status).toBe(404);
+    await writeFile(join(repository.worktreePath, "README.md"), "A later workspace revision\n");
+    const stale = await readContext("README.md");
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "CONFLICT", details: { reason: "stale_witness" } });
+    mockedSessionUser = otherUser;
+    expect((await readContext("README.md")).status).toBe(404);
+    mockedSessionUser = owner;
     const { GET: questionAttachment } =
       await import("@/app/api/space-discussions/[discussionId]/messages/[messageId]/question/attachments/[attachmentId]/[[...tail]]/route");
     const opened = await questionAttachment(new Request("http://localhost/original"), {

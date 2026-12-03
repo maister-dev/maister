@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { SharedMediaProfile } from "../../../runtime/media-storage-profile";
 import type { SharedMediaReceipt, SharedMediaSeal } from "../../../runtime/s3-media-store";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 import type { RuntimeObjectContentStream } from "./contracts";
@@ -7,7 +8,7 @@ import type { Db } from "./db";
 
 import { createHash } from "node:crypto";
 
-import { and, asc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte, ne, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { executionHosts, executionRuntimeObjects, mediaPublications, mediaSharedLocations } from "@/lib/db/schema";
@@ -21,6 +22,7 @@ import { filesystemReplicaFault } from "./shared-media-catalog";
 const log = pino({ name: "shared-media-locations", level: process.env.LOG_LEVEL ?? "info" });
 type Publication = typeof mediaPublications.$inferSelect;
 type Location = typeof mediaSharedLocations.$inferSelect;
+type Primary = Readonly<{ id: string; profileId: string }>;
 const JOBS_PER_WORKER = 32;
 const RECONCILIATION_BUDGET_MS = 120_000;
 const COPY_CLAIM_MS = 180_000;
@@ -37,6 +39,11 @@ function selectedProfile(id: string, fingerprint?: string) {
   const profile = readSharedMediaProfiles(process.env).get(id);
   if (!profile || (fingerprint && profile.fingerprint !== fingerprint)) throw unavailable();
   return profile;
+}
+
+function sameNamespace(left: SharedMediaProfile, right: SharedMediaProfile): boolean {
+  // Separate endpoints may address the same bucket. Require distinct object keys.
+  return left.bucket === right.bucket && left.prefix === right.prefix;
 }
 
 function receipt(location: Location): SharedMediaReceipt {
@@ -65,6 +72,17 @@ export async function queueSharedMediaLocation(tx: Db, publication: Publication,
     throw new MaisterError("PRECONDITION", "A sealed compatible media generation is required");
   if (publication.storageProfile === profileId) return;
   const profile = selectedProfile(profileId);
+  if (publication.storageProfile !== FILESYSTEM_MEDIA_PROFILE) {
+    const source = selectedProfile(publication.storageProfile);
+    if (sameNamespace(profile, source))
+      throw new MaisterError("CONFLICT", "A shared storage move requires a distinct bucket or prefix", {
+        details: { reason: "shared_media_namespace_alias" },
+      });
+    if (!profile.credentials.managerWrite)
+      throw new MaisterError("PRECONDITION", "The destination requires a manager write credential reference", {
+        details: { reason: "shared_media_manager_write_required" },
+      });
+  }
   const [row] = await tx.insert(mediaSharedLocations).values({
     publicationId: publication.id, livePublicationId: publication.id, profileId,
     priorProfileId: publication.storageProfile, fingerprint: profile.fingerprint,
@@ -99,6 +117,43 @@ async function verifySharedReceipt(result: SharedMediaReceipt, signal?: AbortSig
   }
 }
 
+async function loadSharedPrimary(tx: Db, object: ExecutionRuntimeObject): Promise<Primary> {
+  const [primary] = await tx.select({ id: mediaPublications.id, profileId: mediaPublications.storageProfile })
+    .from(mediaPublications).where(and(eq(mediaPublications.objectId, object.id),
+      eq(mediaPublications.reservedObjectId, object.id),
+      eq(mediaPublications.runId, object.runId), eq(mediaPublications.generation, object.generation),
+      eq(mediaPublications.state, "available")))
+    .limit(1).for("share");
+  if (!primary || primary.profileId === FILESYSTEM_MEDIA_PROFILE) throw unavailable();
+  return primary;
+}
+
+async function pinSharedLocation(tx: Db, primary: Primary, object: ExecutionRuntimeObject): Promise<Location> {
+  const [location] = await tx.update(mediaSharedLocations).set({
+    nextAttemptAt: sql`greatest(${mediaSharedLocations.nextAttemptAt}, clock_timestamp() + ${READER_HOLD_MS} * interval '1 millisecond')`,
+  }).where(and(eq(mediaSharedLocations.publicationId, primary.id), eq(mediaSharedLocations.profileId, primary.profileId),
+    eq(mediaSharedLocations.state, "available"))).returning();
+  if (!location || !matches(location, object)) throw unavailable();
+  return location;
+}
+
+async function copyFromSharedPrimary(
+  db: Db, object: ExecutionRuntimeObject, location: Location, signal: AbortSignal,
+): Promise<SharedMediaReceipt> {
+  const source = await db.transaction(async (tx) => {
+    const primary = await loadSharedPrimary(tx, object);
+    if (primary.profileId !== location.priorProfileId) throw unavailable();
+    return pinSharedLocation(tx, primary, object);
+  });
+  const bytes = await verifySharedReceipt(receipt(source), signal);
+  const writer = s3MediaStore(selectedProfile(location.profileId, location.fingerprint), "managerWrite", process.env);
+  try {
+    return await writer.publish(seal(location), bytes, signal);
+  } finally {
+    writer.close();
+  }
+}
+
 function locationKey(location: Location) {
   return and(eq(mediaSharedLocations.publicationId, location.publicationId),
     eq(mediaSharedLocations.profileId, location.profileId));
@@ -109,6 +164,22 @@ function locationClaim(location: Location) {
     eq(mediaSharedLocations.nextAttemptAt, location.nextAttemptAt),
     gt(mediaSharedLocations.nextAttemptAt, sql`clock_timestamp()`),
     eq(mediaSharedLocations.attempts, location.attempts));
+}
+
+async function aliasedVersionStates(tx: Db, stored: SharedMediaReceipt): Promise<Location["state"][]> {
+  const others = await tx.select({ profileId: mediaSharedLocations.profileId,
+    fingerprint: mediaSharedLocations.fingerprint, state: mediaSharedLocations.state })
+    .from(mediaSharedLocations).where(and(eq(mediaSharedLocations.objectId, stored.objectId),
+      eq(mediaSharedLocations.generation, stored.generation), eq(mediaSharedLocations.versionId, stored.versionId),
+      ne(mediaSharedLocations.profileId, stored.profileId)));
+  if (!others.length) return [];
+  const profiles = readSharedMediaProfiles(process.env);
+  const profile = selectedProfile(stored.profileId, stored.fingerprint);
+  return others.filter((row) => {
+    const other = profiles.get(row.profileId);
+    // A stale or removed configuration cannot prove that this is a different version.
+    return !other || other.fingerprint !== row.fingerprint || sameNamespace(profile, other);
+  }).map(({ state }) => state);
 }
 
 function retirement(now: Date) {
@@ -139,6 +210,25 @@ async function claimLocation(db: Db): Promise<Location | undefined> {
 
 async function retireVersion(db: Db, location: Location, signal: AbortSignal): Promise<void> {
   const stored = receipt(location);
+  const mayRetire = await db.transaction(async (tx) => {
+    // Publication deletion can remove the parent row while retiring aliases still exist.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${location.publicationId}, 602347))`);
+    await tx.select({ id: mediaPublications.id }).from(mediaPublications)
+      .where(eq(mediaPublications.id, location.publicationId)).for("update");
+    const [claimed] = await tx.select({ attempts: mediaSharedLocations.attempts })
+      .from(mediaSharedLocations).where(locationClaim(location)).for("update");
+    if (!claimed) return false;
+    const others = await aliasedVersionStates(tx, stored);
+    if (others.some((state) => state === "available" || state === "retiring")) {
+      // The remaining location keeps its own hold and retirement obligation.
+      await tx.update(mediaSharedLocations).set({ state: "retired", updatedAt: new Date() }).where(locationClaim(location));
+      log.warn({ publicationId: location.publicationId, profileId: location.profileId,
+        generation: location.generation }, "shared-media-aliased-version-retained");
+      return false;
+    }
+    return true;
+  });
+  if (!mayRetire) return;
   const store = s3MediaStore(selectedProfile(stored.profileId, stored.fingerprint), "managerRetire", process.env);
   try {
     await store.retire(stored, signal);
@@ -198,6 +288,13 @@ async function publishVerifiedCopy(db: Db, location: Location, stored: SharedMed
       .where(eq(mediaPublications.id, location.publicationId)).for("update");
     const [claimed] = await tx.select().from(mediaSharedLocations).where(locationClaim(location)).for("update");
     if (!claimed) return false;
+    // A retiring row fences provider deletion even after its claim transaction ends.
+    if ((await aliasedVersionStates(tx, stored)).length) {
+      await disposeUnpublishedCopy(tx, location, null);
+      log.warn({ publicationId: location.publicationId, profileId: location.profileId,
+        generation: location.generation }, "shared-media-aliased-version-refused");
+      return false;
+    }
     if (!claimed.livePublicationId || !publication || !object || !validCopySource(publication, object, location)) {
       await disposeUnpublishedCopy(tx, location, stored);
       return false;
@@ -228,6 +325,17 @@ async function publishVerifiedCopy(db: Db, location: Location, stored: SharedMed
   }, "shared-media-location-published");
 }
 
+async function copyFromSupervisor(
+  object: ExecutionRuntimeObject, host: typeof executionHosts.$inferSelect | null, location: Location, signal: AbortSignal,
+): Promise<SharedMediaReceipt | undefined> {
+  if (!host || object.state !== "available" || !object.executionAssignmentId || object.assignmentEpoch === null ||
+      object.lastError?.replica === FILESYSTEM_MEDIA_PROFILE) throw unavailable();
+  return transportForExecutionHost(host).writeSharedMedia?.({
+    ...seal(location), runId: object.runId, assignmentId: object.executionAssignmentId, assignmentEpoch: object.assignmentEpoch,
+    profileId: location.profileId, fingerprint: location.fingerprint,
+  }, signal);
+}
+
 async function reconcileLocation(db: Db, location: Location, signal: AbortSignal): Promise<void> {
   if (location.state === "retiring") return retireVersion(db, location, signal);
 
@@ -235,7 +343,7 @@ async function reconcileLocation(db: Db, location: Location, signal: AbortSignal
     .from(mediaPublications)
     .innerJoin(executionRuntimeObjects, and(eq(executionRuntimeObjects.id, mediaPublications.objectId),
       eq(executionRuntimeObjects.runId, mediaPublications.runId)))
-    .innerJoin(executionHosts, eq(executionHosts.id, executionRuntimeObjects.executionHostId))
+    .leftJoin(executionHosts, eq(executionHosts.id, executionRuntimeObjects.executionHostId))
     .where(eq(mediaPublications.id, location.publicationId));
   const recovered = await recoverDestination(location, signal);
   if (!location.livePublicationId || !source || !validCopySource(source.publication, source.object, location)) {
@@ -245,12 +353,9 @@ async function reconcileLocation(db: Db, location: Location, signal: AbortSignal
 
   const { object } = source;
   if (recovered) return publishVerifiedCopy(db, location, recovered);
-  if (object.state !== "available" || !object.executionAssignmentId || object.assignmentEpoch === null ||
-      object.lastError?.replica === FILESYSTEM_MEDIA_PROFILE) throw unavailable();
-  const result = await transportForExecutionHost(source.host).writeSharedMedia?.({
-    ...seal(location), runId: object.runId, assignmentId: object.executionAssignmentId, assignmentEpoch: object.assignmentEpoch,
-    profileId: location.profileId, fingerprint: location.fingerprint,
-  }, signal);
+  const result = location.priorProfileId === FILESYSTEM_MEDIA_PROFILE
+    ? await copyFromSupervisor(object, source.host, location, signal)
+    : await copyFromSharedPrimary(db, object, location, signal);
   if (!result || !matches(result, object) || result.profileId !== location.profileId || result.fingerprint !== location.fingerprint)
     throw new SharedMediaError("shared_media_integrity");
   await verifySharedReceipt(result, signal);
@@ -300,18 +405,8 @@ export async function openSharedMediaContent(
 ): Promise<RuntimeObjectContentStream> {
   signal?.throwIfAborted();
   const { location, start, end, length } = await db.transaction(async (tx) => {
-    const [primary] = await tx.select({ id: mediaPublications.id, profileId: mediaPublications.storageProfile })
-      .from(mediaPublications).where(and(eq(mediaPublications.objectId, object.id),
-        eq(mediaPublications.reservedObjectId, object.id),
-        eq(mediaPublications.runId, object.runId), eq(mediaPublications.generation, object.generation),
-        eq(mediaPublications.state, "available")))
-      .limit(1).for("share");
-    if (!primary || primary.profileId === FILESYSTEM_MEDIA_PROFILE) throw unavailable();
-    const [location] = await tx.update(mediaSharedLocations).set({
-      nextAttemptAt: sql`greatest(${mediaSharedLocations.nextAttemptAt}, clock_timestamp() + ${READER_HOLD_MS} * interval '1 millisecond')`,
-    }).where(and(eq(mediaSharedLocations.publicationId, primary.id), eq(mediaSharedLocations.profileId, primary.profileId),
-      eq(mediaSharedLocations.state, "available"))).returning();
-    if (!location || !matches(location, object)) throw unavailable();
+    const primary = await loadSharedPrimary(tx, object);
+    const location = await pinSharedLocation(tx, primary, object);
     const start = range?.start ?? 0;
     const end = range?.end ?? location.sizeBytes - 1;
     const length = end - start + 1;

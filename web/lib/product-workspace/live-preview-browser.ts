@@ -6,6 +6,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { createHash, randomUUID } from "node:crypto";
 
 import pino from "pino";
+import sharp from "sharp";
 import { z } from "zod";
 
 import { isLivePreviewPath, LIVE_PREVIEW_MAX_REQUEST_BYTES } from "../../../runtime/live-preview-profile";
@@ -20,6 +21,7 @@ const MAX_SOCKET_QUEUE = 16;
 const MAX_SOCKET_MESSAGE = 48 * 1024;
 const MAX_PENDING_INPUTS = 3;
 const SESSION_IDLE_MS = 5 * 60_000;
+const POINTER_TARGET_RADIUS = 24;
 const log = pino({ name: "live-preview-browser", level: process.env.LOG_LEVEL ?? "info" });
 const coordinate = z.number().int().min(0).max(1600);
 const viewportSchema = z.strictObject({
@@ -38,13 +40,19 @@ export const livePreviewInput = z.discriminatedUnion("type", [
 ]);
 export type LivePreviewInput = z.infer<typeof livePreviewInput>;
 type Viewport = z.infer<typeof viewportSchema>;
-type Frame = Readonly<{ id: string; png: Buffer; digest: string; viewport: Viewport; path: string }>;
+type FrameGeometry = Readonly<{
+  viewport: Viewport;
+  path: string;
+  documentRevision: number;
+}>;
+type Frame = FrameGeometry & Readonly<{ id: string; png: Buffer; digest: string }>;
 type BrowserOwner = Readonly<{ runId: string; leaseId: string; userId: string }>;
 type BrowserSession = {
   id: string;
   owner: BrowserOwner;
   context: BrowserContext;
   page: Page;
+  documentRevision: number;
   frame?: Frame;
   previous?: Frame;
   lastAccess: number;
@@ -112,6 +120,55 @@ function view(frame: Frame) {
   return { frameId: frame.id, viewport: frame.viewport, path: frame.path };
 }
 
+function retainedFrame(session: BrowserSession, id: string): Frame | undefined {
+  return [session.frame, session.previous].find((frame) => frame?.id === id);
+}
+
+function sameFrameGeometry(first: FrameGeometry, second: FrameGeometry): boolean {
+  return (
+    first.documentRevision === second.documentRevision &&
+    first.path === second.path &&
+    first.viewport.width === second.viewport.width &&
+    first.viewport.height === second.viewport.height
+  );
+}
+
+async function matchesPointerTarget(
+  displayed: Frame | undefined,
+  current: Frame,
+  point: Readonly<{ x: number; y: number }>,
+): Promise<boolean> {
+  const { width, height } = current.viewport;
+  const { x, y } = point;
+
+  if (
+    !displayed ||
+    !sameFrameGeometry(displayed, current) ||
+    x < 0 ||
+    y < 0 ||
+    x >= width ||
+    y >= height
+  ) return false;
+  if (displayed.digest === current.digest) return true;
+
+  const left = Math.max(0, x - POINTER_TARGET_RADIUS);
+  const top = Math.max(0, y - POINTER_TARGET_RADIUS);
+  const region = {
+    left,
+    top,
+    width: Math.min(width, x + POINTER_TARGET_RADIUS + 1) - left,
+    height: Math.min(height, y + POINTER_TARGET_RADIUS + 1) - top,
+  };
+  const pixels = (png: Buffer) =>
+    sharp(png, { limitInputPixels: width * height }).extract(region).raw().toBuffer();
+  const [expected, observed] = await Promise.all([
+    pixels(displayed.png),
+    pixels(current.png),
+  ]);
+
+  return expected.equals(observed);
+}
+
 export class StaleLivePreviewFrameError extends MaisterError {
   constructor(readonly frame: ReturnType<typeof view>) {
     super("CONFLICT", "The preview frame changed. Review the current frame before trying again", {
@@ -125,13 +182,15 @@ export class StaleLivePreviewFrameError extends MaisterError {
 async function captureFrame(session: BrowserSession): Promise<Frame> {
   if (session.capture) return session.capture;
   session.capture = (async () => {
-    const png = await session.page.screenshot({ type: "png", timeout: 4000 });
+    const { documentRevision, page } = session;
+    const viewport = viewportSchema.parse(page.viewportSize());
+    const png = await page.screenshot({ type: "png", scale: "css", timeout: 4000 });
     if (png.length > 4 * 1024 * 1024) return unavailable("Current preview frame exceeds the screenshot budget");
     const digest = createHash("sha256").update(png).digest("hex");
-    const current = new URL(session.page.url());
-    const path = current.pathname + current.search;
-    if (session.frame?.digest === digest && session.frame.path === path) return session.frame;
-    const frame = { id: randomUUID(), png, digest, viewport: viewportSchema.parse(session.page.viewportSize()), path };
+    const current = new URL(page.url());
+    const geometry = { viewport, documentRevision, path: current.pathname + current.search };
+    if (session.frame?.digest === digest && sameFrameGeometry(session.frame, geometry)) return session.frame;
+    const frame = { id: randomUUID(), png, digest, ...geometry };
     session.previous = session.frame;
     session.frame = frame;
     return frame;
@@ -249,10 +308,14 @@ export async function openLivePreviewBrowser(db: Db, owner: BrowserOwner) {
     });
     await context.routeWebSocket("**/*", (socket) => { void bridgeLivePreviewSocket(db, owner, socket); });
     const page = await context.newPage();
-    await page.goto(APP_ORIGIN + "/", { waitUntil: "domcontentloaded", timeout: 12000 });
     const session: BrowserSession = {
-      id: randomUUID(), owner, context, page, lastAccess: Date.now(), capture: null, writes: Promise.resolve(), pendingInputs: 0,
+      id: randomUUID(), owner, context, page, documentRevision: 0, lastAccess: Date.now(),
+      capture: null, writes: Promise.resolve(), pendingInputs: 0,
     };
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) session.documentRevision++;
+    });
+    await page.goto(APP_ORIGIN + "/", { waitUntil: "domcontentloaded", timeout: 12000 });
     const frame = await captureFrame(session);
     await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
     store.sessions.set(session.id, session);
@@ -274,10 +337,12 @@ export async function inputLivePreviewBrowser(db: Db, owner: BrowserOwner, id: s
   const result = session.writes.then(async () => {
     await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
     if (action.type === "click" || action.type === "scroll") {
+      const displayed = retainedFrame(session, action.frameId);
       if (session.capture) await session.capture;
       const current = await captureFrame(session);
+      const matches = await matchesPointerTarget(displayed, current, action);
       await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
-      if (current.id !== action.frameId) {
+      if (!matches || current.documentRevision !== session.documentRevision) {
         log.debug({ runId: owner.runId, leaseId: owner.leaseId, action: action.type }, "live-preview-stale-input-refused");
         throw new StaleLivePreviewFrameError(view(current));
       }
@@ -302,7 +367,7 @@ export async function inputLivePreviewBrowser(db: Db, owner: BrowserOwner, id: s
 
 export async function readLivePreviewFrame(db: Db, owner: BrowserOwner, id: string, frameId: string) {
   const session = await ownedSession(db, id, owner);
-  const frame = [session.frame, session.previous].find((candidate) => candidate?.id === frameId);
+  const frame = retainedFrame(session, frameId);
   if (!frame) return unavailable("This displayed frame expired. Capture the current frame");
   return frame;
 }

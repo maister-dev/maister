@@ -25,9 +25,25 @@ const draftSchema = z.strictObject({
 });
 type Draft = z.infer<typeof draftSchema>;
 type FileAnswer = { attachmentId: string };
+const refusalSchema = z.object({ details: z.object({ reason: z.string() }).optional() });
+
+class DraftRequestError extends Error {
+  constructor(status: number, readonly reason: string | undefined) {
+    super(`The upload request returned ${status}`);
+  }
+}
+
+function draftRefusal(status: number, body: unknown): DraftRequestError {
+  const refusal = refusalSchema.safeParse(body);
+  return new DraftRequestError(status, refusal.success ? refusal.data.details?.reason : undefined);
+}
+
+function hasUnresolvedStage(draft: Draft): boolean {
+  return draft.uploadId !== null && draft.state !== "sealed" && draft.state !== "claimed";
+}
 
 async function requireDraft(response: Response): Promise<Draft> {
-  if (!response.ok) throw new Error(String(response.status));
+  if (!response.ok) throw draftRefusal(response.status, await response.json().catch(() => undefined));
 
   return draftSchema.parse(await response.json());
 }
@@ -51,7 +67,7 @@ function transferFile(
       const parsed = draftSchema.safeParse(request.response);
       if (request.status >= 200 && request.status < 300 && parsed.success)
         resolve(parsed.data);
-      else reject(new Error(String(request.status)));
+      else reject(draftRefusal(request.status, request.response));
     });
     request.addEventListener("error", () =>
       reject(new Error("Upload transport failed")),
@@ -89,30 +105,33 @@ export function StructuredAskUploadField({
   const retry = useRef<{ file: File; key: string; version: number } | null>(
     null,
   );
+  const actionRevision = useRef(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [selection, setSelection] = useState<{ uploadId: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState(false);
   const applyDraft = useEffectEvent((next: Draft) => {
-    setDraft(next);
-    onAnswer(
-      next.state === "sealed" && next.attachmentId
-        ? { attachmentId: next.attachmentId }
-        : undefined,
-    );
-    onPending(next.state === "uploading");
+    choose(next);
+    onPending(hasUnresolvedStage(next));
   });
+  const markPending = useEffectEvent(() => onPending(true));
 
   useEffect(() => {
+    if (disabled) return;
     const controller = new AbortController();
-    if (!disabled)
-      void fetch(url, { signal: controller.signal })
-        .then(requireDraft)
-        .then((next) => applyDraft(next))
-        .catch(() => {
-          if (!controller.signal.aborted) setError(true);
-        });
+    const revision = actionRevision.current;
+    const isCurrent = () => !controller.signal.aborted && actionRevision.current === revision;
+    markPending();
+    void fetch(url, { cache: "no-store", signal: controller.signal })
+      .then(requireDraft)
+      .then((next) => {
+        if (isCurrent()) applyDraft(next);
+      })
+      .catch(() => {
+        if (isCurrent()) setError(true);
+      });
 
     return () => controller.abort();
   }, [url, disabled]);
@@ -121,17 +140,21 @@ export function StructuredAskUploadField({
     if (disabled || busy || !refreshVersion || draft?.state !== "uploading")
       return;
     const controller = new AbortController();
+    const revision = actionRevision.current;
+    const isCurrent = () => !controller.signal.aborted && actionRevision.current === revision;
     void fetch(`${url}?settle=1`, {
       cache: "no-store",
       signal: controller.signal,
     })
       .then(requireDraft)
       .then((next) => {
-        if (!controller.signal.aborted && next.state !== "uploading")
+        if (isCurrent() && next.state !== "uploading") {
+          setError(false);
           applyDraft(next);
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError(true);
+        if (isCurrent()) setError(true);
       });
 
     return () => controller.abort();
@@ -144,11 +167,10 @@ export function StructuredAskUploadField({
         ? { attachmentId: next.attachmentId }
         : undefined,
     );
-    onPending(next.state === "uploading");
   }
 
-  async function refresh(): Promise<Draft> {
-    const current = await requireDraft(await fetch(url));
+  async function refresh(draftUrl = url): Promise<Draft> {
+    const current = await requireDraft(await fetch(draftUrl, { cache: "no-store" }));
     choose(current);
 
     return current;
@@ -156,12 +178,12 @@ export function StructuredAskUploadField({
 
   async function start(candidate: File): Promise<void> {
     if (disabled || busy) return;
+    actionRevision.current++;
     setFile(candidate);
     setProgress(0);
     setError(false);
     setBusy(true);
     onPending(true);
-    let pending = false;
     try {
       if (candidate.size > 8 * 1024 * 1024)
         throw new Error("Upload exceeds the file limit");
@@ -173,7 +195,6 @@ export function StructuredAskUploadField({
           version: current.draftVersion,
         };
       const { key, version } = retry.current;
-      onPending(true);
       const sha256 = new Uint8Array(
         await crypto.subtle.digest("SHA-256", await candidate.arrayBuffer()),
       );
@@ -194,8 +215,8 @@ export function StructuredAskUploadField({
         }),
       );
       if (!reserved.uploadId) throw new Error("Upload reservation is missing");
+      setSelection({ uploadId: reserved.uploadId, name: candidate.name });
       choose(reserved);
-      onPending(true);
       const ready = await transferFile(
         `${url}/${encodeURIComponent(reserved.uploadId)}/content`,
         candidate,
@@ -203,28 +224,60 @@ export function StructuredAskUploadField({
         setProgress,
       );
       choose(ready);
-      pending = ready.state === "uploading";
-    } catch {
+      onPending(hasUnresolvedStage(ready));
+    } catch (failure) {
+      if (failure instanceof DraftRequestError && failure.reason === "stale_draft") retry.current = null;
       setError(true);
     } finally {
       setBusy(false);
-      onPending(pending);
     }
   }
 
   async function remove(): Promise<void> {
-    if (!draft?.uploadId || busy || disabled) return;
+    if (busy || disabled) return;
+    actionRevision.current++;
     setBusy(true);
     setError(false);
+    onPending(true);
     try {
-      const response = await fetch(
-        `${url}/${encodeURIComponent(draft.uploadId)}?expectedDraftVersion=${draft.draftVersion}`,
-        { method: "DELETE" },
-      );
-      if (!response.ok) throw new Error(String(response.status));
+      if (draft?.uploadId) {
+        const response = await fetch(
+          `${url}/${encodeURIComponent(draft.uploadId)}?expectedDraftVersion=${draft.draftVersion}`,
+          { method: "DELETE" },
+        );
+        if (!response.ok) throw draftRefusal(response.status, await response.json().catch(() => undefined));
+      }
+      const current = await refresh();
+      if (current.uploadId) {
+        setSelection(null);
+        setError(true);
+        return;
+      }
       setFile(null);
+      setSelection(null);
       retry.current = null;
-      await refresh();
+      onPending(false);
+    } catch (failure) {
+      if (failure instanceof DraftRequestError && failure.reason === "stale_draft") {
+        retry.current = null;
+        setSelection(null);
+      }
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkUpload(): Promise<void> {
+    if (busy || disabled) return;
+    actionRevision.current++;
+    setBusy(true);
+    onPending(true);
+    try {
+      const current = await refresh(`${url}?settle=1`);
+      const unresolved = hasUnresolvedStage(current) || (!current.uploadId && file !== null && error);
+      setError(unresolved);
+      onPending(unresolved);
     } catch {
       setError(true);
     } finally {
@@ -284,7 +337,7 @@ export function StructuredAskUploadField({
         >
           {t("pickFile")}
         </Button>
-        {draft?.uploadId ? (
+        {draft?.uploadId || (error && file) ? (
           <Button
             type="button"
             variant="secondary"
@@ -306,12 +359,13 @@ export function StructuredAskUploadField({
             {t("retryFile")}
           </Button>
         ) : null}
-        {draft?.state === "uploading" && !busy ? (
+        {(draft?.state === "uploading" || error) && !busy ? (
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            onClick={() => void refresh().catch(() => setError(true))}
+            disabled={disabled}
+            onClick={() => void checkUpload()}
           >
             {t("checkUpload")}
           </Button>
@@ -330,7 +384,7 @@ export function StructuredAskUploadField({
       ) : null}
       {draft?.state === "sealed" ? (
         <span role="status" className="break-all text-sm text-ink-2">
-          {file?.name ?? t("fileReady")}
+          {selection && selection.uploadId === draft.uploadId && selection.name ? selection.name : t("fileReady")}
         </span>
       ) : null}
       {error ? (

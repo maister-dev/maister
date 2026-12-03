@@ -60,14 +60,16 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     writer: { accessKeyId: "fixture-writer", secretAccessKey: "local-fixture-writer-secret" },
     reader: { accessKeyId: "fixture-reader", secretAccessKey: "local-fixture-reader-secret" },
     cleaner: { accessKeyId: "fixture-cleaner", secretAccessKey: "local-fixture-cleaner-secret" },
+    managerWriter: { accessKeyId: "fixture-manager-writer", secretAccessKey: "local-fixture-manager-writer-secret" },
   };
   const admin = new S3Client({ endpoint, region, forcePathStyle: true,
     credentials: { accessKeyId: "fixture-root", secretAccessKey: "maister-r3-local-fixture-secret" } });
-  const config = JSON.stringify({ version: 1, profiles: ["retained", "replacement", "degraded", "unauthorized"].map((prefix) => ({
-    id: prefix, backend: "s3", endpoint, bucket, region, prefix, forcePathStyle: true,
+  const config = JSON.stringify({ version: 1, profiles: ["retained", "replacement", "degraded", "unauthorized", "retained-alias"].map((id) => ({
+    id, backend: "s3", endpoint, bucket, region, prefix: id === "retained-alias" ? "retained" : id, forcePathStyle: true,
     credentials: {
       managerRead: { accessKeyIdEnv: "FIXTURE_READER_ID", secretAccessKeyEnv: "FIXTURE_READER_SECRET" },
       managerRetire: { accessKeyIdEnv: "FIXTURE_CLEANER_ID", secretAccessKeyEnv: "FIXTURE_CLEANER_SECRET" },
+      managerWrite: { accessKeyIdEnv: "FIXTURE_MANAGER_WRITER_ID", secretAccessKeyEnv: "FIXTURE_MANAGER_WRITER_SECRET" },
       supervisorWrite: { accessKeyIdEnv: "FIXTURE_WRITER_ID", secretAccessKeyEnv: "FIXTURE_WRITER_SECRET" },
     },
   })) });
@@ -87,6 +89,11 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
           Action: ["s3:GetBucketVersioning"], Resource: resource },
         { Effect: "Allow", Principal: { AWS: roles.writer.accessKeyId },
           Action: ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:AbortMultipartUpload"], Resource: objects },
+        { Effect: "Allow", Principal: { AWS: roles.managerWriter.accessKeyId },
+          Action: ["s3:GetBucketVersioning"], Resource: resource },
+        { Effect: "Allow", Principal: { AWS: roles.managerWriter.accessKeyId },
+          Action: ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:AbortMultipartUpload"],
+          Resource: [`${resource}/replacement/*`, `${resource}/degraded/*`] },
         { Effect: "Allow", Principal: { AWS: roles.reader.accessKeyId },
           Action: ["s3:GetObject", "s3:GetObjectVersion"], Resource: objects },
         { Effect: "Allow", Principal: { AWS: roles.reader.accessKeyId },
@@ -102,6 +109,7 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
       ...common, MAISTER_MEDIA_DEFAULT_SHARED_PROFILE: "retained",
       FIXTURE_READER_ID: roles.reader.accessKeyId, FIXTURE_READER_SECRET: roles.reader.secretAccessKey,
       FIXTURE_CLEANER_ID: roles.cleaner.accessKeyId, FIXTURE_CLEANER_SECRET: roles.cleaner.secretAccessKey,
+      FIXTURE_MANAGER_WRITER_ID: roles.managerWriter.accessKeyId, FIXTURE_MANAGER_WRITER_SECRET: roles.managerWriter.secretAccessKey,
     })) vi.stubEnv(key, value);
     const approvedDirectory = JSON.stringify({ qualification: root });
     a = await startRealSupervisor({ env: { ...common, MAISTER_WORKSPACE_DIRECTORIES: approvedDirectory,
@@ -158,6 +166,31 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     expect(published).toMatchObject({ state: "available", profileId: "retained", sha256, versionId: firstReceipt.versionId });
     const sibling = await db.query.mediaSharedLocations.findFirst({ where: eq(mediaSharedLocations.publicationId, queuedSibling.id) });
     expect.soft(sibling).toMatchObject({ state: "available", profileId: "retained", sha256 });
+    const alias = readSharedMediaProfiles(process.env).get("retained-alias");
+    if (!sibling?.versionId || !alias) throw new Error("No alias retirement fixture");
+    await expect.soft(queueSharedMediaMove(db, queuedSibling.id, alias.id)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "shared_media_namespace_alias" },
+    });
+    const aliasLocation = and(eq(mediaSharedLocations.publicationId, queuedSibling.id), eq(mediaSharedLocations.profileId, alias.id));
+    await db.insert(mediaSharedLocations).values({
+      ...sibling, profileId: alias.id, priorProfileId: "retained", fingerprint: alias.fingerprint,
+      state: "queued", versionId: null, nextAttemptAt: new Date(0),
+    }).onConflictDoNothing();
+    await reconcileSharedMediaLocations(db);
+    expect.soft(await db.query.mediaPublications.findFirst({ where: eq(mediaPublications.id, queuedSibling.id) }))
+      .toMatchObject({ storageProfile: "retained" });
+    await db.insert(mediaSharedLocations).values({
+      ...sibling, profileId: alias.id, priorProfileId: "retained", fingerprint: alias.fingerprint,
+      state: "retiring", nextAttemptAt: new Date(0),
+    }).onConflictDoUpdate({
+      target: [mediaSharedLocations.publicationId, mediaSharedLocations.profileId],
+      set: { state: "retiring", versionId: sibling.versionId, nextAttemptAt: new Date(0) },
+    });
+    await reconcileSharedMediaLocations(db);
+    await expect.soft(admin.send(new GetObjectCommand({ Bucket: bucket,
+      Key: `retained/v1/${sibling.objectId}/${sibling.generation}`, VersionId: sibling.versionId,
+    }))).resolves.toMatchObject({ VersionId: sibling.versionId });
+    expect(await db.query.mediaSharedLocations.findFirst({ where: aliasLocation })).toMatchObject({ state: "retired" });
     const oldKey = `retained/v1/${publication.reservedObjectId}/1`;
     const newer = await admin.send(new PutObjectCommand({ Bucket: bucket,
       Key: oldKey, Body: Buffer.from("an unrelated provider version"),
@@ -219,8 +252,9 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     source.close();
     if (!sourcePath) throw new Error("Shared publication fixture has no original file");
     await rename(sourcePath, `${sourcePath}.missing`);
-    await queueSharedMediaMove(db, publication.id, "degraded");
-    await reconcileSharedMediaLocations(db);
+    await expect(registered.transport.getRuntimeObjectContent(publication.reservedObjectId)).rejects.toMatchObject({
+      details: { reason: "runtime_object_missing" },
+    });
     await projectObjectEvent("runtime_object.state");
     await reconcileSharedMediaLocations(db);
     const current = await db.query.mediaSharedLocations.findFirst({ where: and(
@@ -238,13 +272,17 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     if (next.status !== "registered") throw new Error(`Recipient supervisor registration failed: ${next.status}`);
     await a.stop();
     await expect(fetch(a.url + "/health")).rejects.toThrow();
+    await queueSharedMediaMove(db, publication.id, "degraded");
+    await reconcileSharedMediaLocations(db);
+    const rotated = await db.query.mediaPublications.findFirst({ where: eq(mediaPublications.id, publication.id) });
+    expect.soft(rotated?.storageProfile).toBe("degraded");
     const loaded = await readRuntimeObjectContent({ db, runId, objectId: publication.reservedObjectId });
     expect(Buffer.from(loaded.content.bytes)).toEqual(bytes);
     const restored = await db.query.mediaSharedLocations.findFirst({ where: (locations, { and }) =>
-      and(eq(locations.publicationId, publication.id), eq(locations.profileId, "replacement")) });
+      and(eq(locations.publicationId, publication.id), eq(locations.profileId, "degraded")) });
     if (!restored) throw new Error("No exact version in the backup fixture");
     await db.transaction(async (tx) => {
-      await tx.delete(mediaSharedLocations).where(eq(mediaSharedLocations.profileId, "replacement"));
+      await tx.delete(mediaSharedLocations).where(and(eq(mediaSharedLocations.publicationId, publication.id), eq(mediaSharedLocations.profileId, "degraded")));
       await tx.insert(mediaSharedLocations).values(restored);
     });
     expect(Buffer.from((await readRuntimeObjectContent({ db, runId, objectId: publication.reservedObjectId })).content.bytes)).toEqual(bytes);

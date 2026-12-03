@@ -2,8 +2,12 @@ import type { Db } from "../db";
 
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { open, rename } from "node:fs/promises";
-import { createServer } from "node:http";
+import { open, readFile, rename } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { CreateBucketCommand, DeleteBucketCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectVersionsCommand,
   PutBucketVersioningCommand, S3Client } from "@aws-sdk/client-s3";
@@ -32,6 +36,50 @@ import { reconcileSharedMediaLocations } from "../shared-media-locations";
 
 const recordingFixture = process.env.MAISTER_R3_LARGE_RECORDING;
 const sharedEndpoint = process.env.MAISTER_R3_S3_QUALIFICATION_URL;
+const WEB_BUFFER_GROWTH_LIMIT = 96 * 1024 * 1024;
+
+async function meterProviderReads(endpoint: string) {
+  const origin = new URL(endpoint);
+  const request = origin.protocol === "https:" ? httpsRequest : httpRequest;
+  let verifiedVersionBytes = 0;
+  const proxy = createServer((incoming, outgoing) => {
+    const url = new URL(incoming.url ?? "/", origin);
+    const upstream = request(origin, {
+      path: url.pathname + url.search, method: incoming.method, headers: incoming.headers,
+    }, (response) => {
+      const status = response.statusCode ?? 502;
+      outgoing.writeHead(status, response.headers);
+      const isVersionRead = incoming.method === "GET" && status === 200 && url.searchParams.has("versionId");
+      const meter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          if (isVersionRead) verifiedVersionBytes += chunk.byteLength;
+          callback(null, chunk);
+        },
+      });
+      void pipeline(response, meter, outgoing).catch((error: Error) => outgoing.destroy(error));
+    });
+    void pipeline(incoming, upstream).catch((error: Error) => outgoing.destroy(error));
+    outgoing.once("close", () => upstream.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  onTestFinished(() => new Promise<void>((resolve, reject) => {
+    proxy.close((error) => error ? reject(error) : resolve());
+    proxy.closeAllConnections();
+  }));
+  const address = proxy.address();
+  if (!address || typeof address === "string") throw new Error("S3 metering listener is unavailable");
+  return { endpoint: `http://127.0.0.1:${address.port}`, readBytes: () => Promise.resolve(verifiedVersionBytes) };
+}
+
+async function supervisorBytes(logFile: string, objectIds: ReadonlySet<string>): Promise<number> {
+  const log = await readFile(logFile, "utf8");
+  return log.split("\n").reduce((total, line) => {
+    if (!line.endsWith("}") || !line.includes('"msg":"runtime-object-read-verified"')) return total;
+    const entry = JSON.parse(line) as { objectId: string; observedBytes: number };
+    return total + (objectIds.has(entry.objectId) ? entry.observedBytes : 0);
+  }, 0);
+}
 
 async function configureStorage(endpoint: string) {
   const bucket = `r3-chunked-${randomUUID()}`;
@@ -51,10 +99,11 @@ async function configureStorage(endpoint: string) {
     admin.destroy();
   });
   await admin.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: "Enabled" } }));
+  const meter = await meterProviderReads(endpoint);
   const reference = { accessKeyIdEnv: "R3_FIXTURE_S3_ID", secretAccessKeyEnv: "R3_FIXTURE_S3_SECRET" };
   const env = {
     MAISTER_MEDIA_STORAGE_PROFILES: JSON.stringify({ version: 1, profiles: [{
-      id: "recordings", backend: "s3", endpoint, bucket, region, prefix: "recordings", forcePathStyle: true,
+      id: "recordings", backend: "s3", endpoint: meter.endpoint, bucket, region, prefix: "recordings", forcePathStyle: true,
       credentials: { managerRead: reference, managerRetire: reference, supervisorWrite: reference },
     }] }),
     MAISTER_MEDIA_DEFAULT_SHARED_PROFILE: "recordings",
@@ -63,7 +112,7 @@ async function configureStorage(endpoint: string) {
     R3_FIXTURE_S3_SECRET: credentials.secretAccessKey,
   };
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-  return { env, retire: (key: string, versionId: string) => admin.send(new DeleteObjectCommand({
+  return { env, readBytes: meter.readBytes, retire: (key: string, versionId: string) => admin.send(new DeleteObjectCommand({
     Bucket: bucket, Key: key, VersionId: versionId,
   })) };
 }
@@ -74,14 +123,15 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
   const source = await open(recordingFixture, "r");
   onTestFinished(() => source.close());
   const { size } = await source.stat();
-  expect(size).toBeGreaterThan(25 * 1024 * 1024);
+  expect(size).toBeGreaterThan(146 * 1024 * 1024);
+  expect(size).toBeLessThanOrEqual(147 * 1024 * 1024);
   vi.stubEnv("MAISTER_CHUNKED_RECORDING_MAX_MIB", String(Math.ceil(size / 1024 / 1024)));
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const sharedStore = storage === "s3" && sharedEndpoint ? await configureStorage(sharedEndpoint) : undefined;
   const database = await startMainPostgresTestDb({ databaseName: "r3_recording_chunks" });
   onTestFinished(() => database.stop());
   const db = database.db as unknown as Db;
-  const supervisor = await startRealSupervisor({ env: sharedStore?.env });
+  const supervisor = await startRealSupervisor({ env: { ...sharedStore?.env, LOG_LEVEL: "debug" } });
   const restore = useRealSupervisorUrl(supervisor.url);
   resetRegistrarStateForTests();
   resetResolverForTests();
@@ -100,6 +150,7 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
   }));
   const client = await createExecutionHosts({ db, transport }).forAssignment(assignment);
   const chunks: string[] = [];
+  const backendObjectIds = new Set<string>();
   let removeSecondChunk: (() => Promise<unknown>) | undefined;
   const hash = createHash("sha256");
   let cursor: string | undefined;
@@ -113,6 +164,7 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       runId, producerScope: "recorded-output", intentKey: name, requestDigest: sha256,
       source: { kind: "named_output", attemptId: randomUUID(), outputName: name, displayName: name },
     });
+    backendObjectIds.add(intent.reservedObjectId);
     await publishRuntimeObject({ client, objectId: intent.reservedObjectId, kind: "generated_artifact",
       logicalName: name, mimeType: "application/octet-stream", retentionClass: "run", bytes: chunk });
     for await (const event of transport.streamRuntimeEvents({ afterSequence: cursor, signal: AbortSignal.timeout(5000) })) {
@@ -175,18 +227,27 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
     AbortSignal.timeout(60000));
   expect(recording).toMatchObject({ sizeBytes: size, sha256: declaration.sha256 });
   if (storage === "s3") await supervisor.stop();
-  const requestRecording = (headers: HeadersInit = {}, original = false) => streamChunkedRecording(db,
-    new Request("http://localhost/demo.webm", { headers }), runId, recording.id, userId, original);
+  const requestRecording = (headers: HeadersInit = {}, original = false, signal?: AbortSignal) => streamChunkedRecording(db,
+    new Request("http://localhost/demo.webm", { headers, signal }), runId, recording.id, userId, original);
 
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await expect(requestRecording({ Range: "bytes=0-127" }, false, cancelled.signal))
+    .rejects.toMatchObject({ name: "AbortError" });
+
+  const readBytes = sharedStore?.readBytes ?? (() => supervisorBytes(supervisor.logFile, backendObjectIds));
+  const readsBeforeBoundarySeek = await readBytes();
   const started = performance.now();
   const edge = await requestRecording({ Range: `bytes=${RECORDING_CHUNK_BYTES - 2}-${RECORDING_CHUNK_BYTES + 8}` });
   expect(edge.status).toBe(206);
   const expected = Buffer.alloc(11);
   await source.read(expected, 0, expected.length, RECORDING_CHUNK_BYTES - 2);
   expect(Buffer.from(await edge.arrayBuffer())).toEqual(expected);
+  const boundarySeekBackendBytes = await readBytes() - readsBeforeBoundarySeek;
+  expect(boundarySeekBackendBytes).toBe(2 * RECORDING_CHUNK_BYTES);
   const rangeMs = Math.round(performance.now() - started);
-  const before = process.memoryUsage().arrayBuffers;
-  const twoReviewers = await Promise.all([0.65, 0.23].map(async (fraction) => {
+  const readsBeforeSeeks = await readBytes();
+  await Promise.all([0.65, 0.23].map(async (fraction) => {
     const offset = Math.floor(size * fraction);
     const response = await requestRecording({ Range: `bytes=${offset}-${offset + 65535}` });
     expect(response.status).toBe(206);
@@ -194,8 +255,37 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
     await source.read(comparison, 0, comparison.length, offset);
     expect(Buffer.from(await response.arrayBuffer())).toEqual(comparison);
   }));
-  expect(twoReviewers).toHaveLength(2);
-  const concurrentBufferGrowth = Math.max(0, process.memoryUsage().arrayBuffers - before);
+  const twoSeeksBackendBytes = await readBytes() - readsBeforeSeeks;
+  expect(twoSeeksBackendBytes).toBe(2 * RECORDING_CHUNK_BYTES);
+
+  const readsBeforeSlow = await readBytes();
+  const baseline = process.memoryUsage().arrayBuffers;
+  let peak = baseline;
+  const sampleBuffers = () => { peak = Math.max(peak, process.memoryUsage().arrayBuffers); };
+  const sampler = setInterval(sampleBuffers, 5);
+  const readers = [];
+  try {
+    for (const start of [0, 4 * RECORDING_CHUNK_BYTES, 8 * RECORDING_CHUNK_BYTES]) {
+      const response = await requestRecording({ Range: `bytes=${start}-` });
+      expect(response.status).toBe(206);
+      if (!response.body) throw new Error("Expected a stream for the stalled reader");
+      readers.push(response.body.getReader());
+    }
+    expect((await requestRecording({ Range: "bytes=0-127" })).status).toBe(503);
+    const [first, second] = readers;
+    if (!first || !second) throw new Error("Expected two readers");
+    const responses = await Promise.all([first.read(), second.read()]);
+    expect(responses.map(({ value }) => value?.byteLength)).toEqual([RECORDING_CHUNK_BYTES, RECORDING_CHUNK_BYTES]);
+    sampleBuffers();
+    // A stalled client that has consumed one slice cannot cause the next backend read.
+    await delay(100);
+    expect(await readBytes() - readsBeforeSlow).toBe(2 * RECORDING_CHUNK_BYTES);
+  } finally {
+    clearInterval(sampler);
+    await Promise.all(readers.map((reader) => reader.cancel()));
+  }
+  const concurrentBufferGrowth = peak - baseline;
+  expect(concurrentBufferGrowth).toBeLessThan(WEB_BUFFER_GROWTH_LIMIT);
   const openEnded = await requestRecording({ Range: "bytes=1000-" });
   const consumer = openEnded.body!.getReader();
   expect((await consumer.read()).value?.length).toBe(RECORDING_CHUNK_BYTES - 1000);
@@ -274,7 +364,8 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       p95: ordered[Math.ceil(ordered.length * 0.95) - 1] };
   }
   process.stderr.write(JSON.stringify({ sizeBytes: size, chunks: chunks.length, rangeMs, firstFrameMs: summary(coldTimes),
-    seekMs: summary(seekTimes), browser: browser.version(), storage, concurrentBufferGrowth }) + "\n");
+    seekMs: summary(seekTimes), browser: browser.version(), storage, boundarySeekBackendBytes,
+    twoSeeksBackendBytes, sampledPeakConcurrentBufferGrowth: concurrentBufferGrowth }) + "\n");
   await browser.close();
   if (!removeSecondChunk) throw new Error("Corruption fixture is unavailable");
   const interrupted = await requestRecording({ Range: `bytes=0-${RECORDING_CHUNK_BYTES + 8}` });

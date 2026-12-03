@@ -55,6 +55,11 @@ Profile migration preserves the original digest, holds the source until an
 explicit pointer change and records an exact-version retirement receipt.
 An error reading the host's local copy changes the health of that copy. A
 healthy verified shared primary remains readable and keeps its retention holds.
+The copy worker pins and verifies that shared primary directly before writing
+with the destination's manager write credential. A shared-to-shared move
+requires a distinct bucket or prefix. Reconciliation refuses to adopt a
+provider version held by another location under an aliased profile. Retirement
+leaves that exact version with the remaining location's holds and ownership.
 
 For the initial storage profile, publications up to 8 MiB use a conditional
 PUT. Larger objects up to 25 MiB upload verified parts, then commit with
@@ -87,7 +92,7 @@ is independent of the Product HTML grant. A personal credential cannot use it.
 - **MP-05:** The selected named profile stays pinned per publication. A filesystem-only installation completes the F journey with Web and supervisor using disjoint filesystem roots.
 - **MP-06:** A private shared generation is readable only after a verified write-once receipt. Reconciliation after interrupted upload or lost ACK cannot publish different bytes.
 - **MP-07:** With producer A stopped, authorized Web reads and authorized materialization on B recover the same sealed bytes. A wrong receiving assignment refuses materialization.
-- **MP-08:** A profile move switches the pointer only after destination verification. Failure of the local replica leaves a verified shared primary readable. Retirement observes active holds, and restoring the catalog and byte generation retrieves the same digest.
+- **MP-08:** A profile move switches the pointer only after destination verification. With the local replica missing and its supervisor offline, an opt-in shared destination can copy from the verified shared primary. An alias cannot move the pointer or retire another location's exact provider version. Retirement observes active holds, and restoring the catalog and byte generation retrieves the same digest.
 
 ## Edge cases
 

@@ -61,13 +61,17 @@ pending read settles.
 
 The local profile qualified a 153,225,818-byte VP9 recording on addressed
 filesystem and versioned S3-compatible storage. Five fresh browser visits
-on each backend measured first playback at p50/p95 of 222/222 ms and
-282/305 ms, respectively. Fifteen in-session seeks measured 636/1,447 ms
-and 646/1,577 ms. The 11-byte cross-boundary seek verified 8 MiB in each
-backend. The provider read ran after the producing supervisor stopped.
-The installed cap defaults to 25 MiB; the qualified configurable ceiling is
-147 MiB. Audio-only assets, posters and timecode annotations remain optional
-viewer increments.
+on each backend measured first playback at p50/p95 of 277/302 ms and
+293/311 ms, respectively. Fifteen in-session seeks measured 670/1,713 ms
+and 754/2,508 ms. On each backend, an 11-byte seek crossing a chunk boundary
+read 8 MiB, and two concurrent 64 KiB seeks read 8 MiB total. Two stalled
+readers transferred one chunk each before cancellation. Sampled peak Web
+buffer growth was 47 MiB on filesystem and 65 MiB on S3 against a 96 MiB
+local qualification bound. A fourth stream was refused at capacity, and a
+pre-cancelled request did not claim a slot. The S3 read ran after the producing
+supervisor stopped. The installed cap defaults to 25 MiB and the qualified
+configurable ceiling is 147 MiB. Audio-only assets, posters and timecode
+annotations remain optional viewer increments.
 
 ## Expectations
 

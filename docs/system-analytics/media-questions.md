@@ -194,8 +194,14 @@ with immutable IDs. A `workspace_file` reference has a repo-relative `path`
 and opens the recorded witness. A `file` reference retains patch navigation,
 and a `hunk` retains an ordered positive range on its pinned new side. Task,
 Brain and workspace selections are resolved under their native source grant.
-Omit protected entries before projection. For a reader who can still view the
-source, a stale witness returns `409 stale_witness` and supplies no substitute.
+V2 question projections verify the workspace owner and current grant using metadata.
+Opening an authorized link reads the bounded content and verifies the pinned witness.
+The question and its media reader use the same Run source authority for all attachment
+IDs, including named outputs and Product revisions. A reader who retains board access
+after losing repository access sees the question with the restricted entries omitted.
+An authorized stale witness shows a distinct changed-workspace state on the Run page
+and returns `409 stale_witness` from the Librarian and Space context endpoints.
+Missing and inaccessible selections share the unavailable response.
 
 Web computes the available grammar from the producer, native owner, adapter,
 assigned host and consumer. Advertise supported versions explicitly with the

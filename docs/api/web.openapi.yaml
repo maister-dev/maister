@@ -30285,7 +30285,22 @@ paths:
           description: Authorized bounded text representing the exact file or diff selection.
           content:
             text/plain: { schema: { type: string } }
-        "404": { description: 'The selection is undeclared, stale, missing or inaccessible.' }
+        "404": { description: 'The selection is undeclared, missing or inaccessible.' }
+        "409":
+          description: The authorized source changed after the question pinned its workspace witness.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, details]
+                properties:
+                  code: { type: string, enum: [CONFLICT] }
+                  message: { type: string }
+                  details:
+                    type: object
+                    required: [reason]
+                    properties:
+                      reason: { type: string, enum: [stale_witness] }
   /api/space-discussions/{discussionId}/messages/{messageId}/question/context:
     parameters:
       - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -30609,6 +30624,7 @@ paths:
     post:
       operationId: operateRunLivePreviewView
       summary: Open an isolated browser session or apply input, binding coordinates to the displayed frame
+      description: A click or scroll uses the retained frame's document, route, viewport and pixels around the pointer. Changes elsewhere in the viewport allow the action to proceed.
       requestBody:
         required: true
         content:

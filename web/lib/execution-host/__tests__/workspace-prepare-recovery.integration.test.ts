@@ -59,6 +59,7 @@ import { cliOutputFilePath } from "@/lib/flows/graph/node-output";
 import { runFlow } from "@/lib/flows/runner";
 import { dispatchBoundTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { runCliStep } from "@/lib/flows/runner-cli";
+import { readExternalWorktree } from "@/lib/runs/external-worktree";
 import { loadGitState } from "@/lib/workbench-git/read-model";
 import {
   artifactInstances,
@@ -1224,12 +1225,23 @@ async function assertAddressedRequirement({
       }
     })();
     const selectedFile = join(checkedOut.path, "input.txt");
+    const [questionRun] = await db.select().from(runs).where(eq(runs.id, runId));
+    if (!questionRun) throw new Error("Fixture has no Run for the addressed worktree");
+    const openPinnedQuestionFile = () => readExternalWorktree({
+      db, run: questionRun, principal: { kind: "user", userId }, resource: "literal",
+      params: new URLSearchParams({ workspaceId: workspace.id, sourceWitness: page.sourceWitness, path: "input.txt" }),
+      signal: AbortSignal.timeout(5_000),
+    });
     const visual = (query: URLSearchParams) => workbenchMedia(
       new Request(`${web.origin}/api/runs/${runId}/changes/media?${query}`),
       { params: Promise.resolve({ runId }) },
     );
     try {
+      expect(await openPinnedQuestionFile()).toMatchObject({ preview: { text: "original source\n" } });
       await writeFile(selectedFile, "correction under review\n");
+      await expect(openPinnedQuestionFile()).rejects.toMatchObject({
+        code: "CONFLICT", details: { reason: "stale_source" },
+      });
       const manifestResponse = await visual(new URLSearchParams({ path: "input.txt" }));
       expect(manifestResponse.status, await manifestResponse.clone().text()).toBe(200);
       const manifest = await manifestResponse.json();

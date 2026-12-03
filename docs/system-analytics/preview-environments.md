@@ -72,7 +72,11 @@ content type. It supports same-origin redirects and excludes `Cookie`,
 `Set-Cookie` and `Authorization`. Applications that require cookie-backed
 sessions do not qualify for this profile. Opaque frames are announced through
 SSE and retrieved through authenticated HTTP. A click or scroll carries the
-displayed frame ID. If the page changed before dispatch, the broker returns
+displayed frame ID. The broker compares the retained frame's main document,
+route and viewport with the current capture, then checks the rendered pixels
+within 24 CSS pixels on each side of the pointer. Changes elsewhere in the
+same viewport leave a stable visible target usable. An expired frame, changed
+geometry or changed picture around the pointer returns
 `409 stale_live_preview_frame` and the current frame for a new action. A
 capture uses the numbered frame already displayed by
 the reviewer and enters the Run’s Scratch draft on confirmation. Scratch
@@ -90,7 +94,7 @@ after retrieving its bytes.
 - **PVE-04:** Start/stop requires workload authority and the reviewed profile revision. Changing that profile invalidates approval. A reviewer with current repository read access may open a ready session without start or stop authority.
 - **PVE-05:** Fenced admission consumes one host slot per lease and exposes Ready only after the declared health probe succeeds for the exact workload incarnation.
 - **PVE-06:** HTTP and WebSocket requests stay bound to the registered service and reviewer session under current source access. Authority loss closes an open socket; reconnect cannot renew a revoked session.
-- **PVE-07:** A click or scroll based on an obsolete frame is refused without applying the action. Confirming a numbered frame attaches its exact PNG to the current draft with matching session, frame and viewport. A dismissed or expired capture sends nothing; the typed draft survives.
+- **PVE-07:** Clicking or scrolling a stable visible target works while an unrelated area of the page updates. An expired frame or a changed document, route, viewport or picture at the pointer is refused without applying the action. Confirming a numbered frame attaches its exact PNG to the current draft with matching session, frame and viewport. A dismissed or expired capture sends nothing and the typed draft survives.
 - **PVE-08:** Expiry, terminal Run or explicit stop retires the owned process and route. Restart reconciles orphaned capacity without killing a replacement PID/port. Retained evidence still opens.
 
 ## Edge cases

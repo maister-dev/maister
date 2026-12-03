@@ -10,7 +10,10 @@ import { getSessionUser } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { isMaisterError } from "@/lib/errors";
-import { readPinnedStructuredAskContext } from "@/lib/services/structured-ask-references";
+import {
+  isStaleQuestionContext,
+  readPinnedStructuredAskContext,
+} from "@/lib/services/structured-ask-references";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("structuredAsk");
@@ -36,17 +39,19 @@ export default async function StructuredAskContextPage({
   if (user.mustChangePassword) redirect("/change-password");
   const { runId, requestId } = await params;
   const selected = await searchParams;
-  const context = await readPinnedStructuredAskContext(
+  const result = await readPinnedStructuredAskContext(
     getDb(),
     user.id,
     runId,
     requestId,
     selected,
-  ).catch((error: unknown) => {
+  ).then((context) => ({ context, stale: false })).catch((error: unknown) => {
     if (isMaisterError(error) && error.code === "UNAUTHORIZED") notFound();
-    if (isRunKnowledgeUnavailable(error)) return null;
+    if (isRunKnowledgeUnavailable(error)) return { context: null, stale: false };
+    if (isStaleQuestionContext(error)) return { context: null, stale: true };
     throw error;
   });
+  const { context, stale } = result;
   const t = await getTranslations("structuredAsk");
   const ref = context?.ref;
 
@@ -80,7 +85,7 @@ export default async function StructuredAskContextPage({
         </>
       ) : (
         <p className="text-sm text-mute" role="status">
-          {t("contextUnavailable")}
+          {t(stale ? "contextStale" : "contextUnavailable")}
         </p>
       )}
     </main>

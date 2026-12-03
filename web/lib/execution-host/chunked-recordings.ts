@@ -185,6 +185,9 @@ export async function streamChunkedRecording(db: Db, request: Request, runId: st
   headers.set("Content-Length", String(size));
   if (partial) headers.set("Content-Range", `bytes ${start}-${end}/${recording.sizeBytes}`);
   if (request.method === "HEAD") return new Response(null, { status: partial ? 206 : 200, headers });
+  // The request may have disconnected during the authorization query. An
+  // already-aborted signal will not notify a listener registered below.
+  request.signal.throwIfAborted();
   if (activeStreams >= MAX_STREAMS) return new Response(null, { status: 503, headers: { "Retry-After": "1" } });
   activeStreams++;
   const abort = new AbortController();

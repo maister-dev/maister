@@ -13,6 +13,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -461,6 +462,7 @@ export function StructuredAskCard({
   const [local, setLocal] = useState<{ key: string; value: Draft } | null>(
     null,
   );
+  const unsaved = useRef<typeof local>(null);
   const [storageFailed, setStorageFailed] = useState(false);
   const [receipt, setReceipt] = useState<{
     key: string;
@@ -480,6 +482,7 @@ export function StructuredAskCard({
   const cardTitle = title ?? t("form");
 
   const discardDraft = useCallback(() => {
+    if (unsaved.current?.key === storageKey) unsaved.current = null;
     try {
       if (localStorage.getItem(storageKey) === null) return;
       localStorage.removeItem(storageKey);
@@ -493,40 +496,49 @@ export function StructuredAskCard({
     if (accepted || isClosed) discardDraft();
   }, [accepted, isClosed, discardDraft]);
 
-  const update = (next: Draft): void => {
+  const latestDraft = (): Draft => {
+    const current = unsaved.current;
+    return current?.key === storageKey && current.value.form === fingerprint
+      ? current.value
+      : readDraft(readStorage(storageKey), fingerprint);
+  };
+
+  const update = (edit: (current: Draft) => Draft): void => {
+    // Async upload receipts can arrive between renders. Merge against the draft
+    // at the time of the update so unrelated edits and other receipts survive.
+    const next = edit(latestDraft());
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
+      unsaved.current = null;
       setLocal(null);
       setStorageFailed(false);
       window.dispatchEvent(new Event(DRAFT_EVENT));
     } catch {
-      setLocal({ key: storageKey, value: next });
+      const localDraft = { key: storageKey, value: next };
+      unsaved.current = localDraft;
+      setLocal(localDraft);
       setStorageFailed(true);
     }
   };
   const change = (id: string, value: unknown): void => {
-    const next = Object.fromEntries(
-      Object.entries({ ...draft.answers, [id]: value }).filter(
-        ([, answer]) => answer !== undefined,
+    update((current) => ({
+      ...current,
+      answers: Object.fromEntries(
+        Object.entries({ ...current.answers, [id]: value }).filter(
+          ([, answer]) => answer !== undefined,
+        ),
       ),
-    );
-
-    update({
-      ...draft,
-      answers: next,
-      touched: [...new Set([...draft.touched, id])],
-    });
+      touched: [...new Set([...current.touched, id])],
+    }));
   };
   const recommendations = (): void => {
-    const values = schema.sections
-      .flatMap<VersionedStructuredAskQuestion>((section) => section.questions)
-      .filter(({ id }) => !draft.touched.includes(id))
-      .map((field) => [field.id, suggestedAnswer(field)] as const)
-      .filter(([, value]) => value !== undefined);
-
-    update({
-      ...draft,
-      answers: { ...draft.answers, ...Object.fromEntries(values) },
+    update((current) => {
+      const values = schema.sections
+        .flatMap<VersionedStructuredAskQuestion>((section) => section.questions)
+        .filter(({ id }) => !current.touched.includes(id))
+        .map((field) => [field.id, suggestedAnswer(field)] as const)
+        .filter(([, value]) => value !== undefined);
+      return { ...current, answers: { ...current.answers, ...Object.fromEntries(values) } };
     });
   };
   const submitAnswer = async (
@@ -534,9 +546,10 @@ export function StructuredAskCard({
   ): Promise<void> => {
     event.preventDefault();
     if (!submit || busy || pendingUploads.size > 0 || accepted || isClosed) return;
-    const response = { answers: draft.answers };
+    const current = latestDraft();
+    const response = { answers: current.answers };
     const validated = validateStructuredAskResponse(schema, response);
-    const note = structuredAskNoteSchema.safeParse(draft.note);
+    const note = structuredAskNoteSchema.safeParse(current.note);
 
     if (!validated.ok || !note.success) {
       setError(t("invalidAnswer"));
@@ -635,7 +648,7 @@ export function StructuredAskCard({
         <TextareaField
           label={t("note")}
           value={draft.note}
-          onChange={(note) => update({ ...draft, note })}
+          onChange={(note) => update((current) => ({ ...current, note }))}
         />
         {submit ? (
           <div className="flex flex-wrap items-center gap-2">

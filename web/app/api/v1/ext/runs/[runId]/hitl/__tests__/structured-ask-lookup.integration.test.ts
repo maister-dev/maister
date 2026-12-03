@@ -10,6 +10,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
+  artifactInstances,
   executionRuntimeObjects,
   flowRevisions,
   hitlMediaUses,
@@ -18,6 +19,7 @@ import {
   flows,
   hitlRequests,
   platformAcpRunners,
+  productArtifactRevisions,
   projectMembers,
   projects,
   tasks,
@@ -915,8 +917,10 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
       "Different content on the same line\n",
     );
     expect(await openContext()).toBeNull();
-    expect(await openLiteral()).toBeNull();
-    expect((await projectLiteral())?.schema.sections[0].questions[0]).not.toHaveProperty("contextRefs");
+    expect.soft((await projectLiteral())?.schema.sections[0].questions[0]).toMatchObject({ contextRefs: [literalRef] });
+    await expect.soft(openLiteral()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "stale_witness" },
+    });
     expect(await readRun()).not.toHaveProperty("contextRefs");
     expect(await readInbox()).not.toHaveProperty("contextRefs");
   } finally {
@@ -926,11 +930,15 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
 
 it("opens one v2 Run question by pinning a live same-Run author seal", async () => {
   const projectId = await seedProject(database.db);
+  const userId = await seedActiveUser(database.db);
+  await db.insert(projectMembers).values({ projectId, userId, role: "member" });
   const runId = await seedRun(database.db, { projectId, runKind: "flow" });
   const otherRunId = await seedRun(database.db, { projectId, runKind: "flow" });
   const host = await seedLocalHost(database.db);
   const objectId = randomUUID();
   const attachmentId = randomUUID();
+  const artifactId = randomUUID();
+  const revisionId = randomUUID();
   const producerId = randomUUID();
   await db.insert(nodeAttempts).values({
     id: producerId, runId, nodeId: "render", nodeType: "ai_coding",
@@ -951,6 +959,15 @@ it("opens one v2 Run question by pinning a live same-Run author seal", async () 
     reservedObjectId: objectId, objectId, generation: 1, sizeBytes: 2n, sha256: digest,
     verifiedMediaType: "application/json", state: "available",
   });
+  await db.insert(artifactInstances).values({
+    id: artifactId, runId, kind: "preview", producer: "runner", visibility: "shared",
+    locator: { kind: "execution-object", objectId },
+  });
+  await db.insert(productArtifactRevisions).values({
+    id: revisionId, runId, resultId: randomUUID(), revision: 1, intentKey: "layout",
+    requestDigest: digest, contentDigest: digest, title: "Layout",
+    assignmentId: randomUUID(), assignmentEpoch: 1, turnId: randomUUID(), objectId, artifactId,
+  });
   const id = randomUUID();
   const values = {
     id, runId, kind: "form" as const, stepId: "review", prompt: "Approve?",
@@ -959,7 +976,10 @@ it("opens one v2 Run question by pinning a live same-Run author seal", async () 
         title: "Layout",
         questions: [{
           id: "approve", type: "boolean", label: "Approve?", required: true,
-          attachments: [{ kind: "run_attachment", attachmentId: "layoutSlot" }],
+          attachments: [
+            { kind: "run_attachment", attachmentId: "layoutSlot" },
+            { kind: "product_artifact_revision", revisionId },
+          ],
         }],
       }],
     },
@@ -975,7 +995,20 @@ it("opens one v2 Run question by pinning a live same-Run author seal", async () 
   const bound = { ...values, schema: await bind("layout") };
   await db.transaction((tx) => createHitlRequest(tx, bound));
   expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, id)))
-    .toMatchObject([{ requestId: id, fieldId: "approve", ordinal: 0, role: "author", publicationId: attachmentId }]);
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldId: "approve", ordinal: 0, role: "author", publicationId: attachmentId }),
+      expect.objectContaining({ fieldId: "approve", ordinal: 1, role: "author", productRevisionId: revisionId }),
+    ]));
+
+  const { projectSessionRunStructuredAsk } = await import("@/lib/services/structured-ask-references");
+  const projectQuestion = () => projectSessionRunStructuredAsk(db, userId, { runId, projectId }, bound.schema);
+  expect((await projectQuestion())?.schema.sections[0].questions[0]).toMatchObject({
+    attachments: [{ kind: "run_attachment", attachmentId }, { kind: "product_artifact_revision", revisionId }],
+  });
+  await db.update(projectMembers).set({ role: "viewer" }).where(eq(projectMembers.userId, userId));
+  const boardOnly = (await projectQuestion())?.schema.sections[0].questions[0];
+  expect(boardOnly).toMatchObject({ id: "approve", label: "Approve?" });
+  expect(boardOnly).not.toHaveProperty("attachments");
 
   const deniedId = randomUUID();
   await expect(db.transaction((tx) => createHitlRequest(tx, { ...bound, id: deniedId, runId: otherRunId })))

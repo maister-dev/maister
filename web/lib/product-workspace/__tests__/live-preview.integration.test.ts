@@ -40,7 +40,40 @@ let connections = 0;
 const app = http.createServer((req, res) => {
   if (req.url === "/health") { res.end("ready"); return; }
   res.setHeader("content-type", "text/html");
-  res.end('<!doctype html><body style="margin:0"><main style="height:2400px"><input autofocus style="position:absolute;top:20px;left:20px;width:200px;height:35px"><div id="socket" style="position:absolute;top:100px;left:200px;width:80px;height:80px"></div><button id="review" style="position:absolute;top:420px;left:300px;width:80px;height:40px;border:0;background:#cfb62b">Review</button><div style="position:absolute;top:760px;left:300px;width:90px;height:40px;background:#b55b27"></div></main><script>const input=document.querySelector("input"); input.oninput=()=>{if(input.value==="unique review draft")document.body.style.background="#127b35"}; const review=document.querySelector("#review");review.onclick=()=>{review.style.background="#6c3472"}; const ws=new WebSocket("ws://"+location.host+"/updates");ws.onmessage=()=>{document.querySelector("#socket").style.background="#284baa"};</script>');
+  res.end(\`<!doctype html>
+<body style="margin:0">
+<main style="height:2400px">
+  <input autofocus style="position:absolute;top:20px;left:20px;width:200px;height:35px">
+  <div id="socket" style="position:absolute;top:100px;left:200px;width:80px;height:80px"></div>
+  <button id="review" style="position:absolute;top:420px;left:300px;width:80px;height:40px;border:0;background:#cfb62b">Review</button>
+  <div style="position:absolute;top:760px;left:300px;width:90px;height:40px;background:#b55b27"></div>
+</main>
+<script>
+  const input = document.querySelector("input");
+  input.oninput = () => {
+    if (input.value === "unique review draft") document.body.style.background = "#127b35";
+  };
+  const review = document.querySelector("#review");
+  review.onclick = () => { review.style.background = "#6c3472"; };
+  const indicator = document.querySelector("#socket");
+  if (location.pathname === "/animated") {
+    let shade = 0;
+    const tick = () => {
+      indicator.style.background = "rgb(" + (shade++ % 255) + ",0,0)";
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        review.style.background = "#8e4431";
+      }
+    });
+  } else {
+    const ws = new WebSocket("ws://" + location.host + "/updates");
+    ws.onmessage = () => { indicator.style.background = "#284baa"; };
+  }
+</script>\`);
 });
 app.on("upgrade", (req, socket) => {
   if (req.url !== "/updates") { socket.end(); return; }
@@ -186,6 +219,35 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   }).toEqual([181, 91, 39]);
   await expect(readLivePreviewFrame(db, owner, browser.sessionId, changed.frameId))
     .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  const animated = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "navigate", path: "/animated" });
+  await expect.poll(async () => {
+    const next = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "resize", viewport: animated.viewport });
+    return next.frameId;
+  }).not.toBe(animated.frameId);
+  const clickOnStableTarget = inputLivePreviewBrowser(db, owner, browser.sessionId,
+    { type: "click", frameId: animated.frameId, x: 320, y: 440 });
+  await expect(clickOnStableTarget).resolves.toMatchObject({ path: "/animated" });
+  const animatedClick = await clickOnStableTarget;
+  expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, animatedClick.frameId)).png, 308, 427))
+    .toEqual([108, 52, 114]);
+  const changedTarget = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "key", key: "Enter" });
+  expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, changedTarget.frameId)).png, 308, 427))
+    .toEqual([142, 68, 49]);
+  await expect(inputLivePreviewBrowser(db, owner, browser.sessionId,
+    { type: "click", frameId: animatedClick.frameId, x: 320, y: 440 })).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "stale_live_preview_frame" },
+    frame: { path: "/animated", viewport: changedTarget.viewport },
+  });
+  const stillChanged = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "resize", viewport: changedTarget.viewport });
+  expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, stillChanged.frameId)).png, 308, 427))
+    .toEqual([142, 68, 49]);
+  const beforeReload = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "refresh" });
+  const afterReload = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "refresh" });
+  await expect(inputLivePreviewBrowser(db, owner, browser.sessionId,
+    { type: "click", frameId: beforeReload.frameId, x: 320, y: 440 })).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "stale_live_preview_frame" },
+    frame: { path: "/animated", viewport: afterReload.viewport },
+  });
   await closeLivePreviewBrowser(db, owner, browser.sessionId);
   await supervisor.kill("SIGKILL");
   expect(await isLivePreviewAvailable(db, assignment.id)).toBe(false);
