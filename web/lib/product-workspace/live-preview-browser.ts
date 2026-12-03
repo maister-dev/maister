@@ -9,9 +9,9 @@ import { z } from "zod";
 
 import { isLivePreviewPath, LIVE_PREVIEW_MAX_REQUEST_BYTES } from "../../../runtime/live-preview-profile";
 import { MaisterError } from "@/lib/errors";
-import { getAuthorizedLivePreview, livePreviewRequestEndpoint, touchLivePreview } from "@/lib/execution-host/live-preview-leases";
-import { closeHostLivePreviewSocket, openHostLivePreviewSocket, readHostLivePreviewSocket, requestHostLivePreview,
-  withPinnedSupervisorEndpoint, writeHostLivePreviewSocket } from "@/lib/supervisor-client";
+import {
+  connectLivePreviewSocket, getAuthorizedLivePreview, relayLivePreviewRequest, touchLivePreview,
+} from "@/lib/execution-host/live-preview-leases";
 
 const APP_ORIGIN = "http://maister-live-preview.invalid";
 const MAX_SESSIONS = 6;
@@ -142,13 +142,7 @@ async function bridgeLivePreviewSocket(db: Db, owner: BrowserOwner, socket: WebS
   socket.onClose(() => { active = false; });
   const authorize = () => getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
   try {
-    const lease = await authorize();
-    const endpoint = await livePreviewRequestEndpoint(db, lease);
-    const bound = <T,>(operation: () => Promise<T>) => withPinnedSupervisorEndpoint(endpoint, operation);
-    const protocols = lease.profile.environment.MAISTER_PREVIEW_WS_PROTOCOLS?.split(",").filter(Boolean) ?? [];
-    const id = await bound(() => openHostLivePreviewSocket(lease.id, {
-      containerId: lease.containerId, port: lease.profile.port, path, protocols,
-    }));
+    const connection = await connectLivePreviewSocket(db, await authorize(), path);
     let cursor = 0;
     let pending = Promise.resolve();
     let queued = 0;
@@ -165,7 +159,7 @@ async function bridgeLivePreviewSocket(db: Db, owner: BrowserOwner, socket: WebS
         await authorize();
         const frame = typeof message === "string" ? { type: "text" as const, value: message } :
           { type: "binary" as const, value: message.toString("base64") };
-        await bound(() => writeHostLivePreviewSocket(lease.id, id, frame));
+        await connection.write(frame);
       }).catch(() => {
         active = false;
         socket.close({ code: 1011, reason: "Live preview socket closed" });
@@ -174,7 +168,7 @@ async function bridgeLivePreviewSocket(db: Db, owner: BrowserOwner, socket: WebS
     try {
       while (active) {
         await authorize();
-        const { closed, frames } = await bound(() => readHostLivePreviewSocket(lease.id, id, cursor));
+        const { closed, frames } = await connection.read(cursor);
         await authorize();
         for (const frame of frames) {
           if (!active) return;
@@ -184,7 +178,7 @@ async function bridgeLivePreviewSocket(db: Db, owner: BrowserOwner, socket: WebS
         if (closed) return;
       }
     } finally {
-      await bound(() => closeHostLivePreviewSocket(lease.id, id));
+      await connection.close();
     }
   } catch {
     if (active) socket.close({ code: 1011, reason: "Live preview socket closed" });
@@ -221,11 +215,10 @@ export async function openLivePreviewBrowser(db: Db, owner: BrowserOwner) {
       }
       try {
         const lease = await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
-        const endpoint = await livePreviewRequestEndpoint(db, lease);
-        const response = await withPinnedSupervisorEndpoint(endpoint, () => requestHostLivePreview(lease.id, {
-          containerId: lease.containerId, port: lease.profile.port, path: relativePath, method: request.method(),
+        const response = await relayLivePreviewRequest(db, lease, {
+          path: relativePath, method: request.method(),
           contentType: request.headers()["content-type"], body: body?.toString("base64"),
-        }));
+        });
         await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
         const headers: Record<string, string> = {};
         if (response.type) headers["content-type"] = response.type;

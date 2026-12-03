@@ -12,7 +12,7 @@ export function RecordingView({ src, label }: Readonly<{ src: string; label: str
   return (
     <div className="grid min-w-0 gap-2">
       {/* This recording profile has no caption track. Native controls retain keyboard access. */}
-      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+      {/* eslint-disable-next-line jsx-a11y-x/media-has-caption */}
       <video
         ref={player}
         src={src}

@@ -15,7 +15,7 @@ import { s3MediaStore } from "../../../../runtime/s3-media-store";
 import { mediaPublications, mediaSharedLocations } from "@/lib/db/schema";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
-import { startRealSupervisor, useRealSupervisorUrl } from "@/test-support/real-supervisor";
+import { startRealSupervisor, useRealSupervisorUrl as pinRealSupervisorUrl } from "@/test-support/real-supervisor";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { mintAssignment } from "../assignments";
 import { createExecutionHosts } from "../client";
@@ -31,7 +31,7 @@ import { queueSharedMediaMove, reconcileSharedMediaLocations } from "../shared-m
 const endpoint = process.env.MAISTER_R3_S3_QUALIFICATION_URL;
 
 async function register(db: Db, supervisor: RealSupervisor) {
-  const restore = useRealSupervisorUrl(supervisor.url);
+  const restore = pinRealSupervisorUrl(supervisor.url);
   const health = await (await fetch(supervisor.url + "/health")).json() as { host: { hostKey: string } };
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", health.host.hostKey);
   resetRegistrarStateForTests();

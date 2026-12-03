@@ -177,7 +177,7 @@ import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer"
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import {
   startRealSupervisor,
-  useRealSupervisorUrl,
+  useRealSupervisorUrl as pinRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 import {
   createFakeExecutionHost,
@@ -1117,7 +1117,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       workspaceRoots: [join(root, "worktrees")],
       fixtureArgs: ["--hang"],
     });
-    const restoreUrl = useRealSupervisorUrl(supervisor.url);
+    const restoreUrl = pinRealSupervisorUrl(supervisor.url);
 
     setDefaultTransportForTests(null);
     resetResolverForTests();
@@ -1183,7 +1183,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       workspaceRoots: [join(root, "worktrees")],
       fixtureArgs: ["--hang"],
     });
-    const restoreUrl = useRealSupervisorUrl(supervisor.url);
+    const restoreUrl = pinRealSupervisorUrl(supervisor.url);
     const worker = startProjectionWorker({
       db,
       projectors: canonicalProjectors,
@@ -2344,7 +2344,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       workspaceRoots: [join(root, "worktrees")],
       fixtureArgs: ["--hang"],
     });
-    const restoreUrl = useRealSupervisorUrl(supervisor.url);
+    const restoreUrl = pinRealSupervisorUrl(supervisor.url);
     const worker = startProjectionWorker({
       db,
       projectors: canonicalProjectors,
@@ -2774,7 +2774,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
         workspaceRoots: [join(root, "worktrees")],
         fixtureArgs: ["--hang"],
       });
-      const restoreUrl = useRealSupervisorUrl(supervisor.url);
+      const restoreUrl = pinRealSupervisorUrl(supervisor.url);
       const worker = startProjectionWorker({
         db,
         projectors: canonicalProjectors,
@@ -2948,7 +2948,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
         workspaceRoots: [join(root, "worktrees")],
         fixtureArgs: ["--hang", "--controlled-prompt", "--supports-resume"],
       });
-      const restoreUrl = useRealSupervisorUrl(supervisor.url);
+      const restoreUrl = pinRealSupervisorUrl(supervisor.url);
       const worker = startProjectionWorker({
         db,
         projectors: canonicalProjectors,
@@ -4290,7 +4290,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
         env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:project-question-fixture" },
       }),
     });
-    const restoreUrl = useRealSupervisorUrl(supervisor.url);
+    const restoreUrl = pinRealSupervisorUrl(supervisor.url);
     const worker = startProjectionWorker({
       db,
       projectors: canonicalProjectors,
@@ -4789,7 +4789,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       workspaceRoots: [join(root, "worktrees"), repo],
       fixtureArgs: ["--hang"],
     });
-    const restoreUrl = useRealSupervisorUrl(supervisor.url);
+    const restoreUrl = pinRealSupervisorUrl(supervisor.url);
     const worker = startProjectionWorker({
       db,
       projectors: canonicalProjectors,
@@ -8904,7 +8904,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
         workspaceRoots: [join(root, "worktrees")],
         fixtureArgs: ["--hang", "--supports-resume"],
       });
-      const restoreUrl = useRealSupervisorUrl(supervisor.url);
+      const restoreUrl = pinRealSupervisorUrl(supervisor.url);
       const worker = startProjectionWorker({
         db,
         projectors: canonicalProjectors,

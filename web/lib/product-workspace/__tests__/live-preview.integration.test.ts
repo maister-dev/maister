@@ -248,8 +248,15 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
     const previewPath = `/work/runs/${runId}/live/${productionLease.id}`;
     await page.goto(web.url + previewPath);
     await page.getByRole("img", { name: "Live application frame" }).waitFor();
+    const captureButton = page.getByRole("button", { name: "Capture screenshot" });
+    await expect.poll(() => captureButton.isEnabled()).toBe(true);
+    const input = page.waitForResponse((response) => response.url() === url && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Live application frame" }).press("Space");
+    const clicked = await input;
+    expect(clicked.ok()).toBe(true);
+    expect(clicked.request().postDataJSON()).toMatchObject({ action: { type: "click", x: 512, y: 320 } });
     const captured = page.waitForResponse((response) => response.url().includes("capture=1"));
-    await page.getByRole("button", { name: "Capture screenshot" }).click();
+    await captureButton.click();
     const png = await captured;
     expect(png.ok()).toBe(true);
     const receipt = png.headers()["x-maister-capture-receipt"];

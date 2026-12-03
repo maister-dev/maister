@@ -81,7 +81,9 @@ export function MediaRepresentationView({
             {mediaText("transparentBackground")}
           </Button>
         </div>
+        {/* eslint-disable jsx-a11y-x/no-noninteractive-tabindex -- Keyboard users can scroll the zoomed image. */}
         <div className="max-h-[60vh] overflow-auto" role="region" aria-label={label} tabIndex={zoom === null ? undefined : 0}>
+          {/* eslint-enable jsx-a11y-x/no-noninteractive-tabindex */}
           {/* The source is an authorized bounded raster representation. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img

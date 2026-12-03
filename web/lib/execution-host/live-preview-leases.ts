@@ -12,7 +12,18 @@ import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosu
 import { executionAssignments, executionHosts, livePreviewLeases, livePreviewProfiles, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { lockProjectReadGrant, lockProjectWriteGrant } from "@/lib/project-action-authority";
-import { readHostLivePreviewCapability, readHostLivePreviewLogs, startHostLivePreview, stopHostLivePreview, withPinnedSupervisorEndpoint } from "@/lib/supervisor-client";
+import {
+  closeHostLivePreviewSocket,
+  openHostLivePreviewSocket,
+  readHostLivePreviewCapability,
+  readHostLivePreviewLogs,
+  readHostLivePreviewSocket,
+  requestHostLivePreview,
+  startHostLivePreview,
+  stopHostLivePreview,
+  withPinnedSupervisorEndpoint,
+  writeHostLivePreviewSocket,
+} from "@/lib/supervisor-client";
 
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 
@@ -200,8 +211,29 @@ export async function readManagedLivePreviewLogs(db: Db, runId: string, leaseId:
   return text;
 }
 
-export async function livePreviewRequestEndpoint(db: Db, lease: ManagedLivePreview) {
-  return hostEndpoint(db, lease.hostId);
+type ReadyLease = ManagedLivePreview & { containerId: string };
+
+export async function relayLivePreviewRequest(db: Db, lease: ReadyLease,
+  request: Pick<Parameters<typeof requestHostLivePreview>[1], "path" | "method" | "contentType" | "body">) {
+  const endpoint = await hostEndpoint(db, lease.hostId);
+  return withPinnedSupervisorEndpoint(endpoint, () => requestHostLivePreview(lease.id, {
+    ...request, containerId: lease.containerId, port: lease.profile.port,
+  }));
+}
+
+export async function connectLivePreviewSocket(db: Db, lease: ReadyLease, path: string) {
+  const endpoint = await hostEndpoint(db, lease.hostId);
+  const bound = <Result>(operation: () => Promise<Result>) => withPinnedSupervisorEndpoint(endpoint, operation);
+  const protocols = lease.profile.environment.MAISTER_PREVIEW_WS_PROTOCOLS?.split(",").filter(Boolean) ?? [];
+  const socketId = await bound(() => openHostLivePreviewSocket(lease.id, {
+    containerId: lease.containerId, port: lease.profile.port, path, protocols,
+  }));
+  return {
+    read: (after: number) => bound(() => readHostLivePreviewSocket(lease.id, socketId, after)),
+    write: (frame: Parameters<typeof writeHostLivePreviewSocket>[2]) =>
+      bound(() => writeHostLivePreviewSocket(lease.id, socketId, frame)),
+    close: () => bound(() => closeHostLivePreviewSocket(lease.id, socketId)),
+  };
 }
 
 export async function reconcileManagedLivePreviews(db: Db): Promise<void> {

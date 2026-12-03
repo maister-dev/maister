@@ -179,20 +179,24 @@ export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string;
       </form> : null}
     </div>
     {frame && sessionId ? (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img key={frame.frameId} className="max-h-[65dvh] w-auto max-w-full cursor-crosshair rounded border border-line object-contain"
-        src={frameUrl(frame.frameId)} alt={t("liveFrame")}
-        onLoad={() => setShown(frame)}
-        onClick={(event) => { if (shown?.frameId === frame.frameId) void input({ type: "click", ...coordinates(event, shown.viewport) }); }}
+      <button type="button" className="block w-fit max-w-full cursor-crosshair rounded ring-1 ring-line"
+        onClick={(event) => {
+          if (shown?.frameId !== frame.frameId) return;
+          const target = event.detail === 0
+            ? { x: Math.floor(shown.viewport.width / 2), y: Math.floor(shown.viewport.height / 2) }
+            : coordinates(event, shown.viewport);
+          void input({ type: "click", ...target });
+        }}
         onWheel={(event) => {
           if (shown?.frameId !== frame.frameId || Date.now() - wheelAt.current < 180) return;
           wheelAt.current = Date.now();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          const x = Math.max(0, Math.min(shown.viewport.width - 1, Math.floor((event.clientX - bounds.left) * shown.viewport.width / bounds.width)));
-          const y = Math.max(0, Math.min(shown.viewport.height - 1, Math.floor((event.clientY - bounds.top) * shown.viewport.height / bounds.height)));
           const delta = (value: number) => Math.max(-2000, Math.min(Math.round(value), 2000));
-          void input({ type: "scroll", x, y, deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
-        }} />
+          void input({ type: "scroll", ...coordinates(event, shown.viewport), deltaX: delta(event.deltaX), deltaY: delta(event.deltaY) });
+        }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img key={frame.frameId} className="block max-h-[65dvh] w-auto max-w-full object-contain"
+          src={frameUrl(frame.frameId)} alt={t("liveFrame")} onLoad={() => setShown(frame)} />
+      </button>
     ) : !error ? <p role="status" className="text-sm text-mute">{t("loading")}</p> : null}
     <div className="flex flex-wrap items-end gap-2">
       <label className="grid flex-1 gap-1 text-sm">{t("appInput")}

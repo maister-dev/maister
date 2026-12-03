@@ -30,7 +30,6 @@ export function WebPreviewGallery({ runId }: Readonly<{ runId: string }>): React
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();
-    setError(false);
     void fetch(cursor ? `${endpoint}?${new URLSearchParams({ before: cursor })}` : endpoint, { signal: abort.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error("Report catalog unavailable");
@@ -88,7 +87,11 @@ export function WebPreviewGallery({ runId }: Readonly<{ runId: string }>): React
 
   return (
     <details className="grid min-w-0 rounded-md border border-line bg-paper p-2"
-      onToggle={(event) => setOpen(event.currentTarget.open)}>
+      onToggle={(event) => {
+        const isOpen = event.currentTarget.open;
+        if (isOpen) setError(false);
+        setOpen(isOpen);
+      }}>
       <summary className="cursor-pointer text-sm font-semibold">{t("title")}</summary>
       {open ? (
         <div className="mt-2 grid min-w-0 gap-2">
@@ -114,6 +117,7 @@ export function WebPreviewGallery({ runId }: Readonly<{ runId: string }>): React
             </ul>
           ) : null}
           {list?.nextCursor ? <Button type="button" size="sm" variant="secondary" onClick={() => {
+            setError(false);
             setList(undefined);
             setCursor(list.nextCursor ?? undefined);
           }}>{t("more")}</Button> : null}
