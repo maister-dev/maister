@@ -22,10 +22,10 @@ import {
   STAGE_D_LAUNCH_REQUEST_VALIDATION,
 } from "@/lib/db/stage-d-launch-backfill";
 import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
-import {
-  acceptAutomaticTaskLaunch,
-  taskLaunchSettingsToken,
-} from "@/lib/tasks/launch-intent";
+import { retryDigest } from "@/lib/agents/retry-guards";
+import { defaultDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import { defaultExecutionPolicy } from "@/lib/runs/execution-policy";
+import { loadTaskSemanticInput } from "@/lib/tasks/launch-input";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import {
   declareCurrentTestDatabaseWriter,
@@ -137,26 +137,37 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         },
       });
       await fixture.db.transaction(qualification.apply);
-      const {
-        rows: [task],
-      } = await fixture.pool.query<{ revision: number }>(
-        "SELECT revision FROM tasks WHERE id = $1",
-        [taskId],
+      const { task, snapshot } = await loadTaskSemanticInput(fixture.db, launchFixture.projectId, taskId);
+      const { rows: [assessment] } = await fixture.pool.query<{
+        id: string; revision: number; input_digest: string; evidence_target: string; evidence_sha: string;
+      }>("SELECT id, revision, input_digest, evidence_target, evidence_sha FROM task_qualifications WHERE id=$1", [task.currentQualificationId]);
+      const { rows: [flow] } = await fixture.pool.query<{ enabled_revision_id: string }>(
+        "SELECT enabled_revision_id FROM flows WHERE id=$1", [launchFixture.flowId],
       );
+      const inputDigest = retryDigest(snapshot);
+      const settings = {
+        version: 2, kind: "flow", workspace: "worktree", agentId: null, definitionSha256: null,
+        flowId: launchFixture.flowId, flowRefId: launchFixture.flowId, flowRevisionId: flow.enabled_revision_id,
+        packageInstallId: null, sessions: [{ sessionName: "default", runnerId: launchFixture.runnerId,
+          runnerSnapshot: { id: launchFixture.runnerId }, runnerConfigDigest: inputDigest }],
+        baseBranch: assessment.evidence_target, targetBranch: assessment.evidence_target, baseCommit: assessment.evidence_sha,
+        promotionMode: "local_merge", autoPromote: false, deliveryPolicy: defaultDeliveryPolicy(assessment.evidence_target),
+        executionPolicy: defaultExecutionPolicy(), taskSettingsDigest: inputDigest, resolutionToken: inputDigest,
+        capabilityResolutionDigest: inputDigest, resolvedCapabilitySet: { flowRevisionId: flow.enabled_revision_id,
+          capabilities: [], mcps: [] },
+      };
+      const basis = { kind: "automatic", qualificationId: assessment.id, qualificationRevision: assessment.revision,
+        qualificationInputDigest: assessment.input_digest, evidenceTarget: assessment.evidence_target, evidenceSha: assessment.evidence_sha };
       const requestKey = randomUUID();
-      const intent = await acceptAutomaticTaskLaunch(
-        fixture.db,
-        {
-          taskId,
-          expectedTaskRevision: task.revision,
-          expectedSettingsToken: await taskLaunchSettingsToken(
-            fixture.db,
-            taskId,
-          ),
-        },
-        requestKey,
-      );
-      return { intent, requestKey };
+      const intentId = randomUUID();
+      // Exercise the predecessor INSERT shape without asking the current binary to read later schema columns.
+      await fixture.pool.query(`INSERT INTO task_launch_intents
+        (id,project_id,task_id,principal_kind,principal_id,launch_source,operation,request_key,payload_digest,
+          task_revision,input_revision,input_digest,input_snapshot,settings_digest,settings_snapshot,basis,due_at)
+        VALUES ($1,$2,$3,'system','scheduler','scheduler','launch',$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
+      [intentId, launchFixture.projectId, taskId, requestKey, retryDigest({ taskId, requestKey }), task.revision,
+        task.qualificationInputRevision, inputDigest, snapshot, retryDigest(settings), settings, basis]);
+      return { intent: { intentId }, requestKey };
     }
 
     const { intent, requestKey } = await acceptLegacyIntent(1);
