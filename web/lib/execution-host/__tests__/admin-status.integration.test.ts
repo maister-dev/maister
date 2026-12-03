@@ -233,11 +233,12 @@ describe("execution host admin status", () => {
         connected: true, transport: "httpsPoll", observedAt: observedAt.toISOString(),
         descriptor, occupiedSlots: 0, totalSlots: 2,
         connectionReason: "missing_run_operations",
+        missingRunOperations: expect.arrayContaining(["deleteRuntimeObject", "getWorkspaceLog", "listSessionsForRun"]),
       },
     });
     await database.pool.query("UPDATE execution_host_delivery SET closed_at=now() WHERE host_id=$1", [hostId]);
     expect(await read()).toMatchObject({
-      outbound: { connected: false, transport: "httpsPoll", observedAt: observedAt.toISOString(), descriptor },
+      outbound: { connected: false, transport: "httpsPoll", observedAt: observedAt.toISOString(), descriptor, missingRunOperations: [] },
     });
     await database.pool.query(
       "UPDATE execution_host_observations SET descriptor=jsonb_set(descriptor, '{supervisor,buildId}', to_jsonb($2::text)), observed_at=now() WHERE host_id=$1",

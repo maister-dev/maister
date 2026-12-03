@@ -549,6 +549,45 @@ export const executionHostWssOperations = [
 ] as const;
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
+
+export const requiredProjectRunOperations = [
+  "health",
+  "capabilities",
+  "diagnostics",
+  "sendWorkspacePreparation",
+  "sendWorkspaceMaterialization",
+  "sendWorkspaceWorkload",
+  "cancelWorkspaceWorkload",
+  "getWorkspaceCommandReceipt",
+  "getWorkspaceStatus",
+  "getWorkspaceDiff",
+  "getWorkspaceLog",
+  "createSession",
+  "startPrompt",
+  "deliverInput",
+  "cancelPrompt",
+  "getCommandReceipt",
+  "deleteSession",
+  "listSessionsForRun",
+  "retireCommand",
+  "reserveRuntimeObject",
+  "uploadRuntimeObject",
+  "deleteRuntimeObject",
+  "openRuntimeObjectContent",
+  "streamRuntimeEvents",
+  "acknowledgeRuntimeEvents",
+] as const satisfies readonly (typeof executionHostWssOperations)[number][];
+
+export type ProjectRunOperation = (typeof requiredProjectRunOperations)[number];
+
+export function missingProjectRunOperations(
+  effectiveOperations: readonly string[],
+): ProjectRunOperation[] {
+  const effective = new Set(effectiveOperations);
+  return requiredProjectRunOperations.filter(
+    (operation) => !effective.has(operation),
+  );
+}
 export const HTTPS_POLL_EVENTS_CAPABILITY = "delivery.https-poll.events.v1";
 
 export const executionHostPollControlOperations = [

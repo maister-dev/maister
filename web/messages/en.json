@@ -4641,6 +4641,7 @@
       "transport": { "wss": "WSS", "httpsPoll": "HTTPS long polling" },
       "fallbackUnavailable": "WebSocket upgrade unavailable on this network.",
       "fallbackStatus": "WebSocket upgrade returned HTTP {status}.",
+      "missingRunOperations": "Missing Run operations",
       "connectionReason": {
         "revoked": "Host credential revoked.",
         "owner_inactive": "The host owner’s account is inactive.",

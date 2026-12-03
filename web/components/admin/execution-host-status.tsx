@@ -176,6 +176,14 @@ function HostConnection({ host, format }: { host: AdminExecutionHostRow; format:
         </div>
       )}
       {reason && <p className="mt-1 text-xs text-amber">{t(`hosts.connectionReason.${reason}`)}</p>}
+      {outbound.missingRunOperations.length > 0 && (
+        <details className="mt-1 text-xs text-mute">
+          <summary className="cursor-pointer">{t("hosts.missingRunOperations")}</summary>
+          <ul className="mt-1 space-y-1 break-all font-mono">
+            {outbound.missingRunOperations.map((operation) => <li key={operation}>{operation}</li>)}
+          </ul>
+        </details>
+      )}
     </>
   );
 }

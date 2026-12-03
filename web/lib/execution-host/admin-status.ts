@@ -8,9 +8,11 @@ import type { SchedulerClockStatus } from "@/types/scheduler";
 import type { DurableWorkerState } from "@/lib/workers/health";
 import type { SelectedExecutionEndpoint } from "./selected-endpoint";
 import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
+import type { ProjectRunOperation } from "../../../runtime/execution-host-control";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
+import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
 
 import {
   configuredAdditionalExecutionEndpoints,
@@ -70,6 +72,7 @@ type AdminStatusDb = Db;
 
 type OutboundStatus = Readonly<{
   connected: boolean;
+  missingRunOperations: readonly ProjectRunOperation[];
   connectionReason: "revoked" | "owner_inactive" | "draining" | "missing_run_operations" | null;
   transport: "wss" | "httpsPoll" | null;
   sessionId: string | null;
@@ -96,7 +99,7 @@ type HostRow = {
   credential_revoked: boolean;
   owner_inactive: boolean;
   draining: boolean;
-  supports_run: boolean;
+  effective_operations: string[] | null;
   mode: OutboundStatus["transport"];
   session_id: string | null;
   store_id: string | null;
@@ -236,12 +239,7 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
       e.credential_revoked_at IS NOT NULL AS credential_revoked,
       e.owner_user_id IS NOT NULL AND owner.account_status IS DISTINCT FROM 'active' AS owner_inactive,
       e.drain_requested_at IS NOT NULL AS draining,
-      (d.effective_operations ?& ARRAY['sendWorkspacePreparation', 'sendWorkspaceMaterialization',
-        'createSession', 'startPrompt', 'deliverInput', 'cancelPrompt', 'getCommandReceipt',
-        'deleteSession', 'listSessionsForRun', 'retireCommand',
-        'getWorkspaceCommandReceipt', 'getWorkspaceDiff',
-        'reserveRuntimeObject', 'uploadRuntimeObject', 'deleteRuntimeObject', 'openRuntimeObjectContent',
-        'streamRuntimeEvents', 'acknowledgeRuntimeEvents']) IS TRUE AS supports_run,
+      d.effective_operations,
       d.mode, d.session_id, e.store_id, o.descriptor, o.observed_at,
       CASE WHEN o.owner_slots IS NOT NULL THEN least(o.owner_slots, e.slot_ceiling) END AS total_slots,
       CASE WHEN e.host_id IS NOT NULL THEN (
@@ -260,37 +258,43 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
     LIMIT ${HOST_LIMIT}
   `);
 
-  return rowsOf<HostRow>(result).map((row) => ({
-    id: row.id,
-    hostKey: row.host_key,
-    displayName: row.display_name,
-    kind: row.kind,
-    readiness: row.readiness,
-    readinessReason: row.readiness_reason,
-    bootId: row.last_boot_id,
-    lastSeenAt: iso(row.last_seen_at),
-    version: row.descriptor?.supervisor?.release ?? (
-      typeof row.capabilities.supervisorVersion === "string"
-        ? row.capabilities.supervisorVersion
-        : null),
-    capabilities: row.capabilities,
-    registeredAt: iso(row.registered_at)!,
-    retiredAt: iso(row.retired_at),
-    ...(row.kind === "outbound" ? { outbound: {
-      connected: row.connected,
-      connectionReason: row.credential_revoked ? "revoked" as const
-        : row.owner_inactive ? "owner_inactive" as const
-        : row.draining ? "draining" as const
-        : row.connected && !row.supports_run ? "missing_run_operations" as const : null,
-      transport: row.mode,
-      sessionId: row.connected ? row.session_id : null,
-      storeId: row.store_id,
-      observedAt: iso(row.observed_at),
-      descriptor: row.descriptor,
-      occupiedSlots: row.occupied_slots,
-      totalSlots: row.total_slots,
-    } } : {}),
-  }));
+  return rowsOf<HostRow>(result).map((row) => {
+    const missing = row.connected
+      ? missingProjectRunOperations(row.effective_operations ?? [])
+      : [];
+    return {
+      id: row.id,
+      hostKey: row.host_key,
+      displayName: row.display_name,
+      kind: row.kind,
+      readiness: row.readiness,
+      readinessReason: row.readiness_reason,
+      bootId: row.last_boot_id,
+      lastSeenAt: iso(row.last_seen_at),
+      version: row.descriptor?.supervisor?.release ?? (
+        typeof row.capabilities.supervisorVersion === "string"
+          ? row.capabilities.supervisorVersion
+          : null),
+      capabilities: row.capabilities,
+      registeredAt: iso(row.registered_at)!,
+      retiredAt: iso(row.retired_at),
+      ...(row.kind === "outbound" ? { outbound: {
+        connected: row.connected,
+        missingRunOperations: missing,
+        connectionReason: row.credential_revoked ? "revoked" as const
+          : row.owner_inactive ? "owner_inactive" as const
+          : row.draining ? "draining" as const
+          : missing.length > 0 ? "missing_run_operations" as const : null,
+        transport: row.mode,
+        sessionId: row.connected ? row.session_id : null,
+        storeId: row.store_id,
+        observedAt: iso(row.observed_at),
+        descriptor: row.descriptor,
+        occupiedSlots: row.occupied_slots,
+        totalSlots: row.total_slots,
+      } } : {}),
+    };
+  });
 }
 
 function observedConfiguredHost(

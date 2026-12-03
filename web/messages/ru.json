@@ -4641,6 +4641,7 @@
       "transport": { "wss": "WSS", "httpsPoll": "Длинные опросы HTTPS" },
       "fallbackUnavailable": "В этой сети не удалось установить соединение WebSocket.",
       "fallbackStatus": "Запрос на переход к WebSocket вернул HTTP {status}.",
+      "missingRunOperations": "Недоступные операции запуска",
       "connectionReason": {
         "revoked": "Учётные данные хоста отозваны.",
         "owner_inactive": "Учётная запись владельца хоста неактивна.",
