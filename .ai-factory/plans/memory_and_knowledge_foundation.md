@@ -11,7 +11,16 @@ Refined: 2026-12-01 (SDD contract freeze, 14 audited schema/API/runtime fixes, s
 
 ## Recovery checkpoint
 
-Antigravity completed tasks 1–20 at `4644fc6d4`. Task 21 is in progress. Local master `3ebb171c7` already assigned ADRs 231–232, main migrations 0430–0439 and Brain migration 0013. The foundation now follows those lineages.
+Antigravity completed tasks 1–20 at `4644fc6d4`. Wave 5 completed on 2026-12-03 with the implementation qualified locally at `755afa79f`. Local master `3ebb171c7` was merged into the feature branch before qualification. Both migration journals retain their existing history. The foundation uses ADRs 233–235, main migration 0440 and Brain migrations 0014–0015.
+
+### Local release checks
+
+- Web typechecking and all 10,055 unit tests passed across 1,003 suites. Web lint reported zero errors and 4,602 warnings with automatic fixes disabled. Supervisor typechecking and its five startup tests passed.
+- The main affected integration run passed 229 tests in 26 suites. Separate runs passed all 52 native-entrypoint tests and all 147 existing Brain and vault tests. These runs overlap. Together they include every integration test file changed by the branch.
+- The 28-query multilingual evaluation retrieved the expected result in the top five for all 28 queries with deterministic embeddings and for 22 with lexical retrieval alone. The six semantic-only cases account for the difference.
+- Documentation and contract validation passed. The generated knowledge-tool schema, 272 canonical SQL files and 281-table ERD matched the checked-in artifacts. Drizzle found no schema drift. Ten upgrade tests and 19 migration-journal checks passed.
+- The four Playwright specs passed 27/27 in Chromium and 27/27 in Firefox with two workers and a fresh database per browser. They covered EN/RU in light and dark themes, concurrent reviews, disclosure curation and masking after revocation. An earlier Chromium run timed out under host load. The complete rerun passed at the same revision with the standard timeouts. Both browser runs reported zero leaked processes.
+- None of the 14 private disclosure fixture markers appeared in the unit, integration or browser acceptance logs. The browser logs also contained zero matches for the generated private fact titles and excerpts.
 
 ## Roadmap Linkage
 Milestone: "Memory & Knowledge completion — Wave 1 foundation for runner-agnostic, invisible-by-default memory"
@@ -523,7 +532,7 @@ flowchart TD
 ### Phase 6: E2E Acceptance, As-Built Docs Finalization & Release Gates *(Wave 5 — Serial)*
 > Exit Gate: All E2E specs pass in EN + RU and light + dark; zero `(Designed)` tags left on Wave 1 behavior; pre-merge ADR/migration renumber audit done; all CI gates green.
 
-- [ ] **Task 21: Playwright E2E suite (EN + RU, light + dark) & existing E2E assertion migrations** (depends on 18, 19, 20)
+- [x] **Task 21: Playwright E2E suite (EN + RU, light + dark) & existing E2E assertion migrations** (depends on 18, 19, 20)
   - **Spec Ref**: ADR-236, ADR-234, ADR-235, `web/CLAUDE.md` Playwright conventions (scope inside `page.getByRole("main")`, never call `waitForLoadState("networkidle")`, `--workers=2`).
   - **Deliverable**:
     - Create `web/e2e/memory-knowledge-foundation.spec.ts` and register in `AUTHED_SPEC` (`web/playwright.config.ts`) and `web/playwright.knowledge.config.ts`:
@@ -535,7 +544,7 @@ flowchart TD
   - **Logging**: E2E seed helper logs created IDs on failure for immediate triage.
   - **Files**: `web/e2e/memory-knowledge-foundation.spec.ts`, `web/e2e/company-brain.spec.ts`, `web/e2e/inbox.spec.ts`, `web/playwright.config.ts`, `web/playwright.knowledge.config.ts`.
 
-- [ ] **Task 22: As-built docs finalization, contract regeneration, pre-merge renumber audit & full CI gates** (depends on 21)
+- [x] **Task 22: As-built docs finalization, contract regeneration, pre-merge renumber audit & full CI gates** (depends on 21)
   - **Deliverable**:
     - Flip all Wave-1 `(Designed)` tags in `docs/decisions/adr-{234,235,236}.md`, `docs/system-analytics/*.md`, `docs/screens/*.md`, and `docs/db/*.md` to `(Implemented)`.
     - Update `AGENTS.md`, `.ai-factory/ARCHITECTURE.md`, and `.ai-factory/ROADMAP.md` (Wave 1 completion summary) via `/aif-docs`.
