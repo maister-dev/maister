@@ -455,7 +455,7 @@ Two production Web replicas raced to upload the same frozen workspace input. The
 
 The task API regression reproduced placement on a direct host without a configured slot ceiling. Its Git evidence remains usable for source verification. The v2 request now stays queued with a localized slot-limit reason. The session, PAT and scratch integration lanes passed 47 cases.
 
-The V4 local PostgreSQL groups passed 36 admission, shared reservation and MCP cases, and 58 scheduler, trusted-host-pair, scratch and shared-worktree cases. These groups cover the direct and outbound placement foundations. The cross-pool contention and blocked-prefix acceptance in T18 remain open.
+The V4 local PostgreSQL groups passed 36 admission, shared reservation and MCP cases, and 58 scheduler, trusted-host-pair, scratch and shared-worktree cases. The two-supervisor regression then reproduced starvation behind 100 older busy pins. The head scan now puts fresh pins with confirmed full reservations behind potentially runnable intents. A real second supervisor received the later intent while all 100 pins kept their original queue positions and consumed no new slot. The trusted-host pair and scheduler priority files passed five cases. Equal-ranked cross-pool contention remains open in T18.
 
 An expired preparer recovered the same provisional reservation, host and Run identity while its old lease could no longer publish. The PostgreSQL regression then found a slot leak when a permanent refusal held an expired, unbound preparation. Holding now releases the provisional debit in the same transaction, and the test proves no additional supervisor call. The full task launch API file passed all 19 tests. Independent native slot enforcement remains open in T17.
 

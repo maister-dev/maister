@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "./db";
 
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQLWrapper } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -57,6 +57,42 @@ function retainedExecutionRisk(assignmentId: typeof executionAssignments.id) {
 
 export function occupiesExecutionHostSlot() {
   return sql`(${executionAssignments.state} = 'active' OR ${retainedExecutionRisk(executionAssignments.id)})`;
+}
+
+function reservedHostOccupancy(hostId: string | SQLWrapper) {
+  return sql`(
+    (SELECT count(*) FROM ${executionHostSlotReservations}
+     JOIN ${executionAssignments} ON ${executionAssignments.id} = ${executionHostSlotReservations.assignmentId}
+     WHERE ${executionAssignments.executionHostId} = ${hostId} AND ${occupiesExecutionHostSlot()})
+    + (SELECT count(*) FROM ${taskLaunchHostReservations}
+       WHERE ${taskLaunchHostReservations.hostId} = ${hostId} AND ${taskLaunchHostReservations.state} = 'provisional')
+  )`;
+}
+
+/** Rank fresh pins before the bounded scheduling window using the same debit
+ * count as the claim. The claim rechecks capacity under the host lock.
+ */
+export async function readFullyReservedHosts(db: Pick<Db, "execute">): Promise<string[]> {
+  const endpoints = [
+    configuredSelectedExecutionEndpoint(),
+    ...configuredAdditionalExecutionEndpoints(),
+  ];
+  const directCaps = Object.fromEntries(endpoints.flatMap((endpoint) =>
+    endpoint?.maxConcurrentRuns === undefined ? [] : [[endpoint.hostKey, endpoint.maxConcurrentRuns]],
+  ));
+  const { rows } = await db.execute<{ id: string }>(sql`
+    SELECT host.id FROM execution_hosts host
+    LEFT JOIN execution_host_enrollments enrollment ON enrollment.host_id = host.id
+    LEFT JOIN execution_host_observations observed ON observed.host_id = host.id
+    WHERE host.retired_at IS NULL AND
+      ${reservedHostOccupancy(sql`host.id`)} >= CASE
+        WHEN host.kind = 'outbound' AND observed.owner_slots IS NOT NULL
+          THEN LEAST(observed.owner_slots, enrollment.slot_ceiling)
+        WHEN host.kind = 'local_direct' AND jsonb_typeof(host.capabilities->'workspaceProtocol') = 'array'
+          THEN (${JSON.stringify(directCaps)}::jsonb->>host.host_key)::integer
+      END
+  `);
+  return rows.map(({ id }) => id);
 }
 
 /** Hold the original slot until its retained execution evidence is settled. */
@@ -120,14 +156,10 @@ export async function readHostCapacityWaitReason(
     .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
   if (pressure) return HOST_PRESSURED_REASON;
   if (total === undefined) return null;
-  const [current] = await tx.select({ occupied: count() })
-    .from(executionHostSlotReservations)
-    .innerJoin(executionAssignments, eq(executionAssignments.id, executionHostSlotReservations.assignmentId))
-    .where(and(eq(executionAssignments.executionHostId, hostId), occupiesExecutionHostSlot()));
-
-  const [provisional] = await tx.select({ occupied: count() }).from(taskLaunchHostReservations)
-    .where(and(eq(taskLaunchHostReservations.hostId, hostId), eq(taskLaunchHostReservations.state, "provisional")));
-  return Number(current.occupied) + Number(provisional.occupied) >= total
+  const { rows: [{ full }] } = await tx.execute<{ full: boolean }>(sql`
+    SELECT ${reservedHostOccupancy(hostId)} >= ${total} AS full
+  `);
+  return full
     ? "launch_execution_host_capacity"
     : null;
 }

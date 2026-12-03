@@ -33,7 +33,8 @@ import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/sel
 import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
 import { readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { reserveWorkspaceWorkload } from "@/lib/execution-host/workspace-workloads";
-import { promoteNextPending, tryStartRun } from "@/lib/scheduler";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
@@ -52,6 +53,77 @@ async function identityOf(url: string): Promise<{ hostKey: string; bootId: strin
   if (!health.ok) throw new Error("The fixture supervisor did not become healthy");
   return (await health.json()).host;
 }
+
+it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async () => {
+  const database = await startMainPostgresTestDb({ databaseName: "stage_d_queue_prefix" });
+  const db: Db = database.db;
+  const root = await mkdtemp(join(tmpdir(), "stage-d-queue-prefix-"));
+  const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
+  const env = { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) };
+  const primary = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
+  const secondary = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
+  try {
+    session.userId = userId;
+    const [busy, available] = await Promise.all([identityOf(primary.url), identityOf(secondary.url)]);
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", primary.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", busy.hostKey);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([
+      { url: secondary.url, hostKey: available.hostKey, displayName: "Available host", maxConcurrentRuns: 1, projectIds: [projectId] },
+    ]));
+    const registration = await ensureLocalExecutionDataPlane({ db });
+    if (registration.status !== "registered") throw new Error("The primary supervisor failed registration");
+    await ensureAdditionalExecutionDataPlane(configuredAdditionalExecutionEndpoints()[0], { db });
+    const [peer] = await db.select().from(executionHosts).where(eq(executionHosts.hostKey, available.hostKey));
+    const occupied = await seedRun(db, { projectId, runKind: "flow", status: "Running" });
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await mintAssignment(tx, { runId: occupied, hostId: registration.host.id, reason: "launch" });
+      expect(await reserveRunHostCapacity(tx, occupied)).toBeNull();
+    });
+    const inputs = await db.insert(tasks).values(Array.from({ length: 101 }, (_, index) => ({
+      id: randomUUID(), projectId, number: index + 1, title: `Queued task ${index + 1}`,
+      prompt: "Run the project checks", flowId, runnerId, priority: index < 100 ? "urgent" as const : "normal" as const,
+    }))).returning();
+    const actor = await interactiveTaskLaunchPrincipal();
+    const ids: string[] = [];
+    for (const [index, task] of inputs.entries()) {
+      const selection = { executionHostId: index < 100 ? registration.host.id : peer.id };
+      const receipt = await acceptInteractiveTaskLaunch(db, actor, {
+        ...selection, taskId: task.id, expectedTaskRevision: task.revision,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, task.id, selection),
+      }, randomUUID());
+      ids.push(receipt.intentId);
+    }
+    const eligible = ids[100];
+    await promoteNextPending({ db });
+    const [later] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, eligible));
+    expect(later.preparationIdentity).toMatchObject({ executionHostId: peer.id });
+    if (!later.runId) throw new Error("The eligible intent did not bind a Run");
+    const [prepare] = await listCommandsForRun(db, later.runId);
+    const peerTransport = transportForExecutionHost(peer);
+    await vi.waitFor(async () => {
+      expect(await peerTransport.getWorkspaceCommandReceipt?.(prepare.id))
+        .toMatchObject({ phase: "completed" });
+    }, { timeout: 10_000 });
+    const { rows: [blocked] } = await database.pool.query<{ total: number }>(
+      "SELECT count(*)::int AS total FROM task_launch_intents WHERE id=ANY($1) AND state='queued' AND run_id IS NULL AND preparation_identity IS NULL",
+      [ids.slice(0, 100)],
+    );
+    expect(blocked.total).toBe(100);
+  } finally {
+    await stopRuntimeEventConsumers();
+    await closeDb();
+    vi.unstubAllEnvs();
+    try {
+      await Promise.all([primary.kill(), secondary.kill()]);
+    } finally {
+      await database.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}, 180_000);
 
 it("C-13/C-14 isolate transport and retain a slot through partition, restart and drain", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "stage_c_host_pair" });

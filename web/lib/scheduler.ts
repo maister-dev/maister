@@ -46,7 +46,13 @@ import {
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
-import { readHostCapacityWaitReason, reserveRunHostCapacity, usesHostCapacityReservations, type HostCapacityWaitReason } from "@/lib/execution-host/host-capacity";
+import {
+  readFullyReservedHosts,
+  readHostCapacityWaitReason,
+  reserveRunHostCapacity,
+  usesHostCapacityReservations,
+  type HostCapacityWaitReason,
+} from "@/lib/execution-host/host-capacity";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import {
@@ -1132,6 +1138,12 @@ export async function promoteNextPending(
     // is claimed only for the selected candidate; Git remains outside this transaction.
     const reservedC2 = await countOutstandingC2Claims(tx);
     const selfPreparation = sql`CASE WHEN ${taskLaunchIntents.state} IN ('preparing','run_bound') AND ${taskLaunchIntents.preparationIdentity} IS NOT NULL THEN 1 ELSE 0 END`;
+    const fullHosts = await readFullyReservedHosts(tx);
+    const pinnedHost = sql`coalesce(${taskLaunchIntents.effectiveExecutionHostId},
+      (SELECT request.policy_host_id FROM task_launch_requests request WHERE request.id=${taskLaunchIntents.id}))`;
+    const fullPinOrder = sql`CASE WHEN ${taskLaunchIntents.preparationIdentity} IS NULL
+      AND ${taskLaunchIntents.runId} IS NULL
+      AND ${pinnedHost}=ANY(${sql.param(fullHosts)}::text[]) THEN 1 ELSE 0 END`;
     const acceptedRows: Array<{
       id: string;
       priority: string | null;
@@ -1163,6 +1175,7 @@ export async function promoteNextPending(
       ))))`,
       )
       .orderBy(
+        ...(fullHosts.length ? [fullPinOrder] : []),
         sql`${priorityWeightSql(tasks.priority)} desc`,
         asc(taskLaunchIntents.acceptedAt),
         asc(taskLaunchIntents.id),
