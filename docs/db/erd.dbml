@@ -2132,6 +2132,8 @@ table execution_host_read_relays {
   state text [not null, default: 'queued']
   request jsonb [not null]
   result jsonb
+  transfer_bytes bytea
+  transfer_claimed boolean [not null, default: false]
   created_at "timestamp with time zone" [not null]
   expires_at "timestamp with time zone" [not null]
 
@@ -2139,6 +2141,7 @@ table execution_host_read_relays {
     (owner_gateway_id, created_at) [name: 'execution_host_read_relays_queue_idx']
     expires_at [name: 'execution_host_read_relays_expiry_idx']
     (host_id, expires_at) [name: 'execution_host_read_relays_host_idx']
+
 
   }
 }

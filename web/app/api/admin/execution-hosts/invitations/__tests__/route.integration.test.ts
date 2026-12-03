@@ -120,6 +120,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await import("@/app/api/execution-host/v1/receive/route");
   const { POST: sendFrames } =
     await import("@/app/api/execution-host/v1/send/route");
+  const { PUT: transferRange } =
+    await import("@/app/api/execution-host/v1/transfers/[id]/route");
   const { createExecutionHostWssGateway } =
     await import("@/lib/execution-host/transports/wss-gateway");
   const origin = "https://maister.example.test";
@@ -184,12 +186,53 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     let blockedUpgrades = 0;
     let socketGateway = gateway;
     let objectSockets = 0;
+    const transferStatuses: number[] = [];
     let corruptObject = false;
-    const releaseObject = Promise.withResolvers<void>();
+    let releaseObject = Promise.withResolvers<void>();
+    let startedObject: (() => void) | undefined;
     const tls = httpsServer(
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
         void (async () => {
+          const transferPath =
+            /^\/api\/execution-host\/v1\/transfers\/([a-f0-9-]{36})$/u.exec(
+              request.url ?? "",
+            );
+          if (request.method === "PUT" && transferPath) {
+            const disconnected = new AbortController();
+            response.once("close", () => disconnected.abort());
+            const headers = new Headers();
+            for (let index = 0; index < request.rawHeaders.length; index += 2)
+              headers.append(
+                request.rawHeaders[index],
+                request.rawHeaders[index + 1],
+              );
+            const iterator: AsyncIterator<Buffer> =
+              request[Symbol.asyncIterator]();
+            const input: RequestInit & { duplex: "half" } = {
+              method: "PUT",
+              headers,
+              duplex: "half",
+              body: new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  const next = await iterator.next();
+                  if (next.done) controller.close();
+                  else controller.enqueue(next.value);
+                },
+              }),
+              signal: disconnected.signal,
+            };
+            const reply = await transferRange(
+              new Request(origin + request.url, input),
+              {
+                params: Promise.resolve({ id: transferPath[1] }),
+              },
+            );
+            transferStatuses.push(reply.status);
+            response.writeHead(reply.status, Object.fromEntries(reply.headers));
+            response.end(await reply.text());
+            return;
+          }
           const input: Buffer[] = [];
           for await (const chunk of request) input.push(Buffer.from(chunk));
           const body = Buffer.concat(input).toString("utf8");
@@ -486,6 +529,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         const bytes = Buffer.from(selectedPatch);
         if (corruptObject) bytes[0] ^= 0xff;
         response.write(bytes.subarray(0, 4096));
+        startedObject?.();
         void releaseObject.promise.then(() =>
           response.end(bytes.subarray(4096)),
         );
@@ -921,7 +965,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       quiesce: () => {},
       drain: requestingGateway.shutdown,
       readExecutionHost: requestingGateway.read,
-      openExecutionHostObject: gateway.openObject,
+      openExecutionHostObject: (id, object, options) =>
+        socketGateway.openObject(id, object, options),
       subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
       ensureHttpsEventConsumer: requestingGateway.ensureHttpsEventConsumer,
     });
@@ -1868,6 +1913,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         )
       ).rows,
     ).toHaveLength(1);
+    corruptObject = false;
+    releaseObject = Promise.withResolvers<void>();
+    const previousSocketTransfers = objectSockets;
+    const fallbackObjectStarted = Promise.withResolvers<void>();
+    startedObject = fallbackObjectStarted.resolve;
+    const fallbackPatch = openRuntimeObjectContent(patchRequest);
+    void fallbackPatch.catch(() => undefined);
     holdDiagnostics = true;
     const heldRead = diagnostics(
       new Request(
@@ -1878,19 +1930,73 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       ),
       { params: Promise.resolve({ id: receipt.hostId }) },
     );
-    await heldDiagnostic;
-    const fallbackCancellationAt = performance.now();
-    const fallbackClient = await enrolledClients.forRun(runId);
-    await expect(fallbackClient.cancelPrompt(hostSessionId)).resolves.toEqual({
-      cancelled: true,
+    try {
+      await Promise.race([
+        fallbackObjectStarted.promise,
+        fallbackPatch.then(() => {
+          throw new Error("The HTTPS object completed without a workload read");
+        }),
+      ]);
+      await heldDiagnostic;
+      const activeTransferId = await vi.waitFor(
+        async () => {
+          const activeRange = await database.pool.query<{ id: string }>(
+            "select id from execution_host_read_relays where host_id=$1 and transfer_claimed=true and transfer_bytes is null",
+            [receipt.hostId],
+          );
+          expect(activeRange.rows).toHaveLength(1);
+          return activeRange.rows[0].id;
+        },
+        { timeout: 2500 },
+      );
+      const unsigned = await transferRange(
+        new Request(
+          `${origin}/api/execution-host/v1/transfers/${activeTransferId}`,
+          { method: "PUT", headers: { cookie: "web-session=untrusted" } },
+        ),
+        { params: Promise.resolve({ id: activeTransferId }) },
+      );
+      expect(unsigned.status).toBe(401);
+      const fallbackCancellationAt = performance.now();
+      const fallbackClient = await enrolledClients.forRun(runId);
+      await expect(fallbackClient.cancelPrompt(hostSessionId)).resolves.toEqual(
+        {
+          cancelled: true,
+        },
+      );
+      expect(performance.now() - fallbackCancellationAt).toBeLessThan(2000);
+      expect(cancellationFrames).toHaveLength(2);
+      const fallbackInputAt = performance.now();
+      await expect(
+        requestingGateway.deliverInput(receipt.hostId, permissionCommandId),
+      ).resolves.toEqual({ ok: true, replayed: true });
+      expect(performance.now() - fallbackInputAt).toBeLessThan(2000);
+      expect(inputFrames).toHaveLength(2);
+      expect(inputFrames[1]).toEqual(inputFrames[0]);
+    } finally {
+      releaseObject.resolve();
+    }
+    const fallbackContent = await fallbackPatch;
+    expect(
+      Buffer.from(
+        await new Response(fallbackContent.content.body).arrayBuffer(),
+      ),
+    ).toEqual(selectedPatch);
+    expect(objectSockets).toBe(previousSocketTransfers);
+    expect(transferStatuses).toEqual([204]);
+    corruptObject = true;
+    await expect(openRuntimeObjectContent(patchRequest)).rejects.toMatchObject({
+      details: { reason: "runtime_object_integrity_mismatch" },
     });
-    expect(performance.now() - fallbackCancellationAt).toBeLessThan(2000);
-    expect(cancellationFrames).toHaveLength(2);
-    await expect(
-      requestingGateway.deliverInput(receipt.hostId, permissionCommandId),
-    ).resolves.toEqual({ ok: true, replayed: true });
-    expect(inputFrames).toHaveLength(2);
-    expect(inputFrames[1]).toEqual(inputFrames[0]);
+    expect(transferStatuses).toEqual([204, 400]);
+    expect(
+      (
+        await database.pool.query(
+          "select id from execution_host_read_relays where host_id=$1 and transfer_bytes is not null",
+          [receipt.hostId],
+        )
+      ).rowCount,
+    ).toBe(0);
     await vi.waitFor(() =>
       expect(cancellationPostStatuses).toEqual([204, 204]),
     );

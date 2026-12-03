@@ -139,9 +139,9 @@ export function workloadIdentity(): Promise<
   });
 }
 
-async function readReply(response: Response): Promise<unknown> {
+export async function readConnectorReply(response: Response): Promise<unknown> {
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("Enrollment returned an empty reply");
+  if (!reader) throw new Error("The Web gateway returned an empty reply");
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
@@ -151,7 +151,7 @@ async function readReply(response: Response): Promise<unknown> {
       bytes += value.length;
       if (bytes > replyLimit) {
         await reader.cancel();
-        throw new Error("Enrollment reply exceeds its byte limit");
+        throw new Error("The Web gateway reply exceeds its byte limit");
       }
       chunks.push(value);
     }
@@ -212,7 +212,7 @@ export async function post(
   }
   let body: unknown;
   try {
-    body = await readReply(response);
+    body = await readConnectorReply(response);
   } catch (error) {
     if (
       error instanceof Error &&

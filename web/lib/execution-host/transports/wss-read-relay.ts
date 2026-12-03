@@ -11,6 +11,7 @@ import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
+import type { ObjectDataCommand } from "../../../../runtime/execution-host-object-transfer";
 
 import { randomUUID } from "node:crypto";
 
@@ -40,6 +41,11 @@ const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;
 
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
+type RangeWitness = Readonly<{ length: number; start: number; sha256: string }>;
+type RelayResult = {
+  reply: ExecutionHostReadResult;
+  transferBytes: Buffer | null;
+};
 
 function refusal(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
@@ -75,7 +81,7 @@ export function createWssReadRelay(
 ) {
   const { db, gatewayId } = input;
   const pending = new Set<Promise<void>>();
-  const requests = new Set<Promise<ExecutionHostReadResult>>();
+  const requests = new Set<Promise<RelayResult>>();
   const waiters = new Set<() => void>();
   const receiveWaiters = new Map<string, Set<() => void>>();
   let wakeVersion = 0;
@@ -300,8 +306,10 @@ export function createWssReadRelay(
   async function readAcrossGateways(
     hostId: string,
     scope: ActiveDeliveryLease,
-    read: ExecutionHostRelayOperation,
-  ): Promise<ExecutionHostReadResult> {
+    read: ExecutionHostRelayOperation | ObjectDataCommand,
+    range?: RangeWitness,
+    signal?: AbortSignal,
+  ): Promise<RelayResult> {
     if (stopping)
       throw refusal(
         "execution_host_gateway_draining",
@@ -325,6 +333,8 @@ export function createWssReadRelay(
           "Execution host authority changed before dispatch",
         );
       const now = await databaseNow(tx);
+      signal?.throwIfAborted();
+      const expiry = new Date(now.getTime() + duration);
 
       await tx.execute(sql`
         DELETE FROM execution_host_read_relays WHERE id IN (
@@ -339,15 +349,56 @@ export function createWssReadRelay(
           and(
             eq(executionHostReadRelays.hostId, hostId),
             gt(executionHostReadRelays.expiresAt, now),
+            range
+              ? sql`${executionHostReadRelays.request}->>'operation' = 'openRuntimeObjectContent'`
+              : sql`${executionHostReadRelays.request}->>'operation' <> 'openRuntimeObjectContent'`,
           ),
         )
         .limit(maxInFlight);
 
-      if (live.length >= maxInFlight)
+      if (live.length >= (range ? 2 : maxInFlight))
         throw refusal(
           "execution_host_read_pressure",
           "The execution host has too many pending reads",
         );
+      if (range) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtext('maister.execution-host.transfer-window'))`,
+        );
+        const liveRanges = await tx
+          .select({ id: executionHostReadRelays.id })
+          .from(executionHostReadRelays)
+          .where(
+            and(
+              gt(executionHostReadRelays.expiresAt, now),
+              sql`${executionHostReadRelays.request}->>'operation' = 'openRuntimeObjectContent'`,
+            ),
+          )
+          .limit(8);
+        if (liveRanges.length >= 8)
+          throw refusal(
+            "execution_host_read_pressure",
+            "The installation has too many pending data windows",
+          );
+      }
+      let request: ExecutionHostRelayOperation;
+
+      if (read.operation === "openRuntimeObjectContent") {
+        if (!range)
+          throw new Error("An object relay requires a verified range");
+        request = {
+          ...read,
+          transfer: {
+            operation: read.operation,
+            direction: "toWeb",
+            transferId: id,
+            length: range.length,
+            offset: String(range.start),
+            sha256: range.sha256,
+            expiresAt: expiry.toISOString(),
+          },
+        };
+      } else request = read;
       await tx.insert(executionHostReadRelays).values({
         id,
         hostId,
@@ -355,9 +406,9 @@ export function createWssReadRelay(
         generation: scope.generation,
         ownerGatewayId: scope.gatewayId,
         requesterGatewayId: gatewayId,
-        request: read,
+        request,
         createdAt: now,
-        expiresAt: new Date(now.getTime() + duration),
+        expiresAt: expiry,
       });
       await tx.execute(
         sql`SELECT pg_notify(${wakeChannel}, ${scope.gatewayId})`,
@@ -365,11 +416,13 @@ export function createWssReadRelay(
     });
     try {
       while (!stopping && performance.now() < end) {
+        signal?.throwIfAborted();
         const observedVersion = wakeVersion;
         const [row] = await db
           .select({
             state: executionHostReadRelays.state,
             result: executionHostReadRelays.result,
+            transferBytes: sql<Buffer | null>`CASE WHEN ${executionHostReadRelays.state} = 'done' THEN ${executionHostReadRelays.transferBytes} ELSE NULL END`,
           })
           .from(executionHostReadRelays)
           .where(
@@ -388,7 +441,7 @@ export function createWssReadRelay(
           const current = await readActiveDeliveryLease(db, hostId);
 
           if (matches(current, scope) && current.gatewayId === scope.gatewayId)
-            return row.result;
+            return { reply: row.result, transferBytes: row.transferBytes };
           throw refusal(
             "execution_host_lease_changed",
             "Execution host authority changed before returning the read",
@@ -412,18 +465,30 @@ export function createWssReadRelay(
     }
   }
 
-  function request(
-    hostId: string,
-    scope: ActiveDeliveryLease,
-    read: ExecutionHostRelayOperation,
-  ): Promise<ExecutionHostReadResult> {
-    const active = readAcrossGateways(hostId, scope, read).finally(() =>
-      requests.delete(active),
-    );
+  function track(request: Promise<RelayResult>): Promise<RelayResult> {
+    const active = request.finally(() => requests.delete(active));
 
     requests.add(active);
 
     return active;
+  }
+
+  async function request(
+    hostId: string,
+    scope: ActiveDeliveryLease,
+    read: ExecutionHostRelayOperation,
+  ): Promise<ExecutionHostReadResult> {
+    return (await track(readAcrossGateways(hostId, scope, read))).reply;
+  }
+
+  function requestObjectRead(
+    hostId: string,
+    scope: ActiveDeliveryLease,
+    read: ObjectDataCommand,
+    range: RangeWitness,
+    signal?: AbortSignal,
+  ): Promise<RelayResult> {
+    return track(readAcrossGateways(hostId, scope, read, range, signal));
   }
 
   async function shutdown(): Promise<void> {
@@ -453,5 +518,5 @@ export function createWssReadRelay(
     };
   }
 
-  return { request, shutdown, subscribeReceive };
+  return { request, requestObjectRead, shutdown, subscribeReceive };
 }

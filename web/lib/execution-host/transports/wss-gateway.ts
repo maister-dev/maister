@@ -1015,8 +1015,7 @@ export function createExecutionHostWssGateway(
 
     if (
       !lease ||
-      lease.mode !== "wss" ||
-      lease.gatewayId !== gatewayId ||
+      (lease.mode === "wss" && lease.gatewayId !== gatewayId) ||
       !lease.effectiveOperations.includes("openRuntimeObjectContent")
     )
       throw unavailable(
@@ -1070,31 +1069,29 @@ export function createExecutionHostWssGateway(
       );
     const reprDigest = objectDigest(object.sha256);
     const etag = objectEtag(object.generation, object.sha256);
-    const ticket = objectData.offerRead(lease, {
-      start,
-      length,
-      sha256: object.sha256,
-      signal: opts.signal,
-    });
-
-    try {
-      const result = await dispatchLocal(
-        lease,
-        {
-          operation: "openRuntimeObjectContent",
-          arguments: [objectId, opts.range ? { start, end } : null],
-        },
-        ticket.offer,
-      );
-
-      if (result.status !== (opts.range ? 206 : 200))
+    const operation = {
+      operation: "openRuntimeObjectContent",
+      arguments: [objectId, opts.range ? { start, end } : null],
+    } satisfies Extract<
+      ExecutionHostControl,
+      { operation: "openRuntimeObjectContent" }
+    >;
+    const verifyTransfer = (result: ExecutionHostReadResult) => {
+      if (result.status !== (opts.range ? 206 : 200)) {
+        if (
+          result.body &&
+          typeof result.body === "object" &&
+          "reason" in result.body &&
+          result.body.reason === "runtime_object_integrity_mismatch"
+        )
+          throw runtimeObjectResponseIntegrityError();
         throw supervisorErrorToMaister(
           result.status,
           result.body,
           "ACP_PROTOCOL",
         );
+      }
       const parsed = objectResponseHeaders.safeParse(result.body);
-
       if (
         !parsed.success ||
         parsed.data.contentLength !== length ||
@@ -1104,9 +1101,44 @@ export function createExecutionHostWssGateway(
           (opts.range ? `bytes ${start}-${end}/${size}` : null)
       )
         throw runtimeObjectResponseIntegrityError();
+      return parsed.data;
+    };
+
+    if (lease.mode === "httpsPoll") {
+      const { reply, transferBytes } = await relay.requestObjectRead(
+        hostId,
+        lease,
+        operation,
+        { start, length, sha256: object.sha256 },
+        opts.signal,
+      );
+      const headers = verifyTransfer(reply);
+      if (!transferBytes || transferBytes.byteLength !== length)
+        throw runtimeObjectResponseIntegrityError();
+      return {
+        ...headers,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (transferBytes.byteLength > 0) controller.enqueue(transferBytes);
+            controller.close();
+          },
+        }),
+      };
+    }
+    const ticket = objectData.offerRead(lease, {
+      start,
+      length,
+      sha256: object.sha256,
+      signal: opts.signal,
+    });
+
+    try {
+      const headers = verifyTransfer(
+        await dispatchLocal(lease, operation, ticket.offer),
+      );
       const body = await ticket.body;
 
-      return { body, ...parsed.data };
+      return { body, ...headers };
     } catch (error) {
       ticket.cancel();
       throw error;

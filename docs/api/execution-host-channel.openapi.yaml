@@ -714,8 +714,7 @@ paths:
         required: true
         schema:
           type: string
-          minLength: 1
-          maxLength: 128
+          format: uuid
     get:
       operationId: stageDHostDownload
       summary: Download bounded authenticated input range
@@ -828,7 +827,46 @@ paths:
       operationId: stageDHostUpload
       summary: Upload only the range and digest authorized by the transfer ticket
       security:
-        - MachineProof: []
+        - TransferProof: []
+      parameters:
+        - name: Content-Length
+          in: header
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 8388608
+        - name: Content-Range
+          in: header
+          description: Required for a partial range. Omit for a whole representation.
+          schema:
+            type: string
+            maxLength: 128
+        - name: ETag
+          in: header
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+        - name: If-Match
+          in: header
+          description: The same strong ETag as the signed representation.
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+        - name: Content-Digest
+          in: header
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+        - name: Repr-Digest
+          in: header
+          required: true
+          schema:
+            type: string
+            maxLength: 128
       responses:
         "204":
           description: Verified range accepted
@@ -894,35 +932,6 @@ paths:
                 type: integer
                 minimum: 1
                 maximum: 60
-      parameters:
-        - name: Content-Range
-          in: header
-          required: true
-          schema:
-            type: string
-            minLength: 1
-            maxLength: 128
-        - name: Content-Digest
-          in: header
-          required: true
-          schema:
-            type: string
-            minLength: 1
-            maxLength: 128
-        - name: Repr-Digest
-          in: header
-          required: true
-          schema:
-            type: string
-            minLength: 1
-            maxLength: 128
-        - name: If-Match
-          in: header
-          required: true
-          schema:
-            type: string
-            minLength: 1
-            maxLength: 128
       requestBody:
         required: true
         content:
@@ -951,6 +960,17 @@ components:
         generation,nonce,serverTimeMs,sha256BodyHex]. Use RFC 8785 canonical JSON
         for the body digest and a fresh UUID nonce for each attempt. Timestamp
         is a decimal Unix millisecond string within 30 seconds of Web time.
+    TransferProof:
+      type: http
+      scheme: bearer
+      bearerFormat: Signed single-use MAIster object range
+      description: >
+        Send eot1.<signature>. The active HTTPS delivery key signs the UTF-8
+        JSON array ["maister.execution-host.https-data.v1","PUT",path,sessionId,
+        generation,correlationId,direction,offset,length,sha256,expiresAt,
+        contentLength,contentRange,contentDigest,reprDigest,etag]. Use null for
+        an absent Content-Range. A ticket expires after 15 seconds and covers
+        a single authenticated range with no redirect.
   schemas:
     EventAck:
       type: object

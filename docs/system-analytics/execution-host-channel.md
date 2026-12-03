@@ -53,6 +53,13 @@ and cumulative ACKs. The consumer resumes at the persisted contiguous cursor.
 Each relayed ACK checks the current consumer claim and committed watermark
 before dispatch and again before accepting the correlated confirmation.
 
+`delivery.https-poll.object-read.v1` enables retained object reads over HTTPS.
+The connector receives a command and a short-lived transfer offer together and
+streams the selected range on a separate PUT. The active delivery key signs
+the range and integrity headers. Web verifies the bytes before serving them,
+using migration `0446` to hold at most 8 MiB per transfer for the requesting
+replica. Web permits two live ranges per host and eight per installation.
+
 | Observation | Response and retry |
 |---|---|
 | Invalid shape or exceeded size | `400 invalid_frame` or `413 message_too_large`. Fix the request. No effect is accepted. |

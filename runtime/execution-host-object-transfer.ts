@@ -12,6 +12,8 @@ import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
 export const OBJECT_DATA_PROTOCOL = "maister.execution-host.data.v1";
 export const OBJECT_DATA_CHUNK_BYTES = 64 * 1024;
 export const OBJECT_DATA_WINDOW_MS = 15_000;
+export const HTTPS_POLL_OBJECT_READ_CAPABILITY =
+  "delivery.https-poll.object-read.v1";
 export type ObjectRange = Readonly<{ start: number; end: number }>;
 export type ObjectDataCommand = Readonly<{
   operation: "openRuntimeObjectContent";
@@ -34,6 +36,72 @@ export type ObjectTransferOffer = Readonly<{
       expiresAt: string;
     }>;
 }>;
+export type HttpsObjectReadRelay = ObjectDataCommand &
+  Readonly<{
+    transfer: ObjectTransferOffer["payload"];
+  }>;
+export type ObjectTransferHeaders = Readonly<{
+  contentLength: number;
+  contentRange: string | null;
+  contentDigest: string;
+  reprDigest: string;
+  etag: string;
+}>;
+
+export function objectHttpsTransferPath(id: string): string {
+  return `/api/execution-host/v1/transfers/${id}`;
+}
+
+function httpsUploadProofBytes(
+  offer: ObjectTransferOffer,
+  headers: ObjectTransferHeaders,
+): Buffer {
+  const { transferId, direction, offset, length, sha256, expiresAt } =
+    offer.payload;
+  return Buffer.from(
+    JSON.stringify([
+      "maister.execution-host.https-data.v1",
+      "PUT",
+      objectHttpsTransferPath(transferId),
+      offer.sessionId,
+      offer.generation,
+      offer.correlationId,
+      direction,
+      offset,
+      length,
+      sha256,
+      expiresAt,
+      headers.contentLength,
+      headers.contentRange,
+      headers.contentDigest,
+      headers.reprDigest,
+      headers.etag,
+    ]),
+  );
+}
+
+export function objectHttpsUploadAuthorization(
+  offer: ObjectTransferOffer,
+  headers: ObjectTransferHeaders,
+  key: KeyObject,
+): string {
+  return `Bearer eot1.${sign(null, httpsUploadProofBytes(offer, headers), key).toString("base64url")}`;
+}
+
+export function verifyObjectHttpsUpload(
+  offer: ObjectTransferOffer,
+  headers: ObjectTransferHeaders,
+  authorization: string | null,
+  key: KeyObject,
+): boolean {
+  const match = /^Bearer eot1\.([A-Za-z0-9_-]{86})$/u.exec(authorization ?? "");
+  if (!match) return false;
+  const signature = Buffer.from(match[1], "base64url");
+  return (
+    signature.toString("base64url") === match[1] &&
+    verify(null, httpsUploadProofBytes(offer, headers), key, signature)
+  );
+}
 
 export function* objectDataFrames(
   bytes: Uint8Array,

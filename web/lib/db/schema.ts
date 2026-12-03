@@ -3474,6 +3474,10 @@ export const executionHostDeliveryNonces = pgTable(
   }),
 );
 
+const executionTransferBytes = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
+
 export const executionHostReadRelays = pgTable(
   "execution_host_read_relays",
   {
@@ -3486,6 +3490,8 @@ export const executionHostReadRelays = pgTable(
     state: text("state", { enum: ["queued", "running", "done", "failed"] }).notNull().default("queued"),
     request: jsonb("request").$type<ExecutionHostRelayOperation>().notNull(),
     result: jsonb("result").$type<ExecutionHostReadResult>(),
+    transferBytes: executionTransferBytes("transfer_bytes"),
+    transferClaimed: boolean("transfer_claimed").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
@@ -3494,6 +3500,17 @@ export const executionHostReadRelays = pgTable(
       .where(sql`${t.state} = 'queued'`),
     expiry: index("execution_host_read_relays_expiry_idx").on(t.expiresAt),
     host: index("execution_host_read_relays_host_idx").on(t.hostId, t.expiresAt),
+    transferShape: check("execution_host_read_relays_transfer_ck", sql`(
+      ${t.transferBytes} IS NULL OR (
+        ${t.request}->>'operation' = 'openRuntimeObjectContent'
+        AND ${t.state} IN ('running', 'done')
+        AND octet_length(${t.transferBytes}) <= 8388608
+        AND octet_length(${t.transferBytes})::text = ${t.request}->'transfer'->>'length'
+      ) IS TRUE
+    ) AND (NOT ${t.transferClaimed} OR (
+      ${t.request}->>'operation' = 'openRuntimeObjectContent'
+      AND ${t.state} = 'running' AND ${t.transferBytes} IS NULL
+    ) IS TRUE)`),
     shape: check("execution_host_read_relays_shape_ck", sql`(
       ${t.generation} > 0 AND ${t.expiresAt} > ${t.createdAt}
       AND ${t.state} IN ('queued','running','done','failed')

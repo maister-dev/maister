@@ -25,6 +25,7 @@ export function enrollmentError(
     | "session"
     | "unpair"
     | "receive"
+    | "transfer"
     | "send",
 ): Response {
   if (error instanceof EnrollmentProblem) {

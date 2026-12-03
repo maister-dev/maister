@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ExecutionHostControlCommand } from "../../../../runtime/execution-host-control";
+import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
 import type { Db } from "@/lib/execution-host/db";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -25,6 +26,7 @@ import {
   validateExecutionHostReadResult,
 } from "./read-authority";
 import { EXECUTION_HOST_READ_WAKE_CHANNEL } from "./wss-read-relay";
+import { readHttpsObjectTransfer } from "./https-object-data";
 
 import {
   executionHostDelivery,
@@ -64,6 +66,7 @@ export const sendInput = z.strictObject({
 });
 type Receive = z.infer<typeof receiveInput>;
 type Send = z.infer<typeof sendInput>;
+type DeliveryFrame = ExecutionHostControlCommand | ObjectTransferOffer;
 const holdMs = 25_000;
 
 function pollConflict(): EnrollmentProblem {
@@ -133,7 +136,7 @@ export async function receiveHttpsFrames(
       signal.throwIfAborted();
       const seenVersion = version;
       const frames = await db.transaction(
-        async (tx): Promise<ExecutionHostControlCommand[]> => {
+        async (tx): Promise<DeliveryFrame[]> => {
           const { lease } = await lockPollLease(tx, input);
 
           if (lease.pollNonce !== input.pollNonce) throw pollConflict();
@@ -156,7 +159,7 @@ export async function receiveHttpsFrames(
             )
             .limit(16)
             .for("update", { skipLocked: true });
-          const frames: ExecutionHostControlCommand[] = [];
+          const frames: DeliveryFrame[] = [];
           let bytes = 1024;
 
           for (const row of queued) {
@@ -168,21 +171,24 @@ export async function receiveHttpsFrames(
             };
 
             try {
+              const transfer = readHttpsObjectTransfer(row);
               const ledger = executionHostLedgerRelaySchema.safeParse(
                 row.request,
               );
               const eventAck = executionHostEventAckRelaySchema.safeParse(
                 row.request,
               );
-              const control = ledger.success
-                ? await readLedgerControl(tx, lease.hostId, ledger.data)
-                : eventAck.success
-                  ? {
-                      operation: eventAck.data.operation,
-                      arguments: eventAck.data.arguments,
-                    }
-                  : readCommand({ ...frameContext, payload: row.request })
-                      .payload;
+              const control = transfer
+                ? transfer.command.payload
+                : ledger.success
+                  ? await readLedgerControl(tx, lease.hostId, ledger.data)
+                  : eventAck.success
+                    ? {
+                        operation: eventAck.data.operation,
+                        arguments: eventAck.data.arguments,
+                      }
+                    : readCommand({ ...frameContext, payload: row.request })
+                        .payload;
 
               if (!lease.effectiveOperations.includes(control.operation))
                 throw new EnrollmentProblem(
@@ -199,6 +205,7 @@ export async function receiveHttpsFrames(
                 );
               } else if (
                 !ledger.success &&
+                !transfer &&
                 control.operation !== "streamRuntimeEvents"
               ) {
                 await assertExecutionHostReadOwner(
@@ -211,7 +218,12 @@ export async function receiveHttpsFrames(
                 ...frameContext,
                 payload: control,
               });
-              const frameBytes = Buffer.byteLength(JSON.stringify(command)) + 1;
+              const frameBytes =
+                Buffer.byteLength(JSON.stringify(command)) +
+                1 +
+                (transfer
+                  ? Buffer.byteLength(JSON.stringify(transfer.offer)) + 1
+                  : 0);
 
               if (frameBytes > HOST_CONTROL_MAX_BYTES)
                 throw new MaisterError(
@@ -221,6 +233,7 @@ export async function receiveHttpsFrames(
                 );
               if (bytes + frameBytes > maxReceiveBytes) break;
               bytes += frameBytes;
+              if (transfer) frames.push(transfer.offer);
               frames.push(command);
             } catch (error) {
               if (
@@ -351,7 +364,11 @@ export async function acceptHttpsFrames(
         sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
       );
       const [relay] = await tx
-        .select({ request: executionHostReadRelays.request })
+        .select({
+          request: executionHostReadRelays.request,
+          transferStored: sql<boolean>`${executionHostReadRelays.transferBytes} IS NOT NULL`,
+          transferClaimed: executionHostReadRelays.transferClaimed,
+        })
         .from(executionHostReadRelays)
         .where(matching);
 
@@ -359,7 +376,17 @@ export async function acceptHttpsFrames(
       const eventAck = executionHostEventAckRelaySchema.safeParse(
         relay.request,
       );
-      if (eventAck.success) {
+      if (relay.request.operation === "openRuntimeObjectContent") {
+        if (
+          relay.transferClaimed ||
+          (reply.payload.result.status < 300 && !relay.transferStored)
+        )
+          throw new EnrollmentProblem(
+            409,
+            "object_transfer_incomplete",
+            "Finish the signed object transfer before confirming it",
+          );
+      } else if (eventAck.success) {
         await requireEventAcknowledgementAuthority(
           tx,
           lease.hostId,

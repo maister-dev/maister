@@ -2,6 +2,7 @@ import type { KeyObject } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type {
   ObjectDataCommand,
+  ObjectTransferHeaders,
   ObjectTransferOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
@@ -10,7 +11,7 @@ import type { UploadRuntimeObjectControl } from "../../../runtime/execution-host
 import { request as httpRequest } from "node:http";
 import { Agent } from "node:https";
 import { once } from "node:events";
-import { Transform } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import pino from "pino";
@@ -23,6 +24,8 @@ import {
   OBJECT_DATA_WINDOW_MS,
   objectDataAuthorization,
   objectDataFrames,
+  objectHttpsTransferPath,
+  objectHttpsUploadAuthorization,
 } from "../../../runtime/execution-host-object-transfer";
 import {
   objectDigest,
@@ -31,6 +34,7 @@ import {
   parseObjectDigest,
   parseObjectEtag,
 } from "../../../runtime/object-integrity";
+import { readConnectorReply } from "./enrollment";
 
 const log = pino({
   name: "execution-host-object-data",
@@ -103,26 +107,18 @@ function readWorkloadObject(
   });
 }
 
-/** Attach the byte socket and return metadata before pumping the retained body. */
-export async function prepareObjectSend(input: {
+async function openWorkloadRange(input: {
   command: ObjectDataCommand;
   offer: ObjectTransferOffer;
-  connector: ObjectDataConnector;
   hostKey: string;
-  connection: AbortSignal;
+  signal: AbortSignal;
 }): Promise<{
-  result: ExecutionHostReadResult;
-  pump: () => Promise<void>;
-  abort: () => void;
+  response: IncomingMessage;
+  status: number;
+  headers: ObjectTransferHeaders;
 }> {
-  const { command, offer, connector, hostKey, connection } = input;
+  const { command, offer, hostKey, signal } = input;
   const [, range] = command.arguments;
-  const abort = new AbortController();
-  const signal = AbortSignal.any([
-    connection,
-    abort.signal,
-    AbortSignal.timeout(OBJECT_DATA_WINDOW_MS),
-  ]);
   if (
     offer.payload.direction !== "toWeb" ||
     String(range?.start ?? 0) !== offer.payload.offset ||
@@ -146,18 +142,56 @@ export async function prepareObjectSend(input: {
       contentLength !== offer.payload.length ||
       parseObjectDigest(reprDigest) !== offer.payload.sha256 ||
       parseObjectEtag(etag)?.sha256 !== offer.payload.sha256 ||
+      !contentDigest ||
+      !reprDigest ||
+      !etag ||
       !parseObjectDigest(contentDigest) ||
       (range && parseObjectContentRange(contentRange)?.start !== range.start) ||
       ![null, "identity"].includes(header("content-encoding"))
     )
       throw new Error("The workload object does not match its range ticket");
 
+    return {
+      response,
+      status,
+      headers: { contentLength, contentRange, contentDigest, reprDigest, etag },
+    };
+  } catch (error) {
+    response.destroy();
+    throw error;
+  }
+}
+
+/** Attach the byte socket and return metadata before pumping the retained body. */
+export async function prepareObjectSend(input: {
+  command: ObjectDataCommand;
+  offer: ObjectTransferOffer;
+  connector: ObjectDataConnector;
+  hostKey: string;
+  connection: AbortSignal;
+}): Promise<{
+  result: ExecutionHostReadResult;
+  pump: () => Promise<void>;
+  abort: () => void;
+}> {
+  const { offer, connector, connection } = input;
+  const abort = new AbortController();
+  const signal = AbortSignal.any([
+    connection,
+    abort.signal,
+    AbortSignal.timeout(OBJECT_DATA_WINDOW_MS),
+  ]);
+  const { response, status, headers } = await openWorkloadRange({
+    ...input,
+    signal,
+  });
+  try {
     const socket = attachObjectSocket(connector, offer, signal);
     await once(socket, "open", { signal });
     return {
       result: {
         status,
-        body: { contentLength, contentRange, contentDigest, reprDigest, etag },
+        body: headers,
       },
       async pump() {
         try {
@@ -182,6 +216,82 @@ export async function prepareObjectSend(input: {
     abort.abort();
     response.destroy();
     throw error;
+  }
+}
+
+export async function uploadObjectRangeOverHttps(input: {
+  command: ObjectDataCommand;
+  offer: ObjectTransferOffer;
+  connector: ObjectDataConnector;
+  hostKey: string;
+  connection: AbortSignal;
+}): Promise<ExecutionHostReadResult> {
+  const { offer, connector } = input;
+  const signal = AbortSignal.any([
+    input.connection,
+    AbortSignal.timeout(OBJECT_DATA_WINDOW_MS),
+  ]);
+  const { response, status, headers } = await openWorkloadRange({
+    ...input,
+    signal,
+  });
+  try {
+    const options: RequestInit & { duplex: "half" } = {
+      method: "PUT",
+      redirect: "manual",
+      signal,
+      duplex: "half",
+      body: headers.contentLength > 0 ? Readable.toWeb(response) : undefined,
+      headers: {
+        authorization: objectHttpsUploadAuthorization(
+          offer,
+          headers,
+          connector.privateKey,
+        ),
+        "content-type": "application/octet-stream",
+        "content-length": String(headers.contentLength),
+        "content-digest": headers.contentDigest,
+        "repr-digest": headers.reprDigest,
+        etag: headers.etag,
+        "if-match": headers.etag,
+        ...(headers.contentRange
+          ? { "content-range": headers.contentRange }
+          : {}),
+      },
+    };
+    const forwarded = await fetch(
+      new URL(
+        objectHttpsTransferPath(offer.payload.transferId),
+        connector.origin,
+      ),
+      options,
+    );
+    if (forwarded.status !== 204) {
+      let reason = "object_transfer_refused";
+      if (
+        forwarded.status === 400 &&
+        forwarded.headers.get("content-type")?.startsWith("application/json")
+      ) {
+        const problem = await readConnectorReply(forwarded);
+        if (
+          problem &&
+          typeof problem === "object" &&
+          "reason" in problem &&
+          problem.reason === "runtime_object_integrity_mismatch"
+        )
+          reason = problem.reason;
+      } else await forwarded.body?.cancel();
+      return {
+        status: forwarded.status,
+        body: {
+          reason,
+          message: "The gateway refused the signed object range",
+        },
+      };
+    }
+    return { status, body: headers };
+  } finally {
+    response.destroy();
   }
 }
 
@@ -258,7 +368,9 @@ export async function receiveObjectUpload(input: {
             "x-maister-command-id": envelope.command.id,
             "x-maister-command-issued-at": envelope.command.issuedAt,
             "x-maister-assignment-id": envelope.fence.assignmentId,
-            "x-maister-assignment-epoch": String(envelope.fence.assignmentEpoch),
+            "x-maister-assignment-epoch": String(
+              envelope.fence.assignmentEpoch,
+            ),
             "x-maister-object-generation": String(generation),
             "x-maister-sha256": sha256,
           },

@@ -3249,6 +3249,13 @@
       "when": 1796372860362,
       "tag": "0467_stage_d_delivery_nonces",
       "breakpoints": true
+    },
+    {
+      "idx": 468,
+      "version": "7",
+      "when": 1796372860363,
+      "tag": "0468_stage_d_https_transfer_window",
+      "breakpoints": true
     }
   ]
 }

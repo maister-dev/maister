@@ -9,7 +9,10 @@ import type {
   WorkspaceMaterializeRequest,
   WorkspaceWorkloadRequest,
 } from "./workspace-prepare";
-import type { ObjectDataCommand } from "./execution-host-object-transfer";
+import type {
+  HttpsObjectReadRelay,
+  ObjectDataCommand,
+} from "./execution-host-object-transfer";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import { readObjectDataArguments } from "./execution-host-object-transfer";
@@ -513,7 +516,10 @@ export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
   claimOwner: string;
 };
 export type ExecutionHostRelayOperation =
-  ExecutionHostRead | ExecutionHostLedgerRelay | ExecutionHostEventAckRelay;
+  | ExecutionHostRead
+  | ExecutionHostLedgerRelay
+  | ExecutionHostEventAckRelay
+  | HttpsObjectReadRelay;
 export type ExecutionHostControlCommand = Readonly<{
   kind: "command";
   sessionId: string;

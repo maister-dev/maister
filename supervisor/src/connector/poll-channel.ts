@@ -5,6 +5,7 @@ import type {
 } from "../../../runtime/execution-host-http-proof";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { ExecutionHostControlReply } from "../../../runtime/execution-host-control";
+import type { ObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
 
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
@@ -20,6 +21,7 @@ import {
   executionHostLedgerOperations,
   readWssCommand,
 } from "../../../runtime/execution-host-control";
+import { readObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
 
 import {
   ConnectorRequestError,
@@ -27,6 +29,7 @@ import {
   isConnectorCertificateError,
 } from "./enrollment";
 import { executeWorkloadControl } from "./read-dispatch";
+import { uploadObjectRangeOverHttps } from "./object-data";
 
 const log = pino({ name: "execution-host-https-poll" });
 const maxBatchBytes = 2 * 1024 * 1024;
@@ -172,23 +175,44 @@ export async function runHttpsControlChannel(
     }
   })().catch(streamFailure);
 
-  async function execute(frame: unknown): Promise<void> {
+  async function execute(
+    frame: unknown,
+    offer: ObjectTransferOffer | undefined,
+  ): Promise<void> {
     const command = readWssCommand(frame);
     if (
       command.sessionId !== scope.sessionId ||
       command.generation !== scope.generation ||
       !input.effectiveOperations.includes(command.payload.operation) ||
-      command.payload.operation === "openRuntimeObjectContent" ||
       command.payload.operation === "uploadRuntimeObject"
     )
       throw new Error("HTTPS command escaped the negotiated session");
     let result: ExecutionHostReadResult;
     try {
-      result = await executeWorkloadControl(
-        command.payload,
-        signal,
-        input.hostKey,
-      );
+      if (command.payload.operation === "openRuntimeObjectContent") {
+        if (
+          !offer ||
+          offer.sessionId !== scope.sessionId ||
+          offer.generation !== scope.generation ||
+          offer.correlationId !== command.correlationId ||
+          offer.payload.direction !== "toWeb"
+        )
+          throw new Error(
+            "HTTPS object command has no matching transfer offer",
+          );
+        result = await uploadObjectRangeOverHttps({
+          command: command.payload,
+          offer,
+          connector: { origin, privateKey },
+          hostKey: input.hostKey,
+          connection: signal,
+        });
+      } else
+        result = await executeWorkloadControl(
+          command.payload,
+          signal,
+          input.hostKey,
+        );
     } catch (error) {
       if (
         executionHostLedgerOperations.some(
@@ -256,12 +280,27 @@ export async function runHttpsControlChannel(
       failedReceives = 0;
       if (running.size + response.data.frames.length > 32)
         throw new Error("HTTPS read capacity exceeded");
+      let transfer: ObjectTransferOffer | undefined;
       for (const frame of response.data.frames) {
-        const work = execute(frame)
+        if (
+          frame &&
+          typeof frame === "object" &&
+          "kind" in frame &&
+          frame.kind === "transfer"
+        ) {
+          if (transfer)
+            throw new Error("HTTPS transfer offer has no paired command");
+          transfer = readObjectTransferOffer(frame);
+          continue;
+        }
+        const work = execute(frame, transfer)
           .catch(streamFailure)
           .finally(() => running.delete(work));
+        transfer = undefined;
         running.add(work);
       }
+      if (transfer)
+        throw new Error("HTTPS transfer offer has no paired command");
     }
   } catch (error) {
     if (!signal.aborted && !failure) failure = error;
