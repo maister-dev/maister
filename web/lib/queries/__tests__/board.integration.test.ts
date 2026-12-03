@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
+import { Children, isValidElement, type ReactNode } from "react";
 import {
   afterAll,
   beforeAll,
@@ -26,6 +27,7 @@ import {
   vi,
 } from "vitest";
 
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 // FIXME(any): drizzle-orm dual peer-dep variants — runtime works, cast silences
 // the type-only clash (matches board-takeover.integration.test.ts).
 import * as fullSchema from "@/lib/db/schema";
@@ -323,7 +325,7 @@ describe("project board tab count", () => {
     const board = await import("@/lib/queries/board");
     const hitl = await import("@/lib/queries/hitl");
     const hosts = await import("@/lib/execution-host");
-    const full = vi.spyOn(board, "getBoardData");
+    const full = vi.spyOn(board, "readBoardWithTaskRelations");
     const count = vi.spyOn(board, "getBoardTaskCount");
     const inbox = vi.spyOn(hitl, "getHitlInbox");
     const status = vi.spyOn(hosts, "getPlatformStatus").mockResolvedValue({
@@ -345,6 +347,17 @@ describe("project board tab count", () => {
         params: Promise.resolve({ slug: project.slug }),
         searchParams: Promise.resolve({ tab }),
       });
+
+    const scopeFor = async (tab: string) => {
+      const tree = await render(tab);
+
+      return Children.toArray(
+        (tree.props as { children: ReactNode }).children,
+      ).find(
+        (element) =>
+          isValidElement(element) && element.type === AttentionPageScope,
+      );
+    };
 
     const params = Promise.resolve({ slug: project.slug, studyId });
     const { default: observatory } =
@@ -375,6 +388,45 @@ describe("project board tab count", () => {
       recipient: { kind: "user", userId: authenticated.id },
     });
     expect(status).toHaveBeenCalledTimes(1);
+
+    expect(await scopeFor("unknown-tab")).toBeUndefined();
+    expect(await scopeFor("incoming")).toBeUndefined();
+    expect(await scopeFor("board")).toMatchObject({
+      props: { projectIds: [project.id] },
+    });
+    const foreign = await seedProjectRow(db);
+    const foreignTask = randomUUID();
+
+    await seedAcceptedAutomaticQualification(testDatabase, project.id, taskId);
+    await db.insert(schema.tasks).values({
+      id: foreignTask,
+      projectId: foreign.id,
+      number: 1,
+      title: "Related",
+      prompt: "p",
+    });
+    await db.insert(schema.taskRelations).values({
+      id: randomUUID(),
+      projectId: foreign.id,
+      fromTaskId: foreignTask,
+      kind: "duplicate_of",
+      toTaskId: taskId,
+      actorType: "system",
+    });
+    expect(await scopeFor("board")).toBeUndefined();
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(),
+      projectId: foreign.id,
+      userId: authenticated.id,
+      role: "viewer",
+    });
+    expect(await scopeFor("board")).toMatchObject({
+      props: {
+        surface: "board",
+        pathname: `/projects/${project.slug}`,
+        projectIds: [project.id, foreign.id],
+      },
+    });
   });
 });
 

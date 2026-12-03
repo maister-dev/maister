@@ -93,7 +93,11 @@ import { RunAutonomousDecisions } from "@/components/runs/run-autonomous-decisio
 import { latestRunWaitId } from "@/lib/waits/session";
 import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
 import { RunPeekController } from "@/components/runs/run-peek-controller";
-import { readRunPeekChildren } from "@/lib/runs/peek-read-model";
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
+import {
+  readRunAttentionProjects,
+  readRunPeekChildren,
+} from "@/lib/runs/peek-read-model";
 import {
   type RunInspectorAction,
   type RunInspectorChangeSummary,
@@ -2056,6 +2060,18 @@ export default async function RunDetailLayout({
             : "outcomeNoStructuredResult",
         );
 
+  const attentionProjects =
+    mode === "engineering" &&
+    detail.runKind !== "scratch" &&
+    isLiveRunStatus(detail.status) &&
+    !isOperational &&
+    !nativeInput &&
+    !personalReview &&
+    !scheduledRequest &&
+    structuredAskIds.length === 0
+      ? await readRunAttentionProjects(user, initialChildPage)
+      : null;
+
   try {
     await assertRunKnowledgeDisclosure(
       getDb(),
@@ -2122,6 +2138,13 @@ export default async function RunDetailLayout({
       initialChildPage={initialChildPage}
       liveGraph={!!flowGraphData && !isOperational && isLiveRunStatus(detail.status)}
     >
+      {attentionProjects && (
+        <AttentionPageScope
+          pathname={`/runs/${encodeURIComponent(detail.runId)}`}
+          projectIds={attentionProjects}
+          surface="run"
+        />
+      )}
       <RunShell
         agentHistory={
           detail.runKind === "agent" && detail.sourceAgentId

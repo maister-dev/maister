@@ -97,6 +97,16 @@ channels:
         even when count and cursor match. Missing or invalid baselines reconcile
         once. Older clients ignore the additive fields and reviews region.
 
+        A client can send `scopeProtocol=1` to receive `scope: projects` when
+        the server can attribute the entire live invalidation to the authorized
+        `projectIds`. Project-aware pages may then skip a refresh if all their
+        dependencies are elsewhere. The shared shell refreshes its badges and rails.
+        Eligible writes include task comments, accepted statements, detached
+        sources, suppressed agent summons and activity on a standalone project
+        Run with no governed source.
+        Initial and replay frames, deadlines, permission changes and batches
+        with uncertain scope use the existing full reconciliation.
+
         The review count and version cover the authenticated actor's pending
         queue. With a detail open the browser supplies exactly one
         `reviewKind` (`vault`, `brain` or `knowledge`) and one `reviewId`
@@ -205,6 +215,13 @@ components:
           uniqueItems: true
           items:
             type: string
+        scope:
+          description: >-
+            Present only for scopeProtocol=1 when projectIds covers all page
+            invalidations in this live tick. Its absence requires the usual
+            refresh for every changed region.
+          type: string
+          enum: [projects]
       dependencies:
         reviews: [reviewVersion]
         reviewVersion: [reviews]

@@ -209,6 +209,25 @@ function streamRequest(
   return new NextRequest(url, { signal: controller.signal });
 }
 
+function scopedRequest(controller: AbortController): NextRequest {
+  return new NextRequest(
+    "http://localhost/api/attention/stream?scopeProtocol=1",
+    {
+      signal: controller.signal,
+    },
+  );
+}
+
+async function readFrame(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<Frame> {
+  const { done, value } = await reader.read();
+
+  if (done) throw new Error("Attention stream ended before the expected frame");
+
+  return parseFrame(new TextDecoder().decode(value).trim());
+}
+
 async function addActivity(
   projectId: string,
   taskId: string,
@@ -388,6 +407,9 @@ describe("IT-ATN-11 the stream is user-scoped", () => {
 
     expect(changes.length).toBeGreaterThan(0);
     expect(changes[0].data?.changed).toContain("activity");
+    expect(changes.every((frame) => frame.data?.scope === undefined)).toBe(
+      true,
+    );
     const named = new Set(
       changes.flatMap((frame) => frame.data?.projectIds as string[]),
     );
@@ -1104,7 +1126,7 @@ describe("attention updates without a database write at the 24-hour boundary", (
             [fx.member, new Date(activityTime.getTime() - 1000)],
           );
         }
-        const response = await GET(streamRequest(controller));
+        const response = await GET(scopedRequest(controller));
         const reader = response.body!.getReader();
         const first = await reader.read();
         const initial = parseFrame(
@@ -1121,6 +1143,7 @@ describe("attention updates without a database write at the 24-hour boundary", (
 
         expect(changes).toHaveLength(expectedChanges);
         if (cursor === "rolling") {
+          expect(changes[0].data).not.toHaveProperty("scope");
           expect(changes[0]).toMatchObject({
             id: initial.id,
             data: { updates: 0, changed: ["activity"], projectIds: [] },
@@ -1143,7 +1166,7 @@ it("delivers committed activity older than the stream cursor and ignores a rolle
     [membership, fx.foreignProject, fx.member],
   );
   try {
-    const response = await GET(streamRequest(controller));
+    const response = await GET(scopedRequest(controller));
     const reader = response.body!.getReader();
 
     try {
@@ -1171,7 +1194,7 @@ it("delivers committed activity older than the stream cursor and ignores a rolle
       expect(next).toMatchObject({
         event: "attention.tick",
         id: initial.id,
-        data: { updates: 1, projectIds: [fx.project] },
+        data: { updates: 1, projectIds: [fx.project], scope: "projects" },
       });
       expect(next.data?.changed).toContain("activity");
     } finally {
@@ -1199,7 +1222,7 @@ it("checks live run activity against scratch visibility even for older commits",
     [membership, fx.foreignProject, fx.member],
   );
   try {
-    const response = await GET(streamRequest(controller));
+    const response = await GET(scopedRequest(controller));
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
 
@@ -1255,7 +1278,7 @@ it("invalidates a teammate's conversation lists on hide and re-share", async () 
   });
 
   try {
-    const response = await GET(streamRequest(controller));
+    const response = await GET(scopedRequest(controller));
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
 
@@ -1277,6 +1300,7 @@ it("invalidates a teammate's conversation lists on hide and re-share", async () 
             changed: expect.arrayContaining(["conversations"]),
           },
         });
+        expect(frame.data).not.toHaveProperty("scope");
         expect(JSON.stringify(frame)).not.toContain(runId);
       }
     } finally {
@@ -1298,7 +1322,7 @@ it("refreshes region permissions after losing a project role with the same count
     [membership, fx.foreignProject, fx.member],
   );
   try {
-    const response = await GET(streamRequest(controller));
+    const response = await GET(scopedRequest(controller));
     const reader = response.body!.getReader();
 
     try {
@@ -1313,6 +1337,7 @@ it("refreshes region permissions after losing a project role with the same count
         new TextDecoder().decode((await reader.read()).value).trim(),
       );
 
+      expect(changed.data).not.toHaveProperty("scope");
       expect(changed).toMatchObject({
         event: "attention.tick",
         id: initial.id,
@@ -1338,3 +1363,195 @@ it("refreshes region permissions after losing a project role with the same count
     await pool.query("DELETE FROM project_members WHERE id=$1", [membership]);
   }
 }, 10000);
+
+it("certifies isolated Task and ordinary Run activity but keeps a mixed batch broad", async () => {
+  const controller = new AbortController();
+  const nodeId = randomUUID();
+
+  await pool.query(
+    `insert into node_attempts (id, run_id, node_id, node_type, attempt, status, started_at)
+     values ($1, $2, 'scope-proof', 'ai_coding', 1, 'Running', now() - interval '1 hour')`,
+    [nodeId, fx.run],
+  );
+  const response = await GET(scopedRequest(controller));
+  const reader = response.body!.getReader();
+
+  try {
+    expect((await readFrame(reader)).data).not.toHaveProperty("scope");
+    await pool.query("update node_attempts set ended_at=now() where id=$1", [
+      nodeId,
+    ]);
+    expect((await readFrame(reader)).data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+    });
+    await pool.query(
+      `UPDATE runs SET knowledge_access='{"schemaVersion":1,"generation":1,"state":"capturing","restrictions":[]}' WHERE id=$1`,
+      [fx.run],
+    );
+    await pool.query("update node_attempts set ended_at=now() where id=$1", [
+      nodeId,
+    ]);
+    const governed = await readFrame(reader);
+
+    expect(governed.data?.projectIds).toEqual([fx.project]);
+    expect(governed.data).not.toHaveProperty("scope");
+
+    const insertActivity = (kinds: string[]) =>
+      pool.query(
+        `insert into task_activity(id,task_id,project_id,actor_type,actor_id,event_kind,payload)
+       select gen_random_uuid()::text,$1,$2,'user',$3,kind,'{}' from unnest($4::text[]) kind`,
+        [fx.task, fx.project, fx.other, kinds],
+      );
+
+    await insertActivity(["statement_accepted", "source_detached"]);
+    expect((await readFrame(reader)).data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+    });
+    await insertActivity(["comment_added", "relation_added"]);
+    const mixed = await readFrame(reader);
+
+    expect(mixed.data).toMatchObject({
+      changed: expect.arrayContaining(["activity"]),
+      projectIds: [fx.project],
+    });
+    expect(mixed.data).not.toHaveProperty("scope");
+    await pool.query(
+      `WITH cursor_change AS (
+         INSERT INTO user_activity_cursors(user_id, seen_through)
+         VALUES ($1, now() - interval '2 days') RETURNING user_id
+       )
+       INSERT INTO task_activity(id,task_id,project_id,actor_type,actor_id,event_kind,payload)
+       SELECT gen_random_uuid()::text,$2,$3,'user',$4,'comment_added','{}' FROM cursor_change`,
+      [fx.member, fx.task, fx.project, fx.other],
+    );
+    const ownerAndProject = await readFrame(reader);
+
+    expect(ownerAndProject.data?.projectIds).toEqual([fx.project]);
+    expect(ownerAndProject.data).not.toHaveProperty("scope");
+  } finally {
+    controller.abort();
+    await reader.cancel();
+    await pool.query("UPDATE runs SET knowledge_access=NULL WHERE id=$1", [
+      fx.run,
+    ]);
+  }
+}, 10_000);
+
+it("delivers relationship changes only to a viewer with both projects", async () => {
+  const controller = new AbortController();
+  const membershipId = randomUUID();
+  const relationId = randomUUID();
+  const response = await GET(scopedRequest(controller));
+  const reader = response.body!.getReader();
+
+  try {
+    await readFrame(reader);
+    const addRelation = () =>
+      pool.query(
+        `insert into task_relations(id,project_id,from_task_id,to_task_id,kind,actor_type)
+       values ($1,$2,$3,$4,'parent_of','system')`,
+        [relationId, fx.project, fx.task, fx.foreignTask],
+      );
+
+    await addRelation();
+    // Give a spurious concealed-relation frame a chance to arrive before the control write.
+    const next = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        next,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]),
+    ).toBeUndefined();
+    await addActivity(fx.project, fx.task, 0);
+    expect((await next).data).toMatchObject({
+      projectIds: [fx.project],
+      scope: "projects",
+    });
+    await pool.query(
+      "insert into project_members(id,user_id,project_id,role) values ($1,$2,$3,'member')",
+      [membershipId, fx.member, fx.foreignProject],
+    );
+    expect((await readFrame(reader)).data?.changed).toContain("conversations");
+    await pool.query("delete from task_relations where id=$1", [relationId]);
+    const removed = await readFrame(reader);
+
+    expect(new Set(removed.data?.projectIds as string[])).toEqual(
+      new Set([fx.project, fx.foreignProject]),
+    );
+    expect(removed.data).not.toHaveProperty("scope");
+  } finally {
+    controller.abort();
+    await reader.cancel();
+    await pool.query("delete from task_relations where id=$1", [relationId]);
+    await pool.query("delete from project_members where id=$1", [membershipId]);
+  }
+}, 10_000);
+
+it("rechecks both Runs before naming newly linked projects", async () => {
+  const controller = new AbortController();
+  const membershipId = randomUUID();
+  const ordinary = randomUUID();
+  const { runId: privateChild } = await seedScratchRun(db, {
+    projectId: fx.foreignProject,
+    createdByUserId: fx.other,
+    visibility: "private",
+  });
+
+  await pool.query(
+    "insert into project_members(id,user_id,project_id,role) values ($1,$2,$3,'member')",
+    [membershipId, fx.member, fx.foreignProject],
+  );
+  await pool.query(
+    "insert into runs(id,task_id,project_id,flow_id,status,flow_version) values ($1,$2,$3,$4,'Done','v1.0.0')",
+    [ordinary, fx.foreignTask, fx.foreignProject, fx.foreignFlow],
+  );
+  const response = await GET(scopedRequest(controller));
+  const reader = response.body!.getReader();
+
+  try {
+    await readFrame(reader);
+    await pool.query("update runs set parent_run_id=$1 where id=$2", [
+      fx.run,
+      privateChild,
+    ]);
+    const next = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        next,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]),
+    ).toBeUndefined();
+    await pool.query("update runs set parent_run_id=$1 where id=$2", [
+      fx.run,
+      ordinary,
+    ]);
+    const linked = await next;
+
+    expect(new Set(linked.data?.projectIds as string[])).toEqual(
+      new Set([fx.project, fx.foreignProject]),
+    );
+    expect(linked.data).not.toHaveProperty("scope");
+    expect(JSON.stringify(linked)).not.toContain(privateChild);
+    await pool.query("update runs set parent_run_id=NULL where id=$1", [
+      ordinary,
+    ]);
+    const detached = await readFrame(reader);
+
+    expect(new Set(detached.data?.projectIds as string[])).toEqual(
+      new Set([fx.project, fx.foreignProject]),
+    );
+    expect(detached.data).not.toHaveProperty("scope");
+  } finally {
+    controller.abort();
+    await reader.cancel();
+    await pool.query("delete from runs where id in ($1,$2)", [
+      ordinary,
+      privateChild,
+    ]);
+    await pool.query("delete from project_members where id=$1", [membershipId]);
+  }
+}, 10_000);

@@ -12,6 +12,7 @@ import { incomingStates, maxIncomingPages } from "@/lib/queries/incoming";
 import { parsePageParam } from "@/lib/numbered-page";
 import { ProjectWorkspaces } from "@/components/projects/project-workspaces";
 import { ProjectAgentsPanel as AgentsAttachPanelLoader } from "@/components/agents/project-agents-panel";
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { NativeProjectBoard } from "@/components/board/native-project-board";
 import { ProjectBrainPanel } from "@/components/brain/project-brain-panel";
 import { HitlInboxGrid } from "@/components/inbox/hitl-inbox-list";
@@ -50,7 +51,11 @@ import {
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { getActivityFeed } from "@/lib/queries/activity";
-import { getBoardData, getBoardTaskCount } from "@/lib/queries/board";
+import {
+  getBoardTaskCount,
+  readBoardWithTaskRelations,
+} from "@/lib/queries/board";
+import { filterVisibleProjectsByIds } from "@/lib/queries/visible-projects";
 import { getProjectPackageContents } from "@/lib/queries/project-package-contents";
 import {
   getAvailablePackageInstalls,
@@ -193,15 +198,16 @@ export async function generateMetadata({
 }
 
 async function loadBoardPanel(projectId: string, userId: string) {
-  const [board, hitl, platformStatus] = await Promise.all([
-    getBoardData(projectId),
-    getHitlInbox(projectId, { recipient: { kind: "user", userId } }),
-    getPlatformStatus(),
-  ]);
+  const [{ board, relatedProjectIds }, hitl, platformStatus] =
+    await Promise.all([
+      readBoardWithTaskRelations(projectId),
+      getHitlInbox(projectId, { recipient: { kind: "user", userId } }),
+      getPlatformStatus(),
+    ]);
 
   return {
     boardCount: board.totalTasks,
-    panel: { board, hitl, platformStatus },
+    panel: { board, hitl, platformStatus, relatedProjectIds },
   };
 }
 
@@ -326,6 +332,16 @@ export default async function ProjectBoardPage({
       getDecisionsCount(user.id, user.role, { projectId: project.id }),
       getProjectSpaceOriginContext(getDb(), user, project.id, undefined),
     ]);
+  const boardScope =
+    panel &&
+    (rawTab === undefined || rawTab === "board") &&
+    spaceOrigin.visibleSpaces.length === 0
+      ? await filterVisibleProjectsByIds(
+          user.id,
+          user.role,
+          panel.relatedProjectIds,
+        )
+      : null;
   const logFilters = parseActivityLogFilters(search, project.taskKey);
   const activityLog =
     tab === "activity"
@@ -485,6 +501,15 @@ export default async function ProjectBoardPage({
 
   return (
     <>
+      {panel &&
+      boardScope &&
+      boardScope.length === panel.relatedProjectIds.length ? (
+        <AttentionPageScope
+          pathname={`/projects/${encodeURIComponent(project.slug)}`}
+          projectIds={[project.id, ...boardScope.map(({ id }) => id)]}
+          surface="board"
+        />
+      ) : null}
       {showRegistration ? (
         <aside className="mb-4 rounded-lg border border-line bg-paper p-3">
           <p className="font-semibold">{tProject("successTitle")}</p>

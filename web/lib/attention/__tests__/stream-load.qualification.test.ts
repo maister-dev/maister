@@ -84,7 +84,10 @@ async function connect(
   resume?: AttentionTickEvent,
 ): Promise<StreamClient> {
   const abort = new AbortController();
-  const url = new URL("/api/attention/stream?reviewProtocol=1", origin);
+  const url = new URL(
+    "/api/attention/stream?reviewProtocol=1&scopeProtocol=1",
+    origin,
+  );
 
   if (resume) {
     for (const key of [
@@ -245,6 +248,7 @@ it("delivers authorized badge counts across processes and issues no SQL on idle 
     () => sockets.every((s) => s.ticks[0]?.data.updates === 0),
     "all initial snapshots",
   );
+  expect(sockets.every((s) => s.ticks[0].data.scope === undefined)).toBe(true);
   await delay(500);
   const initialSql = await statements(origins);
 
@@ -291,6 +295,15 @@ it("delivers authorized badge counts across processes and issues no SQL on idle 
           s.ticks.find((t) => t.data.updates === updates)!.received - committed,
         ),
       );
+  }
+  for (const socket of active) {
+    const ticks = socket.ticks.slice(1);
+
+    expect(ticks).toHaveLength(measuredWaves);
+    for (const { data } of ticks) {
+      expect(data.scope).toBe("projects");
+      expect(data.projectIds).toEqual([project.id]);
+    }
   }
   expect(
     outside.every((s) =>
@@ -359,6 +372,13 @@ it("delivers authorized badge counts across processes and issues no SQL on idle 
   );
   expect(burstFrames).toBeGreaterThanOrEqual(active.length);
   expect(burstFrames).toBeLessThan(perCommitFrames / 2);
+  expect(
+    active.every((s, i) =>
+      s.ticks
+        .slice(ticksBeforeBurst[i])
+        .every((tick) => tick.data.scope === "projects"),
+    ),
+  ).toBe(true);
   expect(burstSql).toBeGreaterThan(0);
   expect(burstSql).toBeLessThan(perCommitSql / 2);
   expect(outside.every((s) => s.ticks.length === 1)).toBe(true);
@@ -372,6 +392,8 @@ it("delivers authorized badge counts across processes and issues no SQL on idle 
     "revocation correction",
   );
   const revokedAt = sockets[0].ticks.length;
+
+  expect(sockets[0].ticks.at(-1)!.data.scope).toBeUndefined();
 
   await commitActivity(batch);
   await waitFor(
@@ -413,4 +435,5 @@ it("delivers authorized badge counts across processes and issues no SQL on idle 
     "missed committed badge on resume",
   );
   expect(resumed.ticks.at(-1)!.data.projectIds).not.toContain(otherProject.id);
+  expect(resumed.ticks.at(-1)!.data.scope).toBeUndefined();
 }, 150_000);

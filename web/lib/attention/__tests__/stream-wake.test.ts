@@ -17,9 +17,9 @@ function notificationClient() {
     connect: vi.fn(async () => {}),
     query: vi.fn(async (_text: string) => {}),
     end: vi.fn(async () => {}),
-    publish(hint: object) {
+    publish(hint: object, channel = "maister_attention_wake") {
       events.emit("notification", {
-        channel: "maister_attention_wake",
+        channel,
         payload: JSON.stringify(hint),
       });
     },
@@ -49,26 +49,38 @@ describe("shared attention LISTEN lifecycle", () => {
       a.setProjects(["old"], a.scopeVersion());
       b.setProjects(["other"], b.scopeVersion());
       expect(client.query.mock.calls).toEqual([
-        ["LISTEN maister_attention_wake"],
+        [
+          "LISTEN maister_attention_wake; LISTEN maister_attention_activity_scope",
+        ],
       ]);
       client.publish({ kind: "owner", userId: "one" });
       client.publish({ kind: "activity", projectId: "other" });
+      client.publish(
+        { kind: "project_activity", projectId: "other" },
+        "maister_attention_activity_scope",
+      );
       expect(first.mock.calls).toEqual([[{ kind: "owner", userId: "one" }]]);
       expect(second.mock.calls).toEqual([
-        [{ kind: "activity", projectId: "other" }],
+        [{ kind: "project_activity", projectId: "other" }],
       ]);
       const stale = a.scopeVersion();
 
       client.publish({ kind: "authority", userId: "one" });
       a.setProjects(["old"], stale);
-      client.publish({ kind: "activity", projectId: "new" });
+      client.publish(
+        { kind: "activity", projectId: "new" },
+        "maister_attention_activity_scope",
+      );
       expect(first).toHaveBeenLastCalledWith({
         kind: "activity",
         projectId: "new",
       });
       a.setProjects(["new"], a.scopeVersion());
       first.mockClear();
-      client.publish({ kind: "activity", projectId: "old" });
+      client.publish(
+        { kind: "activity", projectId: "old" },
+        "maister_attention_activity_scope",
+      );
       expect(first).not.toHaveBeenCalled();
       expect(second).toHaveBeenCalledTimes(1);
     } finally {
@@ -108,7 +120,9 @@ describe("shared attention LISTEN lifecycle", () => {
     const subscription = await replacement;
 
     try {
-      expect(next.query).toHaveBeenCalledWith("LISTEN maister_attention_wake");
+      expect(next.query).toHaveBeenCalledWith(
+        "LISTEN maister_attention_wake; LISTEN maister_attention_activity_scope",
+      );
       expect(first.end).toHaveBeenCalledOnce();
       const shutdown = db.registerDbShutdown.mock.lastCall?.[0];
 

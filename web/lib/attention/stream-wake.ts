@@ -14,6 +14,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 
 const channel = "maister_attention_wake";
+const activityChannel = "maister_attention_activity_scope";
 const log = pino({ name: "attention.stream-wake" });
 const notification = z.union([
   z.strictObject({
@@ -33,7 +34,25 @@ const notification = z.union([
   z.strictObject({ kind: z.enum(["policy", "reauth"]) }),
 ]);
 
-export type AttentionWake = z.infer<typeof notification>;
+const projectId = z.string().min(1);
+const activityNotification = z.union([
+  z.strictObject({ kind: z.enum(["project_activity", "activity"]), projectId }),
+  z.strictObject({
+    kind: z.literal("relation"),
+    projectId,
+    relatedProjectId: projectId,
+  }),
+  z.strictObject({
+    kind: z.literal("run_relation"),
+    projectId,
+    relatedProjectId: projectId,
+    parentRunId: projectId,
+    runId: projectId,
+  }),
+]);
+
+export type AttentionWake =
+  z.infer<typeof notification> | z.infer<typeof activityNotification>;
 export interface AttentionSubscription {
   scopeVersion(): number;
   setProjects(projectIds: Iterable<string>, version: number): void;
@@ -134,9 +153,23 @@ function openListener(): Listener {
   };
 
   const receive = (row: Notification): void => {
-    if (closing || row.channel !== channel) return;
+    if (closing || (row.channel !== channel && row.channel !== activityChannel))
+      return;
     try {
-      const hint = notification.parse(JSON.parse(row.payload ?? ""));
+      const payload: unknown = JSON.parse(row.payload ?? "");
+      const hint: AttentionWake =
+        row.channel === activityChannel
+          ? activityNotification.parse(payload)
+          : notification.parse(payload);
+
+      // Unkeyed activity is dual-published for older application servers.
+      // Only its typed copy tells us whether the whole write is project-local.
+      if (
+        row.channel === channel &&
+        hint.kind === "activity" &&
+        !("runId" in hint)
+      )
+        return;
       const recipients =
         "projectId" in hint
           ? [...(projects.get(hint.projectId) ?? []), ...unscoped]
@@ -145,6 +178,12 @@ function openListener(): Listener {
             : [...owners.values()].flatMap((members) => [...members]);
 
       for (const subscriber of recipients) {
+        if (
+          "relatedProjectId" in hint &&
+          !unscoped.has(subscriber) &&
+          !subscriber.projects.has(hint.relatedProjectId)
+        )
+          continue;
         if (hint.kind === "conversation") subscriber.version++;
         if (hint.kind === "authority" || hint.kind === "policy") {
           subscriber.version++;
@@ -224,7 +263,8 @@ function openListener(): Listener {
     opening.signal.throwIfAborted();
     await client.connect();
     opening.signal.throwIfAborted();
-    await client.query("LISTEN maister_attention_wake");
+    // One implicit PostgreSQL transaction installs both subscriptions atomically.
+    await client.query(`LISTEN ${channel}; LISTEN ${activityChannel}`);
     opening.signal.throwIfAborted();
     hub.backoffMs = 0;
     hub.retryAt = 0;

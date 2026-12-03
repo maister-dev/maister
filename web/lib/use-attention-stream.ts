@@ -42,22 +42,17 @@ export interface AttentionTickFrame {
     "decisions" | "work" | "activity" | "reviews" | "conversations"
   >;
   projectIds: string[];
+  scope?: "projects";
 }
 
-/**
- * Deliberately NARROWER than the frame (ADR-171 D3 fixes the wire, not this).
- *
- * The frame also carries `decisions`, `updates` and `projectIds`. None is
- * returned here, because the surfaces this hook serves are server-rendered and
- * a tick becomes `router.refresh()` — which re-reads the counters server-side.
- * Re-exposing them would be a second, client-side source for a number ADR-169
- * D8 says has exactly one, and it would be the stale one between refreshes.
- */
 export interface UseAttentionStreamResult {
   /** Monotonic count of frames received — the value a consumer effects on. */
   tick: number;
   /** Frames that invalidate a server-rendered region, excluding detail-only changes. */
   shellTick: number;
+  /** Full route invalidations survive batching with later foreign-project events. */
+  pageTick: number;
+  scopedLocation: string | null;
   /** Count independently so a later frame cannot mask a conversation change. */
   conversationTick: number;
   /**
@@ -96,9 +91,11 @@ function streamUrl(
   recoverSubscription: boolean,
   reviewKind: ReviewSelector["kind"] | undefined,
   reviewId: string | undefined,
+  scoped: boolean,
 ): string {
   const url = new URL("/api/attention/stream", origin);
 
+  if (scoped) url.searchParams.set("scopeProtocol", "1");
   url.searchParams.set("reviewProtocol", "1");
   if (reviewKind !== undefined && reviewId !== undefined) {
     url.searchParams.set("reviewKind", reviewKind);
@@ -129,9 +126,12 @@ export function useAttentionStream(
   since?: AttentionStreamSince,
   review?: ReviewSelector | null,
   enabled = true,
+  isForeign?: (ids: readonly string[]) => boolean,
 ): UseAttentionStreamResult {
   const [tick, setTick] = useState(0);
   const [shellTick, setShellTick] = useState(0);
+  const [pageTick, setPageTick] = useState(0);
+  const [scopedLocation, setScopedLocation] = useState<string | null>(null);
   const [conversationTick, setConversationTick] = useState(0);
   const [changed, setChanged] = useState<AttentionTickFrame["changed"]>([]);
   const [liveness, setLiveness] =
@@ -239,6 +239,7 @@ export function useAttentionStream(
           previouslyOpened.current,
           reviewKind,
           reviewId,
+          isForeign !== undefined,
         ),
       );
 
@@ -272,8 +273,20 @@ export function useAttentionStream(
             frame.reviews === reviewRender.current.reviews &&
             frame.reviewVersion === reviewRender.current.reviewVersion;
 
-          if (!matchesRenderedReviewQueue)
+          if (!matchesRenderedReviewQueue) {
             setShellTick((current) => current + 1);
+            if (
+              frame.scope === "projects" &&
+              Array.isArray(frame.projectIds) &&
+              isForeign?.(frame.projectIds)
+            ) {
+              setScopedLocation(
+                window.location.pathname + window.location.search,
+              );
+            } else {
+              setPageTick((current) => current + 1);
+            }
+          }
           if (reviewId !== undefined && frame.changed.includes("reviews"))
             setReviewResync((current) => current + 1);
 
@@ -296,14 +309,18 @@ export function useAttentionStream(
         }
       });
       source.addEventListener("attention.stream_timeout", (event) => {
-        if (reviewId === undefined || sourceRef.current !== source) return;
+        if (sourceRef.current !== source) return;
         try {
           const frame = JSON.parse((event as MessageEvent<string>).data) as {
             reason?: string;
           };
 
-          if (frame.reason === "access_revoked")
-            setReviewResync((current) => current + 1);
+          if (frame.reason === "access_revoked") {
+            setShellTick((current) => current + 1);
+            setPageTick((current) => current + 1);
+            if (reviewId !== undefined)
+              setReviewResync((current) => current + 1);
+          }
         } catch {
           /* a malformed frame is skipped, never thrown at the reader */
         }
@@ -368,11 +385,13 @@ export function useAttentionStream(
       clearReconnectTimer();
       closeSource();
     };
-  }, [enabled, reconnectKey, reviewKind, reviewId]);
+  }, [enabled, reconnectKey, reviewKind, reviewId, isForeign]);
 
   return {
     tick,
     shellTick,
+    pageTick,
+    scopedLocation,
     conversationTick,
     changed,
     liveness,

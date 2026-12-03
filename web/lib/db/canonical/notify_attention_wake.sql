@@ -8,7 +8,9 @@ BEGIN
       PERFORM pg_notify('maister_attention_wake', jsonb_build_object('kind', TG_ARGV[0])::text);
     WHEN 'activity' THEN
       IF TG_TABLE_NAME = 'task_activity' THEN
-        PERFORM attention_wake_activity(NEW.project_id, NULL);
+        PERFORM attention_wake_project_activity(NEW.project_id, CASE
+          WHEN NEW.event_kind IN ('comment_added','statement_accepted','source_detached','agent_summon_suppressed') THEN 'project_activity'
+          ELSE 'activity' END);
       ELSE
         IF TG_OP = 'UPDATE' AND OLD.project_id IS DISTINCT FROM NEW.project_id THEN
           PERFORM attention_wake_activity(OLD.project_id, OLD.run_id);

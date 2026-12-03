@@ -374,6 +374,14 @@ export async function getBoardTaskCount(projectId: string): Promise<number> {
 }
 
 export async function getBoardData(projectId: string): Promise<BoardData> {
+  return (await readBoardWithTaskRelations(projectId)).board;
+}
+
+/** Keep foreign relation IDs on the server until the page authorizes them. */
+export async function readBoardWithTaskRelations(projectId: string): Promise<{
+  board: BoardData;
+  relatedProjectIds: string[];
+}> {
   boardReadLog.debug({ projectId }, "full board read");
   const now = new Date();
   const client = db();
@@ -424,12 +432,15 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
 
   if (taskRows.length === 0) {
     return {
-      columns,
-      relationCandidates: [],
-      totalTasks: 0,
-      inProd: 0,
-      backlog: 0,
-      merged7d: 0,
+      board: {
+        columns,
+        relationCandidates: [],
+        totalTasks: 0,
+        inProd: 0,
+        backlog: 0,
+        merged7d: 0,
+      },
+      relatedProjectIds: [],
     };
   }
 
@@ -913,12 +924,23 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
     }
   }
 
+  const relatedProjectIds = new Set<string>();
+
+  for (const relations of relationsByTask.values()) {
+    for (const { other } of relations) {
+      if (other.projectId !== projectId) relatedProjectIds.add(other.projectId);
+    }
+  }
+
   return {
-    columns,
-    relationCandidates,
-    totalTasks: taskRows.length,
-    inProd: columns.InProduction.total,
-    backlog: columns.Backlog.total,
-    merged7d,
+    board: {
+      columns,
+      relationCandidates,
+      totalTasks: taskRows.length,
+      inProd: columns.InProduction.total,
+      backlog: columns.Backlog.total,
+      merged7d,
+    },
+    relatedProjectIds: [...relatedProjectIds],
   };
 }

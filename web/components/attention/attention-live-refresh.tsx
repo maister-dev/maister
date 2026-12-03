@@ -7,6 +7,7 @@ import type { ReactElement } from "react";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
+import { useRefreshAttentionChrome } from "@/components/attention/attention-chrome";
 import { useAttentionReviewWatch } from "@/components/attention/attention-review-watch";
 import { useSharedAttentionStream } from "@/components/attention/attention-stream-provider";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
@@ -15,14 +16,7 @@ import {
   subscribeDocumentVisibility,
 } from "@/lib/sse-visibility";
 
-/**
- * Keeps the app shell and current page fresh from the attention stream.
- *
- * The shell and page read models are server-rendered, so a tick
- * becomes `router.refresh()` — the server re-reads the same read models and the
- * tree re-renders. There is no client timer: the only thing that moves this
- * component is a pushed frame.
- */
+/** Route and global chrome reconcile against the same authorized attention stream. */
 export function AttentionLiveRefresh({
   labels,
   since,
@@ -35,9 +29,17 @@ export function AttentionLiveRefresh({
   const router = useRouter();
   const watch = useAttentionReviewWatch();
   const invalidateReview = watch?.invalidate;
-  const { shellTick, liveness, reconnect, reviewResync } =
-    useSharedAttentionStream(since, watch?.selection);
-  const seenRef = useRef(0);
+  const refreshChrome = useRefreshAttentionChrome();
+  const {
+    shellTick,
+    pageTick,
+    scopedLocation,
+    liveness,
+    reconnect,
+    reviewResync,
+  } = useSharedAttentionStream(since, watch?.selection);
+  const seenRef = useRef({ shell: 0, page: 0 });
+  const [chromeBusy, setChromeBusy] = useState(false);
   const [refreshing, startRefresh] = useTransition();
   const [visibilityRev, setVisibilityRev] = useState(0);
   const seenReviewResync = useRef(0);
@@ -66,16 +68,41 @@ export function AttentionLiveRefresh({
       isDocumentHidden() ||
       refreshing ||
       shellTick === 0 ||
-      shellTick === seenRef.current
+      shellTick === seenRef.current.shell
     ) {
       return;
     }
-    seenRef.current = shellTick;
-    // Every tick means something the page shows moved since the render (D7)
-    // or since the last tick — including while disconnected.
-    // Keep the latest tick pending until React commits the current server render.
-    startRefresh(() => router.refresh());
-  }, [refreshing, router, shellTick, visibilityRev]);
+    const full =
+      !refreshChrome ||
+      pageTick !== seenRef.current.page ||
+      scopedLocation !== window.location.pathname + window.location.search;
+
+    if (chromeBusy && !full) return;
+    seenRef.current = { shell: shellTick, page: pageTick };
+    if (full) {
+      startRefresh(() => router.refresh());
+
+      return;
+    }
+
+    // An access change can start full revalidation even while the rail read is in flight.
+    setChromeBusy(true);
+    void refreshChrome()
+      .catch(() => {
+        if (seenRef.current.page === pageTick)
+          startRefresh(() => router.refresh());
+      })
+      .finally(() => setChromeBusy(false));
+  }, [
+    refreshing,
+    chromeBusy,
+    router,
+    shellTick,
+    pageTick,
+    scopedLocation,
+    refreshChrome,
+    visibilityRev,
+  ]);
 
   return (
     <RunStreamLiveness

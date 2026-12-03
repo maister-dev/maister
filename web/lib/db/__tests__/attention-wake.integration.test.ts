@@ -19,10 +19,11 @@ let project: string;
 let other: string;
 
 const hints: unknown[] = [];
+const scopes: unknown[] = [];
 
 // A barrier committed after the writer's transaction drains all preceding
 // notifications on this listener, including the case where there are none.
-async function takeHints(): Promise<unknown[]> {
+async function takeHints(queue: unknown[] = hints): Promise<unknown[]> {
   const barrier = Promise.withResolvers<void>();
   const token = crypto.randomUUID();
   const onBarrier = (message: Notification) => {
@@ -41,7 +42,7 @@ async function takeHints(): Promise<unknown[]> {
     );
     await barrier.promise;
 
-    return hints.splice(0);
+    return queue.splice(0);
   } finally {
     listener.off("notification", onBarrier);
   }
@@ -67,8 +68,11 @@ beforeAll(async () => {
   listener.on("notification", (message: Notification) => {
     if (message.channel === "maister_attention_wake")
       hints.push(JSON.parse(message.payload!));
+    if (message.channel === "maister_attention_activity_scope")
+      scopes.push(JSON.parse(message.payload!));
   });
   await listener.query("listen maister_attention_wake");
+  await listener.query("listen maister_attention_activity_scope");
   await listener.query("listen attention_test_barrier");
 }, 300000);
 
@@ -258,4 +262,151 @@ it("uses the replay domain-event taxonomy and routes optional Brain reviews to t
   expect(await takeHints()).toEqual([
     { kind: "company", companyId: company.id },
   ]);
+});
+
+it("distinguishes project-local Task writes from other unkeyed activity after commit", async () => {
+  await takeHints(scopes);
+  const logKinds = async (kinds: string[]): Promise<void> => {
+    await writer.query(
+      `INSERT INTO task_activity (id,task_id,project_id,actor_type,event_kind,payload)
+       SELECT gen_random_uuid()::text, 'visible', $1, 'system', kind, '{}'::jsonb FROM unnest($2::text[]) kind`,
+      [project, kinds],
+    );
+  };
+
+  await writer.query("BEGIN");
+  await logKinds(["comment_added", "source_detached"]);
+  expect(await takeHints(scopes)).toEqual([]);
+  await writer.query("ROLLBACK");
+  expect(await takeHints(scopes)).toEqual([]);
+  await logKinds([
+    "comment_added",
+    "statement_accepted",
+    "source_detached",
+    "agent_summon_suppressed",
+  ]);
+  expect(await takeHints(scopes)).toEqual([
+    { kind: "project_activity", projectId: project },
+  ]);
+  await logKinds(["comment_added", "relation_added"]);
+  expect(await takeHints(scopes)).toEqual([
+    { kind: "project_activity", projectId: project },
+    { kind: "activity", projectId: project },
+  ]);
+  await writer.query("SELECT attention_wake_activity($1, NULL)", [project]);
+  expect(await takeHints(scopes)).toEqual([
+    { kind: "activity", projectId: project },
+  ]);
+  await takeHints();
+});
+
+it("wakes both sides of a relation on create, retarget and removal, without task identifiers", async () => {
+  const third = await seedProject(database.db);
+
+  await writer.query(
+    "INSERT INTO tasks(id,project_id,number,title,prompt,status,stage) VALUES ('third',$1,1,'third','p','Backlog','Backlog')",
+    [third],
+  );
+  await takeHints(scopes);
+  function pair(from: string, to: string) {
+    const [projectId, relatedProjectId] = [from, to].sort();
+
+    return { kind: "relation", projectId, relatedProjectId };
+  }
+  const add = () =>
+    writer.query(
+      `INSERT INTO task_relations(id,project_id,from_task_id,to_task_id,kind,actor_type)
+     VALUES('scope-relation',$1,'visible','hidden','parent_of','system')`,
+      [project],
+    );
+
+  await writer.query("BEGIN");
+  await add();
+  await writer.query("ROLLBACK");
+  expect(await takeHints(scopes)).toEqual([]);
+  await add();
+  expect(await takeHints(scopes)).toEqual([pair(project, other)]);
+  await writer.query(
+    "UPDATE task_relations SET kind='duplicate_of' WHERE id='scope-relation'",
+  );
+  expect(await takeHints(scopes)).toEqual([pair(project, other)]);
+  await writer.query(
+    "UPDATE task_relations SET kind=kind WHERE id='scope-relation'",
+  );
+  expect(await takeHints(scopes)).toEqual([]);
+  await writer.query(
+    "UPDATE task_relations SET to_task_id='third' WHERE id='scope-relation'",
+  );
+  expect(await takeHints(scopes)).toEqual([
+    pair(project, other),
+    pair(project, third),
+  ]);
+  await writer.query("DELETE FROM task_relations WHERE id='scope-relation'");
+  expect(await takeHints(scopes)).toEqual([pair(project, third)]);
+  await writer.query(
+    "INSERT INTO task_relations(id,project_id,from_task_id,to_task_id,kind,actor_type) VALUES('cascade',$1,'visible','third','parent_of','system')",
+    [project],
+  );
+  await takeHints(scopes);
+  await writer.query("DELETE FROM tasks WHERE id='third'");
+  expect(await takeHints(scopes)).toEqual([pair(project, third)]);
+  await takeHints();
+});
+
+it("attributes child attachment, reparenting and detachment to both Run authorities", async () => {
+  const parent = await seedRun(database.db, { projectId: project });
+  const otherParent = await seedRun(database.db, { projectId: other });
+  const { runId: child } = await seedScratchRun(database.db, {
+    projectId: other,
+    createdByUserId: "first",
+    visibility: "private",
+  });
+
+  await takeHints(scopes);
+  await takeHints();
+  function edge(projectId: string, parentRunId: string) {
+    return {
+      kind: "run_relation",
+      projectId,
+      relatedProjectId: other,
+      parentRunId,
+      runId: child,
+    };
+  }
+  const attach = (id: string | null) =>
+    writer.query("UPDATE runs SET parent_run_id=$1 WHERE id=$2", [id, child]);
+
+  await writer.query("BEGIN");
+  await attach(parent);
+  await writer.query("ROLLBACK");
+  expect(await takeHints(scopes)).toEqual([]);
+  await attach(parent);
+  expect(await takeHints(scopes)).toEqual([edge(project, parent)]);
+  // The pre-existing counter invalidation addresses only the child's project.
+  expect(await takeHints()).toEqual([{ kind: "project", projectId: other }]);
+  await attach(parent);
+  expect(await takeHints(scopes)).toEqual([]);
+  await attach(otherParent);
+  expect(await takeHints(scopes)).toEqual([
+    edge(project, parent),
+    edge(other, otherParent),
+  ]);
+  await attach(null);
+  expect(await takeHints(scopes)).toEqual([edge(other, otherParent)]);
+  expect(await takeHints()).toEqual([
+    { kind: "project", projectId: other },
+    { kind: "project", projectId: other },
+  ]);
+  const inserted = crypto.randomUUID();
+
+  await writer.query(
+    "INSERT INTO runs(id,project_id,run_kind,status,parent_run_id,flow_version,flow_revision) VALUES($1,$2,'agent','Running',$3,'v1','r')",
+    [inserted, other, parent],
+  );
+  const insertedEdge = { ...edge(project, parent), runId: inserted };
+
+  expect(await takeHints(scopes)).toEqual([insertedEdge]);
+  await writer.query("DELETE FROM runs WHERE id=$1", [inserted]);
+  expect(await takeHints(scopes)).toEqual([insertedEdge]);
+  await takeHints();
 });

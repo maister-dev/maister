@@ -21,6 +21,8 @@ import {
 } from "vitest";
 import { parse } from "yaml";
 
+import { readRunAttentionProjects } from "@/lib/runs/peek-read-model";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
 import { hashPassword } from "@/lib/password";
@@ -209,6 +211,43 @@ beforeEach(async () => {
 });
 
 describe("authorized descendant projections", () => {
+  it("narrows attention to fully visible project dependencies and rejects stale or nested pages", async () => {
+    const scope = async (anchor: string, query = "") => {
+      const page: RunPeekChildPage = await (
+        await requestChildren(anchor, query)
+      ).json();
+
+      return readRunAttentionProjects({ id: userId, role: "member" }, page);
+    };
+
+    expect(await scope(root)).toBeNull(); // grandchild
+    expect(await scope(child)).toBeNull(); // anchor has a parent
+    await database.pool.query("DELETE FROM runs WHERE id=$1", [grandchild]);
+    expect(await scope(root)).toEqual([projectId]);
+
+    const initial: RunPeekChildPage = await (
+      await requestChildren(root)
+    ).json();
+    const foreign = await seedProjectRow(database.db);
+    const added = await seedRun(root, foreign.id);
+
+    expect(
+      await readRunAttentionProjects({ id: userId, role: "member" }, initial),
+    ).toBeNull();
+    expect(await scope(root)).toBeNull(); // hidden child is absent from the public page
+    await database.pool.query(
+      "INSERT INTO project_members(id,user_id,project_id,role) VALUES($1,$2,$3,'viewer')",
+      [randomUUID(), userId, foreign.id],
+    );
+    expect(await scope(root, "?limit=1")).toBeNull();
+    expect((await scope(root))?.sort()).toEqual([projectId, foreign.id].sort());
+    await database.pool.query(
+      "UPDATE runs SET workspace_mode='shared' WHERE id=$1",
+      [added],
+    );
+    expect(await scope(root)).toBeNull();
+  });
+
   it("IT-PKD-01 IT-PKD-04: serves a readable task-less child without a repository workspace", async () => {
     const response = await requestSnapshot(root, grandchild);
 

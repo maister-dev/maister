@@ -3050,6 +3050,11 @@ paths:
           required: false
           description: Selects review-aware reconciliation when the review baseline is missing or invalid.
           schema: { type: string, enum: ["1"] }
+        - name: scopeProtocol
+          in: query
+          required: false
+          description: Opts into project scope on live ticks whose authorized projectIds cover the entire page invalidation.
+          schema: { type: string, enum: ["1"] }
         - name: reviews
           in: query
           required: false

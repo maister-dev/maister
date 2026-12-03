@@ -7,6 +7,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { AttentionLiveRefresh } from "@/components/attention/attention-live-refresh";
 import {
   AttentionReviewProvider,
@@ -17,6 +18,13 @@ import { TaskLaunchIntentStatus } from "@/components/board/task-launch-intent-st
 
 const { router } = vi.hoisted(() => ({ router: { refresh: vi.fn() } }));
 
+const { refreshChrome } = vi.hoisted(() => ({
+  refreshChrome: vi.fn(async () => {}),
+}));
+
+vi.mock("@/components/attention/attention-chrome", () => ({
+  useRefreshAttentionChrome: () => refreshChrome,
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -40,7 +48,13 @@ class AttentionEventSource extends EventTarget {
     overrides?: Partial<
       Pick<
         AttentionTickFrame,
-        "id" | "decisions" | "updates" | "reviews" | "reviewVersion"
+        | "id"
+        | "decisions"
+        | "updates"
+        | "reviews"
+        | "reviewVersion"
+        | "projectIds"
+        | "scope"
       >
     >,
   ): void {
@@ -152,6 +166,103 @@ describe("app attention refresh", () => {
       selected.tick(["reviews"], { reviews: 0, reviewVersion: "queue-v2" }),
     );
     expect(router.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes chrome for a foreign project and preserves batched, related and unscoped invalidations", async () => {
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() =>
+      root.render(
+        createElement(
+          AttentionStreamProvider,
+          null,
+          createElement(AttentionLiveRefresh, { labels }),
+          createElement(AttentionPageScope, {
+            pathname: window.location.pathname,
+            surface: "board",
+            projectIds: ["a", "dependency"],
+          }),
+        ),
+      ),
+    );
+    const source = AttentionEventSource.sources.at(-1)!;
+    const foreign = () =>
+      source.tick(["work", "activity"], {
+        scope: "projects",
+        projectIds: ["b"],
+      });
+
+    await act(async () => foreign());
+    expect(refreshChrome).toHaveBeenCalledOnce();
+    expect(router.refresh).not.toHaveBeenCalled();
+
+    act(() => {
+      source.tick(["work"], { scope: "projects", projectIds: ["dependency"] });
+      foreign();
+    });
+    expect(router.refresh).toHaveBeenCalledOnce();
+
+    act(() => source.tick(["work"], { projectIds: ["b"] }));
+    expect(router.refresh).toHaveBeenCalledTimes(2);
+
+    refreshChrome.mockRejectedValueOnce(new Error("session changed"));
+    await act(async () => foreign());
+    expect(router.refresh).toHaveBeenCalledTimes(3);
+    expect(
+      AttentionEventSource.sources.filter(
+        (s) => s.close.mock.calls.length === 0,
+      ),
+    ).toEqual([source]);
+  });
+
+  it("revalidates access while a foreign-project chrome read is still pending", async () => {
+    const pending = Promise.withResolvers<void>();
+
+    refreshChrome.mockReturnValueOnce(pending.promise);
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() =>
+      root.render(
+        createElement(
+          AttentionStreamProvider,
+          null,
+          createElement(AttentionLiveRefresh, { labels }),
+          createElement(AttentionPageScope, {
+            pathname: window.location.pathname,
+            projectIds: ["a"],
+            surface: "run",
+          }),
+        ),
+      ),
+    );
+    const source = AttentionEventSource.sources.at(-1)!;
+
+    act(() =>
+      source.tick(["activity"], { scope: "projects", projectIds: ["b"] }),
+    );
+    expect(refreshChrome).toHaveBeenCalledOnce();
+    act(() =>
+      source.dispatchEvent(
+        new MessageEvent("attention.stream_timeout", {
+          data: JSON.stringify({ reason: "access_revoked" }),
+        }),
+      ),
+    );
+    expect(router.refresh).toHaveBeenCalledOnce();
+    await act(async () => pending.resolve());
+
+    const previous = window.location.href;
+
+    try {
+      window.history.replaceState(null, "", "?peek=child");
+      act(() =>
+        source.tick(["activity"], { scope: "projects", projectIds: ["b"] }),
+      );
+      expect(router.refresh).toHaveBeenCalledTimes(2);
+      expect(refreshChrome).toHaveBeenCalledOnce();
+    } finally {
+      window.history.replaceState(null, "", previous);
+    }
   });
 
   it("K13 revalidates the exact selected review on reconnect without a tick", () => {

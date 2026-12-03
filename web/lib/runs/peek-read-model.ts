@@ -25,8 +25,10 @@ import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access
 import {
   assertRunKnowledgeDisclosure,
   assertRunsKnowledgeDisclosure,
+  runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
-import { runs, workspaces } from "@/lib/db/schema";
+import { projects, runs, workspaces } from "@/lib/db/schema";
+import { visibleProjectPredicate } from "@/lib/queries/visible-projects";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { delegationTarget } from "@/lib/queries/run";
 import { compileManifest } from "@/lib/flows/graph/compile";
@@ -437,6 +439,56 @@ export async function readRunPeekChildren(
           ).toString("base64url")
         : null,
   };
+}
+
+/** Resolve only the projects of an authorized, fully rendered, one-level tree. */
+export async function readRunAttentionProjects(
+  user: Pick<SessionUser, "id" | "role">,
+  childPage: RunPeekChildPage,
+): Promise<string[] | null> {
+  const { anchorRunId, items } = childPage;
+
+  if (
+    childPage.parentRunId !== anchorRunId ||
+    childPage.hasMore ||
+    childPage.nextCursor ||
+    childPage.totalCount !== items.length ||
+    items.some((item) => item.hasChildren)
+  )
+    return null;
+
+  const rendered = new Set([anchorRunId, ...items.map((item) => item.runId)]);
+  // Compare with the physical edges: a hidden child or concurrent reparent
+  // makes the dependency list incomplete even when the visible page is short.
+  const result = await getDb().execute<{
+    id: string;
+    project_id: string | null;
+  }>(sql`
+    SELECT r.id, CASE WHEN
+      ${visibleProjectPredicate(user.id, user.role)}
+      AND r.company_id IS NULL AND r.run_kind IN ('flow', 'agent')
+      AND r.agent_kind IS DISTINCT FROM 'operational' AND r.workspace_mode IS DISTINCT FROM 'shared'
+      AND r.retry_of_run_id IS NULL
+      AND (r.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=r.task_id AND t.project_id=r.project_id))
+      AND NOT ${runDisclosureGovernedSql({ id: sql`r.id`, knowledgeAccess: sql`r.knowledge_access`, resultContract: sql`r.result_contract` })}
+      AND CASE WHEN r.id=${anchorRunId} THEN r.parent_run_id IS NULL AND r.root_run_id IS NULL
+          ELSE (r.root_run_id IS NULL OR r.root_run_id=${anchorRunId}) AND NOT EXISTS
+            (SELECT 1 FROM runs grandchild WHERE grandchild.parent_run_id=r.id) END
+      THEN r.project_id END AS project_id
+    FROM runs r LEFT JOIN ${projects} ON ${projects.id}=r.project_id
+    WHERE r.id=${anchorRunId} OR r.parent_run_id=${anchorRunId}
+    LIMIT ${rendered.size + 1}
+  `);
+
+  if (result.rows.length !== rendered.size) return null;
+  const ids = new Set<string>();
+
+  for (const row of result.rows) {
+    if (!row.project_id || !rendered.has(row.id)) return null;
+    ids.add(row.project_id);
+  }
+
+  return [...ids];
 }
 
 async function flowContent(

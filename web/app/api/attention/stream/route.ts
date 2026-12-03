@@ -25,7 +25,7 @@ import pino from "pino";
 import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { getDb } from "@/lib/db/client";
 import {
-  readVisibleRunActivityProjects,
+  readVisibleRunActivity,
   scanChangedProjects,
 } from "@/lib/notifications/attention-publication";
 import { getUpdatesCountWithExpiry } from "@/lib/queries/updates";
@@ -41,6 +41,7 @@ import {
 } from "@/lib/queries/knowledge-memory-reviews";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { isMaisterError } from "@/lib/errors";
+import { visibleRelationProjects } from "@/lib/attention/visible-relation-projects";
 import { requireActiveSession, requireActiveUserById } from "@/lib/authz";
 import { isSseCursor, SSE_STREAM_HEADERS, sseFrame } from "@/lib/sse/frame";
 
@@ -84,6 +85,7 @@ export interface AttentionTickEvent {
   reviewVersion: string;
   changed: AttentionRegion[];
   projectIds: string[];
+  scope?: "projects";
 }
 
 /**
@@ -243,6 +245,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const reviewSince = resumeFrom === null ? null : reviewBaseline(req);
   const params = new URL(req.url).searchParams;
   const reviewCompatible = params.get("reviewProtocol") === "1";
+  const scopeCompatible = params.get("scopeProtocol") === "1";
   let selectedReview: ReviewSelector | null;
 
   try {
@@ -278,10 +281,12 @@ export async function GET(req: NextRequest): Promise<Response> {
       let initial = true;
       let dirty = true;
       let authorityChanged = false;
+      let unscopedWake = false;
       let previousRole: StreamAuthority["role"] | undefined;
       let knownProjects: Set<string> | null = null;
-      let activity = new Map<string, boolean>();
-      let runActivity = new Map<string, RunActivityHint>();
+
+      type ProjectWake = Extract<AttentionWake, { projectId: string }>;
+      let pending = new Map<string, ProjectWake>();
       let wakeWaiter: (() => void) | undefined;
       let subscription:
         Awaited<ReturnType<typeof subscribeAttentionWake>> | undefined;
@@ -321,26 +326,16 @@ export async function GET(req: NextRequest): Promise<Response> {
 
           return;
         }
-        if (hint.kind === "activity" || hint.kind === "conversation") {
-          if (hint.kind === "activity" && hint.runId) {
-            runActivity.set(hint.runId, {
-              projectId: hint.projectId,
-              runId: hint.runId,
-            });
-          } else {
-            activity.set(
-              hint.projectId,
-              hint.kind === "conversation" ||
-                activity.get(hint.projectId) === true,
-            );
-          }
-          if (activity.size + runActivity.size > MAX_PENDING_PROJECTS) {
-            // A fresh subscription repairs a gap without retaining an unbounded backlog.
+        if ("projectId" in hint && hint.kind !== "project") {
+          // Preserve both ends of a relationship and simultaneous local/unknown
+          // writes to the same project through coalescing and authority retries.
+          pending.set(JSON.stringify(hint), hint);
+          if (pending.size > MAX_PENDING_PROJECTS) {
             close();
 
             return;
           }
-        }
+        } else unscopedWake = true;
         if (hint.kind === "authority") authorityChanged = true;
         if (!dirty) {
           dirty = true;
@@ -393,6 +388,7 @@ export async function GET(req: NextRequest): Promise<Response> {
         changed: AttentionRegion[],
         projectIds: string[],
         current: AttentionCounters,
+        scope?: AttentionTickEvent["scope"],
       ): void => {
         if (closed || signal.aborted) return;
         const frame: AttentionTickEvent = {
@@ -408,6 +404,7 @@ export async function GET(req: NextRequest): Promise<Response> {
             changed.includes(region),
           ),
           projectIds,
+          ...(scope ? { scope } : {}),
         };
 
         controller.enqueue(
@@ -489,13 +486,14 @@ export async function GET(req: NextRequest): Promise<Response> {
           }
           if (now >= refreshAfter && (dirty || now >= nextDeadline)) {
             const version = subscription.scopeVersion();
-            const hintedProjects = activity;
-            const hintedRuns = runActivity;
+            const hints = pending;
             const ownerAuthority: boolean = authorityChanged;
+            const previousDeadline = nextDeadline;
+            const hasUnscopedWake: boolean = unscopedWake;
 
-            activity = new Map();
-            runActivity = new Map();
+            pending = new Map();
             authorityChanged = false;
+            unscopedWake = false;
             dirty = false;
 
             const live = await requireActiveUserById(user.id).catch(
@@ -521,44 +519,55 @@ export async function GET(req: NextRequest): Promise<Response> {
             const visible = new Set(projectIds);
 
             subscription.setProjects(visible, version);
-            const scopedActivity = [...hintedProjects.keys()].filter((id) =>
-              visible.has(id),
+            const scopedHints = [...hints.values()].filter(
+              (hint) =>
+                visible.has(hint.projectId) &&
+                (!("relatedProjectId" in hint) ||
+                  visible.has(hint.relatedProjectId)),
             );
-            const scopedRuns = [...hintedRuns.values()].filter((hint) =>
-              visible.has(hint.projectId),
+            const scopedActivity = scopedHints.filter(
+              (hint) =>
+                hint.kind === "project_activity" ||
+                hint.kind === "conversation" ||
+                (hint.kind === "activity" && !("runId" in hint)),
+            );
+            const scopedRuns: RunActivityHint[] = scopedHints.flatMap((hint) =>
+              hint.kind === "activity" && "runId" in hint && hint.runId
+                ? [{ runId: hint.runId, projectId: hint.projectId }]
+                : [],
+            );
+            const scopedRelations = scopedHints.filter(
+              (hint) => "relatedProjectId" in hint,
             );
             const scanIds = initial
               ? projectIds
               : [
                   ...new Set([
-                    ...scopedActivity,
+                    ...scopedActivity.map((hint) => hint.projectId),
                     ...scopedRuns.map((hint) => hint.projectId),
                   ]),
                 ];
-            const [rows, current, visibleRunProjects] = await Promise.all([
-              scanIds.length
-                ? scanChangedProjects(scanIds, watermark, user.id)
-                : [],
-              readCounters(projectIds),
-              readVisibleRunActivityProjects(scopedRuns, user.id),
-            ]);
+            const [rows, current, visibleRuns, relationProjects] =
+              await Promise.all([
+                scanIds.length
+                  ? scanChangedProjects(scanIds, watermark, user.id)
+                  : [],
+                readCounters(projectIds),
+                readVisibleRunActivity(scopedRuns, user.id),
+                visibleRelationProjects(scopedRelations, user.id),
+              ]);
 
             if (closed || signal.aborted) break;
             if (subscription.scopeVersion() !== version) {
               // A grant or policy changed during projection. Re-read before emitting
               // counts or identities, preserving any still-authorized activity.
-              for (const [id, conversationChanged] of hintedProjects)
-                activity.set(
-                  id,
-                  conversationChanged || activity.get(id) === true,
-                );
-              for (const [id, hint] of hintedRuns)
-                if (!runActivity.has(id)) runActivity.set(id, hint);
-              if (activity.size + runActivity.size > MAX_PENDING_PROJECTS) {
+              for (const [key, hint] of hints) pending.set(key, hint);
+              if (pending.size > MAX_PENDING_PROJECTS) {
                 close();
                 break;
               }
               authorityChanged ||= ownerAuthority;
+              unscopedWake ||= hasUnscopedWake;
               dirty = true;
               continue;
             }
@@ -574,10 +583,14 @@ export async function GET(req: NextRequest): Promise<Response> {
             previousRole = user.role;
             if (initial && resumeFrom === null) emitTick([], [], current);
             const moved = new Set<AttentionRegion>();
+            const activityProjects = new Set([
+              ...scopedActivity.map((hint) => hint.projectId),
+              ...visibleRuns.map((run) => run.projectId),
+            ]);
             const projects = new Set([
               ...rows.map((row) => row.projectId),
-              ...scopedActivity,
-              ...visibleRunProjects,
+              ...activityProjects,
+              ...relationProjects,
             ]);
 
             if (rows.length) {
@@ -592,7 +605,7 @@ export async function GET(req: NextRequest): Promise<Response> {
             }
             if (
               scopeChanged ||
-              scopedActivity.some((id) => hintedProjects.get(id))
+              scopedActivity.some((hint) => hint.kind === "conversation")
             )
               moved.add("conversations");
             if (
@@ -610,7 +623,37 @@ export async function GET(req: NextRequest): Promise<Response> {
               for (const region of ATTENTION_REGIONS) moved.add(region);
 
             if (moved.size) {
-              emitTick([...moved], [...projects], current);
+              // Only positively identified project-local writes can certify a
+              // batch. A global counter or a deadline can move in the same read.
+              const projectScoped =
+                scopeCompatible &&
+                !initial &&
+                !scopeChanged &&
+                !hasUnscopedWake &&
+                !unscopedWake &&
+                [...pending.values()].every(
+                  (hint) =>
+                    hint.kind === "project_activity" &&
+                    activityProjects.has(hint.projectId),
+                ) &&
+                Date.now() < previousDeadline &&
+                activityProjects.size > 0 &&
+                scopedActivity.every(
+                  (hint) => hint.kind === "project_activity",
+                ) &&
+                visibleRuns.every((run) => run.projectScoped) &&
+                relationProjects.size === 0 &&
+                rows.every((row) => activityProjects.has(row.projectId)) &&
+                !moved.has("decisions") &&
+                !moved.has("reviews") &&
+                !moved.has("conversations");
+
+              emitTick(
+                [...moved],
+                [...projects],
+                current,
+                projectScoped ? "projects" : undefined,
+              );
               lastChangeAt = Date.now();
               heartbeatAt = lastChangeAt + HEARTBEAT_INTERVAL_MS;
             } else if (initial && resumeFrom !== null) {

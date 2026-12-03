@@ -1,4 +1,5 @@
 import type { RailBadges } from "@/components/chrome/left-rail-nav";
+import type { SessionUser } from "@/lib/authz";
 import type { ReactElement, ReactNode } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -7,6 +8,10 @@ import { redirect } from "next/navigation";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { getActiveAgentExecutions } from "@/lib/agents/activity-queries";
 import { ActiveAgentExecutions } from "@/components/agents/active-agent-executions";
+import {
+  AttentionChrome,
+  AttentionRouteContent,
+} from "@/components/attention/attention-chrome";
 import { AttentionLiveRefresh } from "@/components/attention/attention-live-refresh";
 import { AttentionReviewProvider } from "@/components/attention/attention-review-watch";
 import { AttentionStreamProvider } from "@/components/attention/attention-stream-provider";
@@ -28,7 +33,9 @@ import {
   canChangeLocalPassword,
   getSessionUser,
   isPasswordChangeEnforced,
+  requireActiveSession,
 } from "@/lib/authz";
+import { MaisterError } from "@/lib/errors";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { readLibrarianIndicator } from "@/lib/librarian/view";
@@ -84,22 +91,46 @@ export default async function AppLayout({
   if (isPasswordChangeEnforced(sessionUser)) {
     redirect("/change-password");
   }
-  const mode = sessionUser ? await getWorkspaceMode(sessionUser.id) : undefined;
-  const [railSpacesNav, enrollableProjects] = sessionUser
-    ? await Promise.all([
-        getRailSpacesNavigation(getDb(), sessionUser),
-        listEnrollableProjects(getDb(), sessionUser),
-      ])
-    : [
-        {
-          spaces: [],
-          standaloneProjects: [],
-          unboundDiscussions: [],
-          archivedDiscussions: [],
-          canCreateSpace: false,
-        },
-        [],
-      ];
+
+  return (
+    <AttentionChrome
+      key={sessionUser.id}
+      initialShell={await renderAppChrome(sessionUser, renderedAt)}
+      refreshAction={refreshAppChrome.bind(
+        null,
+        sessionUser.id,
+        sessionUser.role,
+      )}
+    >
+      {children}
+    </AttentionChrome>
+  );
+}
+
+async function refreshAppChrome(
+  ownerId: string,
+  role: SessionUser["role"],
+): Promise<ReactElement> {
+  "use server";
+
+  const renderedAt = readServerClockMs();
+  const sessionUser = await requireActiveSession();
+
+  if (sessionUser.id !== ownerId || sessionUser.role !== role)
+    throw new MaisterError("UNAUTHORIZED", "The workspace session changed");
+
+  return renderAppChrome(sessionUser, renderedAt);
+}
+
+async function renderAppChrome(
+  sessionUser: SessionUser,
+  renderedAt: number,
+): Promise<ReactElement> {
+  const [mode, railSpacesNav, enrollableProjects] = await Promise.all([
+    getWorkspaceMode(sessionUser.id),
+    getRailSpacesNavigation(getDb(), sessionUser),
+    listEnrollableProjects(getDb(), sessionUser),
+  ]);
   const railProjects = [...railSpacesNav.standaloneProjects].sort((a, b) =>
     a.name.localeCompare(b.name),
   );
@@ -118,26 +149,20 @@ export default async function AppLayout({
     reviewCounter,
     librarianIndicator,
   ] = await Promise.all([
-    sessionUser
-      ? getVisibleProjectIds(sessionUser.id, sessionUser.role).then(
-          (projectIds) => getActiveAgentExecutions(getDb(), projectIds),
-        )
-      : [],
-    sessionUser ? getRailWorkspaceGroups(sessionUser.id, sessionUser.role) : [],
+    getVisibleProjectIds(sessionUser.id, sessionUser.role).then((projectIds) =>
+      getActiveAgentExecutions(getDb(), projectIds),
+    ),
+    getRailWorkspaceGroups(sessionUser.id, sessionUser.role),
     getPlatformStatus(),
     getPlatformDiagnostics(),
     loadRunnerReadinessRows(),
-    sessionUser ? getDecisionsCount(sessionUser.id, sessionUser.role) : 0,
-    sessionUser ? getUpdatesCount(sessionUser.id, sessionUser.role) : 0,
-    sessionUser
-      ? getProposalReviewCounter(sessionUser.id)
-      : { reviews: 0, reviewVersion: undefined },
+    getDecisionsCount(sessionUser.id, sessionUser.role),
+    getUpdatesCount(sessionUser.id, sessionUser.role),
+    getProposalReviewCounter(sessionUser.id),
     // ADR-191 D2: a state, computed once here like the counters.
-    sessionUser
-      ? readLibrarianIndicator(sessionUser.id, getDb() as never).catch(
-          () => "none" as const,
-        )
-      : ("none" as const),
+    readLibrarianIndicator(sessionUser.id, getDb() as never).catch(
+      () => "none" as const,
+    ),
   ]);
 
   const runnersReadiness = summarizeAdapterReadiness({
@@ -145,25 +170,20 @@ export default async function AppLayout({
     diagnostics,
   });
 
-  const navUser = sessionUser
-    ? {
-        name: sessionUser.name ?? sessionUser.email ?? "you",
-        email: sessionUser.email ?? "",
-        role: sessionUser.role,
-        canChangePassword: canChangeLocalPassword(sessionUser),
-        initials: initialsOf(
-          sessionUser.name ?? null,
-          sessionUser.email ?? null,
-        ),
-      }
-    : undefined;
+  const navUser = {
+    name: sessionUser.name ?? sessionUser.email ?? "you",
+    email: sessionUser.email ?? "",
+    role: sessionUser.role,
+    canChangePassword: canChangeLocalPassword(sessionUser),
+    initials: initialsOf(sessionUser.name ?? null, sessionUser.email ?? null),
+  };
   const [tNav, tRun] = await Promise.all([
     getTranslations("nav"),
     getTranslations("run"),
   ]);
   const railSections = buildLeftRailSections(
     (key) => tNav(key),
-    sessionUser?.role,
+    sessionUser.role,
   );
   const railBadges: RailBadges = {
     inbox: {
@@ -203,20 +223,18 @@ export default async function AppLayout({
             )}
           />
         }
-        librarianEntry={sessionUser ? <LibrarianTrigger /> : undefined}
+        librarianEntry={<LibrarianTrigger />}
         mode={mode}
         projectNavigation={
-          sessionUser ? (
-            <ProjectRail
-              mobile
-              archivedDiscussions={railSpacesNav.archivedDiscussions}
-              canCreateSpace={railSpacesNav.canCreateSpace}
-              enrollableProjects={enrollableProjects}
-              projects={railProjects}
-              spaces={railSpacesNav.spaces}
-              unboundDiscussions={railSpacesNav.unboundDiscussions}
-            />
-          ) : undefined
+          <ProjectRail
+            mobile
+            archivedDiscussions={railSpacesNav.archivedDiscussions}
+            canCreateSpace={railSpacesNav.canCreateSpace}
+            enrollableProjects={enrollableProjects}
+            projects={railProjects}
+            spaces={railSpacesNav.spaces}
+            unboundDiscussions={railSpacesNav.unboundDiscussions}
+          />
         }
         sections={railSections}
         user={navUser}
@@ -238,7 +256,7 @@ export default async function AppLayout({
               platformStatus={platformStatus}
               runnersReadiness={runnersReadiness}
               sections={railSections}
-              userRole={sessionUser?.role}
+              userRole={sessionUser.role}
               workspaceGroups={railWorkspaceGroups}
             />
           }
@@ -256,25 +274,25 @@ export default async function AppLayout({
             />
           }
         />
-        <main className="min-w-0 px-4 pb-12 pt-7 md:px-9">{children}</main>
-        {sessionUser ? <LibrarianPanel /> : null}
+        <main className="min-w-0 px-4 pb-12 pt-7 md:px-9">
+          <AttentionRouteContent />
+        </main>
+        <LibrarianPanel />
       </div>
 
       <StatusBar
         liveStatus={
-          sessionUser ? (
-            <AttentionLiveRefresh
-              labels={{
-                disconnected: tRun("streamDisconnected"),
-                live: tRun("streamLive"),
-                reconnect: tRun("streamReconnect"),
-                reconnecting: tRun("streamReconnecting"),
-              }}
-            />
-          ) : null
+          <AttentionLiveRefresh
+            labels={{
+              disconnected: tRun("streamDisconnected"),
+              live: tRun("streamLive"),
+              reconnect: tRun("streamReconnect"),
+              reconnecting: tRun("streamReconnecting"),
+            }}
+          />
         }
         platformHref={
-          sessionUser?.role === "admin" ? "/admin/execution-host" : undefined
+          sessionUser.role === "admin" ? "/admin/execution-host" : undefined
         }
         platformStatus={platformStatus}
       />
@@ -283,7 +301,7 @@ export default async function AppLayout({
 
   // ADR-191 D3: one provider around the trigger and the panel, so a route
   // change remounts neither.
-  return sessionUser ? (
+  return (
     <LibrarianProvider
       initialIndicator={librarianIndicator}
       ownerId={sessionUser.id}
@@ -294,7 +312,5 @@ export default async function AppLayout({
         </AttentionStreamProvider>
       </AttentionReviewProvider>
     </LibrarianProvider>
-  ) : (
-    shell
   );
 }

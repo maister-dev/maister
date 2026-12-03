@@ -138,7 +138,14 @@ sequenceDiagram
   (wrapping `{shell}` inside `AttentionReviewProvider`, Implemented) owns the single
   `/api/attention/stream` connection shared by `StatusBar`'s `AttentionLiveRefresh`
   and `<main>`'s `TaskLaunchIntentStatus` (at most one attention socket per tab).
-  Each tick refreshes the current page and shared badges. When
+  A batch of project-local task activity or isolated project Run progress can
+  refresh the server-rendered shell independently. The engineering board and
+  live engineering Flow or project-agent detail skip the page refresh when all
+  affected projects fall outside the dependencies of the rendered page. The board includes authorized task-relation counterparts in both
+  directions. A Run includes its own project and projects of fully visible
+  direct children. Paged or deeper trees, selected-child peeks, shared or
+  governed Runs, linked Spaces and undeclared surfaces keep full revalidation.
+  Access changes and catch-up after a gap also refresh the page. When
   `document.visibilityState === "hidden"`, `useAttentionStream` closes its
   `EventSource` and cancels reconnect timers without incrementing error backoff,
   and `AttentionLiveRefresh` defers `router.refresh()` until `"visible"`, resuming
@@ -172,13 +179,10 @@ sequenceDiagram
   Desk and Inbox therefore read one computation instead of two, and an explicit
   `client` bypasses the memo. Rules: [identity and access, per-render
   memoization](identity-access.md#per-render-memoization-implemented).
-- **The stream's frame is wider than any consumer.** `AttentionTickEvent`
-  carries both counters and the moved `projectIds` because ADR-171 D3 fixes that
-  shape, but the client hook returns only `tick`, `shellTick`, `changed`,
-  `liveness`, `reviewResync` and `reconnect`: the surfaces it serves are
-  server-rendered, a tick becomes
-  `router.refresh()`, and re-exposing the counters client-side would be a second
-  source for a number ADR-169 D8 says has exactly one.
+- **Counters remain server-owned.** The stream carries the canonical counts
+  with the cursor. The shared shell reads fresh counts under the current
+  session when its regions need updating. A tick with an incomplete scope or
+  an affected page refreshes the route and shell together.
 - **One cursor spelling, three readers.** The route that parses
   `Last-Event-ID`, the client that decides whether a received id is usable, and
   the AsyncAPI `pattern` all have to agree; the regex therefore lives in

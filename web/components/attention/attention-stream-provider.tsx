@@ -3,8 +3,19 @@
 import type { ReviewSelector } from "@/lib/queries/knowledge-memory-reviews";
 import type { ReactElement, ReactNode } from "react";
 
-import { createContext, useContext, useMemo } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+} from "react";
 
+import {
+  AttentionPageScopes,
+  isForeignProjectUpdate,
+  type AttentionPageDependencies,
+} from "@/components/attention/attention-page-scope";
 import { useAttentionReviewWatch } from "@/components/attention/attention-review-watch";
 import {
   useAttentionStream,
@@ -37,11 +48,18 @@ export function AttentionStreamProvider({
   since?: AttentionStreamSince;
 }): ReactElement {
   const watch = useAttentionReviewWatch();
-  const stream = useAttentionStream(since, watch?.selection);
+  const [scopes] = useState(() => new Set<AttentionPageDependencies>());
+  const isForeign = useCallback(
+    (ids: readonly string[]) => isForeignProjectUpdate(scopes, ids),
+    [scopes],
+  );
+  const stream = useAttentionStream(since, watch?.selection, true, isForeign);
   const value = useMemo<UseSharedAttentionStreamResult>(
     () => ({
       tick: stream.tick,
       shellTick: stream.shellTick,
+      pageTick: stream.pageTick,
+      scopedLocation: stream.scopedLocation,
       conversationTick: stream.conversationTick,
       changed: stream.changed,
       liveness: stream.liveness,
@@ -52,6 +70,8 @@ export function AttentionStreamProvider({
     [
       stream.tick,
       stream.shellTick,
+      stream.pageTick,
+      stream.scopedLocation,
       stream.conversationTick,
       stream.changed,
       stream.liveness,
@@ -61,9 +81,11 @@ export function AttentionStreamProvider({
   );
 
   return (
-    <AttentionStreamContext.Provider value={value}>
-      {children}
-    </AttentionStreamContext.Provider>
+    <AttentionPageScopes.Provider value={scopes}>
+      <AttentionStreamContext.Provider value={value}>
+        {children}
+      </AttentionStreamContext.Provider>
+    </AttentionPageScopes.Provider>
   );
 }
 

@@ -7,12 +7,16 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
+import { runDisclosureGovernedSql } from "@/lib/brain/knowledge-run-disclosure";
 import { ATTENTION_PLANE_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { ACTIVE_RUN_STATUSES } from "@/lib/queries/portfolio";
 import { getActionableProjectIds } from "@/lib/queries/visible-projects";
 import { episodeReadCte } from "@/lib/runs/agent-incident-projection";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "notifications-attention-publication",
@@ -27,10 +31,10 @@ export interface ChangedProject {
 
 export type RunActivityHint = Readonly<{ projectId: string; runId: string }>;
 
-export async function readVisibleRunActivityProjects(
+export async function readVisibleRunActivity(
   hints: readonly RunActivityHint[],
   userId: string,
-): Promise<string[]> {
+): Promise<{ projectId: string; projectScoped: boolean }[]> {
   if (hints.length === 0) return [];
 
   const identities = sql.join(
@@ -39,13 +43,24 @@ export async function readVisibleRunActivityProjects(
     ),
     sql`, `,
   );
-  const { rows } = await getDb().execute<{ project_id: string }>(sql`
-    SELECT DISTINCT hint.project_id
+  const { rows } = await getDb().execute<{
+    projectId: string;
+    projectScoped: boolean;
+  }>(sql`
+    SELECT hint.project_id AS "projectId",
+           bool_and(r.project_id IS NOT DISTINCT FROM hint.project_id
+             AND r.run_kind IN ('flow','agent') AND r.company_id IS NULL
+             AND NOT ${runDisclosureGovernedSql({ id: sql`r.id`, knowledgeAccess: sql`r.knowledge_access`, resultContract: sql`r.result_contract` })}
+             AND r.parent_run_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = r.id)) AS "projectScoped"
       FROM (VALUES ${identities}) AS hint(project_id, run_id)
-     WHERE ${runIdVisibleToViewerSql(sql`hint.run_id`, userId)}
+      JOIN runs r ON r.id = hint.run_id
+      LEFT JOIN scratch_runs s ON s.run_id = r.id
+     WHERE ${scratchRunVisibleSql(userId, { runs: "r", scratchRuns: "s" })}
+     GROUP BY hint.project_id
   `);
 
-  return rows.map((row) => row.project_id);
+  return rows;
 }
 
 export async function scanChangedProjects(
