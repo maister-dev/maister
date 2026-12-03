@@ -13,7 +13,7 @@ import {
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
 import Link from "next/link";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
@@ -73,6 +73,7 @@ export interface InjectedMemoryDisclosureProps {
   block: InjectedMemoryBlockView;
   className?: string;
   defaultExpanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
   onMarkStale?: (item: VisibleInjectedMemoryItemView) => Promise<void> | void;
   onEdit?: (item: VisibleInjectedMemoryItemView) => Promise<void> | void;
   onForget?: (item: VisibleInjectedMemoryItemView) => Promise<void> | void;
@@ -80,6 +81,18 @@ export interface InjectedMemoryDisclosureProps {
     item: VisibleInjectedMemoryItemView,
     snapshotId: string,
   ) => Promise<void> | void;
+}
+
+type DisclosureChange =
+  | { action: "stale"; itemKey: string; revision: number | null | undefined }
+  | { action: "forget"; itemKey: string }
+  | { action: "dismiss"; itemKey: string; snapshotId: string };
+
+// A run can render one snapshot in both its transcript and inspector.
+const disclosureListeners = new Set<(change: DisclosureChange) => void>();
+
+function publishDisclosureChange(change: DisclosureChange): void {
+  for (const listener of disclosureListeners) listener(change);
 }
 
 const SCOPE_ORDER: readonly InjectedMemoryScopeView[] = [
@@ -144,6 +157,7 @@ export function InjectedMemoryDisclosure({
   block,
   className,
   defaultExpanded = false,
+  onExpandedChange,
   onDismiss,
   onEdit,
   onForget,
@@ -155,8 +169,46 @@ export function InjectedMemoryDisclosure({
   const panelId = useId();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [dismissedKeys, setDismissedKeys] = useState<readonly string[]>([]);
-  const [staleKeys, setStaleKeys] = useState<readonly string[]>([]);
+  const [staleItems, setStaleItems] = useState(
+    () => new WeakSet<VisibleInjectedMemoryItemView>(),
+  );
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    function applyChange(change: DisclosureChange): void {
+      if (change.action === "dismiss" && change.snapshotId !== block.snapshotId)
+        return;
+      const item = block.items.find(
+        (entry) => entry.itemKey === change.itemKey,
+      );
+
+      if (!item || item.masked) return;
+      if (change.action === "stale") {
+        if (item.recordRevision !== change.revision) return;
+        setStaleItems(
+          (previous) =>
+            new WeakSet(
+              block.items.filter(
+                (entry): entry is VisibleInjectedMemoryItemView =>
+                  !entry.masked && (previous.has(entry) || entry === item),
+              ),
+            ),
+        );
+      } else {
+        setDismissedKeys((previous) =>
+          previous.includes(item.itemKey)
+            ? previous
+            : [...previous, item.itemKey],
+        );
+      }
+    }
+
+    disclosureListeners.add(applyChange);
+
+    return () => {
+      disclosureListeners.delete(applyChange);
+    };
+  }, [block]);
 
   const activeItems = block.items.filter(
     (item) => !dismissedKeys.includes(item.itemKey),
@@ -176,7 +228,8 @@ export function InjectedMemoryDisclosure({
   );
 
   function toggleExpanded(): void {
-    setExpanded((prev) => !prev);
+    setExpanded(!expanded);
+    onExpandedChange?.(!expanded);
   }
 
   function handleToggleKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
@@ -213,11 +266,12 @@ export function InjectedMemoryDisclosure({
         if (!response.ok) {
           throw await readFailureError(response, "Failed to mark stale");
         }
-        router.refresh();
       }
-      setStaleKeys((prev) =>
-        prev.includes(item.itemKey) ? prev : [...prev, item.itemKey],
-      );
+      publishDisclosureChange({
+        action: "stale",
+        itemKey: item.itemKey,
+        revision: item.recordRevision,
+      });
       feedback.success({
         mutationId: `brain:stale:success:${item.itemKey}:${crypto.randomUUID()}`,
         message: t("disclosure.markedStale"),
@@ -273,11 +327,8 @@ export function InjectedMemoryDisclosure({
             "Failed to forget personal memory",
           );
         }
-        router.refresh();
       }
-      setDismissedKeys((prev) =>
-        prev.includes(item.itemKey) ? prev : [...prev, item.itemKey],
-      );
+      publishDisclosureChange({ action: "forget", itemKey: item.itemKey });
       feedback.success({
         mutationId: `brain:forget:success:${item.itemKey}:${crypto.randomUUID()}`,
         message: t("disclosure.forgotten"),
@@ -324,9 +375,11 @@ export function InjectedMemoryDisclosure({
           throw await readFailureError(response, "Failed to dismiss item");
         }
       }
-      setDismissedKeys((prev) =>
-        prev.includes(item.itemKey) ? prev : [...prev, item.itemKey],
-      );
+      publishDisclosureChange({
+        action: "dismiss",
+        itemKey: item.itemKey,
+        snapshotId: block.snapshotId,
+      });
       feedback.success({
         mutationId: `brain:dismiss:success:${item.itemKey}:${crypto.randomUUID()}`,
         message: t("disclosure.dismissed"),
@@ -432,9 +485,7 @@ export function InjectedMemoryDisclosure({
             }
 
             const effectiveBadge: InjectedMemoryStatusBadgeView | null =
-              staleKeys.includes(item.itemKey)
-                ? "stale"
-                : (item.statusBadge ?? null);
+              staleItems.has(item) ? "stale" : (item.statusBadge ?? null);
             const isBusy = busyKey === item.itemKey;
 
             return (

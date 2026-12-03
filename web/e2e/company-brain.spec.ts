@@ -374,7 +374,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
       .getByRole("link", { name: "Предложить исправление", exact: true })
       .click();
     await page
-      .getByLabel("Утверждение", { exact: true })
+      .getByRole("textbox", { name: /^Утверждение\*?$/u })
       .fill(`${assertion}: corrected`);
     const retained = page.getByRole("checkbox", { name: new RegExp(missing) });
 
@@ -503,7 +503,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
         .getByRole("link", { name: "Предложить исправление", exact: true })
         .click();
       await page
-        .getByLabel("Утверждение", { exact: true })
+        .getByRole("textbox", { name: /^Утверждение\*?$/u })
         .fill(`${assertion}: ${relation}`);
       await reference.fill(witnessId);
       await inspect.click();
@@ -820,7 +820,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(
     surface.locator("label").filter({ hasText: /^Assertion$/ }),
   ).toBeVisible();
-  await surface.getByLabel("Assertion", { exact: true }).fill(source);
+  await surface.getByRole("textbox", { name: /^Assertion\*?$/u }).fill(source);
   await page
     .getByLabel("Source title", { exact: true })
     .fill("Configured maintenance runbook");
@@ -896,16 +896,44 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     await competingSurface
       .getByLabel("Reason (required)", { exact: true })
       .fill("A stale competing decision must preserve the accepted result.");
-    await page
-      .getByRole("button", { name: "Accept without confirming", exact: true })
-      .click();
-    await expect(
-      surface.getByRole("link", { name: "Published revision", exact: true }),
-    ).toBeVisible();
+    const proposalId = new URL(originalProposalUrl).pathname.split("/").at(-1)!;
+    const decisionUrl = new URL(
+      `/api/inbox/reviews/knowledge/${proposalId}/decision`,
+      originalProposalUrl,
+    ).href;
+    // Both reviewers act on the pending revision before the live queue refreshes.
+    const releaseReject = Promise.withResolvers<void>();
 
-    await competingSurface
-      .getByRole("button", { name: "Reject proposal", exact: true })
-      .click();
+    await competingReview.route(
+      decisionUrl,
+      async (route) => {
+        await releaseReject.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    try {
+      const [reject] = await Promise.all([
+        competingReview.waitForRequest(decisionUrl),
+        competingSurface
+          .getByRole("button", { name: "Reject proposal", exact: true })
+          .click(),
+      ]);
+
+      expect(reject.postDataJSON()).toMatchObject({ decision: "reject" });
+      await page
+        .getByRole("button", { name: "Accept without confirming", exact: true })
+        .click();
+      await expect(
+        surface.getByRole("link", { name: "Published revision", exact: true }),
+      ).toBeVisible();
+      const conflict = competingReview.waitForResponse(decisionUrl);
+
+      releaseReject.resolve();
+      expect((await conflict).status()).toBe(409);
+    } finally {
+      releaseReject.resolve();
+    }
     await expect(competingSurface.getByRole("alert")).toContainText(
       "Changed during review",
     );
@@ -1019,7 +1047,9 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .click();
   const corrected = `${source} Preserve its original version witness.`;
 
-  await surface.getByLabel("Утверждение", { exact: true }).fill(corrected);
+  await surface
+    .getByRole("textbox", { name: /^Утверждение\*?$/u })
+    .fill(corrected);
   await submitKnowledgeProposal(page, "Отправить предложение");
 
   await expect(

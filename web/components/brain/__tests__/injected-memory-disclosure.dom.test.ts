@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -296,7 +296,7 @@ it("renders masked items with zero leaked details and triggers permission-gated 
   }
 });
 
-it("posts snapshot feedback and removes dismissed item locally when no custom onDismiss is provided", async () => {
+it("marks a revision stale in both open views and dismisses it only from the affected snapshot", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
 
@@ -304,10 +304,21 @@ it("posts snapshot feedback and removes dismissed item locally when no custom on
   try {
     await act(async () =>
       root.render(
-        createElement(InjectedMemoryDisclosure, {
-          block: sampleBlock,
-          defaultExpanded: true,
-        }),
+        createElement(
+          Fragment,
+          null,
+          ...[
+            sampleBlock,
+            sampleBlock,
+            { ...sampleBlock, snapshotId: "snap-2" },
+          ].map((block, index) =>
+            createElement(InjectedMemoryDisclosure, {
+              key: index,
+              block,
+              defaultExpanded: true,
+            }),
+          ),
+        ),
       ),
     );
 
@@ -318,6 +329,15 @@ it("posts snapshot feedback and removes dismissed item locally when no custom on
       '[data-action="dismiss"]',
     )!;
 
+    await act(async () =>
+      projectRow
+        .querySelector<HTMLButtonElement>('[data-action="mark-stale"]')!
+        .click(),
+    );
+    expect(host.textContent?.match(/disclosure\.badge\.stale/g)).toHaveLength(
+      3,
+    );
+    expect(mockRefresh).not.toHaveBeenCalled();
     await act(async () => dismissBtn.click());
 
     expect(fetchMock).toHaveBeenCalledWith(
@@ -332,8 +352,8 @@ it("posts snapshot feedback and removes dismissed item locally when no custom on
     );
     expect(mockFeedbackSuccess).toHaveBeenCalled();
     expect(
-      host.querySelector('[data-item-key="project:owned:rec-1"]'),
-    ).toBeNull();
+      host.querySelectorAll('[data-item-key="project:owned:rec-1"]'),
+    ).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
     host.remove();

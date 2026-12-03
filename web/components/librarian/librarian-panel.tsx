@@ -965,6 +965,11 @@ function LibrarianPanelBody({
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<LibrarianWorkView | null>(null);
   const [messages, setMessages] = useState<LibrarianMessageDto[]>([]);
+  // Access rechecks temporarily remove message rows. Keep only the reader's
+  // expansion choices in this owner-keyed panel.
+  const [expandedSnapshots, setExpandedSnapshots] = useState<readonly string[]>(
+    [],
+  );
   const [attachments, setAttachments] = useState<ReceiptAttachments>({});
   const [hasOlder, setHasOlder] = useState(false);
   const [readingOlder, setReadingOlder] = useState(false);
@@ -1744,6 +1749,28 @@ function LibrarianPanelBody({
                       </div>
                     </article>
                   ) : null;
+                }}
+                renderMessageFooter={(message) => {
+                  const block = message.injectedMemory;
+
+                  if (!block?.items.length) return null;
+
+                  return (
+                    <InjectedMemoryDisclosure
+                      block={block}
+                      className="mt-2 max-w-[88%]"
+                      defaultExpanded={expandedSnapshots.includes(
+                        block.snapshotId,
+                      )}
+                      onExpandedChange={(open) =>
+                        setExpandedSnapshots((current) =>
+                          open
+                            ? [...current, block.snapshotId]
+                            : current.filter((id) => id !== block.snapshotId),
+                        )
+                      }
+                    />
+                  );
                 }}
                 running={responding}
                 userLabel={t("you")}

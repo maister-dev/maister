@@ -345,6 +345,18 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
 
   it("Personal Librarian renders InjectedMemoryDisclosure and sends includeWorkspaceKnowledge: false when toggled off", async () => {
     const postCalls: Array<{ url: string; body: unknown }> = [];
+    let stream!: EventSource;
+
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        constructor() {
+          stream = this as unknown as EventSource;
+        }
+        close(): void {}
+      },
+    );
+    let pausePageRead: Promise<void> | undefined;
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -381,6 +393,8 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
           });
         }
         if (url.startsWith("/api/librarian/messages")) {
+          await pausePageRead;
+
           return Response.json({
             historyGeneration: 1,
             currentSegmentId: "s1",
@@ -441,6 +455,29 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
       expect(
         container.querySelector('[data-testid="injected-memory-disclosure"]'),
       ).not.toBeNull();
+
+      const memoryToggle = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="injected-memory-disclosure"] button[aria-expanded]',
+        );
+
+      await act(async () => memoryToggle()!.click());
+      let resumePageRead!: () => void;
+
+      pausePageRead = new Promise<void>((resolve) => {
+        resumePageRead = resolve;
+      });
+      await act(async () => {
+        stream.onmessage!(
+          new MessageEvent("message", {
+            data: JSON.stringify({ type: "librarian.work", reason: "access" }),
+          }),
+        );
+      });
+      expect(memoryToggle()).toBeNull();
+      expect(container.textContent).not.toContain("Librarian Fact");
+      await act(async () => resumePageRead());
+      expect(memoryToggle()?.getAttribute("aria-expanded")).toBe("true");
 
       const toggle = container.querySelector<HTMLElement>(
         '[data-testid="librarian-include-workspace-knowledge"]',

@@ -83,24 +83,35 @@ async function updateDisclosure(
 ): Promise<void> {
   const copy = translations[locale].knowledge.disclosure;
   const row = block.locator('[data-masked="false"]');
-  const freshness = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname ===
-        `/api/knowledge/${recordId}/freshness`,
-  );
+  const actionTimeout = { timeout: 15_000 };
+  const [freshness] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname ===
+          `/api/knowledge/${recordId}/freshness`,
+      actionTimeout,
+    ),
+    row
+      .getByRole("button", { name: copy.markStale, exact: true })
+      .click(actionTimeout),
+  ]);
 
-  await row.getByRole("button", { name: copy.markStale, exact: true }).click();
-  expect((await freshness).ok()).toBe(true);
+  expect(freshness.ok()).toBe(true);
   await expect(row.getByText(copy.badge.stale, { exact: true })).toBeVisible();
-  const feedback = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      /\/snapshots\/[^/]+\/feedback$/.test(new URL(response.url()).pathname),
-  );
+  const [feedback] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        /\/snapshots\/[^/]+\/feedback$/.test(new URL(response.url()).pathname),
+      actionTimeout,
+    ),
+    row
+      .getByRole("button", { name: copy.dismiss, exact: true })
+      .click(actionTimeout),
+  ]);
 
-  await row.getByRole("button", { name: copy.dismiss, exact: true }).click();
-  expect((await feedback).ok()).toBe(true);
+  expect(feedback.ok()).toBe(true);
   await expect(row).toHaveCount(0);
 }
 
