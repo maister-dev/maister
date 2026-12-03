@@ -158,10 +158,15 @@ function privateControl(
           }
           try {
             if (
-              request.operation === "sendWorkspacePreparation" &&
+              (request.operation === "sendWorkspacePreparation" ||
+                request.operation === "sendWorkspaceMaterialization") &&
               status === 202 &&
               response.headers.location !==
-                `/v1/commands/${request.arguments[0].command.id}`
+                `/v1/commands/${
+                  request.operation === "sendWorkspacePreparation"
+                    ? request.arguments[0].command.id
+                    : request.arguments[1].command.id
+                }`
             ) {
               reject(
                 new Error(
@@ -212,6 +217,13 @@ function workloadRequest(request: JsonControl): {
         path: "/v1/workspaces/prepare",
         body: JSON.stringify(request.arguments[0]),
       };
+    case "sendWorkspaceMaterialization": {
+      const [handle, materialize] = request.arguments;
+      return {
+        path: `/v1/workspaces/${encodeURIComponent(handle)}/materialization`,
+        body: JSON.stringify(materialize),
+      };
+    }
     case "acknowledgeRuntimeEvents":
       return {
         path: "/runtime-events/ack",

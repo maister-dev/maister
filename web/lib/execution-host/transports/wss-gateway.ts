@@ -68,7 +68,10 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
-import { retainedWorkspacePrepareRequest } from "@/lib/execution-host/workspace-prepare-delivery";
+import {
+  retainedWorkspaceMaterializeRequest,
+  retainedWorkspacePrepareRequest,
+} from "@/lib/execution-host/workspace-prepare-delivery";
 import {
   WorkspaceEvidenceObjectSchema,
   WorkspacePrepareAcceptanceSchema,
@@ -110,6 +113,7 @@ const ledgerCommandKinds = {
   deliverInput: "session.input",
   startPrompt: "session.prompt",
   sendWorkspacePreparation: "workspace.prepare",
+  sendWorkspaceMaterialization: "workspace.materialize",
 } as const;
 
 type PendingRead = {
@@ -562,6 +566,7 @@ export function createExecutionHostWssGateway(
         command: executionCommands,
         hostKey: executionHosts.hostKey,
         assignmentState: executionAssignments.state,
+        workspaceId: executionAssignments.executionWorkspaceId,
       })
       .from(executionCommands)
       .innerJoin(
@@ -601,7 +606,9 @@ export function createExecutionHostWssGateway(
       ) ||
       (!target &&
         request.operation !== "createSession" &&
-        request.operation !== "sendWorkspacePreparation")
+        request.operation !== "sendWorkspacePreparation") ||
+      (request.operation === "sendWorkspaceMaterialization" &&
+        target !== owner.workspaceId)
     ) {
       log.debug(
         { hostId, commandId, kind },
@@ -667,6 +674,14 @@ export function createExecutionHostWssGateway(
         "execution_host_command_not_owned",
         "The command has no recorded session",
       );
+    if (request.operation === "sendWorkspaceMaterialization")
+      return dispatchLocal(current, {
+        operation: request.operation,
+        arguments: [
+          target,
+          retainedWorkspaceMaterializeRequest(command, hostKey),
+        ],
+      });
     if (request.operation === "startPrompt") {
       const {
         command: identity,
@@ -757,6 +772,8 @@ export function createExecutionHostWssGateway(
       parsePermissionInput(owner.command.payload);
     if (request.operation === "sendWorkspacePreparation")
       retainedWorkspacePrepareRequest(owner.command, owner.hostKey);
+    if (request.operation === "sendWorkspaceMaterialization")
+      retainedWorkspaceMaterializeRequest(owner.command, owner.hostKey);
     const lease = await readActiveDeliveryLease(db, hostId);
     if (
       !lease ||
@@ -934,12 +951,13 @@ export function createExecutionHostWssGateway(
     return { ok: true, replayed: body.replayed };
   }
 
-  async function sendWorkspacePreparation(
+  async function sendAddressedWorkspaceCommand(
     hostId: string,
     commandId: string,
+    operation: "sendWorkspacePreparation" | "sendWorkspaceMaterialization",
   ): Promise<void> {
     const { result } = await sendLedgerCommand(hostId, {
-      operation: "sendWorkspacePreparation",
+      operation,
       arguments: [commandId],
     });
     const accepted = WorkspacePrepareAcceptanceSchema.safeParse(result.body);
@@ -948,10 +966,7 @@ export function createExecutionHostWssGateway(
       !accepted.success ||
       accepted.data.commandId !== commandId
     )
-      throw unknownCommandOutcome(
-        "sendWorkspacePreparation",
-        "invalid_workspace_acceptance",
-      );
+      throw unknownCommandOutcome(operation, "invalid_workspace_acceptance");
   }
 
   const relay = createWssReadRelay({
@@ -1183,7 +1198,18 @@ export function createExecutionHostWssGateway(
     deleteSession,
     createSession,
     deliverInput,
-    sendWorkspacePreparation,
+    sendWorkspacePreparation: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(
+        hostId,
+        commandId,
+        "sendWorkspacePreparation",
+      ),
+    sendWorkspaceMaterialization: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(
+        hostId,
+        commandId,
+        "sendWorkspaceMaterialization",
+      ),
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
   };

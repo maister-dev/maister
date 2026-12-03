@@ -304,6 +304,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const deleteId = randomUUID();
     const deleteFrames: unknown[] = [];
     const workspaceCommandId = randomUUID();
+    const materializeId = randomUUID();
+    const materializedHandle = asExecutionWorkspaceId(
+      "ws_" + randomUUID().replaceAll("-", ""),
+    );
+    const materialization = {
+      generation: 1,
+      manifestDigest: "a".repeat(64),
+      objects: [{ objectId: randomUUID(), sha256: "a".repeat(64) }],
+    };
+    const materializationFrames: unknown[] = [];
     const cancellationId = randomUUID();
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
@@ -439,6 +449,25 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(JSON.stringify({ commandId, phase: "completed" }));
+        return;
+      }
+      if (
+        request.method === "POST" &&
+        request.url === `/v1/workspaces/${materializedHandle}/materialization`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          materializationFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.writeHead(202, {
+            location: `/v1/commands/${materializeId}`,
+          });
+          response.end(
+            JSON.stringify({ commandId: materializeId, state: "accepted" }),
+          );
+        });
         return;
       }
       if (
@@ -958,6 +987,63 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         workspaceCommandId,
       ),
     ).resolves.toBeUndefined();
+    await expect(
+      requestingGateway.sendWorkspaceMaterialization(
+        receipt.hostId,
+        workspaceCommandId,
+      ),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_command_not_owned" },
+    });
+    expect(materializationFrames).toHaveLength(0);
+    await database.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        update execution_assignments
+        set execution_workspace_id=${materializedHandle}
+        where id=${preparationAssignmentId}
+      `);
+      await tx.update(workspaces)
+        .set({ executionWorkspaceId: materializedHandle })
+        .where(eq(workspaces.id, workspaceId));
+      await tx.insert(executionCommands).values({
+        id: materializeId,
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "workspace.materialize",
+        targetSessionId: materializedHandle,
+        payload: materialization,
+        state: "delivering",
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
+    });
+    await expect(
+      requestingGateway.sendWorkspaceMaterialization(
+        receipt.hostId,
+        materializeId,
+      ),
+    ).resolves.toBeUndefined();
+    expect(materializationFrames).toEqual([
+      {
+        workspaceProtocol: 1,
+        command: {
+          id: materializeId,
+          kind: "workspace.materialize",
+          issuedAt: createdAt.toISOString(),
+        },
+        owner: {
+          kind: "assignment",
+          hostKey,
+          assignmentId: preparationAssignmentId,
+          assignmentEpoch: 1,
+          runId: prepareRunId,
+        },
+        payload: materialization,
+      },
+    ]);
     await expect(
       requestingGateway.read(receipt.hostId, {
         operation: "getWorkspaceStatus",

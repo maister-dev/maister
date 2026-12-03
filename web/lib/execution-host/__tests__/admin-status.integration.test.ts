@@ -218,7 +218,10 @@ describe("execution host admin status", () => {
           attempt_digest,successor_public_key,last_contact_at,expires_at,effective_operations)
         VALUES (${hostId},1,1,${randomUUID()},'boot','https-poll-fixture','httpsPoll',${randomUUID()},
           ${"c".repeat(64)},'key',${observedAt},now()+interval '5 minutes',
-          '["createSession", "startPrompt"]'::jsonb);
+          '["sendWorkspacePreparation", "sendWorkspaceMaterialization", "createSession",
+            "startPrompt", "deliverInput", "cancelPrompt", "getCommandReceipt", "deleteSession",
+            "getWorkspaceCommandReceipt", "getWorkspaceDiff", "openRuntimeObjectContent",
+            "streamRuntimeEvents", "acknowledgeRuntimeEvents"]'::jsonb);
       `);
     });
     const read = async () => availablePanel((await getAdminExecutionHostStatus({ db: database.db })).hosts)

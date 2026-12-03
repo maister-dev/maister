@@ -2,7 +2,11 @@ import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
 } from "./execution-host-reads";
-import type { WorkspaceAssignmentOwner } from "./workspace-prepare";
+import type {
+  WorkspaceAssignmentOwner,
+  WorkspaceInputObject,
+  WorkspaceMaterializeRequest,
+} from "./workspace-prepare";
 import type { ObjectDataCommand } from "./execution-host-object-transfer";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
@@ -255,9 +259,14 @@ type PrepareWorkspaceControl = Readonly<{
   ];
 }>;
 
-function parseWorkspacePreparation(
-  input: unknown,
-): PrepareWorkspaceControl["arguments"][0] {
+type MaterializeWorkspaceControl = Readonly<{
+  operation: "sendWorkspaceMaterialization";
+  arguments: [handle: string, request: WorkspaceMaterializeRequest];
+}>;
+
+function parseWorkspaceCommand<
+  Kind extends "workspace.prepare" | "workspace.materialize",
+>(input: unknown, kind: Kind) {
   const request = exactRecord(input, [
     "workspaceProtocol",
     "command",
@@ -269,7 +278,7 @@ function parseWorkspacePreparation(
   if (
     request?.workspaceProtocol !== 1 ||
     !isWorkspaceAssignmentOwner(request.owner) ||
-    command?.kind !== "workspace.prepare" ||
+    command?.kind !== kind ||
     typeof command.id !== "string" ||
     !executionHostCommandIdPattern.test(command.id) ||
     typeof command.issuedAt !== "string" ||
@@ -279,12 +288,53 @@ function parseWorkspacePreparation(
     typeof payload !== "object" ||
     Array.isArray(payload)
   )
-    throw new Error("Invalid execution-host workspace preparation");
+    throw new Error("Invalid execution-host workspace command");
   return {
-    workspaceProtocol: 1,
-    command: { id: command.id, kind: command.kind, issuedAt: command.issuedAt },
+    workspaceProtocol: 1 as const,
+    command: { id: command.id, kind, issuedAt: command.issuedAt },
     owner: request.owner,
     payload: { ...payload },
+  };
+}
+
+function parseMaterialization(input: unknown): WorkspaceMaterializeRequest {
+  const request = parseWorkspaceCommand(input, "workspace.materialize");
+  const payload = exactRecord(request.payload, [
+    "generation",
+    "manifestDigest",
+    "objects",
+  ]);
+  if (
+    typeof payload?.generation !== "number" ||
+    !Number.isSafeInteger(payload.generation) ||
+    payload.generation < 1 ||
+    typeof payload.manifestDigest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(payload.manifestDigest) ||
+    !Array.isArray(payload.objects) ||
+    payload.objects.length < 1 ||
+    payload.objects.length > 256
+  )
+    throw new Error("Invalid execution-host workspace input manifest");
+  const objects: WorkspaceInputObject[] = payload.objects.map(
+    (value: unknown) => {
+      const object = exactRecord(value, ["objectId", "sha256"]);
+      if (
+        typeof object?.objectId !== "string" ||
+        !executionHostCommandIdPattern.test(object.objectId) ||
+        typeof object.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(object.sha256)
+      )
+        throw new Error("Invalid execution-host workspace input object");
+      return { objectId: object.objectId, sha256: object.sha256 };
+    },
+  );
+  return {
+    ...request,
+    payload: {
+      generation: payload.generation,
+      manifestDigest: payload.manifestDigest,
+      objects,
+    },
   };
 }
 
@@ -295,6 +345,7 @@ export const executionHostLedgerOperations = [
   "deliverInput",
   "startPrompt",
   "sendWorkspacePreparation",
+  "sendWorkspaceMaterialization",
 ] as const;
 export type ExecutionHostLedgerOperation =
   (typeof executionHostLedgerOperations)[number];
@@ -309,6 +360,7 @@ export type ExecutionHostControl =
   | DeleteSessionControl
   | DeliverInputControl
   | PrepareWorkspaceControl
+  | MaterializeWorkspaceControl
   | StartPromptControl
   | ObjectDataCommand
   | RuntimeEventAckControl;
@@ -352,6 +404,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "getWorkspaceDiff") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
+  if (operation === "sendWorkspaceMaterialization") return 10_000;
   return 5_000;
 }
 
@@ -376,7 +429,27 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       kind: "command",
       payload: {
         operation: payload.operation,
-        arguments: [parseWorkspacePreparation(args[0])],
+        arguments: [parseWorkspaceCommand(args[0], "workspace.prepare")],
+      },
+    };
+  }
+  if (payload?.operation === "sendWorkspaceMaterialization") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+    )
+      throw new Error(
+        "Invalid execution-host workspace materialization arguments",
+      );
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], parseMaterialization(args[1])],
       },
     };
   }
