@@ -538,6 +538,12 @@ commits owner and frozen input under an assignment. The host canonicalizes
 the physical root, checks the source and exact commit, and accepts at most one
 writer for the root. Its successful receipt supplies an opaque handle.
 
+After workspace preparation, one manager worker publishes the frozen input
+capture under a PostgreSQL lease on that capture. Renew the lease and verify
+current Run and grant authority before each object and before reserving
+materialization. Another worker can resume after expiry using the original
+object identities and digests. A busy upload leaves the bound Run waiting.
+
 | Mode | Physical ownership and compatibility |
 |---|---|
 | Own Git worktree | Private project/host cache and a fresh writable Run branch at the pinned commit. A moved ref is irrelevant to that Run. An unavailable commit prevents checkout. |

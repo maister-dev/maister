@@ -7108,6 +7108,17 @@ export const workspaceInputCaptures = pgTable(
   }),
 );
 
+export const workspaceInputPublicationLeases = pgTable(
+  "workspace_input_publication_leases",
+  {
+    workspaceId: text("workspace_id")
+      .primaryKey()
+      .references(() => workspaceInputCaptures.workspaceId, { onDelete: "cascade" }),
+    token: uuid("token").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+);
+
 // ADR-141 (migration 0106): append-only branch-sync attempt ledger, one row per
 // sync/resolver attempt on a run. Shaped like node_attempts — `phase` is the
 // single plain-text lifecycle column (TS-only enum, NO DB CHECK), written BEFORE

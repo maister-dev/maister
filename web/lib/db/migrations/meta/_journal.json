@@ -3326,6 +3326,13 @@
       "when": 1796372860373,
       "tag": "0478_stage_d_addressed_run_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 479,
+      "version": "7",
+      "when": 1796372860374,
+      "tag": "0479_stage_d_workspace_input_publication",
+      "breakpoints": true
     }
   ]
 }
