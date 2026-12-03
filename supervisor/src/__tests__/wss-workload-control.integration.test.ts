@@ -1,9 +1,11 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
@@ -20,8 +22,34 @@ import {
   waitFor,
 } from "./_fixtures/boot-host";
 
+const exec = promisify(execFile);
+
 it("recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
+  const repository = join(root, "fixture-repository");
+  await exec("git", ["init", "-b", "main", repository]);
+  await writeFile(join(repository, "tracked.txt"), "original text\n", "utf8");
+  await exec("git", ["add", "tracked.txt"], { cwd: repository });
+  await exec(
+    "git",
+    [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "-m",
+      "fixture",
+    ],
+    { cwd: repository },
+  );
+  const commit = (
+    await exec("git", ["rev-parse", "HEAD"], { cwd: repository })
+  ).stdout.trim();
+  vi.stubEnv(
+    "MAISTER_WORKSPACE_REPOSITORIES",
+    JSON.stringify({ fixture: repository }),
+  );
   const host = await bootHost({
     runtimeRoot: root,
     fixtureArgs: ["--hang", "--hang-permission", "--lines", "1"],
@@ -42,6 +70,8 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "getCommandReceipt",
       "sendWorkspacePreparation",
       "getWorkspaceCommandReceipt",
+      "getWorkspaceStatus",
+      "getWorkspaceDiff",
       "streamRuntimeEvents",
       "acknowledgeRuntimeEvents",
     ],
@@ -108,7 +138,12 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
             assignmentId: randomUUID(),
             assignmentEpoch: 1,
           },
-          payload: { mode: "emptyDirectory", inputDigest: "e".repeat(64) },
+          payload: {
+            mode: "ownWorktree",
+            repositoryId: "fixture",
+            commit,
+            inputDigest: "e".repeat(64),
+          },
         },
       ],
     };
@@ -162,23 +197,63 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       const [message] = await exchange(recovered, nextLease, payload);
       return readWssReply(decodeControlJson(message)).payload.result;
     };
+    const readPrepared = () =>
+      invoke({
+        operation: "getWorkspaceCommandReceipt",
+        arguments: [prepareId],
+      });
     await vi.waitFor(async () => {
-      expect(
-        await invoke({
-          operation: "getWorkspaceCommandReceipt",
-          arguments: [prepareId],
-        }),
-      ).toMatchObject({
+      expect(await readPrepared()).toMatchObject({
         status: 200,
         body: {
           commandId: prepareId,
           phase: "completed",
           result: {
-            workspace: { mode: "emptyDirectory", observedCommit: null },
+            workspace: { mode: "ownWorktree", observedCommit: commit },
           },
         },
       });
     });
+    const prepared = (await readPrepared()).body as {
+      result: { workspace: { handle: string; generation: number } };
+    };
+    const { handle, generation } = prepared.result.workspace;
+    expect(
+      await invoke({
+        operation: "getWorkspaceStatus",
+        arguments: [handle, generation],
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { workspace: { handle, generation } },
+    });
+    const worktree = host.hostState.getWorkspace(handle);
+    if (!worktree) throw new Error("Expected the prepared Git worktree");
+    await writeFile(
+      join(worktree.realPath, "tracked.txt"),
+      "changed text\n",
+      "utf8",
+    );
+    const diff = await invoke({
+      operation: "getWorkspaceDiff",
+      arguments: [handle, { generation, base: commit }],
+    });
+    expect(diff).toMatchObject({
+      status: 200,
+      body: {
+        generation,
+        object: {
+          objectId: expect.any(String),
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        },
+      },
+    });
+    const diffObject = (diff.body as { object: { objectId: string } }).object;
+    const bytes = await fetch(
+      `${host.url}/runtime-objects/${diffObject.objectId}/content`,
+    );
+    expect(bytes.status).toBe(200);
+    expect(await bytes.text()).toContain("+changed text");
     expect(await invoke(create)).toMatchObject({
       status: 201,
       body: { sessionId },

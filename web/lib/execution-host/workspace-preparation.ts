@@ -18,6 +18,7 @@ import type { Db, ExecutionDbTransaction } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { WorkspaceInputFile } from "./workspace-inputs";
+import type { ExecutionHostRead } from "../../../runtime/execution-host-reads";
 
 import { randomUUID } from "node:crypto";
 
@@ -31,9 +32,12 @@ import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint
 import { encodeWorkspaceInputCapture } from "./workspace-input-capture";
 import { hostForAssignment } from "./resolver";
 import { lockCurrentSessionAssignment } from "./session-binding";
+import { WorkspaceEvidenceObjectSchema, WorkspaceStatusSchema } from "./workspace-prepare-schema";
 
 import { executionAssignments, runs, workspaceInputCaptures, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
+import { supervisorErrorToMaister } from "@/lib/supervisor-client";
 
 const log = pino({ name: "workspace-capture", level: process.env.LOG_LEVEL ?? "info" });
 
@@ -193,11 +197,49 @@ export async function lockWorkspaceCaptureSource(
   return assignment;
 }
 
+type RetainedWorkspaceTransport = Pick<
+  ExecutionHostTransport,
+  | "getWorkspaceStatus"
+  | "getWorkspaceDiff"
+  | "getWorkspaceReviewFingerprint"
+  | "getWorkspaceRepositoryFiles"
+  | "getWorkspaceChangePreview"
+  | "getWorkspacePublicationTarget"
+  | "getWorkspacePullRequest"
+  | "getWorkspaceLog"
+>;
+
+function outboundWorkspaceReader(hostId: string): RetainedWorkspaceTransport {
+  async function read(request: ExecutionHostRead): Promise<unknown> {
+    const dispatch = applicationLifecycle()?.readExecutionHost;
+    if (!dispatch)
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host gateway is unavailable", {
+        details: { reason: "host_channel_unavailable", hostId },
+      });
+    const result = await dispatch(hostId, request);
+    if (result.status !== 200)
+      throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
+    return result.body;
+  }
+  return {
+    async getWorkspaceStatus(handle, generation) {
+      return WorkspaceStatusSchema.parse(await read({
+        operation: "getWorkspaceStatus", arguments: [handle, generation],
+      }));
+    },
+    async getWorkspaceDiff(handle, query) {
+      return WorkspaceEvidenceObjectSchema.parse(await read({
+        operation: "getWorkspaceDiff", arguments: [handle, query],
+      }));
+    },
+  };
+}
+
 async function resolveAddressedWorkspaceRead(
   db: Db,
   workspace: RetainedWorkspaceRead,
   transport: ExecutionHostTransport,
-): Promise<{ handle: string; generation: number; transport: ExecutionHostTransport }> {
+): Promise<{ handle: string; generation: number; transport: RetainedWorkspaceTransport }> {
   if (
     workspace.ownershipKind !== "host_owned" ||
     workspace.removedAt ||
@@ -221,6 +263,11 @@ async function resolveAddressedWorkspaceRead(
     },
     { transport },
   );
+  if (host.kind === "outbound") return {
+    handle: workspace.executionWorkspaceId,
+    generation: workspace.workspaceGeneration,
+    transport: outboundWorkspaceReader(host.id),
+  };
   if (!usesHostWorkspacePreparation(host))
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",

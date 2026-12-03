@@ -25,7 +25,7 @@ import type {
 import { randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -45,6 +45,7 @@ import {
   executionAssignments,
   executionCommands,
   executionHosts,
+  workspaces,
 } from "@/lib/db/schema";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
@@ -53,7 +54,11 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { retainedWorkspacePrepareRequest } from "@/lib/execution-host/workspace-prepare-delivery";
-import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import {
+  WorkspaceEvidenceObjectSchema,
+  WorkspacePrepareAcceptanceSchema,
+  WorkspaceStatusSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
 import {
   attachWssOffer,
   closeWssAttachment,
@@ -126,6 +131,35 @@ export function createExecutionHostWssGateway(
     hostId: string,
     request: ExecutionHostRead,
   ): Promise<void> {
+    if (
+      request.operation === "getWorkspaceStatus" ||
+      request.operation === "getWorkspaceDiff"
+    ) {
+      const handle = request.arguments[0];
+      const generation =
+        request.operation === "getWorkspaceStatus"
+          ? request.arguments[1]
+          : request.arguments[1].generation;
+      const [owner] = await db
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(
+          and(
+            eq(workspaces.executionHostId, hostId),
+            eq(workspaces.executionWorkspaceId, handle),
+            eq(workspaces.workspaceGeneration, generation),
+            eq(workspaces.ownershipKind, "host_owned"),
+            isNull(workspaces.removedAt),
+          ),
+        )
+        .limit(1);
+      if (!owner)
+        throw unavailable(
+          "execution_host_workspace_not_owned",
+          "The host does not retain this workspace generation",
+        );
+      return;
+    }
     if (request.operation === "streamRuntimeEvents")
       throw unavailable(
         "execution_host_event_lane_required",
@@ -376,7 +410,34 @@ export function createExecutionHostWssGateway(
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
     await assertReadOwner(lease.hostId, request);
-    return dispatchLocal(lease, request);
+    const result = await dispatchLocal(lease, request);
+    if (request.operation === "getWorkspaceStatus" && result.status === 200) {
+      const status = WorkspaceStatusSchema.safeParse(result.body);
+      const [handle, generation] = request.arguments;
+      if (
+        !status.success ||
+        status.data.workspace.handle !== handle ||
+        status.data.workspace.generation !== generation
+      )
+        throw new MaisterError(
+          "ACP_PROTOCOL",
+          "Workspace status identifies a different retained workspace",
+        );
+      await assertReadOwner(lease.hostId, request);
+    }
+    if (request.operation === "getWorkspaceDiff" && result.status === 200) {
+      const object = WorkspaceEvidenceObjectSchema.safeParse(result.body);
+      if (
+        !object.success ||
+        object.data.generation !== request.arguments[1].generation
+      )
+        throw new MaisterError(
+          "ACP_PROTOCOL",
+          "Workspace evidence identifies a different retained workspace generation",
+        );
+      await assertReadOwner(lease.hostId, request);
+    }
+    return result;
   }
 
   async function dispatchLocal(

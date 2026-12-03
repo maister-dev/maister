@@ -7,6 +7,8 @@ export const executionHostReadOperations = [
   ...executionHostPollReadOperations,
   "getCommandReceipt",
   "getWorkspaceCommandReceipt",
+  "getWorkspaceStatus",
+  "getWorkspaceDiff",
   "streamRuntimeEvents",
 ] as const;
 export type ExecutionHostReadOperation =
@@ -20,6 +22,14 @@ export type ExecutionHostRead =
   | {
       operation: "getWorkspaceCommandReceipt";
       arguments: [commandId: string, eventId?: string];
+    }
+  | {
+      operation: "getWorkspaceStatus";
+      arguments: [handle: string, generation: number];
+    }
+  | {
+      operation: "getWorkspaceDiff";
+      arguments: [handle: string, query: WorkspaceDiffQuery];
     }
   | {
       operation: "streamRuntimeEvents";
@@ -105,6 +115,50 @@ export function controlContext(value: unknown, kind: "command" | "reply") {
   };
 }
 
+function readWorkspaceDiffQuery(value: unknown): WorkspaceDiffQuery {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).some(
+      (key) =>
+        !["generation", "base", "head", "checkpointId", "format"].includes(key),
+    )
+  )
+    throw new Error("Invalid execution-host workspace diff query");
+  const generation = "generation" in value ? value.generation : undefined;
+  const base = "base" in value ? value.base : undefined;
+  const head = "head" in value ? value.head : undefined;
+  const checkpointId = "checkpointId" in value ? value.checkpointId : undefined;
+  const format = "format" in value ? value.format : undefined;
+  if (
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1 ||
+    (base !== undefined &&
+      (typeof base !== "string" || !GIT_OBJECT_ID.test(base))) ||
+    (head !== undefined &&
+      (typeof head !== "string" || !GIT_OBJECT_ID.test(head))) ||
+    (checkpointId !== undefined &&
+      (typeof checkpointId !== "string" ||
+        !executionHostCommandIdPattern.test(checkpointId))) ||
+    (checkpointId !== undefined &&
+      (base !== undefined || head !== undefined)) ||
+    (format !== undefined &&
+      (format !== "review" ||
+        (base === undefined && checkpointId === undefined) ||
+        head !== undefined))
+  )
+    throw new Error("Invalid execution-host workspace diff bounds");
+  return {
+    generation,
+    ...(base === undefined ? {} : { base }),
+    ...(head === undefined ? {} : { head }),
+    ...(checkpointId === undefined ? {} : { checkpointId }),
+    ...(format === undefined ? {} : { format }),
+  };
+}
+
 export function readCommand(value: unknown): ExecutionHostReadCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
@@ -163,6 +217,34 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
         payload: { operation, arguments: [args[0], args[1]] },
       };
   }
+  if (
+    operation === "getWorkspaceStatus" &&
+    args.length === 2 &&
+    typeof args[0] === "string" &&
+    /^ws_[a-f0-9]{32}$/u.test(args[0]) &&
+    typeof args[1] === "number" &&
+    Number.isSafeInteger(args[1]) &&
+    args[1] > 0
+  )
+    return {
+      ...context,
+      kind: "command",
+      payload: { operation, arguments: [args[0], args[1]] },
+    };
+  if (
+    operation === "getWorkspaceDiff" &&
+    args.length === 2 &&
+    typeof args[0] === "string" &&
+    /^ws_[a-f0-9]{32}$/u.test(args[0])
+  )
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation,
+        arguments: [args[0], readWorkspaceDiffQuery(args[1])],
+      },
+    };
   if (operation === "streamRuntimeEvents" && args.length === 1) {
     const cursor = exactRecord(args[0], ["streamId", "afterSequence"]);
     if (
@@ -198,6 +280,8 @@ export function readReply(value: unknown): ExecutionHostReadReply {
     operation !== "diagnostics" &&
     operation !== "getCommandReceipt" &&
     operation !== "getWorkspaceCommandReceipt" &&
+    operation !== "getWorkspaceStatus" &&
+    operation !== "getWorkspaceDiff" &&
     operation !== "streamRuntimeEvents"
   )
     throw new Error("Invalid execution-host read reply operation");
@@ -232,3 +316,6 @@ export function decodeControlJson(
     throw new Error("Execution-host control frame exceeds its limit");
   return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
 }
+import type { WorkspaceDiffQuery } from "./workspace-prepare";
+
+import { GIT_OBJECT_ID } from "./wait-head";

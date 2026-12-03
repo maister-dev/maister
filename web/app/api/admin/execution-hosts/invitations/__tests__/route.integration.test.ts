@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
 import { executionCommands, workspaces } from "@/lib/db/schema";
@@ -290,6 +290,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
     const hostSessionId = randomUUID();
+    const retainedHandle = asExecutionWorkspaceId(
+      "ws_" + randomUUID().replaceAll("-", ""),
+    );
+    const retainedBase = "1".repeat(40);
+    const retainedDiff = { objectId: randomUUID(), sha256: "d".repeat(64) };
+    let retainedStatusReads = 0;
     const cancellationFrames: unknown[] = [];
     const createFrames: unknown[] = [];
     const workspaceFrames: unknown[] = [];
@@ -393,6 +399,37 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       if (request.url === `/v1/commands/${workspaceCommandId}`) {
         response.end(
           JSON.stringify({ commandId: workspaceCommandId, phase: "completed" }),
+        );
+        return;
+      }
+      if (
+        request.url === `/v1/workspaces/${retainedHandle}/status?generation=1`
+      ) {
+        retainedStatusReads++;
+        response.end(
+          JSON.stringify({
+            workspace: {
+              handle: retainedHandle,
+              generation: 1,
+              mode: "emptyDirectory",
+              observedCommit: null,
+            },
+            workingTree: "nonGit",
+            headState: "nonGit",
+          }),
+        );
+        return;
+      }
+      if (
+        request.url ===
+        `/v1/workspaces/${retainedHandle}/diff?generation=1&base=${retainedBase}`
+      ) {
+        response.end(
+          JSON.stringify({
+            generation: 1,
+            baseCommit: retainedBase,
+            object: retainedDiff,
+          }),
         );
         return;
       }
@@ -608,8 +645,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       projectId: project.id,
       status: "Pending",
     });
+    const retainedRunId = await seedRun(database.db, {
+      projectId: project.id,
+      status: "Completed",
+    });
     const assignmentId = randomUUID();
     const preparationAssignmentId = randomUUID();
+    const retainedAssignmentId = randomUUID();
     const workspaceId = randomUUID();
     const nodeAttemptId = randomUUID();
     const createdAt = new Date();
@@ -664,6 +706,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         values (${assignmentId}, ${runId}, ${receipt.hostId}, 1, 'active', 'launch'),
           (${preparationAssignmentId}, ${prepareRunId}, ${receipt.hostId}, 1, 'active', 'launch')
       `);
+      await tx.execute(sql`
+        insert into execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason, ended_at, released_reason)
+        values (${retainedAssignmentId}, ${retainedRunId}, ${receipt.hostId}, 1, 'released', 'launch', now(), 'workspace-fixture')
+      `);
+      await tx.insert(workspaces).values({
+        id: randomUUID(),
+        runId: retainedRunId,
+        projectId: project.id,
+        branch: "retained-workspace-fixture",
+        ownershipKind: "host_owned",
+        executionHostId: receipt.hostId,
+        executionWorkspaceId: retainedHandle,
+        preparationAssignmentId: retainedAssignmentId,
+        workspaceGeneration: 1,
+        workspaceInputDigest: workspacePayload.inputDigest,
+      });
       await tx.execute(
         sql`update runs set execution_assignment_id=${assignmentId} where id=${runId}`,
       );
@@ -779,6 +837,36 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         workspaceCommandId,
       ),
     ).resolves.toBeUndefined();
+    await expect(
+      requestingGateway.read(receipt.hostId, {
+        operation: "getWorkspaceStatus",
+        arguments: [retainedHandle, 2],
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_workspace_not_owned" },
+    });
+    expect(retainedStatusReads).toBe(0);
+    const [retained] = await database.db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, retainedRunId));
+    if (!retained)
+      throw new Error("The released run must retain its workspace");
+    const { readAddressedWorkspaceDiff, readAddressedWorkspaceStatus } =
+      await import("@/lib/execution-host/workspace-preparation");
+    await expect(
+      readAddressedWorkspaceStatus(database.db, retained),
+    ).resolves.toMatchObject({
+      workspace: { handle: retainedHandle, generation: 1 },
+    });
+    expect(retainedStatusReads).toBe(1);
+    await expect(
+      readAddressedWorkspaceDiff(database.db, retained, { base: retainedBase }),
+    ).resolves.toEqual({
+      generation: 1,
+      baseCommit: retainedBase,
+      object: retainedDiff,
+    });
     expect(workspaceFrames).toEqual([
       {
         workspaceProtocol: 1,

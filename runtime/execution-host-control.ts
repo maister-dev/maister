@@ -328,6 +328,7 @@ export function executionHostControlTimeoutMs(
 ): number {
   if (operation === "createSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
+  if (operation === "getWorkspaceDiff") return 10_000;
   return 5_000;
 }
 

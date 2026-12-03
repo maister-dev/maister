@@ -16,6 +16,7 @@ import {
 import { ensureAdditionalExecutionHost, ensureLocalExecutionHost } from "./registrar";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { HOST_IDENTITY_MISMATCH_REASON } from "./types";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -221,6 +222,7 @@ export async function hostForAssignment(
   }
 
   if (host.kind === "outbound") {
+    if (await readActiveDeliveryLease(db, host.id)) return host;
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
       details: { reason: "host_channel_unavailable", hostKey: host.hostKey },
     });

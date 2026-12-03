@@ -26,6 +26,8 @@ The socket owner also starts the existing canonical event consumer when both WSS
 
 WSS supports addressed workspace preparation and versioned workspace receipts. The gateway reconstructs the prepare request from the existing assignment and command ledger. The connector supplies the verified workload identity on the private addressed request and checks that the acceptance points to the original command receipt.
 
+The Web workspace reader uses the original owner's active lease for retained status and Git diff requests. The socket owner requires the recorded workspace generation and checks it again before returning a successful response. The host seals the diff as an opaque object. Retrieval of its bytes over the outbound channel remains designed.
+
 The HTTPS read profile activates after three Upgrade-only refusals or timeouts and a fresh signed HTTPS offer. A healthy poll session stays on HTTPS. A reconnect within five minutes uses the observed fallback again. A later reconnect tries WSS first. Migration [0445](../../web/lib/db/migrations/0445_stage_d_delivery_nonces.sql) records single-use request proofs. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
 
 ## Process flows

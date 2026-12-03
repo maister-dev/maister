@@ -45,6 +45,20 @@ function workloadReadPath(request: ExecutionHostRead): string {
         eventId === undefined ? "" : `?eventId=${encodeURIComponent(eventId)}`;
       return `/v1/commands/${encodeURIComponent(commandId)}${suffix}`;
     }
+    case "getWorkspaceStatus": {
+      const [handle, generation] = request.arguments;
+      return `/v1/workspaces/${encodeURIComponent(handle)}/status?generation=${generation}`;
+    }
+    case "getWorkspaceDiff": {
+      const [handle, { generation, base, head, checkpointId, format }] =
+        request.arguments;
+      const query = new URLSearchParams({ generation: String(generation) });
+      if (base !== undefined) query.set("base", base);
+      if (head !== undefined) query.set("head", head);
+      if (checkpointId !== undefined) query.set("checkpointId", checkpointId);
+      if (format !== undefined) query.set("format", format);
+      return `/v1/workspaces/${encodeURIComponent(handle)}/diff?${query}`;
+    }
     case "streamRuntimeEvents": {
       const [{ streamId, afterSequence }] = request.arguments;
       const query = new URLSearchParams();
