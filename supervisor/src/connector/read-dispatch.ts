@@ -13,13 +13,15 @@ import { request as httpRequest } from "node:http";
 
 import pino from "pino";
 
+import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import {
   decodeControlJson,
   HOST_CONTROL_MAX_BYTES,
+  HOST_WSS_MAX_BYTES,
 } from "../../../runtime/execution-host-reads";
 import {
   executionHostControlTimeoutMs,
-  executionHostSessionOperations,
+  executionHostLedgerOperations,
   readWssCommand,
 } from "../../../runtime/execution-host-control";
 
@@ -37,6 +39,19 @@ function workloadReadPath(request: ExecutionHostRead): string {
       return request.arguments[0] ? "/diagnostics?refresh=1" : "/diagnostics";
     case "getCommandReceipt":
       return `/commands/${encodeURIComponent(request.arguments[0])}`;
+    case "getWorkspaceCommandReceipt": {
+      const [commandId, eventId] = request.arguments;
+      const suffix =
+        eventId === undefined ? "" : `?eventId=${encodeURIComponent(eventId)}`;
+      return `/v1/commands/${encodeURIComponent(commandId)}${suffix}`;
+    }
+    case "streamRuntimeEvents": {
+      const [{ streamId, afterSequence }] = request.arguments;
+      const query = new URLSearchParams();
+      if (streamId !== null) query.set("streamId", streamId);
+      if (afterSequence !== null) query.set("afterSequence", afterSequence);
+      return `/runtime-events/page?${query}`;
+    }
   }
 }
 
@@ -50,11 +65,16 @@ export function privateRead(
 function privateControl(
   request: ExecutionHostControl,
   connection: AbortSignal,
+  hostKey?: string,
 ): Promise<ExecutionHostReadResult> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
   const { path, body } = workloadRequest(request);
+  const responseLimit =
+    request.operation === "streamRuntimeEvents"
+      ? HOST_CONTROL_MAX_BYTES + 1024
+      : maxBodyBytes;
   const signal = AbortSignal.any([
     connection,
     AbortSignal.timeout(
@@ -69,21 +89,24 @@ function privateControl(
         agent: false,
         signal,
         method: body === undefined ? "GET" : "POST",
-        ...(body === undefined
-          ? {}
-          : {
-              headers: {
+        headers: {
+          ...(hostKey === undefined
+            ? {}
+            : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
+          ...(body === undefined
+            ? {}
+            : {
                 "content-type": "application/json",
                 "content-length": Buffer.byteLength(body),
-              },
-            }),
+              }),
+        },
       },
       (response) => {
         let bytes = 0;
         const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
-          if (bytes > maxBodyBytes)
+          if (bytes > responseLimit)
             response.destroy(
               new Error("Workload read exceeds the control response limit"),
             );
@@ -97,6 +120,19 @@ function privateControl(
             return;
           }
           try {
+            if (
+              request.operation === "sendWorkspacePreparation" &&
+              status === 202 &&
+              response.headers.location !==
+                `/v1/commands/${request.arguments[0].command.id}`
+            ) {
+              reject(
+                new Error(
+                  "Workload acceptance does not identify its workspace receipt",
+                ),
+              );
+              return;
+            }
             const body: unknown =
               bytes === 0
                 ? null
@@ -133,6 +169,16 @@ function workloadRequest(request: ExecutionHostControl): {
   body?: string;
 } {
   switch (request.operation) {
+    case "sendWorkspacePreparation":
+      return {
+        path: "/v1/workspaces/prepare",
+        body: JSON.stringify(request.arguments[0]),
+      };
+    case "acknowledgeRuntimeEvents":
+      return {
+        path: "/runtime-events/ack",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "createSession":
       return { path: "/sessions", body: JSON.stringify(request.arguments[0]) };
     case "cancelPrompt":
@@ -164,6 +210,7 @@ export function bindWorkloadControl(
       effectiveOperations: readonly string[];
     }>
   >,
+  hostKey: string,
 ): void {
   const inFlight = new Map<string, string>();
   const disconnected = new AbortController();
@@ -200,10 +247,14 @@ export function bindWorkloadControl(
           throw new Error("Execution host read is outside the active scope");
         let result: ExecutionHostReadResult;
         try {
-          result = await privateControl(command.payload, disconnected.signal);
+          result = await privateControl(
+            command.payload,
+            disconnected.signal,
+            hostKey,
+          );
         } catch (error) {
           if (
-            executionHostSessionOperations.some(
+            executionHostLedgerOperations.some(
               (operation) => operation === command.payload.operation,
             )
           ) {
@@ -234,7 +285,11 @@ export function bindWorkloadControl(
           payload: { operation: command.payload.operation, result },
         };
         const encoded = JSON.stringify(reply);
-        if (Buffer.byteLength(encoded) > HOST_CONTROL_MAX_BYTES)
+        const limit =
+          command.payload.operation === "streamRuntimeEvents"
+            ? HOST_WSS_MAX_BYTES
+            : HOST_CONTROL_MAX_BYTES;
+        if (Buffer.byteLength(encoded) > limit)
           throw new Error(
             "Execution host read reply exceeds the control response limit",
           );

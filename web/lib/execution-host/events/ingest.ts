@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Logger } from "pino";
 import type { Db } from "@/lib/execution-host/db";
+import type { ActiveDeliveryLease } from "../enrollment/session-lease";
 
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -26,6 +27,7 @@ import { hasNativeOutputCommand } from "../runtime-object-intent";
 import { carriesWorkspaceGitEvidence, hasRetainedWorkspaceGitOwner, workspaceGitEvidence } from "../workspace-git-evidence";
 
 import { encodeJsonbSafe } from "./jsonb-safe";
+import { lockEventDeliveryLease } from "./outbound-delivery";
 import { seedCanonicalProjectionConsumers } from "./projection-consumers";
 import { runEventWakeBus } from "./run-wake";
 
@@ -1102,12 +1104,14 @@ async function ingestPreparedBatch(input: {
   executionHostId: string;
   items: PreparedEnvelope[];
   claim?: RuntimeEventBatchClaim;
+  delivery?: ActiveDeliveryLease;
   now: Date;
 }): Promise<BatchOutcome> {
   const { items, now } = input;
   const first = items[0]!.envelope;
 
   return input.db.transaction(async (tx) => {
+    if (input.delivery) await lockEventDeliveryLease(tx, input.delivery);
     const stream = await lockOrCreateStream(tx, {
       executionHostId: input.executionHostId,
       envelope: first,
@@ -1590,6 +1594,7 @@ async function ingestWithRecovery(input: {
   executionHostId: string;
   items: PreparedEnvelope[];
   claim?: RuntimeEventBatchClaim;
+  delivery?: ActiveDeliveryLease;
   now: Date;
   logger?: Logger;
 }): Promise<BatchOutcome> {
@@ -1676,6 +1681,7 @@ async function ingestWithRecovery(input: {
       executionHostId: input.executionHostId,
       envelope,
       sqlState,
+      delivery: input.delivery,
       now: input.now,
       logger: input.logger,
     });
@@ -1691,6 +1697,7 @@ export async function ingestRuntimeEventBatch(input: {
   executionHostId: string;
   envelopes: readonly unknown[];
   claim?: RuntimeEventBatchClaim;
+  delivery?: ActiveDeliveryLease;
   now?: Date;
   logger?: Logger;
 }): Promise<RuntimeEventBatchResult> {
@@ -1743,6 +1750,7 @@ export async function ingestRuntimeEventBatch(input: {
     executionHostId: input.executionHostId,
     items,
     claim: input.claim,
+    delivery: input.delivery,
     now,
     logger: input.logger,
   });
@@ -1874,12 +1882,14 @@ async function quarantineUnstorableEvent(input: {
   executionHostId: string;
   envelope: RuntimeEventEnvelope;
   sqlState: string;
+  delivery?: ActiveDeliveryLease;
   now: Date;
   logger?: Logger;
 }): Promise<BatchOutcome> {
   const { envelope, now } = input;
   const sequence = decimalSequence(envelope.sequence);
   const outcome = await input.db.transaction(async (tx) => {
+    if (input.delivery) await lockEventDeliveryLease(tx, input.delivery);
     const stream = await lockOrCreateStream(tx, {
       executionHostId: input.executionHostId,
       envelope,

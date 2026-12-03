@@ -6,6 +6,8 @@ export const executionHostPollReadOperations = [
 export const executionHostReadOperations = [
   ...executionHostPollReadOperations,
   "getCommandReceipt",
+  "getWorkspaceCommandReceipt",
+  "streamRuntimeEvents",
 ] as const;
 export type ExecutionHostReadOperation =
   (typeof executionHostReadOperations)[number];
@@ -14,7 +16,17 @@ export type ExecutionHostRead =
   | { operation: "health"; arguments: [] }
   | { operation: "capabilities"; arguments: [] }
   | { operation: "diagnostics"; arguments: [refresh: boolean] }
-  | { operation: "getCommandReceipt"; arguments: [commandId: string] };
+  | { operation: "getCommandReceipt"; arguments: [commandId: string] }
+  | {
+      operation: "getWorkspaceCommandReceipt";
+      arguments: [commandId: string, eventId?: string];
+    }
+  | {
+      operation: "streamRuntimeEvents";
+      arguments: [
+        cursor: { streamId: string | null; afterSequence: string | null },
+      ];
+    };
 export type ExecutionHostReadResult = Readonly<{
   status: number;
   body: unknown;
@@ -38,10 +50,20 @@ export type ExecutionHostReadReply = ControlContext & {
 };
 
 export const HOST_CONTROL_MAX_BYTES = 1024 * 1024;
+// A durable outbox event may itself occupy the full event-page byte budget.
+export const HOST_WSS_MAX_BYTES = HOST_CONTROL_MAX_BYTES + 4_096;
 const identifier = /^[A-Za-z0-9_-]{1,128}$/u;
 const generation = /^[1-9][0-9]{0,18}$/u;
 export const executionHostCommandIdPattern =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
+
+export function isRuntimeEventWatermark(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(0|[1-9][0-9]{0,18})$/u.test(value) &&
+    BigInt(value) <= 9_223_372_036_854_775_807n
+  );
+}
 
 export function exactRecord(
   input: unknown,
@@ -119,6 +141,49 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
       kind: "command",
       payload: { operation, arguments: [args[0]] },
     };
+  if (
+    operation === "getWorkspaceCommandReceipt" &&
+    typeof args[0] === "string" &&
+    executionHostCommandIdPattern.test(args[0])
+  ) {
+    if (args.length === 1)
+      return {
+        ...context,
+        kind: "command",
+        payload: { operation, arguments: [args[0]] },
+      };
+    if (
+      args.length === 2 &&
+      typeof args[1] === "string" &&
+      executionHostCommandIdPattern.test(args[1])
+    )
+      return {
+        ...context,
+        kind: "command",
+        payload: { operation, arguments: [args[0], args[1]] },
+      };
+  }
+  if (operation === "streamRuntimeEvents" && args.length === 1) {
+    const cursor = exactRecord(args[0], ["streamId", "afterSequence"]);
+    if (
+      cursor &&
+      (cursor.streamId === null ||
+        (typeof cursor.streamId === "string" &&
+          executionHostCommandIdPattern.test(cursor.streamId))) &&
+      (cursor.afterSequence === null ||
+        isRuntimeEventWatermark(cursor.afterSequence))
+    )
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation,
+          arguments: [
+            { streamId: cursor.streamId, afterSequence: cursor.afterSequence },
+          ],
+        },
+      };
+  }
   throw new Error("Execution-host read operation or arguments unavailable");
 }
 
@@ -131,7 +196,9 @@ export function readReply(value: unknown): ExecutionHostReadReply {
     operation !== "health" &&
     operation !== "capabilities" &&
     operation !== "diagnostics" &&
-    operation !== "getCommandReceipt"
+    operation !== "getCommandReceipt" &&
+    operation !== "getWorkspaceCommandReceipt" &&
+    operation !== "streamRuntimeEvents"
   )
     throw new Error("Invalid execution-host read reply operation");
   if (
@@ -154,13 +221,14 @@ export function readReply(value: unknown): ExecutionHostReadReply {
 
 export function decodeControlJson(
   data: Buffer | ArrayBuffer | Buffer[],
+  maxBytes = HOST_CONTROL_MAX_BYTES,
 ): unknown {
   const bytes = Array.isArray(data)
     ? Buffer.concat(data)
     : Buffer.isBuffer(data)
       ? data
       : Buffer.from(data);
-  if (bytes.length > HOST_CONTROL_MAX_BYTES)
+  if (bytes.length > maxBytes)
     throw new Error("Execution-host control frame exceeds its limit");
   return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
 }

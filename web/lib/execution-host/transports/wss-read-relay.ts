@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import type {
   ExecutionHostRelayOperation,
-  ExecutionHostSessionRelay,
+  ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
 import type {
   ExecutionHostRead,
@@ -20,7 +20,7 @@ import { z } from "zod";
 
 import {
   executionHostControlTimeoutMs,
-  executionHostSessionOperations,
+  executionHostLedgerOperations,
 } from "../../../../runtime/execution-host-control";
 import { readCommand } from "../../../../runtime/execution-host-reads";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -39,8 +39,8 @@ const wakeChannel = EXECUTION_HOST_READ_WAKE_CHANNEL;
 const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
-const sessionRelaySchema = z.strictObject({
-  operation: z.enum(executionHostSessionOperations),
+const ledgerRelaySchema = z.strictObject({
+  operation: z.enum(executionHostLedgerOperations),
   arguments: z.tuple([z.guid()]),
 });
 
@@ -69,9 +69,9 @@ export function createWssReadRelay(
       lease: ActiveDeliveryLease,
       request: ExecutionHostRead,
     ) => Promise<ExecutionHostReadResult>;
-    dispatchSessionCommandLocal: (
+    dispatchLedgerCommandLocal: (
       lease: ActiveDeliveryLease,
-      request: ExecutionHostSessionRelay,
+      request: ExecutionHostLedgerRelay,
     ) => Promise<ExecutionHostReadResult>;
     createListener?: () => Client;
   }>,
@@ -136,11 +136,11 @@ export function createWssReadRelay(
         await report(row, null);
         return;
       }
-      const sessionCommand = sessionRelaySchema.safeParse(row.request);
+      const sessionCommand = ledgerRelaySchema.safeParse(row.request);
       if (sessionCommand.success) {
         await report(
           row,
-          await input.dispatchSessionCommandLocal(lease, sessionCommand.data),
+          await input.dispatchLedgerCommandLocal(lease, sessionCommand.data),
         );
         return;
       }

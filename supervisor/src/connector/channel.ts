@@ -401,7 +401,8 @@ export async function runConnectorChannel(): Promise<void> {
               throw new Error("Session activation changed its transport");
             return active;
           });
-          if (connection) bindWorkloadControl(connection.socket, ready);
+          if (connection)
+            bindWorkloadControl(connection.socket, ready, workload.hostKey);
           const active = await ready;
           log.info(
             {

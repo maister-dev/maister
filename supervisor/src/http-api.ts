@@ -1,4 +1,5 @@
 import type { ImmutableObjectReference } from "../../runtime/command-evidence";
+import type { ServerResponse } from "node:http";
 import type { ReceiptAdmission } from "./outbox-budget";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
@@ -485,6 +486,27 @@ function parseRuntimeEventCursor(
   }
 
   return parsed.data;
+}
+
+async function waitForRuntimeEventAppend(
+  hostState: HostState,
+  streamId: string,
+  response: ServerResponse,
+): Promise<void> {
+  if (response.destroyed) return;
+  await new Promise<void>((resolve) => {
+    const stop = (): void => {
+      clearTimeout(deadline);
+      unsubscribe();
+      response.off("close", stop);
+      resolve();
+    };
+    const unsubscribe = hostState.subscribeRuntimeEvents((event) => {
+      if (event.streamId === streamId) stop();
+    });
+    const deadline = setTimeout(stop, 2_000);
+    response.once("close", stop);
+  });
 }
 
 async function findExecutablePath(binary: string): Promise<string | null> {
@@ -2595,6 +2617,40 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       { streamId, afterSequence, replayCount: firstPage.length },
       "runtime-event-stream-opened",
     );
+  });
+
+  app.get("/runtime-events/page", async (req, reply) => {
+    if (req.raw.socket.remoteAddress !== undefined) {
+      reply.status(404).send();
+      return;
+    }
+    const cursor = z.strictObject({
+      streamId: z.guid().optional(),
+      afterSequence: RuntimeEventSequenceSchema.optional(),
+    }).safeParse(req.query);
+    if (!cursor.success)
+      throw new SupervisorError("PRECONDITION", "Invalid runtime event page cursor", {
+        details: { reason: "invalid_event_sequence" },
+      });
+    const streamId = hostState.getRuntimeEventStreamId();
+    if (cursor.data.streamId && cursor.data.streamId !== streamId)
+      throw new SupervisorError("PRECONDITION", "Runtime event page names a different stream", {
+        details: { reason: "stream_identity_conflict" },
+      });
+    const afterSequence = cursor.data.afterSequence ?? null;
+    try {
+      let page = hostState.runtimeEventsAfter(streamId, afterSequence);
+      // Both the empty read and subscription run synchronously on the store's
+      // writer process. After wake, read the authoritative SQLite page again.
+      if (page.length === 0) {
+        await waitForRuntimeEventAppend(hostState, streamId, reply.raw);
+        if (reply.raw.destroyed) return reply;
+        page = hostState.runtimeEventsAfter(streamId, afterSequence);
+      }
+      return { streamId, events: page.map((row) => row.envelope) };
+    } catch (error) {
+      throw runtimeEventSupervisorError(error);
+    }
   });
 
   // ADR-167 D5 amendment: the same retained envelopes the SSE replay serves,

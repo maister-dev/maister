@@ -2,13 +2,16 @@ import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
 } from "./execution-host-reads";
+import type { WorkspaceAssignmentOwner } from "./workspace-prepare";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
+import { isWorkspaceAssignmentOwner } from "./workspace-prepare";
 import {
   controlContext,
   executionHostCommandIdPattern,
   exactRecord,
   executionHostReadOperations,
+  isRuntimeEventWatermark,
   readCommand,
   readReply,
 } from "./execution-host-reads";
@@ -224,26 +227,78 @@ type DeliverInputControl = Readonly<{
     >,
   ];
 }>;
-export const executionHostSessionOperations = [
+type PrepareWorkspaceControl = Readonly<{
+  operation: "sendWorkspacePreparation";
+  arguments: [
+    request: {
+      workspaceProtocol: 1;
+      command: { id: string; kind: "workspace.prepare"; issuedAt: string };
+      owner: WorkspaceAssignmentOwner;
+      payload: Record<string, unknown>;
+    },
+  ];
+}>;
+
+function parseWorkspacePreparation(
+  input: unknown,
+): PrepareWorkspaceControl["arguments"][0] {
+  const request = exactRecord(input, [
+    "workspaceProtocol",
+    "command",
+    "owner",
+    "payload",
+  ]);
+  const command = exactRecord(request?.command, ["id", "kind", "issuedAt"]);
+  const payload = request?.payload;
+  if (
+    request?.workspaceProtocol !== 1 ||
+    !isWorkspaceAssignmentOwner(request.owner) ||
+    command?.kind !== "workspace.prepare" ||
+    typeof command.id !== "string" ||
+    !executionHostCommandIdPattern.test(command.id) ||
+    typeof command.issuedAt !== "string" ||
+    command.issuedAt.length > 35 ||
+    !Number.isFinite(Date.parse(command.issuedAt)) ||
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload)
+  )
+    throw new Error("Invalid execution-host workspace preparation");
+  return {
+    workspaceProtocol: 1,
+    command: { id: command.id, kind: command.kind, issuedAt: command.issuedAt },
+    owner: request.owner,
+    payload: { ...payload },
+  };
+}
+
+export const executionHostLedgerOperations = [
   "cancelPrompt",
   "createSession",
   "deliverInput",
   "startPrompt",
+  "sendWorkspacePreparation",
 ] as const;
-export type ExecutionHostSessionOperation =
-  (typeof executionHostSessionOperations)[number];
+export type ExecutionHostLedgerOperation =
+  (typeof executionHostLedgerOperations)[number];
+type RuntimeEventAckControl = Readonly<{
+  operation: "acknowledgeRuntimeEvents";
+  arguments: [watermark: { streamId: string; throughSequence: string }];
+}>;
 export type ExecutionHostControl =
   | ExecutionHostRead
   | CancelPromptControl
   | CreateSessionControl
   | DeliverInputControl
-  | StartPromptControl;
-export type ExecutionHostSessionRelay = Readonly<{
-  operation: ExecutionHostSessionOperation;
+  | PrepareWorkspaceControl
+  | StartPromptControl
+  | RuntimeEventAckControl;
+export type ExecutionHostLedgerRelay = Readonly<{
+  operation: ExecutionHostLedgerOperation;
   arguments: [commandId: string];
 }>;
 export type ExecutionHostRelayOperation =
-  ExecutionHostRead | ExecutionHostSessionRelay;
+  ExecutionHostRead | ExecutionHostLedgerRelay;
 export type ExecutionHostControlCommand = Readonly<{
   kind: "command";
   sessionId: string;
@@ -264,7 +319,8 @@ export type ExecutionHostControlReply = Readonly<{
 
 export const executionHostWssOperations = [
   ...executionHostReadOperations,
-  ...executionHostSessionOperations,
+  ...executionHostLedgerOperations,
+  "acknowledgeRuntimeEvents",
 ] as const;
 
 export function executionHostControlTimeoutMs(
@@ -278,6 +334,46 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "sendWorkspacePreparation") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid execution-host workspace preparation arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [parseWorkspacePreparation(args[0])],
+      },
+    };
+  }
+  if (payload?.operation === "acknowledgeRuntimeEvents") {
+    const args = payload.arguments;
+    const watermark =
+      Array.isArray(args) && args.length === 1
+        ? exactRecord(args[0], ["streamId", "throughSequence"])
+        : undefined;
+    if (
+      !watermark ||
+      typeof watermark.streamId !== "string" ||
+      !executionHostCommandIdPattern.test(watermark.streamId) ||
+      !isRuntimeEventWatermark(watermark.throughSequence)
+    )
+      throw new Error("Invalid execution-host event acknowledgement");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "acknowledgeRuntimeEvents",
+        arguments: [
+          {
+            streamId: watermark.streamId,
+            throughSequence: watermark.throughSequence,
+          },
+        ],
+      },
+    };
+  }
   if (payload?.operation === "createSession") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1)
@@ -338,9 +434,12 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
 export function readWssReply(value: unknown): ExecutionHostControlReply {
   const { payload: body, ...context } = controlContext(value, "reply");
   const payload = exactRecord(body, ["operation", "result"]);
-  const operation = executionHostSessionOperations.find(
-    (name) => name === payload?.operation,
-  );
+  const operation =
+    payload?.operation === "acknowledgeRuntimeEvents"
+      ? payload.operation
+      : executionHostLedgerOperations.find(
+          (name) => name === payload?.operation,
+        );
   if (!operation) return readReply(value);
   const result = exactRecord(payload?.result, ["status", "body"]);
   if (

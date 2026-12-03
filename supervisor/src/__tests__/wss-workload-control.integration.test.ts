@@ -40,6 +40,10 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "deliverInput",
       "cancelPrompt",
       "getCommandReceipt",
+      "sendWorkspacePreparation",
+      "getWorkspaceCommandReceipt",
+      "streamRuntimeEvents",
+      "acknowledgeRuntimeEvents",
     ],
   };
   let manager: WebSocket | undefined;
@@ -56,7 +60,11 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     async function connect(currentLease: typeof lease) {
       const peer = once(server, "connection");
       connector = new WebSocket(url);
-      bindWorkloadControl(connector, Promise.resolve(currentLease));
+      bindWorkloadControl(
+        connector,
+        Promise.resolve(currentLease),
+        host.hostState.hostKey,
+      );
       [manager] = (await peer) as [WebSocket];
       return manager;
     }
@@ -80,6 +88,37 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       return pending;
     }
     const original = await connect(lease);
+
+    const preparedRunId = randomUUID();
+    const prepareId = randomUUID();
+    const prepare = {
+      operation: "sendWorkspacePreparation",
+      arguments: [
+        {
+          workspaceProtocol: 1,
+          command: {
+            id: prepareId,
+            kind: "workspace.prepare",
+            issuedAt: new Date().toISOString(),
+          },
+          owner: {
+            kind: "assignment",
+            hostKey: host.hostState.hostKey,
+            runId: preparedRunId,
+            assignmentId: randomUUID(),
+            assignmentEpoch: 1,
+          },
+          payload: { mode: "emptyDirectory", inputDigest: "e".repeat(64) },
+        },
+      ],
+    };
+    const [prepareFrame] = await exchange(original, lease, prepare);
+    expect(
+      readWssReply(decodeControlJson(prepareFrame)).payload.result,
+    ).toEqual({
+      status: 202,
+      body: { commandId: prepareId, state: "accepted" },
+    });
 
     const runId = randomUUID();
     const create = {
@@ -123,6 +162,23 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       const [message] = await exchange(recovered, nextLease, payload);
       return readWssReply(decodeControlJson(message)).payload.result;
     };
+    await vi.waitFor(async () => {
+      expect(
+        await invoke({
+          operation: "getWorkspaceCommandReceipt",
+          arguments: [prepareId],
+        }),
+      ).toMatchObject({
+        status: 200,
+        body: {
+          commandId: prepareId,
+          phase: "completed",
+          result: {
+            workspace: { mode: "emptyDirectory", observedCommit: null },
+          },
+        },
+      });
+    });
     expect(await invoke(create)).toMatchObject({
       status: 201,
       body: { sessionId },
@@ -172,6 +228,40 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       status: 200,
       body: { ok: true, replayed: true },
     });
+    const streamId = host.hostState.getRuntimeEventStreamId();
+    const firstPage = await invoke({
+      operation: "streamRuntimeEvents",
+      arguments: [{ streamId, afterSequence: null }],
+    });
+    expect(firstPage).toMatchObject({
+      status: 200,
+      body: {
+        streamId,
+        events: expect.arrayContaining([
+          expect.objectContaining({ streamId, runId }),
+        ]),
+      },
+    });
+    const throughSequence = host.hostState.runtimeEventsAfter(streamId, null)[0]
+      ?.sequence;
+    if (throughSequence === undefined)
+      throw new Error("Expected durable runtime events");
+    const acknowledge = {
+      operation: "acknowledgeRuntimeEvents",
+      arguments: [{ streamId, throughSequence }],
+    };
+    const confirmation = {
+      status: 200,
+      body: { streamId, acknowledgedThrough: throughSequence },
+    };
+    expect(await invoke(acknowledge)).toEqual(confirmation);
+    expect(await invoke(acknowledge)).toEqual(confirmation);
+    expect(
+      await invoke({
+        operation: "acknowledgeRuntimeEvents",
+        arguments: [{ streamId, throughSequence: "9223372036854775807" }],
+      }),
+    ).toMatchObject({ body: { details: { reason: "ack_beyond_emitted" } } });
     const command = envelope("session.cancel", {
       runId,
       hostKey: host.hostState.hostKey,

@@ -14,8 +14,8 @@ import type {
 import type {
   ExecutionHostControl,
   ExecutionHostControlCommand,
-  ExecutionHostSessionOperation,
-  ExecutionHostSessionRelay,
+  ExecutionHostLedgerOperation,
+  ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
 import type {
   ExecutionHostRead,
@@ -32,6 +32,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import {
   decodeControlJson,
   HOST_CONTROL_MAX_BYTES,
+  HOST_WSS_MAX_BYTES,
 } from "../../../../runtime/execution-host-reads";
 import {
   executionHostControlTimeoutMs,
@@ -49,6 +50,10 @@ import { readPromptRequest } from "@/lib/execution-host/command-request";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
+import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
+import { retainedWorkspacePrepareRequest } from "@/lib/execution-host/workspace-prepare-delivery";
+import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
   attachWssOffer,
   closeWssAttachment,
@@ -70,11 +75,12 @@ const maxSockets = 256;
 const maxReadsPerSocket = 16;
 const controlProtocol = "maister.execution-host.v1";
 const attachmentHeader = "X-Maister-Attachment-Id";
-const sessionCommandKinds = {
+const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
   createSession: "session.create",
   deliverInput: "session.input",
   startPrompt: "session.prompt",
+  sendWorkspacePreparation: "workspace.prepare",
 } as const;
 
 type PendingRead = {
@@ -114,12 +120,22 @@ export function createExecutionHostWssGateway(
   >();
   const cleanups = new Set<Promise<void>>();
   let draining = false;
+  let shutdownPromise: Promise<void> | undefined;
 
   async function assertReadOwner(
     hostId: string,
     request: ExecutionHostRead,
   ): Promise<void> {
-    if (request.operation !== "getCommandReceipt") return;
+    if (request.operation === "streamRuntimeEvents")
+      throw unavailable(
+        "execution_host_event_lane_required",
+        "Runtime event pages require the live delivery owner",
+      );
+    if (
+      request.operation !== "getCommandReceipt" &&
+      request.operation !== "getWorkspaceCommandReceipt"
+    )
+      return;
     const [owner] = await db
       .select({ id: executionCommands.id })
       .from(executionCommands)
@@ -144,7 +160,7 @@ export function createExecutionHostWssGateway(
   const server = new WebSocketServer({
     noServer: true,
     perMessageDeflate: false,
-    maxPayload: HOST_CONTROL_MAX_BYTES,
+    maxPayload: HOST_WSS_MAX_BYTES,
     handleProtocols: (protocols) =>
       protocols.has(controlProtocol) ? controlProtocol : false,
   });
@@ -175,14 +191,44 @@ export function createExecutionHostWssGateway(
     readers.set(attachment.attachmentId, { socket, pending });
     let checking = false;
     let renewing = false;
+    let eventsBound = false;
+    let stopEvents: (() => void) | undefined;
     let expectedPong: Buffer | undefined;
     const observe = setInterval(() => {
       if (checking || socket.readyState !== WebSocket.OPEN) return;
       checking = true;
       void wssAttachmentStatus(db, attachment)
-        .then((status) => {
-          if (status === "closed")
+        .then(async (status) => {
+          if (status === "closed") {
             socket.close(1008, "Session authority expired");
+            return;
+          }
+          if (status !== "active" || draining || eventsBound) return;
+          const lease = await readActiveDeliveryLease(db, attachment.hostId);
+          if (
+            !lease ||
+            lease.attachmentId !== attachment.attachmentId ||
+            !lease.effectiveOperations.includes("streamRuntimeEvents") ||
+            !lease.effectiveOperations.includes("acknowledgeRuntimeEvents")
+          )
+            return;
+          const [host] = await db
+            .select({ hostKey: executionHosts.hostKey })
+            .from(executionHosts)
+            .where(eq(executionHosts.id, attachment.hostId));
+          if (!host || draining || socket.readyState !== WebSocket.OPEN) return;
+          stopEvents = startRuntimeEventConsumer({
+            db,
+            executionHostId: attachment.hostId,
+            transport: createOutboundEventTransport({
+              db,
+              lease,
+              hostKey: host.hostKey,
+              request: (operation) => dispatchLocal(lease, operation),
+            }),
+            delivery: lease,
+          });
+          eventsBound = true;
         })
         .catch((error: unknown) => {
           log.error(
@@ -227,7 +273,15 @@ export function createExecutionHostWssGateway(
       void (async () => {
         if (binary)
           throw new Error("The execution control lane requires JSON text");
-        const frame = readWssReply(decodeControlJson(data));
+        const frame = readWssReply(decodeControlJson(data, HOST_WSS_MAX_BYTES));
+        const bytes = Array.isArray(data)
+          ? data.reduce((total, chunk) => total + chunk.length, 0)
+          : data.byteLength;
+        if (
+          frame.payload.operation !== "streamRuntimeEvents" &&
+          bytes > HOST_CONTROL_MAX_BYTES
+        )
+          throw new Error("Execution host control reply exceeds its limit");
         const waiting = pending.get(frame.correlationId);
         if (!waiting) {
           log.debug(
@@ -245,7 +299,9 @@ export function createExecutionHostWssGateway(
             "Execution host reply did not match the dispatched operation",
           );
         if (
-          waiting.command.payload.operation === "getCommandReceipt" &&
+          (waiting.command.payload.operation === "getCommandReceipt" ||
+            waiting.command.payload.operation ===
+              "getWorkspaceCommandReceipt") &&
           frame.payload.result.status === 200
         ) {
           const body = frame.payload.result.body;
@@ -298,6 +354,7 @@ export function createExecutionHostWssGateway(
       );
     });
     socket.once("close", () => {
+      stopEvents?.();
       readers.delete(attachment.attachmentId);
       for (const read of pending.values()) {
         clearTimeout(read.deadline);
@@ -395,12 +452,12 @@ export function createExecutionHostWssGateway(
     });
   }
 
-  async function resolveSessionCommand(
+  async function resolveLedgerCommand(
     hostId: string,
-    request: ExecutionHostSessionRelay,
+    request: ExecutionHostLedgerRelay,
   ) {
     const [commandId] = request.arguments;
-    const kind = sessionCommandKinds[request.operation];
+    const kind = ledgerCommandKinds[request.operation];
     const [owner] = await db
       .select({ command: executionCommands, hostKey: executionHosts.hostKey })
       .from(executionCommands)
@@ -431,25 +488,30 @@ export function createExecutionHostWssGateway(
         ),
       );
     const target = owner?.command.targetSessionId;
-    if (!owner || (!target && request.operation !== "createSession")) {
+    if (
+      !owner ||
+      (!target &&
+        request.operation !== "createSession" &&
+        request.operation !== "sendWorkspacePreparation")
+    ) {
       log.debug(
         { hostId, commandId, kind },
-        "execution host session command has no committed owner",
+        "execution host command has no committed owner",
       );
       throw unavailable(
         "execution_host_command_not_owned",
-        "The session command has no active assignment on this host",
+        "The command has no active assignment on this host",
       );
     }
     return { owner, target };
   }
 
-  async function dispatchSessionCommandLocal(
+  async function dispatchLedgerCommandLocal(
     lease: ActiveDeliveryLease,
-    request: ExecutionHostSessionRelay,
+    request: ExecutionHostLedgerRelay,
   ): Promise<ExecutionHostReadResult> {
     const hostId = lease.hostId;
-    const { owner, target } = await resolveSessionCommand(hostId, request);
+    const { owner, target } = await resolveLedgerCommand(hostId, request);
     const current = await readActiveDeliveryLease(db, hostId);
     if (
       !current ||
@@ -471,8 +533,14 @@ export function createExecutionHostWssGateway(
         assignmentId: command.executionAssignmentId,
         generation: lease.generation.toString(),
       },
-      "sending fenced execution host session command",
+      "sending fenced execution host command",
     );
+    if (request.operation === "sendWorkspacePreparation") {
+      return dispatchLocal(current, {
+        operation: request.operation,
+        arguments: [retainedWorkspacePrepareRequest(command, hostKey)],
+      });
+    }
     if (request.operation === "createSession") {
       const { envelope } = readCreateIntent(command, hostKey);
       return dispatchLocal(current, {
@@ -538,14 +606,14 @@ export function createExecutionHostWssGateway(
     });
   }
 
-  function unknownSessionOutcome(
-    operation: ExecutionHostSessionOperation,
+  function unknownCommandOutcome(
+    operation: ExecutionHostLedgerOperation,
     reason: string,
     cause?: unknown,
   ): MaisterError {
     return new MaisterError(
       "EXECUTOR_UNAVAILABLE",
-      "The execution host session command outcome requires reconciliation",
+      "The execution host command outcome requires reconciliation",
       {
         cause: cause instanceof Error ? cause : undefined,
         details: { transport: UNKNOWN_OUTCOME_TRANSPORT, reason, operation },
@@ -553,11 +621,11 @@ export function createExecutionHostWssGateway(
     );
   }
 
-  async function sendSessionCommand(
+  async function sendLedgerCommand(
     hostId: string,
-    request: ExecutionHostSessionRelay,
+    request: ExecutionHostLedgerRelay,
   ) {
-    const { target, owner } = await resolveSessionCommand(hostId, request);
+    const { target, owner } = await resolveLedgerCommand(hostId, request);
     // Validate the stored snapshot before asking a peer to deliver it.
     if (request.operation === "startPrompt")
       readPromptRequest(owner.command, owner.hostKey);
@@ -565,6 +633,8 @@ export function createExecutionHostWssGateway(
       readCreateIntent(owner.command, owner.hostKey);
     if (request.operation === "deliverInput")
       parsePermissionInput(owner.command.payload);
+    if (request.operation === "sendWorkspacePreparation")
+      retainedWorkspacePrepareRequest(owner.command, owner.hostKey);
     const lease = await readActiveDeliveryLease(db, hostId);
     if (
       !lease ||
@@ -573,15 +643,15 @@ export function createExecutionHostWssGateway(
     ) {
       throw unavailable(
         "execution_host_operation_unavailable",
-        "The active transport cannot deliver this session command",
+        "The active transport cannot deliver this command",
       );
     }
     const delivery =
       lease.gatewayId === gatewayId
-        ? dispatchSessionCommandLocal(lease, request)
+        ? dispatchLedgerCommandLocal(lease, request)
         : relay.request(hostId, lease, request);
     const result = await delivery.catch((cause: unknown) => {
-      throw unknownSessionOutcome(request.operation, "network", cause);
+      throw unknownCommandOutcome(request.operation, "network", cause);
     });
     if (result.status >= 400) {
       const refusal = supervisorErrorToMaister(
@@ -611,7 +681,7 @@ export function createExecutionHostWssGateway(
     hostId: string,
     commandId: string,
   ): Promise<{ cancelled: boolean }> {
-    const { result, target } = await sendSessionCommand(hostId, {
+    const { result, target } = await sendLedgerCommand(hostId, {
       operation: "cancelPrompt",
       arguments: [commandId],
     });
@@ -625,7 +695,7 @@ export function createExecutionHostWssGateway(
       !("cancelled" in body) ||
       typeof body.cancelled !== "boolean"
     ) {
-      throw unknownSessionOutcome("cancelPrompt", "invalid_cancellation_reply");
+      throw unknownCommandOutcome("cancelPrompt", "invalid_cancellation_reply");
     }
     return { cancelled: body.cancelled };
   }
@@ -634,7 +704,7 @@ export function createExecutionHostWssGateway(
     hostId: string,
     commandId: string,
   ): Promise<PromptAccepted> {
-    const { result } = await sendSessionCommand(hostId, {
+    const { result } = await sendLedgerCommand(hostId, {
       operation: "startPrompt",
       arguments: [commandId],
     });
@@ -648,7 +718,7 @@ export function createExecutionHostWssGateway(
       !("state" in body) ||
       body.state !== "accepted"
     ) {
-      throw unknownSessionOutcome("startPrompt", "invalid_prompt_reply");
+      throw unknownCommandOutcome("startPrompt", "invalid_prompt_reply");
     }
     return { commandId, state: "accepted" };
   }
@@ -657,7 +727,7 @@ export function createExecutionHostWssGateway(
     hostId: string,
     commandId: string,
   ): Promise<CreateSessionResult> {
-    const { result } = await sendSessionCommand(hostId, {
+    const { result } = await sendLedgerCommand(hostId, {
       operation: "createSession",
       arguments: [commandId],
     });
@@ -679,7 +749,7 @@ export function createExecutionHostWssGateway(
       ("steeringSupported" in body &&
         typeof body.steeringSupported !== "boolean")
     )
-      throw unknownSessionOutcome(
+      throw unknownCommandOutcome(
         "createSession",
         "invalid_session_create_reply",
       );
@@ -698,7 +768,7 @@ export function createExecutionHostWssGateway(
     hostId: string,
     commandId: string,
   ): Promise<InputDeliveryResult> {
-    const { result } = await sendSessionCommand(hostId, {
+    const { result } = await sendLedgerCommand(hostId, {
       operation: "deliverInput",
       arguments: [commandId],
     });
@@ -712,21 +782,46 @@ export function createExecutionHostWssGateway(
       !("replayed" in body) ||
       typeof body.replayed !== "boolean"
     )
-      throw unknownSessionOutcome("deliverInput", "invalid_input_reply");
+      throw unknownCommandOutcome("deliverInput", "invalid_input_reply");
     return { ok: true, replayed: body.replayed };
+  }
+
+  async function sendWorkspacePreparation(
+    hostId: string,
+    commandId: string,
+  ): Promise<void> {
+    const { result } = await sendLedgerCommand(hostId, {
+      operation: "sendWorkspacePreparation",
+      arguments: [commandId],
+    });
+    const accepted = WorkspacePrepareAcceptanceSchema.safeParse(result.body);
+    if (
+      result.status !== 202 ||
+      !accepted.success ||
+      accepted.data.commandId !== commandId
+    )
+      throw unknownCommandOutcome(
+        "sendWorkspacePreparation",
+        "invalid_workspace_acceptance",
+      );
   }
 
   const relay = createWssReadRelay({
     db,
     gatewayId,
     readLocal,
-    dispatchSessionCommandLocal,
+    dispatchLedgerCommandLocal,
     createListener,
   });
   async function read(
     hostId: string,
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
+    if (request.operation === "streamRuntimeEvents")
+      throw unavailable(
+        "execution_host_event_lane_required",
+        "Runtime event pages require the live delivery owner",
+      );
     if (draining)
       throw unavailable(
         "execution_host_gateway_draining",
@@ -805,7 +900,7 @@ export function createExecutionHostWssGateway(
     }
   }
 
-  async function shutdown(): Promise<void> {
+  async function closeGateway(): Promise<void> {
     draining = true;
     const closed = new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -826,11 +921,12 @@ export function createExecutionHostWssGateway(
   }
   return {
     upgrade,
-    shutdown,
+    shutdown: () => (shutdownPromise ??= closeGateway()),
     read,
     cancelPrompt,
     createSession,
     deliverInput,
+    sendWorkspacePreparation,
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
   };

@@ -40,6 +40,10 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     commandId: string,
   ) => Promise<{ ok: true; replayed: boolean }>;
+  prepareExecutionHostWorkspace?: (
+    hostId: string,
+    commandId: string,
+  ) => Promise<void>;
   subscribeExecutionHostReceive?: (
     gatewayId: string,
     wake: () => void,

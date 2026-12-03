@@ -299,6 +299,8 @@ export async function registerNodeRuntime(): Promise<void> {
     createExecutionHostSession: executionHostGateway.createSession,
     startExecutionHostPrompt: executionHostGateway.startPrompt,
     deliverExecutionHostInput: executionHostGateway.deliverInput,
+    prepareExecutionHostWorkspace:
+      executionHostGateway.sendWorkspacePreparation,
     subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
     quiesce: () => {
       // Stop and join workers and direct HTTP applications concurrently. Keep

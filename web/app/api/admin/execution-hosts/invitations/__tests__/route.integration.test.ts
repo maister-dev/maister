@@ -19,7 +19,7 @@ import { WebSocket } from "ws";
 import { sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
-import { executionCommands } from "@/lib/db/schema";
+import { executionCommands, workspaces } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { storePromptRequest } from "@/lib/execution-host/command-request";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
@@ -170,6 +170,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const unpairStatuses: number[] = [];
     let blockUpgrade = false;
     let blockedUpgrades = 0;
+    let socketGateway = gateway;
     const tls = httpsServer(
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
@@ -249,7 +250,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         );
         return;
       }
-      void gateway.upgrade(request, socket, head);
+      void socketGateway.upgrade(request, socket, head);
     });
     servers.push(tls);
     const tlsPort = await listenLoopback(tls);
@@ -278,13 +279,20 @@ it("recovers headless enrollment and rotation across certificate refusal and los
 
     const hostKey = "eh_" + randomUUID();
     const storeId = randomUUID();
+    const streamId = randomUUID();
+    const fixtureBootId = randomUUID();
+    const eventId = randomUUID();
+    let runtimeEvent: object | undefined;
+    const runtimeAcknowledgements: string[] = [];
     const commandId = randomUUID();
+    const workspaceCommandId = randomUUID();
     const cancellationId = randomUUID();
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
     const hostSessionId = randomUUID();
     const cancellationFrames: unknown[] = [];
     const createFrames: unknown[] = [];
+    const workspaceFrames: unknown[] = [];
     const inputFrames: unknown[] = [];
     const promptFrames: unknown[] = [];
     let promptReplyId = randomUUID();
@@ -302,7 +310,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const workload = httpServer((request, response) => {
       if (request.url === "/_workload/identity") {
         response.end(
-          JSON.stringify({ hostKey, storeId, bootId: "fixture-boot" }),
+          JSON.stringify({ hostKey, storeId, bootId: fixtureBootId }),
         );
         return;
       }
@@ -315,9 +323,77 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         response.end(JSON.stringify({ host: hostKey, probe: "fresh" }));
         return;
       }
+      if (request.url?.startsWith("/runtime-events/page?")) {
+        const cursor = new URL(request.url, origin).searchParams;
+        const publish = (): void => {
+          const events =
+            !cursor.has("afterSequence") && runtimeEvent ? [runtimeEvent] : [];
+          response.end(JSON.stringify({ streamId, events }));
+        };
+        if (!cursor.has("afterSequence") && runtimeEvent) publish();
+        else {
+          const wake = setTimeout(publish, 300);
+          response.once("close", () => clearTimeout(wake));
+        }
+        return;
+      }
+      if (request.url === "/runtime-events/ack") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          const input: { streamId: string; throughSequence: string } =
+            JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (input.streamId !== streamId) {
+            response.writeHead(409).end(
+              JSON.stringify({
+                code: "PRECONDITION",
+                message: "wrong fixture stream",
+              }),
+            );
+            return;
+          }
+          runtimeAcknowledgements.push(input.throughSequence);
+          if (runtimeAcknowledgements.length === 1) return;
+          response.end(
+            JSON.stringify({
+              streamId,
+              acknowledgedThrough: input.throughSequence,
+            }),
+          );
+        });
+        return;
+      }
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(JSON.stringify({ commandId, phase: "completed" }));
+        return;
+      }
+      if (
+        request.method === "POST" &&
+        request.url === "/v1/workspaces/prepare"
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          workspaceFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.writeHead(202, {
+            location: `/v1/commands/${workspaceCommandId}`,
+          });
+          response.end(
+            JSON.stringify({
+              commandId: workspaceCommandId,
+              state: "accepted",
+            }),
+          );
+        });
+        return;
+      }
+      if (request.url === `/v1/commands/${workspaceCommandId}`) {
+        response.end(
+          JSON.stringify({ commandId: workspaceCommandId, phase: "completed" }),
+        );
         return;
       }
       if (request.method === "POST" && request.url === "/sessions") {
@@ -528,9 +604,19 @@ it("recovers headless enrollment and rotation across certificate refusal and los
 
     const project = await seedProjectRow(database.db);
     const runId = await seedRun(database.db, { projectId: project.id });
+    const prepareRunId = await seedRun(database.db, {
+      projectId: project.id,
+      status: "Pending",
+    });
     const assignmentId = randomUUID();
+    const preparationAssignmentId = randomUUID();
+    const workspaceId = randomUUID();
     const nodeAttemptId = randomUUID();
     const createdAt = new Date();
+    const workspacePayload = {
+      mode: "emptyDirectory",
+      inputDigest: "e".repeat(64),
+    };
     const permissionResponse = {
       kind: "permission",
       action: "select",
@@ -575,8 +661,26 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       await declareStageDHostRegistryWriter(tx);
       await tx.execute(sql`
         insert into execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
-        values (${assignmentId}, ${runId}, ${receipt.hostId}, 1, 'active', 'launch')
+        values (${assignmentId}, ${runId}, ${receipt.hostId}, 1, 'active', 'launch'),
+          (${preparationAssignmentId}, ${prepareRunId}, ${receipt.hostId}, 1, 'active', 'launch')
       `);
+      await tx.execute(
+        sql`update runs set execution_assignment_id=${assignmentId} where id=${runId}`,
+      );
+      await tx.execute(
+        sql`update runs set execution_assignment_id=${preparationAssignmentId} where id=${prepareRunId}`,
+      );
+      await tx.insert(workspaces).values({
+        id: workspaceId,
+        runId: prepareRunId,
+        projectId: project.id,
+        branch: "outbound-workspace-fixture",
+        ownershipKind: "host_owned",
+        executionHostId: receipt.hostId,
+        preparationAssignmentId,
+        workspaceGeneration: 1,
+        workspaceInputDigest: workspacePayload.inputDigest,
+      });
       await tx.insert(executionCommands).values({
         id: commandId,
         runId,
@@ -603,6 +707,20 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         values (${cancellationId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.cancel',
           ${hostSessionId}, 'delivering', 1, 2)
       `);
+      await tx.insert(executionCommands).values({
+        id: workspaceCommandId,
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "workspace.prepare",
+        targetSessionId: workspaceId,
+        payload: workspacePayload,
+        state: "delivering",
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
       await tx.insert(executionCommands).values({
         id: permissionCommandId,
         runId,
@@ -654,6 +772,39 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       sessionId: hostSessionId,
       pid: 1001,
       acpSessionId: "acp-session",
+    });
+    await expect(
+      requestingGateway.sendWorkspacePreparation(
+        receipt.hostId,
+        workspaceCommandId,
+      ),
+    ).resolves.toBeUndefined();
+    expect(workspaceFrames).toEqual([
+      {
+        workspaceProtocol: 1,
+        command: {
+          id: workspaceCommandId,
+          kind: "workspace.prepare",
+          issuedAt: createdAt.toISOString(),
+        },
+        owner: {
+          kind: "assignment",
+          hostKey,
+          runId: prepareRunId,
+          assignmentId: preparationAssignmentId,
+          assignmentEpoch: 1,
+        },
+        payload: workspacePayload,
+      },
+    ]);
+    await expect(
+      requestingGateway.read(receipt.hostId, {
+        operation: "getWorkspaceCommandReceipt",
+        arguments: [workspaceCommandId],
+      }),
+    ).resolves.toEqual({
+      status: 200,
+      body: { commandId: workspaceCommandId, phase: "completed" },
     });
     expect(createFrames).toEqual([createEnvelope]);
     await expect(
@@ -717,6 +868,72 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         payload: {},
       },
     ]);
+    runtimeEvent = {
+      envelopeVersion: 1,
+      eventId,
+      hostKey,
+      hostBootId: fixtureBootId,
+      streamId,
+      sequence: "0",
+      runId,
+      assignmentId,
+      assignmentEpoch: 1,
+      hostSessionId,
+      eventType: "session.created",
+      occurredAt: createdAt.toISOString(),
+      payloadSchema: "maister.session.created.v1",
+      payload: {
+        sessionName: "default",
+        adapter: "claude",
+        acpSessionId: "acp-session",
+      },
+    };
+    const readCursor = async () =>
+      (
+        await database.pool.query<{
+          last_contiguous_sequence: string;
+          last_ack_confirmed_sequence: string | null;
+        }>(
+          `select last_contiguous_sequence, last_ack_confirmed_sequence
+        from execution_event_streams where execution_host_id=$1 and stream_id=$2`,
+          [receipt.hostId, streamId],
+        )
+      ).rows[0];
+    await vi.waitFor(() => expect(runtimeAcknowledgements).toEqual(["0"]), {
+      timeout: 5000,
+    });
+    expect(await readCursor()).toEqual({
+      last_contiguous_sequence: "0",
+      last_ack_confirmed_sequence: null,
+    });
+    socketGateway = requestingGateway;
+    await gateway.shutdown();
+    await vi.waitFor(
+      async () => {
+        expect(await activeLease()).toEqual([
+          { generation: "2", credential_generation: "1", mode: "wss" },
+        ]);
+      },
+      { timeout: 10000 },
+    );
+    await vi.waitFor(
+      async () => {
+        expect(await readCursor()).toEqual({
+          last_contiguous_sequence: "0",
+          last_ack_confirmed_sequence: "0",
+        });
+      },
+      { timeout: 5500 },
+    );
+    expect(runtimeAcknowledgements).toEqual(["0", "0"]);
+    expect(
+      (
+        await database.pool.query(
+          "select id from execution_events where id=$1",
+          [eventId],
+        )
+      ).rowCount,
+    ).toBe(1);
     await expect(run(["rotate"], certFile)).rejects.toMatchObject({
       stderr: expect.stringContaining(
         "Enrollment HTTPS credentials/rotate failed",
@@ -738,7 +955,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await vi.waitFor(
       async () => {
         expect(await activeLease()).toEqual([
-          { generation: "2", credential_generation: "2", mode: "wss" },
+          { generation: "3", credential_generation: "2", mode: "wss" },
         ]);
       },
       { timeout: 10000, interval: 100 },
@@ -757,7 +974,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await vi.waitFor(
       async () => {
         expect(await activeLease()).toEqual([
-          { generation: "3", credential_generation: "2", mode: "httpsPoll" },
+          { generation: "4", credential_generation: "2", mode: "httpsPoll" },
         ]);
       },
       { timeout: 12000, interval: 100 },
