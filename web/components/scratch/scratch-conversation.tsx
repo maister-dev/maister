@@ -28,6 +28,8 @@ import {
 } from "@/components/scratch/scratch-transcript";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
 import { useScratchDetailPage } from "@/components/scratch/use-scratch-detail-page";
+import { LivePreviewPanel } from "@/components/workbench/live-preview-panel";
+import { livePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
 import { ScratchPermissionPanel } from "@/components/scratch/scratch-permission-panel";
 import { ContextLimitMessage } from "@/components/runs/context-limit-message";
 import {
@@ -146,6 +148,7 @@ function ScratchConversationView({
   const t = useTranslations("scratch");
   const tRun = useTranslations("run");
   const tHistory = useTranslations("runPeek");
+  const tPreview = useTranslations("livePreview");
   const router = useRouter();
   const { detail, page, loading, failure, refresh, navigate } =
     useScratchDetailPage(runId);
@@ -442,13 +445,18 @@ function ScratchConversationView({
               key={attachment.id}
               className="rounded-md border border-line bg-paper/70 px-2 py-1 font-mono text-[10.5px] text-mute"
             >
-              {attachment.kind}: {attachmentSummary(attachment)}
+              {attachment.livePreviewCapture ? (
+                <a className="underline focus-visible:ring-2" target="_blank" rel="noopener noreferrer"
+                  href={`/api/scratch-runs/${encodeURIComponent(runId)}/captures/${encodeURIComponent(attachment.id)}`}>
+                  {tPreview("openCapture", attachment.livePreviewCapture.viewport)}
+                </a>
+              ) : <>{attachment.kind}: {attachmentSummary(attachment)}</>}
             </li>
           ))}
         </ul>
       );
     },
-    [attachmentsByMessage],
+    [attachmentsByMessage, runId, tPreview],
   );
 
   const sendMessage = useCallback(
@@ -481,8 +489,11 @@ function ScratchConversationView({
                 const formData = new FormData();
 
                 formData.set("payload", JSON.stringify(body));
-                for (const file of payload.files)
+                for (const [index, file] of payload.files.entries()) {
                   formData.append("files", file);
+                  const receipt = livePreviewDraftReceipt(file);
+                  if (receipt) formData.set(`livePreviewCapture.${index}`, receipt);
+                }
 
                 return { method: "POST", body: formData };
               })()
@@ -1027,7 +1038,9 @@ function ScratchConversationView({
           <ContextUsageMeter snapshot={context} />
         </div>
       ) : null}
+      {!compact && attachmentsEnabled ? <LivePreviewPanel runId={runId} /> : null}
       <ScratchComposer
+        runId={runId}
         agent={composerAgent}
         attachmentsEnabled={attachmentsEnabled}
         catalog={commandCatalog}

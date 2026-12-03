@@ -3130,6 +3130,20 @@
       "when": 1796308091592,
       "tag": "0450_r3_chunked_recordings",
       "breakpoints": true
+    },
+    {
+      "idx": 451,
+      "version": "7",
+      "when": 1796308091593,
+      "tag": "0451_r3_live_preview_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 452,
+      "version": "7",
+      "when": 1796308091594,
+      "tag": "0452_r3_live_capture_provenance",
+      "breakpoints": true
     }
   ]
 }

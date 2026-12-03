@@ -7257,6 +7257,8 @@ export const scratchAttachments = pgTable(
     byteSize: integer("byte_size"),
     sha256: text("sha256"),
     storagePath: text("storage_path"),
+    sourceProvenance: jsonb("source_provenance")
+      .$type<import("@/lib/product-workspace/live-preview-capture").LivePreviewCapture>(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -16898,6 +16900,52 @@ export const webPreviewSessions = pgTable("web_preview_sessions", {
   expiry: index("web_preview_sessions_expiry_idx").on(t.expiresAt),
   shape: check("web_preview_sessions_secrets_check", sql`${t.exchangeDigest} ~ '^[a-f0-9]{64}$'
     and (${t.accessDigest} is null or ${t.accessDigest} ~ '^[a-f0-9]{64}$')`),
+}));
+
+export const livePreviewProfiles = pgTable("live_preview_profiles", {
+  id: text("id").notNull(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  label: text("label").notNull(),
+  declaration: jsonb("declaration").$type<import("../../../runtime/live-preview-profile").LivePreviewProfile>().notNull(),
+  digest: text("digest").notNull(),
+  approvedDigest: text("approved_digest"),
+  approvedBy: text("approved_by").references(() => users.id, { onDelete: "set null" }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  key: primaryKey({ columns: [t.projectId, t.id] }),
+  approval: check("live_preview_profiles_approval_check", sql`${t.digest} ~ '^[a-f0-9]{64}$'
+    and (${t.approvedDigest} is null or ${t.approvedDigest} = ${t.digest})`),
+}));
+
+export const livePreviewLeases = pgTable("live_preview_leases", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  hostId: text("host_id").notNull().references(() => executionHosts.id),
+  assignmentId: text("assignment_id").notNull().references(() => executionAssignments.id),
+  assignmentEpoch: integer("assignment_epoch").notNull(),
+  workspaceId: text("workspace_id").notNull(),
+  profileId: text("profile_id").notNull(),
+  profileDigest: text("profile_digest").notNull(),
+  profile: jsonb("profile").$type<import("../../../runtime/live-preview-profile").LivePreviewProfile>().notNull(),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  intentKey: text("intent_key").notNull(),
+  state: text("state", { enum: ["starting", "ready", "stopping", "stopped", "failed"] }).notNull(),
+  containerId: text("container_id"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  touchedAt: timestamp("touched_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  intent: unique("live_preview_leases_intent_uq").on(t.runId, t.intentKey),
+  active: uniqueIndex("live_preview_leases_active_run_idx").on(t.runId)
+    .where(sql`${t.state} in ('starting', 'ready', 'stopping')`),
+  host: index("live_preview_leases_host_idx").on(t.hostId, t.state),
+  expiry: index("live_preview_leases_expiry_idx").on(t.expiresAt),
+  shape: check("live_preview_leases_incarnation_check", sql`${t.assignmentEpoch} > 0
+    and ${t.state} in ('starting', 'ready', 'stopping', 'stopped', 'failed')
+    and ${t.profileDigest} ~ '^[a-f0-9]{64}$'
+    and (${t.state} <> 'ready' or ${t.containerId} ~ '^[a-f0-9]{64}$') is true`),
 }));
 
 export const chunkedRecordings = pgTable("chunked_recordings", {

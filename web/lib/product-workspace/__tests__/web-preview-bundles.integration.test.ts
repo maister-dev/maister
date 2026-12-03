@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -112,7 +113,7 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   }), { userId: reviewerId, authorize: authorizeRunMediaReader(runId, reviewerId) });
   await rm(reportFolder, { recursive: true, force: true });
   let unwantedRequests = 0;
-  const gateway = createServer(async (incoming, outgoing) => {
+  const serveGateway = async (incoming: IncomingMessage, outgoing: ServerResponse) => {
     try {
       const url = new URL(incoming.url ?? "/", `http://${incoming.headers.host}`);
       if (url.pathname === "/unexpected") unwantedRequests++;
@@ -131,10 +132,15 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
       outgoing.writeHead(404);
       outgoing.end();
     }
-  });
+  };
+  let gateway = createServer(serveGateway);
+  const closeGateway = async () => {
+    gateway.closeAllConnections();
+    await new Promise<void>((resolve, reject) => gateway.close((error) => error ? reject(error) : resolve()));
+  };
   gateway.listen(0, "127.0.0.1");
   await once(gateway, "listening");
-  onTestFinished(() => new Promise<void>((resolve, reject) => gateway.close((error) => error ? reject(error) : resolve())));
+  onTestFinished(() => { if (gateway.listening) return closeGateway(); });
   const address = gateway.address();
   if (!address || typeof address === "string") throw new Error("Preview test listener did not bind");
   vi.stubEnv("MAISTER_PREVIEW_ORIGIN_BASE", `http://localhost:${address.port}`);
@@ -194,6 +200,13 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
     } catch { return "blocked"; }
   })).toBe("blocked");
   await revokeWebPreviewSession(fixtureDb, { runId, bundleId: bundle.id, reviewerId, sessionId: first.id });
+  expect((await page.request.get(activeReadUrl)).status()).toBe(404);
+  await closeGateway();
+  await expect(secondPage.request.get(secondPage.url(), { timeout: 2000 })).rejects.toThrow();
+  gateway = createServer(serveGateway);
+  gateway.listen(address.port, "127.0.0.1");
+  await once(gateway, "listening");
+  expect((await secondPage.request.get(secondPage.url())).status()).toBe(200);
   expect((await page.request.get(activeReadUrl)).status()).toBe(404);
   await fixtureDb.update(webPreviewSessions).set({ expiresAt: new Date(0) }).where(eq(webPreviewSessions.id, second.id));
   expect((await page.request.get(secondPage.url())).status()).toBe(404);

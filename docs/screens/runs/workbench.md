@@ -344,3 +344,20 @@ compare two sealed images. The data viewer supports JSON trees and CSV/TSV
 tables with Raw available. A qualified Linux deployment can render one PDF
 page at a time. A reviewer can attach a point or rectangle comment to the
 oriented image and reopen it with the same published revision.
+
+## Media and application review
+
+Open the media gallery in Workbench or Product to inspect evidence retained
+by the Run. Recordings have native playback and the original download.
+Web previews open a sanitized static document or an isolated published
+report. Use **Open in new tab** to start a separate review session.
+
+For an addressed Run with an approved profile, open **Live application**.
+Project operators can start or stop the service. A reviewer can open a ready
+preview, change its viewport, use the path field or inspect the logs. In a
+Scratch conversation, capture the displayed frame, inspect it, and choose
+**Add to conversation draft**. Submit the draft normally to send it to the
+agent. The sent message links to the retained screenshot. Access follows the
+current Run and source permissions. A new tab opens a separate reviewer
+session. Add the screenshot to the matching Scratch conversation from its
+own preview panel.

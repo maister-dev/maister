@@ -3,6 +3,7 @@ import "server-only";
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
 import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
+import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/live-preview-profile";
 import type { McpDistribution, McpPreparationReceipt } from "../../runtime/mcp-distribution";
 import type {
   AddressedPackageSkill,
@@ -1563,6 +1564,7 @@ type WireRequest = {
   timeoutMs?: number | null;
   longLived?: boolean;
   signal?: AbortSignal;
+  headers?: Readonly<Record<string, string>>;
 };
 
 type WireResponse<T> = {
@@ -1587,8 +1589,10 @@ async function request<T>(spec: WireRequest): Promise<WireResponse<T>> {
   const timer = controller
     ? setTimeout(() => controller.abort(), spec.timeoutMs ?? undefined)
     : null;
-  const headers: Record<string, string> =
-    spec.body !== undefined ? { "content-type": "application/json" } : {};
+  const headers: Record<string, string> = {
+    ...(spec.body !== undefined && { "content-type": "application/json" }),
+    ...spec.headers,
+  };
   const init = {
     method: spec.method,
     headers,
@@ -2430,6 +2434,98 @@ export async function writeSharedMedia(input: SharedMediaWrite, signal?: AbortSi
     profileId: z.string(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     versionId: z.string().min(1).max(1024),
   }).parse(response.body);
+}
+
+const livePreviewReceipt = z.strictObject({
+  leaseId: z.guid(), containerId: z.string(), state: z.enum(["starting", "ready", "stopped"]),
+});
+
+function livePreviewControlHeaders(): Record<string, string> {
+  const key = process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
+  if (!key || !/^[A-Za-z0-9_-]{43,128}$/u.test(key))
+    throw new MaisterError("CONFIG", "Live preview control authentication is unavailable");
+  return { authorization: `Bearer ${key}` };
+}
+
+export async function readHostLivePreviewCapability(): Promise<boolean> {
+  const response = await request<unknown>({
+    method: "GET", path: "/runtime-live-preview-capability", ctx: "readHostLivePreviewCapability",
+    fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 4000, headers: livePreviewControlHeaders(),
+  });
+  return z.strictObject({ available: z.boolean() }).parse(response.body).available;
+}
+
+export async function startHostLivePreview(
+  leaseId: string, input: { runId: string; assignmentId: string; epoch: number; workspaceId: string;
+    expiresAt: number; profile: LivePreviewProfile }, signal?: AbortSignal,
+): Promise<LivePreviewContainer> {
+  const response = await request<unknown>({ method: "POST", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}`,
+    body: input, ctx: "startHostLivePreview", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 50_000,
+    headers: livePreviewControlHeaders(), signal });
+  return livePreviewReceipt.parse(response.body);
+}
+
+export async function stopHostLivePreview(leaseId: string, containerId?: string): Promise<LivePreviewContainer> {
+  const query = containerId ? "?" + new URLSearchParams({ containerId }) : "";
+  const response = await request<unknown>({
+    method: "DELETE", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}${query}`,
+    ctx: "stopHostLivePreview", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 40_000, headers: livePreviewControlHeaders(),
+  });
+  return livePreviewReceipt.parse(response.body);
+}
+
+export async function readHostLivePreviewLogs(leaseId: string, containerId?: string): Promise<string> {
+  const query = containerId ? "?" + new URLSearchParams({ containerId }) : "";
+  const response = await request<unknown>({
+    method: "GET", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}/logs${query}`,
+    ctx: "readHostLivePreviewLogs", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 15_000, headers: livePreviewControlHeaders(),
+  });
+  return z.object({ text: z.string().max(32000) }).parse(response.body).text;
+}
+
+export async function requestHostLivePreview(
+  leaseId: string, input: { containerId: string; port: number; path: string; method: string;
+    contentType?: string; body?: string }, signal?: AbortSignal,
+) {
+  const response = await request<unknown>({
+    method: "POST", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}/http`,
+    ctx: "requestHostLivePreview", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 25_000, body: input,
+    headers: livePreviewControlHeaders(), signal,
+  });
+  return z.object({ status: z.number().int().min(200).max(599), type: z.string().nullable(),
+    location: z.string().nullable(), bytes: z.string().max(12 * 1024 * 1024) }).parse(response.body);
+}
+
+export async function openHostLivePreviewSocket(
+  leaseId: string, input: { containerId: string; port: number; path: string; protocols: string[] },
+) {
+  const response = await request<unknown>({ method: "POST", path: `/runtime-live-previews/${leaseId}/socket`,
+    ctx: "openHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 8000,
+    body: input, headers: livePreviewControlHeaders() });
+  return z.object({ socketId: z.guid() }).parse(response.body).socketId;
+}
+
+export async function readHostLivePreviewSocket(leaseId: string, socketId: string, after: number) {
+  const response = await request<unknown>({
+    method: "GET", path: `/runtime-live-previews/${leaseId}/socket/${socketId}?after=${after}`,
+    ctx: "readHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 3000, headers: livePreviewControlHeaders(),
+  });
+  return z.object({ closed: z.boolean(), frames: z.array(z.object({
+    seq: z.number().int().positive(), type: z.enum(["text", "binary"]), value: z.string().max(65536),
+  })).max(96) }).parse(response.body);
+}
+
+export async function writeHostLivePreviewSocket(leaseId: string, socketId: string, frame: {
+  type: "text" | "binary"; value: string;
+}) {
+  await request<unknown>({ method: "POST", path: `/runtime-live-previews/${leaseId}/socket/${socketId}`,
+    ctx: "writeHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 3000, body: frame,
+    headers: livePreviewControlHeaders() });
+}
+
+export async function closeHostLivePreviewSocket(leaseId: string, socketId: string) {
+  await request<unknown>({ method: "DELETE", path: `/runtime-live-previews/${leaseId}/socket/${socketId}`,
+    ctx: "closeHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 3000, headers: livePreviewControlHeaders() });
 }
 
 export async function reserveRuntimeObject(

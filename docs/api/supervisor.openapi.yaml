@@ -3882,6 +3882,77 @@ paths:
         "503":
           $ref: "#/components/responses/R3MediaError503"
 
+  /runtime-live-preview-capability:
+    get:
+      operationId: supervisorLivePreviewCapability
+      summary: Check the configured no-egress workload executor
+      responses:
+        "200": { description: Current availability for the pinned host and purpose-scoped control key. }
+  /runtime-live-previews/{leaseId}:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: supervisorStartLivePreview
+      summary: Start the fenced workspace container and verify readiness
+      description: Requires the pinned host key and the purpose-scoped service bearer. The request holds the current Run, assignment epoch, exact workspace handle, absolute expiry and validated profile.
+      responses:
+        "200": { description: Lease ID and exact ready container incarnation. }
+    delete:
+      operationId: supervisorStopLivePreview
+      summary: Stop the exact preview incarnation and persist its stop receipt
+      parameters:
+        - { name: containerId, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+      responses:
+        "200": { description: The owned process is retired and cannot be started by a replay. }
+  /runtime-live-previews/{leaseId}/logs:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: containerId, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+    get:
+      operationId: supervisorReadLivePreviewLogs
+      summary: Read up to 32,000 characters of the registered application's log
+      description: Omit containerId for the short-lived log retained after a failed start.
+      responses:
+        "200": { description: Log text protected by the bound service route. }
+  /runtime-live-previews/{leaseId}/http:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: supervisorRequestLivePreview
+      summary: Relay bounded HTTP to the registered container loopback port
+      description: The scoped request supplies the expected container ID, port, relative path, allowed method, optional Content-Type and bounded Base64 body. The receipt contains status, type, location and Base64 bytes up to 8 MiB.
+      responses:
+        "200": { description: Verified relay receipt from the registered process. }
+  /runtime-live-previews/{leaseId}/socket:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: supervisorOpenLivePreviewSocket
+      summary: Open a socket to the registered live preview service
+      description: The caller supplies the exact container ID, declared port, relative path and up to four reviewed protocols.
+      responses:
+        "200": { description: Opaque socket ID bound to this lease. }
+  /runtime-live-previews/{leaseId}/socket/{socketId}:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: socketId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: supervisorReadLivePreviewSocket
+      summary: Read bounded socket frames after an exclusive sequence
+      parameters:
+        - { name: after, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: A bounded list of numbered text or Base64 binary frames and a closed flag. }
+    post:
+      operationId: supervisorWriteLivePreviewSocket
+      summary: Send a bounded text or Base64 binary frame
+      responses:
+        "204": { description: Frame accepted by the still-open socket. }
+    delete:
+      operationId: supervisorCloseLivePreviewSocket
+      summary: Close a socket within this lease
+      responses:
+        "204": { description: Socket closed. }
 components:
   responses:
     R3MediaError400:

@@ -152,8 +152,37 @@ channels:
           - $ref: "#/components/messages/RunPeekResync"
           - $ref: "#/components/messages/RunPeekSelectionUnavailable"
 
+  /api/runs/{runId}/live-previews/{leaseId}:
+    description: With events=1 and the current sessionId, sends private pointers for the authorized viewer's live browser session. Reload the preview to start a new session if the broker restarts.
+    parameters:
+      runId:
+        schema: { type: string }
+      leaseId:
+        schema: { type: string, format: uuid }
+    subscribe:
+      operationId: listenForLivePreviewFrames
+      summary: Read viewport changes and frame IDs without transporting image bytes
+      message:
+        $ref: '#/components/messages/LivePreviewFrame'
 components:
   messages:
+    LivePreviewFrame:
+      name: LivePreviewFrame
+      summary: Ephemeral pointer fetched from the authorized frame endpoint
+      payload:
+        type: object
+        additionalProperties: false
+        required: [frameId, viewport, path]
+        properties:
+          frameId: { type: string, format: uuid }
+          viewport:
+            type: object
+            required: [width, height]
+            additionalProperties: false
+            properties:
+              width: { type: integer, minimum: 320, maximum: 1440 }
+              height: { type: integer, minimum: 320, maximum: 1000 }
+          path: { type: string, maxLength: 4096 }
     ContextSnapshot:
       name: session.context_snapshot
       summary: Safe context projection sent without an SSE id.

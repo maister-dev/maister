@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import { and, asc, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
+import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
@@ -38,6 +39,7 @@ import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer"
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { seedLibrarianTurn } from "@/test-support/librarian-seed";
+import { issueLivePreviewCapture } from "@/lib/product-workspace/live-preview-capture";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -498,6 +500,65 @@ function recover() {
 }
 
 describe("scratch message while the agent is busy — steering session (ADR-182)", () => {
+  it("IT-PVE-07 QL-PVE-08 retains the exact confirmed PNG through the native Scratch upload after workspace cleanup", async () => {
+    const [membership] = await db.insert(schema.projectMembers)
+      .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" }).onConflictDoNothing().returning();
+    const formerKey = process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
+    process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY = "scratch-live-preview-fixture-control-key-1234567";
+    try {
+      const { runId, done } = await launchHeld("review a captured frame");
+      await runningTurn(runId);
+      const png = await sharp({ create: { width: 320, height: 320, channels: 3, background: "#5865ab" } }).png().toBuffer();
+      const capture = {
+        kind: "live_preview_frame" as const, leaseId: randomUUID(), sessionId: randomUUID(), frameId: randomUUID(),
+        viewport: { width: 320, height: 320 }, sha256: createHash("sha256").update(png).digest("hex"),
+      };
+      const receipt = issueLivePreviewCapture({ runId, userId: USER_ID, capture });
+      const { POST: sendMessage } = await import("@/app/api/scratch-runs/[runId]/messages/route");
+      const { GET: readCapture } = await import("@/app/api/scratch-runs/[runId]/captures/[captureId]/route");
+      const { POST: discard } = await import("@/app/api/scratch-runs/[runId]/discard/route");
+      const sendFrame = (bytes: Uint8Array<ArrayBuffer>) => {
+        const body = new FormData();
+        body.set("payload", JSON.stringify({ content: "Keep this review draft" }));
+        body.append("files", new File([bytes], "live-preview.png", { type: "image/png" }));
+        body.set("livePreviewCapture.0", receipt);
+        return sendMessage(new NextRequest(`http://localhost/api/scratch-runs/${runId}/messages`, {
+          method: "POST", body,
+        }), { params: Promise.resolve({ runId }) });
+      };
+      const before = await userRows(runId);
+      expect((await sendFrame(new Uint8Array(png.subarray(1)))).status).toBe(409);
+      expect(await userRows(runId)).toEqual(before);
+      const response = await sendFrame(new Uint8Array(png));
+      expect(response.status, await response.clone().text()).toBe(202);
+      const { messageId } = await response.json();
+      const [attachment] = await db.select().from(schema.scratchAttachments)
+        .where(eq(schema.scratchAttachments.messageId, messageId));
+      expect(attachment).toMatchObject({ sourceProvenance: capture, sha256: capture.sha256 });
+      expect((await row(messageId)).content).toBe("Keep this review draft");
+      await releasePrompt(runId, 1);
+      await done;
+      await awaitDialog(runId, "WaitingForUser");
+      const discarded = await discard(new Request(`http://localhost/api/scratch-runs/${runId}/discard`, { method: "POST" }),
+        { params: Promise.resolve({ runId }) });
+      expect(discarded.status, await discarded.clone().text()).toBe(200);
+      expect(await discarded.json()).toMatchObject({ workspaceRemoved: true });
+      const open = (suffix = "") => readCapture(new Request(`http://localhost/api/scratch-runs/${runId}/captures/${attachment.id}${suffix}`),
+        { params: Promise.resolve({ runId, captureId: attachment.id }) });
+      const retained = await open();
+      expect(retained.status, await retained.clone().text().then((body) => retained.ok ? "" : body)).toBe(200);
+      expect(Buffer.from(await retained.arrayBuffer())).toEqual(png);
+      expect((await open("?view=original")).headers.get("content-disposition")).toContain("attachment");
+      await db.delete(schema.projectMembers).where(and(eq(schema.projectMembers.projectId, projectId),
+        eq(schema.projectMembers.userId, USER_ID)));
+      expect((await open()).status).toBe(404);
+    } finally {
+      if (formerKey === undefined) delete process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
+      else process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY = formerKey;
+      if (membership) await db.delete(schema.projectMembers).where(eq(schema.projectMembers.id, membership.id));
+    }
+  }, 90_000);
+
   it("IT-LOP-10: the librarian operator route delivers a scratch message once", async () => {
     const { runId, done } = await launchHeld("operator message one");
 
@@ -1416,7 +1477,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     ).toEqual([strandedId, next.messageId]);
   }, 180_000);
 
-  it("R1-11 parks consecutive Scratch asks and IT-MQ-03 / IT-MQ-04 stage and claim an exact answer file", async () => {
+  it("R1-11 parks consecutive Scratch asks and IT-MQ-03 / IT-MQ-04 / IT-EDGE-MQ-01 stage, claim and authorize an exact answer file", async () => {
     const { generateToken } = await import("@/lib/tokens/secret");
     const { issueToken } = await import("@/lib/tokens/issue");
     const { POST: ask } =

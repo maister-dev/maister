@@ -2630,6 +2630,51 @@ table librarian_updates {
   }
 }
 
+table live_preview_leases {
+  id text [pk, not null]
+  run_id text [not null]
+  project_id text [not null]
+  host_id text [not null]
+  assignment_id text [not null]
+  assignment_epoch integer [not null]
+  workspace_id text [not null]
+  profile_id text [not null]
+  profile_digest text [not null]
+  profile jsonb [not null]
+  created_by text
+  intent_key text [not null]
+  state text [not null]
+  container_id text
+  expires_at "timestamp with time zone" [not null]
+  touched_at "timestamp with time zone" [not null, default: `now()`]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'live_preview_leases_intent_uq', unique]
+    run_id [name: 'live_preview_leases_active_run_idx', unique]
+    (host_id, state) [name: 'live_preview_leases_host_idx']
+    expires_at [name: 'live_preview_leases_expiry_idx']
+
+  }
+}
+
+table live_preview_profiles {
+  id text [not null]
+  project_id text [not null]
+  label text [not null]
+  declaration jsonb [not null]
+  digest text [not null]
+  approved_digest text
+  approved_by text
+  approved_at "timestamp with time zone"
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (project_id, id) [pk]
+
+  }
+}
+
 table local_packages {
   id text [pk, not null]
   name text [not null]
@@ -4271,6 +4316,7 @@ table scratch_attachments {
   byte_size integer
   sha256 text
   storage_path text
+  source_provenance jsonb
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
@@ -7172,6 +7218,20 @@ ref librarian_updates_task_id_tasks_id_fk: librarian_updates.task_id > tasks.id 
 ref librarian_updates_run_id_runs_id_fk: librarian_updates.run_id > runs.id [delete: set null, update: no action]
 
 ref librarian_updates_message_id_librarian_messages_id_fk: librarian_updates.message_id > librarian_messages.id [delete: set null, update: no action]
+
+ref live_preview_leases_run_id_runs_id_fk: live_preview_leases.run_id > runs.id [delete: cascade, update: no action]
+
+ref live_preview_leases_project_id_projects_id_fk: live_preview_leases.project_id > projects.id [delete: cascade, update: no action]
+
+ref live_preview_leases_host_id_execution_hosts_id_fk: live_preview_leases.host_id > execution_hosts.id [delete: no action, update: no action]
+
+ref live_preview_leases_assignment_id_execution_assignments_id_fk: live_preview_leases.assignment_id > execution_assignments.id [delete: no action, update: no action]
+
+ref live_preview_leases_created_by_users_id_fk: live_preview_leases.created_by > users.id [delete: set null, update: no action]
+
+ref live_preview_profiles_project_id_projects_id_fk: live_preview_profiles.project_id > projects.id [delete: cascade, update: no action]
+
+ref live_preview_profiles_approved_by_users_id_fk: live_preview_profiles.approved_by > users.id [delete: set null, update: no action]
 
 ref local_packages_source_install_id_package_installs_id_fk: local_packages.source_install_id > package_installs.id [delete: set null, update: no action]
 

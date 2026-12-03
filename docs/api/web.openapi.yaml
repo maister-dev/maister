@@ -30507,6 +30507,151 @@ paths:
         "206": { description: Headers for a satisfiable range. }
         "404": { description: Recording unavailable. }
         "416": { description: Invalid or unsatisfiable range. }
+  /api/projects/{slug}/live-preview-profiles:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listProjectLivePreviewProfiles
+      summary: List reviewed application profiles for a project administrator
+      responses:
+        "200": { description: Project profiles with current digest and approval state. }
+        "403": { description: Project settings permission required. }
+    put:
+      operationId: saveProjectLivePreviewProfile
+      summary: Save an application declaration and invalidate a changed approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, label, declaration]
+              properties:
+                id: { type: string, pattern: '^[a-z][a-z0-9-]{0,47}$' }
+                label: { type: string, minLength: 1, maxLength: 128 }
+                declaration: { $ref: '#/components/schemas/LivePreviewDeclaration' }
+      responses:
+        "200": { description: Saved profile and exact digest. }
+        "422": { description: Invalid declaration. }
+    post:
+      operationId: approveProjectLivePreviewProfile
+      summary: Approve a specific declaration digest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, digest]
+              properties:
+                id: { type: string }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200": { description: Approval for this exact revision. }
+        "409": { description: Profile digest changed. }
+        "422": { description: Invalid approval request. }
+  /api/runs/{runId}/live-previews:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listRunLivePreviews
+      summary: List ready or historical leases and current supervisor support
+      responses:
+        "200": { description: Authorized profiles and leases with availability and operate permission. }
+    post:
+      operationId: startRunLivePreviewLease
+      summary: Reserve and start a reviewed application on the assigned supervisor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [profileId, intentKey]
+              properties:
+                profileId: { type: string }
+                intentKey: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "201": { description: Lease ID and its observed state and expiry. }
+        "403": { description: Workload authority required. }
+        "409": { description: Capacity or intent conflict. }
+        "422": { description: Invalid start command. }
+  /api/runs/{runId}/live-previews/{leaseId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: readRunLivePreviewView
+      summary: Read scoped logs, frame events or one exact PNG
+      parameters:
+        - { name: logs, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: events, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: sessionId, in: query, schema: { type: string, format: uuid } }
+        - { name: frame, in: query, schema: { type: string, format: uuid } }
+        - { name: capture, in: query, schema: { type: string, enum: ["1"] }, description: Request a signed Scratch receipt with this PNG. }
+      responses:
+        "200":
+          description: Scoped logs, frame pointers, or the PNG of the selected frame.
+          headers:
+            X-Maister-Capture-Receipt:
+              description: Present for a capture request. It binds the exact returned PNG, Run and reviewer.
+              schema: { type: string }
+          content:
+            application/json: { schema: { type: object, properties: { text: { type: string } } } }
+            image/png: { schema: { type: string, format: binary } }
+            text/event-stream: { schema: { type: string } }
+        "400": { description: Required browser session or frame identifier omitted. }
+    post:
+      operationId: operateRunLivePreviewView
+      summary: Open an isolated browser session or apply input in its active viewport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [kind]
+                  properties:
+                    kind: { type: string, enum: [open] }
+                - type: object
+                  additionalProperties: false
+                  required: [kind, sessionId, action]
+                  properties:
+                    kind: { type: string, enum: [input] }
+                    sessionId: { type: string, format: uuid }
+                    action: { $ref: '#/components/schemas/LivePreviewInput' }
+      responses:
+        "200": { description: Frame ID and current relative path and viewport. }
+        "201": { description: Browser session ID and its first frame. }
+        "422": { description: Invalid input. }
+    delete:
+      operationId: closeRunLivePreview
+      summary: Close the selected browser session or stop the application lease
+      parameters:
+        - { name: sessionId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Session closed or application retirement confirmed. }
+        "403": { description: Workload authority required to stop the application. }
+  /api/scratch-runs/{runId}/captures/{captureId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: captureId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [original] } }
+    get:
+      operationId: readRetainedScratchCapture
+      summary: Read the exact live screenshot retained with a Scratch message
+      responses:
+        "200":
+          description: Authorized exact PNG or its forced download.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "404": { description: Capture unavailable under current Run and source access. }
 components:
   securitySchemes:
     cbHelperCredential:
@@ -31373,6 +31518,76 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    LivePreviewDeclaration:
+      type: object
+      additionalProperties: false
+      required: [image, executable, args, environment, port, readinessPath, cpuMillis, memoryMiB, processes, idleMs, durationMs]
+      properties:
+        image: { type: string, maxLength: 256, pattern: '^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}$' }
+        executable: { type: string, maxLength: 240 }
+        args: { type: array, maxItems: 24, items: { type: string, maxLength: 512 } }
+        environment: { type: object, maxProperties: 16, additionalProperties: { type: string, maxLength: 1024 } }
+        port: { type: integer, minimum: 1024, maximum: 65535 }
+        readinessPath: { type: string, maxLength: 512 }
+        cpuMillis: { type: integer, minimum: 100, maximum: 2000 }
+        memoryMiB: { type: integer, minimum: 64, maximum: 1024 }
+        processes: { type: integer, minimum: 4, maximum: 128 }
+        idleMs: { type: integer, minimum: 60000, maximum: 1800000 }
+        durationMs: { type: integer, minimum: 60000, maximum: 7200000 }
+    LivePreviewInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, path]
+          properties:
+            type: { type: string, enum: [navigate] }
+            path: { type: string, minLength: 1, maxLength: 4096 }
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: { type: string, enum: [refresh] }
+        - type: object
+          additionalProperties: false
+          required: [type, viewport]
+          properties:
+            type: { type: string, enum: [resize] }
+            viewport: { $ref: '#/components/schemas/LivePreviewViewport' }
+        - type: object
+          additionalProperties: false
+          required: [type, x, y]
+          properties:
+            type: { type: string, enum: [click] }
+            x: { type: integer, minimum: 0, maximum: 1600 }
+            y: { type: integer, minimum: 0, maximum: 1600 }
+        - type: object
+          additionalProperties: false
+          required: [type, text]
+          properties:
+            type: { type: string, enum: [type] }
+            text: { type: string, minLength: 1, maxLength: 1000 }
+        - type: object
+          additionalProperties: false
+          required: [type, key]
+          properties:
+            type: { type: string, enum: [key] }
+            key: { type: string, enum: [Tab, 'Shift+Tab', Enter, Escape, Backspace, ArrowDown, ArrowUp] }
+        - type: object
+          additionalProperties: false
+          required: [type, x, y, deltaX, deltaY]
+          properties:
+            type: { type: string, enum: [scroll] }
+            x: { type: integer, minimum: 0, maximum: 1600 }
+            y: { type: integer, minimum: 0, maximum: 1600 }
+            deltaX: { type: integer, minimum: -2000, maximum: 2000 }
+            deltaY: { type: integer, minimum: -2000, maximum: 2000 }
+    LivePreviewViewport:
+      type: object
+      additionalProperties: false
+      required: [width, height]
+      properties:
+        width: { type: integer, minimum: 320, maximum: 1440 }
+        height: { type: integer, minimum: 320, maximum: 1000 }
     RunWebPreviewDeclaration:
       type: object
       additionalProperties: false
@@ -41573,6 +41788,7 @@ components:
     ScratchMessageMultipartBody:
       type: object
       required: [payload]
+      description: For a captured frame, submit its signed receipt in the part named livePreviewCapture.N where N is the zero-based index of the corresponding files entry.
       properties:
         payload:
           type: string

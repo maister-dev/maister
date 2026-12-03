@@ -2081,3 +2081,36 @@ The [Nginx preview sample](../deploy/maister-preview.nginx.conf.example)
 describes the separate virtual host. Validate the TLS certificate against an
 issued session hostname before enabling the profile. An absent origin disables
 interactive previews while leaving the passive profile available.
+
+### Managed live applications
+
+Set `MAISTER_LIVE_PREVIEW_DOCKER_NETWORK=none` on the selected supervisor to
+enable the no-egress Docker profile. Set the same
+random Base64url service key in `MAISTER_LIVE_PREVIEW_CONTROL_KEY` on Web and
+the supervisor. Only the control plane can call the supervisor's live preview
+routes. Keep those routes on the internal execution-host network.
+
+Set `MAISTER_LIVE_PREVIEW_BROWSER_ENDPOINT` on Web to an isolated Playwright
+browser server. The production profile uses protected `wss:` transport.
+`MAISTER_LIVE_PREVIEW_LOCAL_BROWSER=1` enables a local browser for
+qualification. The browser broker rejects external origins, blocks service
+workers and binds application HTTP and WebSocket requests to the selected
+lease.
+
+Project administrators save a profile through
+`PUT /api/projects/{slug}/live-preview-profiles` and approve its returned
+digest with `POST` on that resource. A profile revision contains a pinned
+local Docker image digest, executable, arguments, literal non-secret
+environment entries, application port, readiness path, and resource and
+time bounds. If the application requires a named WebSocket protocol such as
+Vite HMR, set `MAISTER_PREVIEW_WS_PROTOCOLS` in the approved profile.
+The supervisor mounts the worktree read-only and provides a bounded writable
+`/tmp`. The approved image includes `/usr/bin/node` for the supervisor's
+bounded TCP relay. The application reads the supplied `PORT` and can listen
+on the supplied `HOST=127.0.0.1`. Docker publishes no application port.
+
+The broker owns browser sessions within the Web process. Route one viewer's
+live-preview requests to the same Web instance. After a Web or browser
+restart the reviewer reopens the ready lease in a fresh session. A failed
+readiness probe reports failure independently of Docker startup. Inspect the
+selected supervisor and the application's scoped logs before retrying.

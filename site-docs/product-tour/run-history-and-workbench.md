@@ -91,6 +91,12 @@ bundle. Static bundles display verified local images. An interactive report
 opens in the pane or in a new tab when the instance has an isolated preview
 host. If a view expires, reopen the report from the Run.
 
+In **Live application**, a project operator can start and stop an approved
+application. Open a ready preview, pick a viewport, and navigate its paths.
+In your Scratch conversation, capture the displayed frame and check it
+before adding it to the unsent draft. After sending, reopen the screenshot
+from the message.
+
 When your instance enables file answers, an agent’s question can show an
 attachment alongside the decision. Open the attachment, select an answer,
 then choose, drop or paste the requested file and submit. Return to the same

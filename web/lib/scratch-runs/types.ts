@@ -89,6 +89,7 @@ export type ScratchUploadedFileInput = {
   mimeType: string;
   byteSize: number;
   bytes: Uint8Array;
+  sourceProvenance?: import("@/lib/product-workspace/live-preview-capture").LivePreviewCapture;
 };
 export type StoredScratchAttachment = {
   kind: ScratchAttachmentKind;
@@ -99,6 +100,7 @@ export type StoredScratchAttachment = {
   byteSize: number | null;
   sha256: string | null;
   storagePath: string | null;
+  sourceProvenance?: import("@/lib/product-workspace/live-preview-capture").LivePreviewCapture | null;
 };
 
 export type ScratchLaunchInput = z.infer<typeof scratchLaunchInputSchema>;

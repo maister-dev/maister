@@ -102,6 +102,7 @@ import {
 } from "./workspace-source";
 import { verifyWorkspaceSourcePin } from "./prepare-owned-workspace";
 import { registerWorkspacePreparation } from "./workspace-prepare-api";
+import { registerLivePreviewApi } from "./live-preview-api";
 import { workspaceSessionMcpServers } from "./workspace-session-inputs";
 import { verifyWorkspaceSessionInputs } from "./workspace-input-materialization";
 import { outboxLimitOf } from "./host-runtime-errors";
@@ -2115,6 +2116,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   const workspaceSources = configuredWorkspaceSources();
+  registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
     app, state: hostState, registry: workspaces, objects: runtimeObjects, events: runtimeEvents, runtimeRoot,
     sources: workspaceSources, logger,

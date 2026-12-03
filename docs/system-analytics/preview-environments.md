@@ -1,6 +1,6 @@
 # Preview environments
 
-**Status:** Designed. Release gates and primary evidence are tracked in [R3 traceability](r3-files-media-traceability.md).
+**Status:** Implemented for the qualified profiles in [R3 traceability](r3-files-media-traceability.md).
 
 ## Purpose
 
@@ -10,7 +10,7 @@ MAIster displays a static document, sealed application bundle or reviewed live a
 
 - **Manifest** pins the entry point and digest of every member.
 - **Preview session** binds the current reviewer to one scoped origin.
-- **Workload lease** uses the [designed data model](../db/media-domain.md) and a supervisor process incarnation.
+- **Workload lease** uses the [media data model](../db/media-domain.md) and a supervisor process incarnation.
 
 ## State machine
 
@@ -44,6 +44,35 @@ policy allows authorized bundle resources and blocks service workers and
 outbound subresources and connections. The local Chromium qualifier uses
 separate loopback hosts. Production requires a delegated public suffix, DNS,
 TLS and an ingress that forwards only the preview content route.
+
+### Managed application profile
+
+An operator enables live applications only on a selected supervisor with an
+isolated workload executor. A project administrator approves one canonical
+profile revision with an image pinned by digest, a fixed executable and
+arguments, a bounded environment, one container port and a relative
+readiness path. The same profile declares CPU, memory, process, idle and
+absolute limits. A change produces a new digest and needs new approval.
+Viewing uses current Run/source grants. Starting or stopping requires
+project workload authority and the exact current assignment epoch.
+
+The control plane reserves an expiring lease before dispatch. The executor
+uses the lease ID to name its container and records the immutable container
+ID before declaring Ready. Docker disables the workload network and publishes
+no port. The supervisor relays one connection at a time to the declared
+loopback port inside the exact container. Every request belongs to the same
+registered lease. The controller owns termination and restart cleanup, retaining an
+unconfirmed retirement while the container may still exist. An isolated
+browser context owns the displayed page, input queue and viewport. The broker
+routes HTTP and WebSocket traffic to the application through the selected
+supervisor. Opaque frames are announced through SSE and retrieved through
+authenticated HTTP. A capture uses the numbered frame already displayed by
+the reviewer and enters the Run’s Scratch draft on confirmation. Scratch
+verifies a short-lived receipt against the submitted PNG, Run and reviewer.
+The native attachment row retains the frame, browser session, lease,
+viewport and SHA-256 with the accepted message. The reader rechecks current
+Scratch ownership and repository access before exposing the exact PNG and
+after retrieving its bytes.
 
 ## Expectations
 

@@ -787,6 +787,7 @@ function storedAttachmentValues(args: {
       byteSize: attachment.byteSize,
       sha256: attachment.sha256,
       storagePath: attachment.storagePath,
+      sourceProvenance: attachment.sourceProvenance ?? null,
     }),
   );
 }

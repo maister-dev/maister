@@ -54,7 +54,9 @@ receipt. Migration `0441` adds sealed Web bundles, ordered member paths and
 reviewer-specific preview sessions. A member's same-Run relationship, SHA-256
 and generation survive producer restart. Deleting a source withholds the
 manifest. Migration `0442` adds the ordered immutable chunk manifest for
-large WebM recordings.
+large WebM recordings. Migration `0443` adds reviewed application profiles
+and fenced application leases with capacity and expiration indexes. Migration
+`0444` adds nullable capture provenance to existing Scratch attachment rows.
 
 The first catalog migration reuses the supervisor’s SQLite v23 object and
 receipt store. If a later release adds durable host fields, apply the new schema to both bootstrap and

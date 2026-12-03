@@ -10,7 +10,7 @@ import type {
 import type { QuickReply } from "@/lib/scratch-runs/transcript";
 import type { ReactElement } from "react";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
@@ -19,6 +19,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
+import { LIVE_PREVIEW_DRAFT_EVENT, type LivePreviewDraft } from "@/lib/product-workspace/live-preview-draft";
 import {
   canCompose,
   canRecover,
@@ -36,6 +37,7 @@ type ComposerDraft = {
 };
 
 export interface ScratchComposerProps {
+  runId?: string;
   status: ScratchDialogStatus;
   // `runs.status`: Recover also requires the RUN to be `Crashed` (a budget-
   // `Failed` run keeps a `Crashed` dialog and is not recoverable).
@@ -75,6 +77,7 @@ export interface ScratchComposerProps {
 // /recover for a Crashed run.
 // Owns its own draft state and clears only on a successful submit.
 export function ScratchComposer({
+  runId,
   status,
   runStatus,
   pending,
@@ -158,6 +161,17 @@ export function ScratchComposer({
   // the next message instead of waiting for the turn.
   const composerEditable =
     disabledReason === null && (canUseComposer || agentBusy);
+  useEffect(() => {
+    if (!runId || !attachmentsEnabled || !composerEditable) return;
+    const receive = (raw: Event) => {
+      const event = raw as CustomEvent<LivePreviewDraft>;
+      if (event.defaultPrevented || event.detail?.runId !== runId || event.detail.file.type !== "image/png") return;
+      event.preventDefault();
+      setComposerFiles((files) => [...files, event.detail.file]);
+    };
+    window.addEventListener(LIVE_PREVIEW_DRAFT_EVENT, receive);
+    return () => window.removeEventListener(LIVE_PREVIEW_DRAFT_EVENT, receive);
+  }, [runId, attachmentsEnabled, composerEditable]);
   const showStop = agentBusy && !!onInterrupt;
   const canSubmitMessage =
     !!content.trim() && (canUseComposer || sendsWhileBusy);

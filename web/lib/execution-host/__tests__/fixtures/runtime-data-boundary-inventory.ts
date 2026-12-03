@@ -100,6 +100,16 @@ function wrappers(
 export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
   [
     ...classified(
+      "scripts/split-finalized-recording.ts",
+      "build-tooling",
+      "Split an explicit local finalized recording into exclusive files in a newly created producer directory. Web never invokes this CLI.",
+      [
+        ["<module>", "node:fs/promises.open", "open"],
+        ["<module>", "node:fs/promises.mkdir", "write"],
+        ["writeExclusive", "node:fs/promises.writeFile", "write"],
+      ],
+    ),
+    ...classified(
       "lib/media-review/pdf-page.ts",
       "manager-response-spool",
       "Rasterize already authorized bytes through standard input in a bounded namespace with read-only renderer dependencies.",

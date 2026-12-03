@@ -89,6 +89,7 @@ type ScratchAttachmentRow = {
   mimeType: string | null;
   byteSize: number | null;
   sha256: string | null;
+  sourceProvenance?: (typeof scratchAttachments.$inferSelect)["sourceProvenance"];
   createdAt: Date | string;
 };
 type PendingHitlRow = {
@@ -207,6 +208,7 @@ function publicAttachment(row: ScratchAttachmentRow) {
     byteSize: row.byteSize,
     sha256: row.sha256,
     artifactRef,
+    ...(row.sourceProvenance ? { livePreviewCapture: { viewport: row.sourceProvenance.viewport } } : {}),
     createdAt: row.createdAt,
   };
 }

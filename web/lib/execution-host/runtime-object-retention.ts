@@ -34,6 +34,7 @@ import {
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 import { reconcileSharedMediaLocations } from "./shared-media-locations";
 import { readSharedMediaProfiles } from "../../../runtime/media-storage-profile";
+import { reconcileManagedLivePreviews } from "./live-preview-leases";
 
 const RETENTION_BATCH_SIZE = 100;
 const PROGRESS_ID = "default";
@@ -402,7 +403,8 @@ export function startRuntimeObjectRetentionTimer(): void {
   state.handle = setInterval(() => {
     if (state.active) return;
     state.active = sweepExpiredRuntimeObjects()
-      .then(() => reconcileSharedMediaLocations(getDb()))
+      .then(() => Promise.all([reconcileSharedMediaLocations(getDb()), reconcileManagedLivePreviews(getDb())]))
+      .then(() => {})
       .catch((error: unknown) => {
         defaultLog.error(
           { error: safeError(error) },
