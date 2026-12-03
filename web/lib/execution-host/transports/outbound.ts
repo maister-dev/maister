@@ -7,6 +7,8 @@ import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
   WorkspaceCommandReceiptSchema,
   WorkspaceEvidenceObjectSchema,
+  WorkspaceRevisionObservationSchema,
+  WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
 } from "../workspace-prepare-schema";
 
@@ -219,6 +221,25 @@ export function createOutboundExecutionHostTransport(
           arguments: [handle, query],
         }),
       );
+    },
+    async resolveWorkspaceRevision(repositoryId, ref, pinnedCommit) {
+      return WorkspaceRevisionObservationSchema.parse(await read({
+        operation: "resolveWorkspaceRevision",
+        arguments: pinnedCommit === undefined ? [repositoryId, ref] : [repositoryId, ref, pinnedCommit],
+      }));
+    },
+    async observeWorkspaceRevision(repositoryId, ref) {
+      const observation = WorkspaceRevisionObservationSchema.parse(await read({
+        operation: "resolveWorkspaceRevision",
+        arguments: [repositoryId, ref],
+      }));
+      return observation.commit;
+    },
+    async listWorkspaceSourceRefs(repositoryId, cursor) {
+      return WorkspaceSourceRefPageSchema.parse(await read({
+        operation: "listWorkspaceSourceRefs",
+        arguments: cursor === undefined ? [repositoryId] : [repositoryId, cursor],
+      }));
     },
     openRuntimeObjectContent,
     async getRuntimeObjectContent(id, opts) {

@@ -1,6 +1,7 @@
 import type { Server, Socket } from "node:net";
 import type { ExecutionHostDescriptor } from "../../../../../../../runtime/execution-host-descriptor";
 import type { ExecutionHostHello } from "../../../../../../../runtime/execution-host-hello";
+import type { ExecutionHostRead } from "../../../../../../../runtime/execution-host-reads";
 import type { SupervisorRelease } from "../../../../../../../supervisor/src/release-manifest";
 import type { RuntimeEventWireEnvelope } from "@/lib/execution-host/runtime-events";
 import type { ExecutionDeliveryHandover } from "../../../../../../../runtime/execution-host-http-proof";
@@ -23,6 +24,7 @@ import { WebSocket } from "ws";
 import { and, eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
+import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../../../../../../runtime/execution-host-address";
 import {
   currentSessionAuthorization,
   deliveryAuthorization,
@@ -36,7 +38,9 @@ import {
 import {
   executionCommands,
   executionHostProjectGrants,
+  executionHostProjectReadiness,
   executionRuntimeObjects,
+  platformAcpRunners,
   projects,
   workspaces,
 } from "@/lib/db/schema";
@@ -506,10 +510,14 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     let retainedStatusReads = 0;
     const cancellationFrames: unknown[] = [];
     const createFrames: unknown[] = [];
+    const facadeOriginFrames: Array<string | string[] | undefined> = [];
     const workspaceFrames: unknown[] = [];
     const inputFrames: unknown[] = [];
     const promptFrames: unknown[] = [];
     const bindingFrames: Array<{ kind: string; projectId: string; locator?: string }> = [];
+    const repositoryReads: unknown[] = [];
+    let readinessDiagnostics: unknown = null;
+    const privateHead = "a".repeat(40);
     let promptReplyId = randomUUID();
     let receiptReads = 0;
     const workloadSocket = join(root, "host.sock");
@@ -542,13 +550,23 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         });
         return;
       }
+      if (request.url === "/v1/repositories/resolve-revision") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          repositoryReads.push(input);
+          response.end(JSON.stringify({ ...input, commit: privateHead }));
+        });
+        return;
+      }
       if (request.url === "/diagnostics?refresh=1") {
         if (holdDiagnostics) {
           response.once("close", diagnosticClosed);
           diagnosticEntered();
           return;
         }
-        response.end(JSON.stringify({ host: hostKey, probe: "fresh" }));
+        response.end(JSON.stringify(readinessDiagnostics ?? { host: hostKey, probe: "fresh" }));
         return;
       }
       if (request.url?.startsWith("/sessions?runId=") && request.url === `/sessions?runId=${runId}`) {
@@ -895,6 +913,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         return;
       }
       if (request.method === "POST" && request.url === "/sessions") {
+        facadeOriginFrames.push(request.headers[WORKLOAD_WEB_ORIGIN_HEADER]);
         const chunks: Buffer[] = [];
         request.on("data", (chunk: Buffer) => chunks.push(chunk));
         request.once("end", () => {
@@ -1132,24 +1151,62 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         projectParams,
       )).status).toBe(200);
     }
-    async function expectBindingAck(action: string) {
+    async function expectBindingAck(action: string, generation?: bigint) {
       await expect.poll(async () => {
         const [current] = await database.db.select().from(executionHostProjectGrants)
           .where(and(
             eq(executionHostProjectGrants.hostId, receipt.hostId),
             eq(executionHostProjectGrants.projectId, project.id),
           ));
-        return current?.bindingAckAction;
+        return generation === undefined || current?.bindingAckGeneration === generation
+          ? current?.bindingAckAction
+          : null;
       }, { timeout: 8_000, interval: 200 }).toBe(action);
     }
     await changeTestBinding({
       kind: "approveBinding",
-      binding: { hostId: receipt.hostId, repositoryId: project.id, sourceRevision: "0" },
+      binding: { hostId: receipt.hostId, repositoryId: project.id, sourceRevision: "1" },
     });
     await expectBindingAck("install");
     expect(bindingFrames).toContainEqual(expect.objectContaining({
       kind: "install", projectId: project.id, locator,
     }));
+    const repositoryRead: ExecutionHostRead = {
+      operation: "resolveWorkspaceRevision",
+      arguments: [project.id, "refs/heads/main"],
+    };
+    await expect(requestingGateway.read(receipt.hostId, repositoryRead))
+      .resolves.toEqual({
+        status: 200,
+        body: { repositoryId: project.id, ref: "refs/heads/main", commit: privateHead },
+      });
+    await expect(requestingGateway.read(receipt.hostId, {
+      ...repositoryRead, arguments: [randomUUID(), "refs/heads/main"],
+    })).rejects.toMatchObject({ details: { reason: "project_binding_required" } });
+    expect(repositoryReads).toHaveLength(1);
+    const runnerId = `stage-d-runner-${randomUUID()}`;
+    await database.db.insert(platformAcpRunners).values({
+      id: runnerId, adapter: "opencode", capabilityAgent: "opencode",
+      model: "fixture-model", provider: { kind: "agent_native" },
+    });
+    await database.db.update(projects).set({ defaultRunnerId: runnerId }).where(eq(projects.id, project.id));
+    readinessDiagnostics = {
+      status: "ready", version: "fixture", checkedAt: new Date().toISOString(),
+      adapters: [], envRefs: [],
+    };
+    await expect.poll(async () => {
+      const [evidence] = await database.db.select().from(executionHostProjectReadiness)
+        .where(eq(executionHostProjectReadiness.runnerId, runnerId));
+      return evidence;
+    }, { timeout: 8_000, interval: 200 }).toMatchObject({
+      projectId: project.id,
+      hostId: receipt.hostId,
+      runnerId,
+      grantRevision: 1n,
+      reason: "runner_adapter_unavailable",
+    });
+    await database.db.update(projects).set({ defaultRunnerId: null }).where(eq(projects.id, project.id));
+    readinessDiagnostics = null;
     const runId = await seedRun(database.db, { projectId: project.id });
     const prepareRunId = await seedRun(database.db, {
       projectId: project.id,
@@ -1834,6 +1891,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       body: { commandId: workspaceCommandId, phase: "completed" },
     });
     expect(createFrames).toEqual([createEnvelope]);
+    expect(facadeOriginFrames).toEqual([origin]);
     await expect(
       requestingGateway.deliverInput(receipt.hostId, permissionCommandId),
     ).resolves.toEqual({ ok: true, replayed: true });
@@ -2069,12 +2127,27 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(emptyReceiveInterposed).toBe(true);
     expect(performance.now() - dispatchedAt).toBeLessThan(2000);
     expect(await polled.json()).toEqual({ host: hostKey, probe: "fresh" });
+    await expect(requestingGateway.createSession(receipt.hostId, commandId))
+      .resolves.toMatchObject({ sessionId: hostSessionId });
+    expect(createFrames).toEqual([createEnvelope, createEnvelope]);
+    expect(facadeOriginFrames).toEqual([origin, origin]);
+    await expectBindingAck("install", 4n);
+    await expect(requestingGateway.read(receipt.hostId, repositoryRead)).resolves.toMatchObject({
+      status: 200,
+      body: { repositoryId: project.id, commit: privateHead },
+    });
     await changeTestBinding({
       kind: "removeBinding",
       hostId: receipt.hostId,
       grantRevision: "1",
     });
-    await expectBindingAck("remove");
+    await expectBindingAck("remove", 4n);
+    await expect(requestingGateway.read(receipt.hostId, repositoryRead))
+      .rejects.toMatchObject({ details: { reason: "project_binding_required" } });
+    expect(repositoryReads).toHaveLength(2);
+    await expect(requestingGateway.sendWorkspacePreparation(receipt.hostId, workspaceCommandId))
+      .rejects.toMatchObject({ details: { reason: "project_binding_required" } });
+    expect(workspaceFrames).toHaveLength(1);
     expect(bindingFrames).toContainEqual(expect.objectContaining({
       kind: "remove", projectId: project.id,
     }));

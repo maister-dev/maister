@@ -483,6 +483,7 @@ export type HostState = {
   readonly storeId: string;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
+  getProjectRepositoryRevision(repositoryId: string): string | undefined;
   countProjectRepositories(): number;
   // Realpath of the state dir (null in memory): path checks against it must
   // compare realpaths, or a symlinked dir (macOS /tmp) slips past them.
@@ -2004,6 +2005,12 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         "SELECT locator FROM host_project_bindings WHERE repository_id = ? AND locator IS NOT NULL",
       ).get(repositoryId) as { locator: string } | undefined;
       return row?.locator;
+    },
+    getProjectRepositoryRevision(repositoryId) {
+      const row = db.prepare(
+        "SELECT CAST(revision AS TEXT) AS revision FROM host_project_bindings WHERE repository_id = ? AND locator IS NOT NULL",
+      ).get(repositoryId) as { revision: string } | undefined;
+      return row?.revision;
     },
     countProjectRepositories() {
       const row = db.prepare(

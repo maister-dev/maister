@@ -16,6 +16,7 @@ import {
 import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { generateToken } from "@/lib/tokens/secret";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
@@ -71,9 +72,12 @@ export async function scratchQuestionFacade(
           isNull(projectTokens.revoked_at),
         ),
       );
+    const tokenId = randomUUID();
     await tx.insert(projectTokens).values({
-      id: randomUUID(),
+      id: tokenId,
       project_id: owner.projectId,
+      bound_run_id: runId,
+      origin_kind: "scratch_question",
       owner_user_id: owner.userId,
       name: prefix + assignmentId + ":" + String(epoch),
       token_kind: "project",
@@ -82,6 +86,7 @@ export async function scratchQuestionFacade(
       scopes: [SCRATCH_QUESTION_SCOPE],
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
+    await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
 
     return { version: await readMediaQuestionVersion(tx, assignment.id, runner) };
   });

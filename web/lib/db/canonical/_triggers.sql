@@ -123,6 +123,7 @@ CREATE TRIGGER execution_data_plane_imports_writer_gate BEFORE INSERT OR UPDATE 
 CREATE TRIGGER execution_events_inspector_wake AFTER INSERT OR UPDATE ON public.execution_events FOR EACH ROW WHEN (((new.ingest_disposition = 'accepted'::text) AND (new.run_sequence IS NOT NULL) AND (new.event_type = ANY (ARRAY['usage.recorded'::text, 'session.exited'::text, 'session.crashed'::text, 'workspace.command.terminal'::text, 'session.command'::text, 'session.update'::text])))) EXECUTE FUNCTION maister_run_inspector_wake();
 CREATE TRIGGER execution_events_peek_hint AFTER INSERT OR UPDATE ON public.execution_events FOR EACH ROW WHEN (((new.ingest_disposition = 'accepted'::text) AND (new.run_sequence IS NOT NULL))) EXECUTE FUNCTION maister_execution_events_peek_hint();
 CREATE TRIGGER execution_host_losses_immutable BEFORE DELETE OR UPDATE ON public.execution_host_losses FOR EACH ROW EXECUTE FUNCTION maister_guard_execution_host_loss();
+CREATE TRIGGER execution_host_run_token_grant_owner BEFORE INSERT OR UPDATE ON public.execution_host_run_token_grants FOR EACH ROW EXECUTE FUNCTION guard_execution_host_run_token_grant();
 CREATE TRIGGER execution_hosts_permanent_loss_fence BEFORE UPDATE ON public.execution_hosts FOR EACH ROW EXECUTE FUNCTION maister_guard_isolated_execution_host();
 CREATE TRIGGER execution_hosts_registry_writer BEFORE INSERT OR DELETE OR UPDATE OF host_key, kind, display_name, transport, capabilities, readiness, readiness_reason, retired_at ON public.execution_hosts FOR EACH ROW EXECUTE FUNCTION guard_execution_host_registry_writer();
 CREATE TRIGGER execution_hosts_stage_d_writer BEFORE INSERT OR DELETE OR UPDATE ON public.execution_hosts FOR EACH ROW EXECUTE FUNCTION guard_stage_d_host_registry();
@@ -193,6 +194,7 @@ CREATE TRIGGER librarian_project_access_wake AFTER UPDATE OF slug, name, archive
 CREATE TRIGGER librarian_project_lifecycle_wake AFTER INSERT OR DELETE ON public.projects FOR EACH ROW EXECUTE FUNCTION notify_librarian_global_wake('project', 'projectId');
 CREATE TRIGGER project_config_revision_before_update BEFORE UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION project_config_advance_revision();
 CREATE TRIGGER project_config_runtime_guard_before_update BEFORE UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION project_config_guard_runtime_mutation();
+CREATE TRIGGER project_execution_host_source_revision BEFORE UPDATE OF repo_url, main_branch, execution_host_source_revision ON public.projects FOR EACH ROW EXECUTE FUNCTION advance_execution_host_source_revision();
 CREATE TRIGGER project_qualification_policy_guard BEFORE UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION project_qualification_policy_guard();
 CREATE TRIGGER projects_discussion_wake AFTER UPDATE OF archived_at, brain_enabled ON public.projects FOR EACH ROW WHEN (((old.archived_at IS DISTINCT FROM new.archived_at) OR (old.brain_enabled IS DISTINCT FROM new.brain_enabled))) EXECUTE FUNCTION notify_space_discussion_wake();
 CREATE TRIGGER projects_qualification_target AFTER UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION invalidate_project_qualification_target();

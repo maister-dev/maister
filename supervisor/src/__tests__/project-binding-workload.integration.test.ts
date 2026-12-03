@@ -8,7 +8,10 @@ import { join } from "node:path";
 
 import { expect, it, vi } from "vitest";
 
-import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import {
+  EXECUTION_HOST_KEY_HEADER,
+  WORKLOAD_WEB_ORIGIN_HEADER,
+} from "../../../runtime/execution-host-address";
 import { readWssCommand, readWssReply } from "../../../runtime/execution-host-control";
 import { executeWorkloadControl } from "../connector/read-dispatch";
 import { bootHost, cleanupRuntimeRoot } from "./_fixtures/boot-host";
@@ -24,6 +27,12 @@ it("resolves the approved repository with workload-local Git config and stops af
   const expectedCommit = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
+  execFileSync("git", ["-C", repository, "update-ref", "--stdin"], {
+    input: Array.from(
+      { length: 100 },
+      (_, index) => `create refs/heads/fixture-${index} ${expectedCommit}\n`,
+    ).join(""),
+  });
   const locator = "https://git.example.test/example/project.git";
   await writeFile(join(root, ".gitconfig"), `[url "file://${repository}"]\n    insteadOf = ${locator}\n`);
   vi.stubEnv("HOME", root);
@@ -104,8 +113,34 @@ it("resolves the approved repository with workload-local Git config and stops af
       ref: binding.ref,
       commit: expectedCommit,
     });
-    expect((await mutate({ kind: "remove", ...scope })).statusCode).toBe(200);
+    const facade = await host.app.inject({
+      method: "GET",
+      url: `/_workload/project-facade/${scope.repositoryId}`,
+      headers: { ...headers, [WORKLOAD_WEB_ORIGIN_HEADER]: "https://maister.test" },
+    });
+    expect(facade.statusCode).toBe(200);
+    expect(facade.json()).toEqual({ state: "ready", toolset: "project-run" });
+    const refs = `/v1/repositories/${scope.repositoryId}/refs`;
+    const firstPage = await host.app.inject({ method: "GET", url: refs, headers });
+    const { nextCursor } = firstPage.json<{ nextCursor: string | null }>();
+    if (!nextCursor) throw new Error("The approved Git source should have a second branch page");
+    const newer = { ...binding, revision: "2" };
+    expect((await mutate(newer)).statusCode).toBe(200);
+    expect((await host.app.inject({
+      method: "GET",
+      url: `${refs}?cursor=${encodeURIComponent(nextCursor)}`,
+      headers,
+    })).statusCode).toBe(409);
+    const sibling = { ...binding, projectId: "sibling", repositoryId: "sibling" };
+    expect((await resolve(sibling.repositoryId)).statusCode).toBe(404);
+    expect((await mutate(sibling)).statusCode).toBe(200);
+    expect((await mutate({ kind: "remove", ...scope, revision: "2" })).statusCode).toBe(200);
     expect((await resolve(scope.repositoryId)).statusCode).toBe(404);
+    expect((await resolve(sibling.repositoryId)).json()).toEqual({
+      repositoryId: sibling.repositoryId,
+      ref: sibling.ref,
+      commit: expectedCommit,
+    });
     expect((await mutate(binding)).statusCode).toBe(409);
   } finally {
     const closed = once(ipc, "close");

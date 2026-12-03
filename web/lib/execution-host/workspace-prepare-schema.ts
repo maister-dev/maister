@@ -30,6 +30,18 @@ const handle = z.string().regex(/^ws_[a-f0-9]{32}$/);
 const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const generation = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const gitObject = z.string().regex(GIT_OBJECT_ID);
+const sourceRef = z.string().refine(isWorkspaceSourceRef);
+export const WorkspaceSourceRefPageSchema = z.strictObject({
+  refs: z.array(sourceRef).max(100),
+  defaultRef: sourceRef.nullable(),
+  nextCursor: z.string().min(1).max(512).nullable(),
+});
+export const WorkspaceRevisionObservationSchema = z.strictObject({
+  repositoryId: opaqueId,
+  ref: sourceRef,
+  commit: gitObject,
+  pinnedCommit: gitObject.optional(),
+});
 const changePath = z
   .string()
   .refine(isLiteralRepositoryPath)

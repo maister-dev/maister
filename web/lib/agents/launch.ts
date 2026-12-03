@@ -347,6 +347,8 @@ import {
   executionAssignments,
   executionCommands,
   specialistRunLinks,
+  executionHostEnrollments,
+  executionHostInstances,
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { agentMessageText } from "@/lib/run-transcript/agent-text";
@@ -4781,21 +4783,40 @@ export async function agentFacadeMcpServerForRun(
     | "scratch-ask"
     | undefined,
 ): Promise<AgentMcpServer | null> {
-  if (!configuredSelectedExecutionEndpoint())
-    return agentFacadeMcpServer(tokenSecret, toolset);
   const [owned] = await db
-    .select({ id: workspaces.id })
+    .select({
+      enrolledHost: executionHostEnrollments.hostId,
+      origin: executionHostInstances.origin,
+      assignedHost: executionAssignments.executionHostId,
+    })
     .from(workspaces)
-    .where(
-      and(
-        eq(workspaces.runId, runId),
-        eq(workspaces.ownershipKind, "host_owned"),
-        isNull(workspaces.removedAt),
-      ),
-    )
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
+    .leftJoin(executionAssignments, and(
+      eq(executionAssignments.id, runs.executionAssignmentId),
+      eq(executionAssignments.runId, runs.id),
+      eq(executionAssignments.state, "active"),
+    ))
+    .leftJoin(executionHostEnrollments, eq(executionHostEnrollments.hostId, workspaces.executionHostId))
+    .leftJoin(executionHostInstances, eq(executionHostInstances.instanceId, executionHostEnrollments.instanceId))
+    .where(and(
+      eq(workspaces.runId, runId),
+      eq(workspaces.ownershipKind, "host_owned"),
+      isNull(workspaces.removedAt),
+    ))
     .limit(1);
-
-  if (!owned) return agentFacadeMcpServer(tokenSecret, toolset);
+  if (owned?.enrolledHost) {
+    if (owned.enrolledHost !== owned.assignedHost)
+      throw new MaisterError("PRECONDITION", "The façade requires the Run's current execution host owner", {
+        details: { reason: "workspace_facade_owner_changed" },
+      });
+    if (!owned.origin)
+      throw new MaisterError("CONFIG", "The workspace supervisor has no enrollment origin", {
+        details: { reason: "workspace_facade_web_origin_missing" },
+      });
+    return agentFacadeDescriptor(tokenSecret, toolset, owned.origin);
+  }
+  if (!owned || !configuredSelectedExecutionEndpoint())
+    return agentFacadeMcpServer(tokenSecret, toolset);
 
   const origin = process.env.MAISTER_API_BASE_URL;
 

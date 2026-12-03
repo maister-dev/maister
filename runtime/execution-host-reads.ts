@@ -4,7 +4,7 @@ import type {
 } from "./workspace-prepare";
 
 import { GIT_OBJECT_ID } from "./wait-head";
-import { WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare";
+import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare";
 
 export const executionHostPollReadOperations = [
   "health",
@@ -20,6 +20,9 @@ export const executionHostReadOperations = [
   "getWorkspaceLog",
   "listSessionsForRun",
   "streamRuntimeEvents",
+  "resolveWorkspaceRevision",
+  "listWorkspaceSourceRefs",
+  "probeProjectFacade",
 ] as const;
 export type ExecutionHostReadOperation =
   (typeof executionHostReadOperations)[number];
@@ -30,6 +33,15 @@ export type ExecutionHostRead =
   | { operation: "diagnostics"; arguments: [refresh: boolean] }
   | { operation: "getCommandReceipt"; arguments: [commandId: string] }
   | { operation: "listSessionsForRun"; arguments: [runId: string] }
+  | {
+      operation: "resolveWorkspaceRevision";
+      arguments: [repositoryId: string, ref: string, pinnedCommit?: string];
+    }
+  | {
+      operation: "listWorkspaceSourceRefs";
+      arguments: [repositoryId: string, cursor?: string];
+    }
+  | { operation: "probeProjectFacade"; arguments: [repositoryId: string] }
   | {
       operation: "getWorkspaceCommandReceipt";
       arguments: [commandId: string, eventId?: string];
@@ -268,6 +280,35 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
       kind: "command",
       payload: { operation, arguments: [args[0]] },
     };
+  if (
+    operation === "resolveWorkspaceRevision" &&
+    typeof args[0] === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(args[0]) &&
+    typeof args[1] === "string" &&
+    isWorkspaceSourceRef(args[1])
+  ) {
+    if (args.length === 2)
+      return { ...context, kind: "command", payload: { operation, arguments: [args[0], args[1]] } };
+    if (args.length === 3 && typeof args[2] === "string" && /^[a-f0-9]{7,64}$/iu.test(args[2]))
+      return { ...context, kind: "command", payload: { operation, arguments: [args[0], args[1], args[2]] } };
+  }
+  if (
+    operation === "listWorkspaceSourceRefs" &&
+    typeof args[0] === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(args[0])
+  ) {
+    if (args.length === 1)
+      return { ...context, kind: "command", payload: { operation, arguments: [args[0]] } };
+    if (args.length === 2 && typeof args[1] === "string" && /^[A-Za-z0-9_-]{1,512}$/u.test(args[1]))
+      return { ...context, kind: "command", payload: { operation, arguments: [args[0], args[1]] } };
+  }
+  if (
+    operation === "probeProjectFacade" &&
+    args.length === 1 &&
+    typeof args[0] === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(args[0])
+  )
+    return { ...context, kind: "command", payload: { operation, arguments: [args[0]] } };
   if (
     operation === "getWorkspaceCommandReceipt" &&
     typeof args[0] === "string" &&

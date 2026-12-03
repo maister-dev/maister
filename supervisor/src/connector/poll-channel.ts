@@ -228,6 +228,7 @@ export async function runHttpsControlChannel(
           command.payload,
           signal,
           input.hostKey,
+          origin,
         );
     } catch (error) {
       if (

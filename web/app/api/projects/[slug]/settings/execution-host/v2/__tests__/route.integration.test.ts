@@ -5,11 +5,12 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
+  executionHostProjectGrants,
   executionHosts,
   projects,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   addProjectMember,
   seedActiveUser,
@@ -18,7 +19,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 const auth = vi.hoisted(() => ({ userId: "" }));
 
@@ -116,7 +117,7 @@ it("authorizes only the approved project source and rechecks the offer revision 
     binding: {
       hostId,
       repositoryId: project.id,
-      sourceRevision: "0",
+      sourceRevision: "1",
       offerId: "1",
     },
   };
@@ -149,7 +150,7 @@ it("authorizes only the approved project source and rechecks the offer revision 
   auth.userId = projectAdmin;
   const available = await settings();
   expect(await available.json()).toMatchObject({
-    bindings: [{ hostId, offerId: "1", sourceRevision: "0", state: "offered" }],
+    bindings: [{ hostId, offerId: "1", sourceRevision: "1", state: "offered" }],
   });
   const offeredTag = available.headers.get("etag");
   if (!offeredTag) throw new Error("The offer response has no revision");
@@ -167,7 +168,7 @@ it("authorizes only the approved project source and rechecks the offer revision 
     (
       await change(offeredTag, {
         ...requested,
-        binding: { ...requested.binding, sourceRevision: "1" },
+        binding: { ...requested.binding, sourceRevision: "2" },
       })
     ).status,
   ).toBe(409);
@@ -178,15 +179,24 @@ it("authorizes only the approved project source and rechecks the offer revision 
   const localOnly = await settings();
   const localOnlyTag = localOnly.headers.get("etag");
   if (!localOnlyTag) throw new Error("The local-only response has no revision");
-  expect((await change(localOnlyTag, requested)).status).toBe(409);
+  expect((await change(localOnlyTag, {
+    ...requested,
+    binding: { ...requested.binding, sourceRevision: "2" },
+  })).status).toBe(409);
   await database.db
     .update(projects)
     .set({ repoUrl: "https://git.example.test/team/project.git" })
     .where(eq(projects.id, project.id));
-  const approved = await change(offeredTag, requested);
+  const currentRequest = {
+    ...requested, binding: { ...requested.binding, sourceRevision: "3" },
+  };
+  const currentOffer = (await settings()).headers.get("etag");
+  if (!currentOffer) throw new Error("The restored source has no revision");
+  expect((await change(offeredTag, currentRequest)).status).toBe(409);
+  const approved = await change(currentOffer, currentRequest);
   expect(approved.status).toBe(200);
   expect(await approved.json()).toEqual({ revision: "1" });
-  expect(await (await change(offeredTag, requested)).json()).toEqual({
+  expect(await (await change(currentOffer, currentRequest)).json()).toEqual({
     revision: "1",
   });
   const pending = await settings();
@@ -195,12 +205,37 @@ it("authorizes only the approved project source and rechecks the offer revision 
       { hostId, state: "pendingApply", grantRevision: "1", appliedAt: null },
     ],
   });
-  const approvedTag = pending.headers.get("etag");
+  const { mintAssignment } = await import("@/lib/execution-host/assignments");
+  const { issueOrchestratorRunToken } = await import("@/lib/agents/tokens");
+  const { verifyToken } = await import("@/lib/tokens/verify");
+  const runId = await seedRun(database.db, { projectId: project.id, runKind: "flow" });
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await mintAssignment(tx, { runId, hostId, reason: "launch" });
+  });
+  async function recordLocalBinding(revision: bigint): Promise<void> {
+    await database.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.update(executionHostProjectGrants).set({
+        appliedAt: new Date(),
+        bindingAckGeneration: 1n,
+        bindingAckAction: "install",
+      }).where(and(
+        eq(executionHostProjectGrants.hostId, hostId),
+        eq(executionHostProjectGrants.revision, revision),
+      ));
+    });
+  }
+  await recordLocalBinding(1n);
+  const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
+  await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
+  const approvedTag = (await settings()).headers.get("etag");
   if (!approvedTag) throw new Error("The approval response has no revision");
   const removal = { kind: "removeBinding", hostId, grantRevision: "1" };
   expect(await (await change(approvedTag, removal)).json()).toEqual({
     revision: "1",
   });
+  await expect(verifyToken(credential.secret)).rejects.toMatchObject({ kind: "revoked" });
   expect(await (await change(approvedTag, removal)).json()).toEqual({
     revision: "1",
   });
@@ -210,11 +245,13 @@ it("authorizes only the approved project source and rechecks the offer revision 
   });
   const removedTag = removed.headers.get("etag");
   if (!removedTag) throw new Error("The removal response has no revision");
-  expect(removedTag).not.toBe(offeredTag);
-  expect((await change(offeredTag, requested)).status).toBe(409);
-  expect(await (await change(removedTag, requested)).json()).toEqual({
+  expect(removedTag).not.toBe(currentOffer);
+  expect((await change(currentOffer, currentRequest)).status).toBe(409);
+  expect(await (await change(removedTag, currentRequest)).json()).toEqual({
     revision: "2",
   });
+  await recordLocalBinding(2n);
+  await expect(verifyToken(credential.secret)).rejects.toMatchObject({ kind: "revoked" });
 
   auth.userId = owner;
   expect(
@@ -234,5 +271,5 @@ it("authorizes only the approved project source and rechecks the offer revision 
   const withdrawnTag = withdrawn.headers.get("etag");
   if (!withdrawnTag) throw new Error("The withdrawal response has no revision");
   expect(withdrawnTag).not.toBe(unofferedTag);
-  expect((await change(withdrawnTag, requested)).status).toBe(409);
+  expect((await change(withdrawnTag, currentRequest)).status).toBe(409);
 });

@@ -14,6 +14,7 @@ import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { generateToken } from "@/lib/tokens/secret";
 
 const log = pino({
@@ -99,6 +100,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       scopes: media ? [PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE] : [PRODUCT_ARTIFACT_SCOPE],
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
+    await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
 
     return { media };
   });

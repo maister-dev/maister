@@ -3270,6 +3270,27 @@
       "when": 1796372860365,
       "tag": "0470_stage_d_binding_ack",
       "breakpoints": true
+    },
+    {
+      "idx": 471,
+      "version": "7",
+      "when": 1796372860366,
+      "tag": "0471_stage_d_run_token_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 472,
+      "version": "7",
+      "when": 1796372860367,
+      "tag": "0472_stage_d_scratch_question_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 473,
+      "version": "7",
+      "when": 1796372860368,
+      "tag": "0473_stage_d_repository_source_revision",
+      "breakpoints": true
     }
   ]
 }

@@ -2149,6 +2149,13 @@ table execution_host_read_relays {
   }
 }
 
+table execution_host_run_token_grants {
+  token_id text [pk, not null]
+  host_id text [not null]
+  project_id text [not null]
+  grant_revision bigint [not null]
+}
+
 table execution_host_session_offers {
   id text [pk, not null]
   host_id text [not null]
@@ -3699,6 +3706,7 @@ table projects {
   default_runner_id text
   default_execution_host_id text
   execution_host_preference_revision bigint [not null, default: 1]
+  execution_host_source_revision bigint [not null, default: `0`]
   sync_strategy_default text [not null, default: 'rebase']
   sync_runner_id text
   promotion_mode text
@@ -7383,6 +7391,10 @@ ref execution_host_project_offers_project_id_projects_id_fk: execution_host_proj
 ref execution_host_project_readiness_grant_fk: execution_host_project_readiness.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: cascade, update: no action]
 
 ref execution_host_read_relays_host_id_execution_host_enrollments_host_id_fk: execution_host_read_relays.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_run_token_grants_token_id_project_tokens_id_fk: execution_host_run_token_grants.token_id > project_tokens.id [delete: cascade, update: no action]
+
+ref execution_host_run_token_grants_grant_fk: execution_host_run_token_grants.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: no action, update: no action]
 
 ref execution_host_session_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_session_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
 

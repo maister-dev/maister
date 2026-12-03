@@ -12,7 +12,7 @@ const installedFacadeEntry = existsSync(installedReleaseManifest)
   ? new URL("../mcp/dist/main.js", installedReleaseManifest)
   : undefined;
 
-function trustedWebOrigin(value: string | undefined): string | null {
+export function trustedWebOrigin(value: string | undefined): string | null {
   const parsed = value ? URL.parse(value) : null;
   if (
     !parsed ||
@@ -28,8 +28,28 @@ function trustedWebOrigin(value: string | undefined): string | null {
   return parsed.origin;
 }
 
-function resolveNativeFacade(server: McpServerInput): McpServerInput {
-  const webOrigin = trustedWebOrigin(process.env.MAISTER_API_BASE_URL);
+const addressedToolsets = new Set([
+  "project-run",
+  "company",
+  "vault",
+  "flow-node",
+  "product-artifact",
+  "product-flow",
+  "scratch-ask",
+]);
+
+export function resolveInstalledWorkspaceFacade(): ReturnType<typeof resolveFacadeLaunch> {
+  return resolveFacadeLaunch(installedFacadeEntry);
+}
+
+function resolveNativeFacade(
+  server: McpServerInput,
+  connectorOrigin: string | undefined,
+): McpServerInput {
+  const configured = trustedWebOrigin(connectorOrigin ?? process.env.MAISTER_API_BASE_URL);
+  const webOrigin = connectorOrigin !== undefined && !configured?.startsWith("https://")
+    ? null
+    : configured;
   const declaredOrigin = trustedWebOrigin(server.env?.MAISTER_API_BASE_URL);
   const token = server.env?.MAISTER_PROJECT_TOKEN;
   const toolset = server.env?.MAISTER_MCP_TOOLSET;
@@ -43,7 +63,7 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
     declaredOrigin !== webOrigin ||
     !token ||
     !/^mai_[A-Za-z0-9_-]{43}$/.test(token) ||
-    (toolset && !["project-run", "company", "vault", "flow-node", "product-flow", "product-artifact"].includes(toolset)) ||
+    (toolset && !addressedToolsets.has(toolset)) ||
     (askHumanOrigin !== undefined &&
       (askHumanOrigin !== "flow-node" || (toolset !== "flow-node" && toolset !== "vault"))) ||
     (askHumanVersion !== undefined && (askHumanVersion !== "2" || askHumanOrigin !== "flow-node")) ||
@@ -60,7 +80,7 @@ function resolveNativeFacade(server: McpServerInput): McpServerInput {
         details: { reason: "workspace_rejected" },
       },
     );
-  const executable = resolveFacadeLaunch(installedFacadeEntry);
+  const executable = resolveInstalledWorkspaceFacade();
   if (!executable)
     throw new SupervisorError(
       "EXECUTOR_UNAVAILABLE",
@@ -91,6 +111,7 @@ export function workspaceSessionMcpServers(
   state: HostState,
   workspaceId: string,
   servers: McpServerInput[] | undefined,
+  connectorOrigin?: string,
 ): McpServerInput[] | undefined {
   const owned = state.getWorkspaceExecutionState(workspaceId);
   if (!owned?.inputDigest) {
@@ -108,7 +129,7 @@ export function workspaceSessionMcpServers(
   }
   return servers?.map((server) =>
     server.platformOrigin === "maister_facade"
-      ? resolveNativeFacade(server)
+      ? resolveNativeFacade(server, connectorOrigin)
       : server,
   );
 }

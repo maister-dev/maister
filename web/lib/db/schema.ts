@@ -639,6 +639,9 @@ export const projects = pgTable(
     )
       .notNull()
       .default(1),
+    executionHostSourceRevision: bigint("execution_host_source_revision", {
+      mode: "bigint",
+    }).notNull().default(sql`0`),
     // ADR-141 (migration 0106): branch-sync defaults. `sync_strategy_default` is
     // the project's default rebase|merge strategy; `sync_runner_id` is the resolver
     // runner (nullable FK, SET NULL on runner delete — mirrors
@@ -10723,7 +10726,7 @@ export const projectTokens = pgTable(
     // Machine INSERT-only opaque binding; retained independently of Run pruning.
     bound_run_id: text("bound_run_id"),
     origin_kind: text("origin_kind", {
-      enum: ["orchestrator_run", "agent_run", "product_scratch"],
+      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question"],
     }),
     revocation_reason: text("revocation_reason", {
       enum: ["rotation", "revoked"],
@@ -10787,7 +10790,10 @@ export const projectTokens = pgTable(
           OR (${t.origin_kind} = 'agent_run' AND ${t.token_kind} = 'agent' AND ${t.agent_id} IS NOT NULL)
           OR (${t.origin_kind} = 'product_scratch' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
-            AND ${t.scopes} IN ('["product_artifact:publish"]'::jsonb, '["product_artifact:publish","run_attachment:publish"]'::jsonb))))) IS TRUE`,
+            AND ${t.scopes} IN ('["product_artifact:publish"]'::jsonb, '["product_artifact:publish","run_attachment:publish"]'::jsonb))
+          OR (${t.origin_kind} = 'scratch_question' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
+            AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
+            AND ${t.scopes} = '["hitl:scratch:request"]'::jsonb)))) IS TRUE`,
     ),
     revocationReasonCheck: check(
       "project_tokens_revocation_reason_check",
@@ -10831,6 +10837,27 @@ export const projectTokens = pgTable(
 // Columns use snake_case JS keys (matching the accounts table pattern) so that
 // eq(schema.tokenAuditLog.token_id, ...) works in tests and returned row keys
 // (which are always SQL column names) align with the JS property names.
+export const executionHostRunTokenGrants = pgTable(
+  "execution_host_run_token_grants",
+  {
+    tokenId: text("token_id").primaryKey().references(() => projectTokens.id, { onDelete: "cascade" }),
+    hostId: text("host_id").notNull(),
+    projectId: text("project_id").notNull(),
+    grantRevision: bigint("grant_revision", { mode: "bigint" }).notNull(),
+  },
+  (t) => ({
+    grant: foreignKey({
+      name: "execution_host_run_token_grants_grant_fk",
+      columns: [t.hostId, t.projectId, t.grantRevision],
+      foreignColumns: [
+        executionHostProjectGrants.hostId,
+        executionHostProjectGrants.projectId,
+        executionHostProjectGrants.revision,
+      ],
+    }),
+  }),
+);
+
 export const tokenAuditLog = pgTable(
   "token_audit_log",
   {

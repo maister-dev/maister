@@ -16,8 +16,11 @@ import { MaisterError } from "@/lib/errors";
 import { readScopedSessionInventory } from "@/lib/supervisor-client";
 import {
   WorkspaceEvidenceObjectSchema,
+  WorkspaceRevisionObservationSchema,
+  WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
+import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
 const log = pino({ name: "execution-host-read-authority" });
 
@@ -51,6 +54,14 @@ export async function assertExecutionHostReadOwner(
   hostId: string,
   request: ExecutionHostRead,
 ): Promise<void> {
+  if (
+    request.operation === "resolveWorkspaceRevision" ||
+    request.operation === "listWorkspaceSourceRefs" ||
+    request.operation === "probeProjectFacade"
+  ) {
+    await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
+    return;
+  }
   if (request.operation === "listSessionsForRun") {
     const [runId] = request.arguments;
     const [owner] = await db
@@ -143,6 +154,27 @@ export async function validateExecutionHostReadResult(
   request: ExecutionHostRead,
   result: ExecutionHostReadResult,
 ): Promise<void> {
+  if (request.operation === "resolveWorkspaceRevision" && result.status === 200) {
+    const [id, ref, pin] = request.arguments;
+    const parsed = WorkspaceRevisionObservationSchema.safeParse(result.body);
+    if (
+      !parsed.success ||
+      parsed.data.repositoryId !== id ||
+      parsed.data.ref !== ref ||
+      (pin === undefined
+        ? parsed.data.pinnedCommit !== undefined
+        : !parsed.data.pinnedCommit?.startsWith(pin.toLowerCase()))
+    )
+      throw new MaisterError("ACP_PROTOCOL", "The execution host returned a different repository revision");
+    await requireAppliedProjectBinding(db, hostId, id);
+  }
+  if (request.operation === "listWorkspaceSourceRefs" && result.status === 200) {
+    if (!WorkspaceSourceRefPageSchema.safeParse(result.body).success)
+      throw new MaisterError("ACP_PROTOCOL", "The execution host returned an invalid repository branch page");
+    await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
+  }
+  if (request.operation === "probeProjectFacade")
+    await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
   if (
     request.operation === "getCommandReceipt" ||
     request.operation === "getWorkspaceCommandReceipt"

@@ -590,6 +590,9 @@ export const requiredProjectRunOperations = [
   "streamRuntimeEvents",
   "acknowledgeRuntimeEvents",
   "applyProjectBinding",
+  "resolveWorkspaceRevision",
+  "listWorkspaceSourceRefs",
+  "probeProjectFacade",
 ] as const satisfies readonly (typeof executionHostWssOperations)[number][];
 
 export type ProjectRunOperation = (typeof requiredProjectRunOperations)[number];
@@ -620,10 +623,13 @@ export function executionHostControlTimeoutMs(
   if (operation === "createSession") return 30_000;
   if (operation === "deleteSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
+  if (operation === "probeProjectFacade") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "uploadRuntimeObject") return 20_000;
   if (operation === "getWorkspaceDiff") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
+  if (operation === "resolveWorkspaceRevision") return 75_000;
+  if (operation === "listWorkspaceSourceRefs") return 10_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
   if (
     operation === "sendWorkspaceWorkload" ||

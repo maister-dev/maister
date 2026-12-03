@@ -19,7 +19,10 @@ import { request as httpRequest } from "node:http";
 
 import pino from "pino";
 
-import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import {
+  EXECUTION_HOST_KEY_HEADER,
+  WORKLOAD_WEB_ORIGIN_HEADER,
+} from "../../../runtime/execution-host-address";
 import {
   decodeControlJson,
   HOST_CONTROL_MAX_BYTES,
@@ -42,7 +45,9 @@ type JsonControl = Exclude<
   ObjectDataCommand | UploadRuntimeObjectControl
 >;
 
-function workloadReadPath(request: ExecutionHostRead): string {
+function workloadReadPath(
+  request: Exclude<ExecutionHostRead, { operation: "resolveWorkspaceRevision" }>,
+): string {
   switch (request.operation) {
     case "health":
       return "/health";
@@ -50,6 +55,12 @@ function workloadReadPath(request: ExecutionHostRead): string {
       return "/capabilities";
     case "diagnostics":
       return request.arguments[0] ? "/diagnostics?refresh=1" : "/diagnostics";
+    case "probeProjectFacade":
+      return `/_workload/project-facade/${encodeURIComponent(request.arguments[0])}`;
+    case "listWorkspaceSourceRefs": {
+      const [id, cursor] = request.arguments;
+      return `/v1/repositories/${encodeURIComponent(id)}/refs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`;
+    }
     case "getCommandReceipt":
       return `/commands/${encodeURIComponent(request.arguments[0])}`;
     case "listSessionsForRun":
@@ -98,6 +109,7 @@ export function executeWorkloadControl(
   request: JsonControl,
   connection: AbortSignal,
   hostKey?: string,
+  webOrigin?: string,
 ): Promise<ExecutionHostReadResult> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
@@ -130,6 +142,9 @@ export function executeWorkloadControl(
           ...(hostKey === undefined
             ? {}
             : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
+          ...(webOrigin && (request.operation === "createSession" || request.operation === "probeProjectFacade")
+            ? { [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin }
+            : {}),
           ...(body === undefined
             ? {}
             : {
@@ -219,6 +234,13 @@ function workloadRequest(request: JsonControl): {
   receiptLocation?: string;
 } {
   switch (request.operation) {
+    case "resolveWorkspaceRevision": {
+      const [repositoryId, ref, pinnedCommit] = request.arguments;
+      return {
+        path: "/v1/repositories/resolve-revision",
+        body: JSON.stringify({ repositoryId, ref, pinnedCommit }),
+      };
+    }
     case "applyProjectBinding":
       return {
         path: "/_workload/project-bindings",
@@ -422,6 +444,7 @@ export function bindWorkloadControl(
               command.payload,
               disconnected.signal,
               hostKey,
+              objectData?.origin,
             );
         } catch (error) {
           if (

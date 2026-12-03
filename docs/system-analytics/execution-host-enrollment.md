@@ -27,6 +27,21 @@ and active delivery generation before updating the grant. Withdrawal retains
 the earlier application timestamp and records when the current lease acknowledged
 the removal through its generation and action.
 
+Migration [0451](../../web/lib/db/migrations/0451_stage_d_repository_source_revision.sql)
+gives each project a source revision that advances when its Git URL or main
+branch changes. A runner profile change keeps the source approval and requires
+fresh readiness evidence for the new runner. Before a Git read or workspace
+preparation, Web checks the active host's acknowledgement and rederives the
+approved binding. A supervisor branch cursor also binds the applied grant revision.
+
+The enrolled connector sends the trusted installation origin to the private
+workload service for façade creation. Web uses the same origin from the Run's
+durable host assignment. The arguments and executable come from the installed
+supervisor distribution. Migration [0449](../../web/lib/db/migrations/0449_stage_d_run_token_grant.sql)
+binds a scoped project Run token to the granted revision under which it was
+issued. Revocation or replacement refuses that credential on its next use.
+Existing local and direct credentials continue to use their Run ownership checks.
+
 ## State machine
 
 An invitation moves from issued to redeemed, expired or cancelled. Only the original redemption key can recover a committed exchange. A credential moves from active to revoked through an optional pending successor. An offered host becomes usable after project approval, host acknowledgement and scoped runner verification.

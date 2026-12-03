@@ -1,0 +1,180 @@
+import "server-only";
+
+import type { Db } from "./db";
+import type { ActiveDeliveryLease } from "./enrollment/session-lease";
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadResult,
+} from "../../../runtime/execution-host-reads";
+
+import { eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { evaluateRunnerReadiness } from "@/lib/acp-runners/readiness";
+import {
+  executionHostObservations,
+  executionHostProjectReadiness,
+  platformAcpRunners,
+} from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { isMaisterError } from "@/lib/errors";
+import { takeSchedulerLock } from "@/lib/scheduler";
+import { SupervisorDiagnosticsSchema } from "@/lib/supervisor-client";
+import { databaseNow } from "./enrollment/invitations";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { requireAppliedProjectBinding } from "./project-binding-delivery";
+import { WorkspaceRevisionObservationSchema } from "./workspace-prepare-schema";
+
+const readinessLifetimeMs = 60_000;
+const smokeLifetimeMs = 24 * 60 * 60_000;
+const facadeEvidence = z.strictObject({
+  state: z.literal("ready"),
+  toolset: z.literal("project-run"),
+});
+type Runner = typeof platformAcpRunners.$inferSelect;
+type Candidate = Readonly<{ project_id: string; runner_id: string }>;
+type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
+
+export function projectRunnerRevision(runner: Runner): string {
+  const { adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider } = runner;
+  return workspaceEvidenceDigest({ adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider });
+}
+
+export function executionProfileDigest(lease: ActiveDeliveryLease): string {
+  return workspaceEvidenceDigest({
+    generation: lease.generation.toString(),
+    mode: lease.mode,
+    operations: [...lease.effectiveOperations].sort(),
+  });
+}
+
+export async function pendingProjectRunnerReadiness(
+  db: Db,
+  lease: ActiveDeliveryLease,
+): Promise<Candidate | undefined> {
+  const { rows } = await db.execute<Candidate>(sql`
+    SELECT project.id AS project_id, runner.id AS runner_id
+    FROM execution_host_project_grants binding
+    JOIN projects project ON project.id = binding.project_id AND project.archived_at IS NULL
+    LEFT JOIN platform_runtime_settings platform ON platform.id = 'singleton'
+    JOIN platform_acp_runners runner ON runner.id = COALESCE(project.default_runner_id, platform.default_runner_id)
+    JOIN execution_host_observations observed ON observed.host_id = binding.host_id
+    LEFT JOIN execution_host_project_readiness readiness
+      ON readiness.host_id = binding.host_id AND readiness.project_id = project.id
+      AND readiness.grant_revision = binding.revision AND readiness.runner_id = runner.id
+    WHERE binding.host_id = ${lease.hostId}
+      AND binding.binding_ack_generation = ${lease.generation.toString()}::bigint
+      AND binding.binding_ack_action = 'install' AND binding.revoked_at IS NULL
+      AND project.execution_host_source_revision::text = binding.source_revision
+      AND (readiness.expires_at IS NULL OR readiness.expires_at <= statement_timestamp()
+        OR readiness.observation_id <> observed.observation_id
+        OR readiness.effective_profile_digest <> ${executionProfileDigest(lease)}
+        OR runner.updated_at > readiness.checked_at)
+    ORDER BY readiness.checked_at NULLS FIRST, project.id
+    LIMIT 1
+  `);
+  return rows[0];
+}
+
+async function observeCandidate(
+  runner: Runner,
+  binding: Awaited<ReturnType<typeof requireAppliedProjectBinding>>,
+  lease: ActiveDeliveryLease,
+  read: Read,
+): Promise<string | null> {
+  if (missingProjectRunOperations(lease.effectiveOperations).length)
+    return "host_transport_operations_unavailable";
+  if (!runner.enabled) return "runner_disabled";
+  const diagnosticResult = await read({ operation: "diagnostics", arguments: [true] });
+  const diagnostic = SupervisorDiagnosticsSchema.safeParse(diagnosticResult.body);
+  if (diagnosticResult.status !== 200 || !diagnostic.success)
+    return "runner_diagnostics_unavailable";
+  const adapter = diagnostic.data.adapters.find(({ id }) => id === runner.adapter);
+  if (!adapter?.available) return "runner_adapter_unavailable";
+  if (evaluateRunnerReadiness({ runner, diagnostics: diagnostic.data }).status !== "Ready")
+    return "runner_configuration_unavailable";
+  const checked = Date.parse(adapter.smoke.checkedAt ?? "");
+  if (
+    adapter.smoke.status !== "ok" ||
+    !Number.isFinite(checked) ||
+    Math.abs(Date.now() - checked) > smokeLifetimeMs
+  )
+    return "runner_smoke_required";
+  const [git, facade] = await Promise.all([
+    read({
+      operation: "resolveWorkspaceRevision",
+      arguments: [binding.repositoryId, binding.ref],
+    }),
+    read({ operation: "probeProjectFacade", arguments: [binding.repositoryId] }),
+  ]);
+  if (git.status !== 200 || !WorkspaceRevisionObservationSchema.safeParse(git.body).success)
+    return "git_source_unavailable";
+  if (facade.status !== 200 || !facadeEvidence.safeParse(facade.body).success)
+    return "facade_toolset_unavailable";
+  return null;
+}
+
+export async function refreshProjectRunnerReadiness(
+  db: Db,
+  lease: ActiveDeliveryLease,
+  candidate: Candidate,
+  read: Read,
+): Promise<void> {
+  const { hostId } = lease;
+  const { project_id: projectId, runner_id: runnerId } = candidate;
+  const binding = await requireAppliedProjectBinding(db, hostId, projectId);
+  const [observation] = await db.select().from(executionHostObservations)
+    .where(eq(executionHostObservations.hostId, hostId));
+  const [runner] = await db.select().from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, runnerId));
+  if (!observation || !runner) return;
+  const runnerRevision = projectRunnerRevision(runner);
+  const checkedAt = await databaseNowFromRead(db);
+  let reason: string | null;
+  try {
+    reason = await observeCandidate(runner, binding, lease, read);
+  } catch (error) {
+    if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
+    reason = "host_readiness_probe_unavailable";
+  }
+  await db.transaction(async (tx) => {
+    await takeSchedulerLock(tx);
+    const currentLease = await readActiveDeliveryLease(tx, hostId);
+    if (!currentLease || currentLease.sessionId !== lease.sessionId || currentLease.generation !== lease.generation)
+      return;
+    const [currentRunner] = await tx.select().from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, runnerId)).for("share");
+    if (!currentRunner || projectRunnerRevision(currentRunner) !== runnerRevision) return;
+    const currentBinding = await requireAppliedProjectBinding(tx, hostId, projectId);
+    if (currentBinding.revision !== binding.revision || currentBinding.digest !== binding.digest) return;
+    const values = {
+      hostId,
+      projectId,
+      grantRevision: BigInt(binding.revision),
+      runnerId,
+      runnerRevision,
+      observationId: observation.observationId,
+      effectiveProfileDigest: executionProfileDigest(lease),
+      checkedAt,
+      expiresAt: new Date(checkedAt.getTime() + readinessLifetimeMs),
+      reason,
+    };
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHostProjectReadiness).values(values).onConflictDoUpdate({
+      target: [
+        executionHostProjectReadiness.hostId,
+        executionHostProjectReadiness.projectId,
+        executionHostProjectReadiness.grantRevision,
+        executionHostProjectReadiness.runnerId,
+      ],
+      set: values,
+      setWhere: sql`${executionHostProjectReadiness.checkedAt} <= ${checkedAt}`,
+    });
+  });
+}
+
+function databaseNowFromRead(db: Db): Promise<Date> {
+  return db.transaction((tx) => databaseNow(tx));
+}

@@ -31,7 +31,10 @@ import { readSharedMediaProfiles } from "../../runtime/media-storage-profile";
 import { MAX_SHARED_MEDIA_BYTES, s3MediaStore, SharedMediaError } from "../../runtime/s3-media-store";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
+import {
+  EXECUTION_HOST_KEY_HEADER,
+  WORKLOAD_WEB_ORIGIN_HEADER,
+} from "../../runtime/execution-host-address";
 import {
   isMcpDistribution,
   type McpPreparationRequest,
@@ -2142,7 +2145,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     });
   });
 
-  const workspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
+  const workspaceSources: WorkspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
   registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
     app, state: hostState, registry: workspaces, objects: runtimeObjects, events: runtimeEvents, runtimeRoot,
@@ -2168,6 +2171,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     return reply.status(200).send(await listWorkspaceSourceRefs(source, {
       repositoryId: repository.data,
       hostKey: hostState.hostKey,
+      bindingRevision: workspaceSources.revision?.(repository.data),
       cursor: query.data.cursor,
     }));
   });
@@ -3256,8 +3260,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               workspace.readOnlyCheckout || workspace.contextMounts?.length ||
               request.hooksConfig?.pathGuard),
           }) : undefined;
+          const workloadOrigin = req.headers[WORKLOAD_WEB_ORIGIN_HEADER];
           const workspaceMcpServers = workspaceSessionMcpServers(
-            hostState, request.executionWorkspaceId, request.mcpServers,
+            hostState,
+            request.executionWorkspaceId,
+            request.mcpServers,
+            opts.workspaceSources
+              ? (typeof workloadOrigin === "string" ? workloadOrigin : "")
+              : undefined,
           );
           const sessionId = randomUUID();
           const outputPaths: Partial<

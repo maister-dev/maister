@@ -52,7 +52,7 @@ type Project = Pick<
   | "id"
   | "repoUrl"
   | "mainBranch"
-  | "configExportRevision"
+  | "executionHostSourceRevision"
   | "executionHostPreferenceRevision"
   | "defaultExecutionHostId"
 >;
@@ -90,7 +90,7 @@ function projectSourceQuery(db: Db, projectId: string) {
       id: projects.id,
       repoUrl: projects.repoUrl,
       mainBranch: projects.mainBranch,
-      configExportRevision: projects.configExportRevision,
+      executionHostSourceRevision: projects.executionHostSourceRevision,
       defaultExecutionHostId: projects.defaultExecutionHostId,
       executionHostPreferenceRevision: projects.executionHostPreferenceRevision,
     })
@@ -156,13 +156,13 @@ function readProjectBindings(
 }
 
 export function projectSource(
-  project: Pick<Project, "id" | "repoUrl" | "mainBranch" | "configExportRevision">,
+  project: Pick<Project, "id" | "repoUrl" | "mainBranch" | "executionHostSourceRevision">,
 ) {
   const locator = approvedGitLocator(project.repoUrl);
   const branch = `refs/heads/${project.mainBranch}`;
   return {
     repositoryId: project.id,
-    sourceRevision: project.configExportRevision.toString(),
+    sourceRevision: project.executionHostSourceRevision.toString(),
     locator,
     origin: locator === null ? null : normalizePublicationOrigin(locator),
     branch: isWorkspaceSourceRef(branch) ? branch : null,

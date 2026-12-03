@@ -24,6 +24,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
+import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { generateToken } from "@/lib/tokens/secret";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
@@ -45,7 +46,8 @@ type RunBinding = Readonly<{
 }>;
 
 function stampedBinding(token: RunTokenRow): RunBinding | null {
-  if (!token.bound_run_id || !token.origin_kind || !token.project_id || token.origin_kind === "product_scratch")
+  if (!token.bound_run_id || !token.project_id ||
+    (token.origin_kind !== "orchestrator_run" && token.origin_kind !== "agent_run"))
     return null;
   if (
     (token.origin_kind === "orchestrator_run" &&
@@ -353,6 +355,7 @@ export async function issueAgentRunToken(args: {
       ],
       expires_at: new Date(Date.now() + AGENT_TOKEN_TTL_HOURS * 3_600_000),
     });
+    await stampRunHostGrant(tx, { projectId: args.projectId, runId: args.runId, tokenId });
   });
 
   log.info(
@@ -634,6 +637,7 @@ async function issueNodeRunToken(
       ],
       expires_at: new Date(Date.now() + AGENT_TOKEN_TTL_HOURS * 3_600_000),
     });
+    await stampRunHostGrant(tx, { projectId: args.projectId, runId: args.runId, tokenId });
   });
 
   log.info(

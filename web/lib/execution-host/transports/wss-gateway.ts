@@ -30,6 +30,10 @@ import {
   bindingControl,
   pendingBindings,
 } from "../project-binding-delivery";
+import {
+  pendingProjectRunnerReadiness,
+  refreshProjectRunnerReadiness,
+} from "../project-run-readiness";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -1070,6 +1074,10 @@ export function createExecutionHostWssGateway(
           : await relay.request(lease.hostId, lease, request);
         await acknowledgeBinding(db, lease, request, result);
       }
+      if (draining) return;
+      const candidate = await pendingProjectRunnerReadiness(db, lease);
+      if (candidate)
+        await refreshProjectRunnerReadiness(db, lease, candidate, (request) => read(lease.hostId, request));
     })().catch((error: unknown) => {
       log.warn(
         { hostId: lease.hostId, ...queryErrorDiagnostics(error) },

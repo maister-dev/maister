@@ -8,7 +8,7 @@ import type { ExecutionHostReadResult } from "../../../runtime/execution-host-re
 import type { Db } from "./db";
 import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -51,6 +51,7 @@ export async function bindingControl(
       grant: executionHostProjectGrants,
       project: projects,
       ownerId: executionHostEnrollments.ownerUserId,
+      credentialRevokedAt: executionHostEnrollments.credentialRevokedAt,
       ownerStatus: users.accountStatus,
       offer: executionHostProjectOffers,
     })
@@ -79,7 +80,7 @@ export async function bindingControl(
     .limit(1);
   if (!current || current.grant.revision.toString() !== expectedRevision)
     throw bindingUnavailable("The approved repository binding was replaced");
-  const { grant, project, ownerId, ownerStatus, offer } = current;
+  const { grant, project, ownerId, ownerStatus, offer, credentialRevokedAt } = current;
   const scope = {
     projectId,
     repositoryId: grant.repositoryId,
@@ -90,6 +91,7 @@ export async function bindingControl(
   const { locator, branch } = source;
   const install =
     !grant.revokedAt &&
+    !credentialRevokedAt &&
     !project.archivedAt &&
     (ownerId === null || (ownerStatus === "active" && offer?.withdrawnAt === null)) &&
     locator !== null &&
@@ -179,11 +181,44 @@ export async function pendingBindings(
     WHERE latest.binding_ack_generation IS DISTINCT FROM ${lease.generation.toString()}::bigint
       OR (latest.binding_ack_action = 'install' AND
         (latest.revoked_at IS NOT NULL OR project.archived_at IS NOT NULL
-          OR project.config_export_revision::text <> latest.source_revision))
+          OR project.execution_host_source_revision::text <> latest.source_revision))
     ORDER BY latest.project_id LIMIT 4
   `);
   return rows.map((row) => ({
     operation: "applyProjectBinding",
     arguments: [row.project_id, row.revision],
   }));
+}
+
+export async function requireAppliedProjectBinding(
+  db: Db,
+  hostId: string,
+  repositoryId: string,
+) {
+  const [grant] = await db
+    .select({
+      projectId: executionHostProjectGrants.projectId,
+      revision: executionHostProjectGrants.revision,
+      generation: executionHostProjectGrants.bindingAckGeneration,
+    })
+    .from(executionHostProjectGrants)
+    .where(and(
+      eq(executionHostProjectGrants.hostId, hostId),
+      eq(executionHostProjectGrants.repositoryId, repositoryId),
+      isNull(executionHostProjectGrants.revokedAt),
+      eq(executionHostProjectGrants.bindingAckAction, "install"),
+    ))
+    .limit(1);
+  const lease = grant ? await readActiveDeliveryLease(db, hostId) : undefined;
+  if (grant && lease?.generation === grant.generation) {
+    const control = await bindingControl(db, hostId, {
+      operation: "applyProjectBinding",
+      arguments: [grant.projectId, grant.revision.toString()],
+    });
+    const [update] = control.arguments;
+    if (update.kind === "install") return update;
+  }
+  throw new MaisterError("UNAUTHORIZED", "The host needs an applied grant for this repository", {
+    details: { reason: "project_binding_required" },
+  });
 }

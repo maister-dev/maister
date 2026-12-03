@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/company-run-credential-owner";
 import { requireInstallationRunAuthority } from "@/lib/agents/installation-authority";
 import { isMaisterError } from "@/lib/errors";
+import { runHostGrantStillApplies } from "@/lib/execution-host/project-run-credentials";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { hashToken, safeEqualHex, tokenPrefix } from "@/lib/tokens/secret";
@@ -142,13 +143,24 @@ export async function verifyToken(
     (hasRunOrigin &&
       (!row.bound_run_id ||
         !row.project_id ||
-        !["orchestrator_run", "agent_run", "product_scratch"].includes(row.origin_kind) ||
-        ((row.origin_kind === "orchestrator_run" || row.origin_kind === "product_scratch") &&
+        !["orchestrator_run", "agent_run", "product_scratch", "scratch_question"].includes(row.origin_kind) ||
+        ((row.origin_kind === "orchestrator_run" || row.origin_kind === "product_scratch" || row.origin_kind === "scratch_question") &&
           (tokenKind !== "project" || agentId !== null)) ||
         (row.origin_kind === "agent_run" &&
           (tokenKind !== "agent" || agentId === null))))
   )
     throw new TokenAuthError("invalid");
+
+  if (
+    hasRunBinding &&
+    !(await runHostGrantStillApplies(d, {
+      tokenId: row.id, runId: row.bound_run_id, projectId: row.project_id,
+    }))
+  )
+    throw new TokenAuthError("revoked", "The Run's host grant has changed", {
+      tokenId: row.id,
+      projectId: row.project_id,
+    });
 
   // ADR-186 / ADR-229: librarian and space_librarian tokens act for their
   // owner, so they inherit the user token's per-request owner checks —

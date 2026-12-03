@@ -18,6 +18,7 @@ import {
   executionAssignments,
   executionCommands,
   executionHosts,
+  runs,
   executionRuntimeObjects,
 } from "@/lib/db/schema";
 import { isAdmissible } from "@/lib/execution-host/assignments";
@@ -31,6 +32,7 @@ import {
   retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import { MaisterError } from "@/lib/errors";
+import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
 const log = pino({ name: "execution-host-ledger-control" });
 
@@ -78,8 +80,13 @@ export async function readLedgerCommand(
       hostKey: executionHosts.hostKey,
       assignmentState: executionAssignments.state,
       workspaceId: executionAssignments.executionWorkspaceId,
+      projectId: runs.projectId,
     })
     .from(executionCommands)
+    .innerJoin(
+      runs,
+      eq(runs.id, executionCommands.runId),
+    )
     .innerJoin(
       executionHosts,
       eq(executionHosts.id, executionCommands.executionHostId),
@@ -134,6 +141,14 @@ export async function readLedgerCommand(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",
     );
+  }
+  if (request.operation === "sendWorkspacePreparation") {
+    if (!owner.projectId)
+      throw unavailable("project_binding_required", "An outbound workspace requires an approved project source");
+    const { payload } = retainedWorkspacePrepareRequest(owner.command, owner.hostKey);
+    if ("repositoryId" in payload && payload.repositoryId !== owner.projectId)
+      throw unavailable("project_binding_required", "The preparation source must belong to the Run's project");
+    await requireAppliedProjectBinding(db, hostId, owner.projectId);
   }
   if (
     request.operation === "reserveRuntimeObject" ||

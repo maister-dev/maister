@@ -103,14 +103,15 @@ export async function observeSelectedWorkspaceRevision(
 export async function listAddressedWorkspaceRefs(
   repositoryId: string,
   cursor?: string,
-  transport = defaultTransport(),
+  transport?: ExecutionHostTransport,
 ): Promise<WorkspaceSourceRefPage> {
-  if (!configuredSelectedExecutionEndpoint() || !transport.listWorkspaceSourceRefs)
+  const source = transport ?? (configuredSelectedExecutionEndpoint() ? defaultTransport() : null);
+  if (!source?.listWorkspaceSourceRefs)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Selected host cannot list approved Git refs", {
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.listWorkspaceSourceRefs(repositoryId, cursor);
+  return source.listWorkspaceSourceRefs(repositoryId, cursor);
 }
 
 /** Observe the advertised tip and optionally verify a historical pin on its branch. */
@@ -118,15 +119,16 @@ export async function resolveAddressedWorkspaceRevision(
   repositoryId: string,
   branch: string,
   pinnedCommit?: string,
-  transport = defaultTransport(),
+  transport?: ExecutionHostTransport,
 ): Promise<WorkspaceRevisionObservation> {
-  if (!configuredSelectedExecutionEndpoint() || !transport.resolveWorkspaceRevision)
+  const source = transport ?? (configuredSelectedExecutionEndpoint() ? defaultTransport() : null);
+  if (!source?.resolveWorkspaceRevision)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Selected host cannot verify an approved Git revision", {
       details: { reason: "workspace_protocol_unsupported" },
     });
   const ref = branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
 
-  return transport.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
+  return source.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
 }
 
 type RetainedWorkspaceRead = Pick<

@@ -69,7 +69,6 @@ import {
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
-import { isWorkspaceSourceRef } from "../../runtime/workspace-prepare";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
   parseObjectContentLength,
@@ -98,6 +97,8 @@ import {
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
   WorkspaceReviewFingerprintSchema,
+  WorkspaceRevisionObservationSchema,
+  WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
 import {
@@ -2100,13 +2101,9 @@ export async function resolveWorkspaceRevision(repositoryId: string, ref: string
     fallbackCode: "PRECONDITION",
     timeoutMs: pinnedCommit === undefined ? 10_000 : 75_000,
   });
-  const received = z.object({
-    repositoryId: z.literal(repositoryId),
-    ref: z.literal(ref),
-    commit: z.string().regex(GIT_OBJECT_ID),
-    pinnedCommit: z.string().regex(GIT_OBJECT_ID).optional(),
-  }).strict().safeParse(res.body);
+  const received = WorkspaceRevisionObservationSchema.safeParse(res.body);
   if (res.status !== 200 || !received.success ||
+      received.data.repositoryId !== repositoryId || received.data.ref !== ref ||
       (pinnedCommit === undefined
         ? received.data.pinnedCommit !== undefined
         : !received.data.pinnedCommit?.startsWith(pinnedCommit.toLowerCase())))
@@ -2119,13 +2116,6 @@ export async function observeWorkspaceRevision(repositoryId: string, ref: string
   return (await resolveWorkspaceRevision(repositoryId, ref)).commit;
 }
 
-const sourceRef = z.string().refine(isWorkspaceSourceRef);
-const workspaceSourceRefPage = z.object({
-  refs: z.array(sourceRef).max(100),
-  defaultRef: sourceRef.nullable(),
-  nextCursor: z.string().min(1).max(512).nullable(),
-}).strict();
-
 export async function listWorkspaceSourceRefs(repositoryId: string, cursor?: string): Promise<WorkspaceSourceRefPage> {
   const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
   const res = await request<unknown>({
@@ -2135,7 +2125,7 @@ export async function listWorkspaceSourceRefs(repositoryId: string, cursor?: str
     fallbackCode: "ACP_PROTOCOL",
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
   });
-  const received = workspaceSourceRefPage.safeParse(res.body);
+  const received = WorkspaceSourceRefPageSchema.safeParse(res.body);
   if (res.status !== 200 || !received.success)
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid repository branch page");
 
