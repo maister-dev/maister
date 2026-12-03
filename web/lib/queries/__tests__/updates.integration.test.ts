@@ -32,6 +32,7 @@ let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
+let getUpdatesCountWithExpiry: typeof import("@/lib/queries/updates").getUpdatesCountWithExpiry;
 let getUpdatesCount: typeof import("@/lib/queries/updates").getUpdatesCount;
 
 const NOW = new Date("2026-09-10T12:00:00.000Z");
@@ -157,7 +158,8 @@ beforeAll(async () => {
     [randomUUID(), fx.project, fx.blockerTask, fx.blockedTask, fx.member],
   );
 
-  ({ getUpdatesCount } = await import("@/lib/queries/updates"));
+  ({ getUpdatesCount, getUpdatesCountWithExpiry } =
+    await import("@/lib/queries/updates"));
 }, 180_000);
 
 afterAll(async () => {
@@ -213,6 +215,36 @@ describe("IT-ATN-03 no cursor row means a bounded window, not all history", () =
     expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(1);
   });
 
+  it("wakes when counted activity leaves the rolling window, until the reader saves a cursor", async () => {
+    const mention = await addActivity(fx.task, fx.project, HOURS_AGO_2);
+
+    await addInboxItem(fx.task, fx.project, mention, HOURS_AGO_2);
+    await addActivity(fx.foreignTask, fx.foreignProject, HOURS_AGO_2);
+    await addActivity(fx.task, fx.project, NOW);
+    const expires = new Date("2026-09-11T12:00:00.000Z");
+
+    expect(await getUpdatesCountWithExpiry(fx.member, "member", NOW)).toEqual({
+      count: 2,
+      nextExpiry: expires,
+    });
+    expect(
+      await getUpdatesCountWithExpiry(fx.member, "member", expires),
+    ).toEqual({
+      count: 1,
+      nextExpiry: null,
+    });
+    await pool.query(
+      "insert into user_activity_cursors (user_id, seen_through) values ($1, $2)",
+      [fx.member, HOURS_AGO_30],
+    );
+    expect(
+      await getUpdatesCountWithExpiry(fx.member, "member", expires),
+    ).toEqual({
+      count: 2,
+      nextExpiry: null,
+    });
+  });
+
   it("counts everything after the cursor once one exists", async () => {
     await addActivity(fx.task, fx.project, HOURS_AGO_2);
     await addActivity(fx.task, fx.project, HOURS_AGO_30);
@@ -232,6 +264,106 @@ describe("IT-ATN-03 no cursor row means a bounded window, not all history", () =
     );
 
     expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(0);
+  });
+});
+
+describe("scoped activity and inbox facts", () => {
+  it("returns the exact count in one database row and one round trip", async () => {
+    await addActivity(fx.task, fx.project, HOURS_AGO_2);
+    await addActivity(fx.task, fx.project, HOURS_AGO_2);
+    const submitted = vi.spyOn(pool, "query");
+
+    try {
+      expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(2);
+      expect(submitted).toHaveBeenCalledTimes(1);
+      expect(await submitted.mock.results[0]?.value).toMatchObject({
+        rows: [expect.anything()],
+      });
+    } finally {
+      submitted.mockRestore();
+    }
+  });
+
+  it("counts independent inbox deliveries and only uses eligible deliveries to suppress activity", async () => {
+    const mentioned = await addActivity(fx.task, fx.project, HOURS_AGO_2);
+    const otherActivity = await addActivity(fx.task, fx.project, HOURS_AGO_2);
+
+    await addInboxItem(fx.task, fx.project, mentioned, HOURS_AGO_2);
+    await addInboxItem(fx.task, fx.project, mentioned, HOURS_AGO_2);
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(3);
+    await addInboxItem(fx.blockedTask, fx.project, otherActivity, HOURS_AGO_2);
+    await addInboxItem(
+      fx.foreignTask,
+      fx.foreignProject,
+      otherActivity,
+      HOURS_AGO_2,
+    );
+
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(3);
+  });
+
+  it("excludes the clarification participants and includes an unaddressed clarification", async () => {
+    await pool.query(
+      `insert into task_activity
+        (id, task_id, project_id, actor_type, actor_id, event_kind, payload, created_at)
+       values
+        (gen_random_uuid()::text, $1, $2, 'user', $3, 'clarification_requested', '{}', $5),
+        (gen_random_uuid()::text, $1, $2, 'user', $4, 'clarification_requested', jsonb_build_object('recipientUserId', $3::text), $5),
+        (gen_random_uuid()::text, $1, $2, 'system', null, 'clarification_requested', '{}', $5)`,
+      [fx.task, fx.project, fx.member, fx.other, HOURS_AGO_2],
+    );
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(1);
+    const represented = await addActivity(
+      fx.task,
+      fx.project,
+      HOURS_AGO_2,
+      "clarification_requested",
+    );
+    const inbox = await addInboxItem(
+      fx.task,
+      fx.project,
+      represented,
+      HOURS_AGO_2,
+    );
+
+    await pool.query(
+      "update inbox_items set event_kind = 'clarification_requested' where id = $1",
+      [inbox],
+    );
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(1);
+  });
+
+  it("distinguishes requires and depends_on when the hidden prerequisite is abandoned", async () => {
+    const required = randomUUID();
+    const dependent = randomUUID();
+    const prerequisite = randomUUID();
+
+    await seedTask(required, fx.project, "Requires completion");
+    await seedTask(dependent, fx.project, "Depends on open task");
+    await seedTask(prerequisite, fx.foreignProject, "Hidden prerequisite");
+    await pool.query(
+      `insert into task_relations (id, project_id, from_task_id, kind, to_task_id, actor_type)
+       values (gen_random_uuid()::text, $1, $2, 'requires', $4, 'system'),
+              (gen_random_uuid()::text, $1, $3, 'depends_on', $4, 'system')`,
+      [fx.project, required, dependent, prerequisite],
+    );
+    await addActivity(required, fx.project, HOURS_AGO_2);
+    await addActivity(dependent, fx.project, HOURS_AGO_2);
+    await pool.query(
+      `insert into domain_events (kind, project_id, actor_type, payload, occurred_at)
+       values ('run.crashed', $1, 'system', '{}', $2)`,
+      [fx.project, HOURS_AGO_2],
+    );
+    // The taskless event survives each blocker transition.
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(1);
+    await pool.query("update tasks set status = 'Abandoned' where id = $1", [
+      prerequisite,
+    ]);
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(2);
+    await pool.query("update tasks set status = 'Done' where id = $1", [
+      prerequisite,
+    ]);
+    expect(await getUpdatesCount(fx.member, "member", NOW)).toBe(3);
   });
 });
 

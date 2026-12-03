@@ -93,11 +93,11 @@ Witness rows and evidence links are immutable; source deletion retires capture a
 
 The record revision list must gate the head and each retained revision before pagination (K06). It links to the exact revision and its reviewable witnesses under current source policy. A correction can select an exact available witness or capture text using the existing evidence intake. The proposal retains the relation, version and digest. Derived evidence remains inspectable when authorized. Only qualifying `supports` evidence can enable confirmation. See the [record lifecycle](company-brain.md) and [session API](../api/web.openapi.yaml).
 
-### Non-destructive freshness overrides and atomic confirmation evidence (Designed — ADR-231, ADR-233)
+### Non-destructive freshness overrides and atomic confirmation evidence (Implemented — ADR-236, ADR-235)
 
-Marking a record `stale` or `current` via `POST /api/knowledge/{recordId}/freshness` appends an immutable row to `brain_freshness_overrides` keyed to `(record_id, record_revision)` (`0014` composite FK + immutability trigger) without incrementing `current_revision`. Consequently, `brain_confirmations`, `brain_revision_evidence`, and `brain_edges` conflict claims bound to that exact revision remain intact while `readKnowledgeRecord` and `searchKnowledge` overlay the latest override (`override_sequence DESC`) onto `freshnessState` (`direct-authoring.integration.test.ts`).
+Marking a record `stale` or `current` via `POST /api/knowledge/{recordId}/freshness` appends an immutable row to `brain_freshness_overrides` keyed to `(record_id, record_revision)` (`0015` composite FK + immutability trigger) without incrementing `current_revision`. Consequently, `brain_confirmations`, `brain_revision_evidence`, and `brain_edges` conflict claims bound to that exact revision remain intact while `readKnowledgeRecord` and `searchKnowledge` overlay the latest override (`override_sequence DESC`) onto `freshnessState` (`direct-authoring.integration.test.ts`).
 
-Non-destructive freshness overrides update projected `freshnessState` while leaving the exact confirmed revision and its evidence links intact (Designed).
+Non-destructive freshness overrides update projected `freshnessState` while leaving the exact confirmed revision and its evidence links intact (Implemented).
 
 ```mermaid
 flowchart LR
@@ -125,7 +125,7 @@ When `acceptAndConfirm: true` is submitted on `CBProposalDecision`, the single r
 
 ## Linked artifacts
 
-- [Records and authority](company-brain.md), [persistence](../db/company-brain-domain.md), [ADR-202](../decisions.md#adr-202-company-ownership-and-evidence-linked-knowledge-revisions), [ADR-231](../decisions.md#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Designed), [ADR-233](../decisions.md#adr-233-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Designed).
+- [Records and authority](company-brain.md), [persistence](../db/company-brain-domain.md), [ADR-202](../decisions.md#adr-202-company-ownership-and-evidence-linked-knowledge-revisions), [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) (Implemented), [ADR-235](../decisions.md#adr-235-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) (Implemented).
 - [Project Brain](project-brain.md), [web API](../api/web.openapi.yaml), [error taxonomy](../error-taxonomy.md).
 - Owning implementation: `web/lib/brain/{sources,edges,retain,recall,indexer,reindex}.ts` and result reference validation.
 

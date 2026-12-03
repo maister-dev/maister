@@ -16,6 +16,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { agentSchedules, agentTriggerAttempts, runs } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
+import { lockProjectAutomationSource } from "@/lib/domain-events/project-automation";
 import {
   recordAgentIncident,
   resolveAgentAdmissionIncident,
@@ -216,7 +217,8 @@ export async function claimEventAgentAttempt(
           "CONFLICT",
           "The company event does not belong to this invocation source",
         );
-    }
+    } else if (current.projectId !== null && current.triggerType === "event")
+      await lockProjectAutomationSource(tx, current.projectId, eventId);
     const [binding] = await tx
       .update(agentSchedules)
       .set({

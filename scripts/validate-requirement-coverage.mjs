@@ -30,6 +30,15 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "oidc-federation": {
+    label: "OIDC and OAuth2 federation",
+    planPath: ".ai-factory/plans/oidc_provider_support_plan.md",
+    documents: ["oidc-federation.md"],
+    prefixes: ["OIDC"],
+    matrixPath: "docs/system-analytics/oidc-federation-traceability.md",
+    implementationPhases: /^T(?:0[6-9]|1\d|2[0-5])$/,
+    testRoots: ["web"],
+  },
   "multi-project-spaces": {
     label: "Multi-project Spaces",
     planPath: ".ai-factory/plans/feature-multi-project-spaces.md",

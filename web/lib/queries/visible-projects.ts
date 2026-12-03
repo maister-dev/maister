@@ -24,7 +24,7 @@ import "server-only";
 import type { GlobalRole, ProjectRole } from "@/lib/db/schema";
 
 import { cache } from "react";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -93,25 +93,30 @@ export interface VisibleProject {
   name: string;
 }
 
+export function visibleProjectPredicate(
+  userId: string,
+  globalRole: GlobalRole,
+): SQL {
+  const active = isNull(projects.archivedAt);
+
+  if (globalRole === "admin") return active;
+
+  return sql`${active} AND EXISTS (
+    SELECT 1 FROM ${projectMembers}
+    WHERE ${projectMembers.projectId} = ${projects.id} AND ${projectMembers.userId} = ${userId}
+  )`;
+}
+
 async function loadVisibleProjects(
   userId: string,
   globalRole: GlobalRole,
   client: VisibleProjectsClient,
 ): Promise<VisibleProject[]> {
   const columns = { id: projects.id, slug: projects.slug, name: projects.name };
-  const rows =
-    globalRole === "admin"
-      ? await client
-          .select(columns)
-          .from(projects)
-          .where(isNull(projects.archivedAt))
-      : await client
-          .select(columns)
-          .from(projects)
-          .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
-          .where(
-            and(eq(projectMembers.userId, userId), isNull(projects.archivedAt)),
-          );
+  const rows = await client
+    .select(columns)
+    .from(projects)
+    .where(visibleProjectPredicate(userId, globalRole));
 
   const visible = rows as VisibleProject[];
 
@@ -230,25 +235,15 @@ export async function filterVisibleProjectsByIds(
 
   const dbClient = client ?? getDb();
   const columns = { id: projects.id, slug: projects.slug, name: projects.name };
-  const rows =
-    globalRole === "admin"
-      ? await dbClient
-          .select(columns)
-          .from(projects)
-          .where(
-            and(inArray(projects.id, uniqueIds), isNull(projects.archivedAt)),
-          )
-      : await dbClient
-          .select(columns)
-          .from(projects)
-          .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
-          .where(
-            and(
-              eq(projectMembers.userId, userId),
-              inArray(projects.id, uniqueIds),
-              isNull(projects.archivedAt),
-            ),
-          );
+  const rows = await dbClient
+    .select(columns)
+    .from(projects)
+    .where(
+      and(
+        inArray(projects.id, uniqueIds),
+        visibleProjectPredicate(userId, globalRole),
+      ),
+    );
 
   return rows as VisibleProject[];
 }

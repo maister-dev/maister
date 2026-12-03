@@ -197,20 +197,21 @@ implemented; see [ADR-191 D8](../decisions/adr-191.md).
 ```mermaid
 flowchart LR
     A["GET /api/librarian/stream with Last-Event-ID"] --> B["owner from session"]
-    B --> C["replay frames with seq above lastEventId"]
-    C --> D{"turn running?"}
-    D -- yes --> E["poll durable tables every 500 ms"]
-    D -- no --> F["poll every 2 s"]
-    E --> G["close after 5 min quiet"]
-    F --> G
-    C --> H["open panel refetches conversation and messages"]
-    H --> I["show current turn status and settled reply"]
+    B --> C["subscribe to PostgreSQL changes"]
+    C --> D["replay owner messages after cursor and send current state"]
+    D --> E["wait for owner or settings change, or card expiry"]
+    E --> D
+    E --> F["heartbeat every 15 s and close after 5 min quiet"]
+    D --> H["open panel refetches conversation and messages"]
 ```
 
-Server-side `librarianStreamFrames` uses abort-aware `node:timers/promises`
-sleeps so poll iterations never accumulate `AbortSignal` listeners (≤ 1 active
-listener while running, 0 after abort/close) and emits a `DEBUG` log on
-abort-triggered stream exit (Implemented).
+Open streams in one web process share a PostgreSQL listener. Heartbeats
+are local timers. An unexpired pending card schedules a check every 60 s
+for target updates that overlapped its creation. Governed confirmations
+recheck every 15 s for changes in external source evidence. The stream
+also wakes at the earliest pending expiry.
+When the listener disconnects, the browser reconnects and
+the server replays from durable state using the last delivered sequence.
 
 ## Generation and refresh (Implemented)
 
@@ -239,6 +240,11 @@ stateDiagram-v2
 The `ask_human` tool records a private question under the running librarian credential. The prompt owner releases the assignment and publishes the card in the transcript when the prompt ends successfully. Checkpoint-pending state is returned to the tool. The transcript shows the card after it opens. `awaiting_answer` holds the conversation’s queue position. Closing the panel or restarting Web and supervisor preserves it. A new composer message receives `409 CONFLICT` with `question_awaiting_answer` until the card is answered or the owner stops the turn. An exact message replay still returns its existing receipt.
 
 The signed-in owner submits `POST /api/librarian/cards/{cardId}/answer`. The server checks the source grants and stored form, records one answer and queues the same turn. Durable acceptance returns `202` even when immediate admission is unavailable. An exact replay after proved delivery returns `200`. A different answer returns `409`. Unavailability before acceptance can return `503`. Admission records a new context snapshot and assignment. Temporary unavailability before successor prompt dispatch retries the accepted answer within the start budget. Terminal continuation failure retains the answer and shows delivery unconfirmed. Completion of the owning prompt marks the answer delivered. A context reset closes any undelivered question and subsequent submission returns `410`. Conversation messages drive the existing private SSE refresh. Task clarifications addressed to a teammate continue through their assignment.
+
+### Private Structured Ask (Implemented)
+
+Private question cards use the shared grammar and form UI with their existing owner, checkpoint and exact turn delivery. [R1 contract](structured-ask.md).
+
 
 ## Expectations
 

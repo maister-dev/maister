@@ -77,7 +77,7 @@ it("IT-ASK-02 populated upgrade retains old cards and rejects incomplete/cross-o
   expect(
     (
       await pool.query(
-        "SELECT to_jsonb(c)-ARRAY['question_turn_id','question_key','question_checkpoint_at','question_answer','question_delivered_at'] AS value FROM librarian_cards c WHERE id=$1",
+        "SELECT to_jsonb(c)-ARRAY['question_turn_id','question_key','question_checkpoint_at','question_answer','question_delivered_at','additional_note'] AS value FROM librarian_cards c WHERE id=$1",
         [oldCard],
       )
     ).rows[0].value,

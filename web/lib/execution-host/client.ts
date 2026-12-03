@@ -244,6 +244,7 @@ export interface BoundClient {
   sessionsForRun(): Promise<SupervisorSessionRecord[]>;
   cancelPrompt(
     sessionId: HostSessionId | string,
+    options?: { assertCommit: (tx: Db) => Promise<void> },
   ): Promise<{ cancelled: boolean }>;
   checkpoint(sessionId: HostSessionId | string): Promise<CheckpointResult>;
   prepareQuestionCheckpoint(
@@ -483,6 +484,7 @@ export function createExecutionHosts(
 
     type ImmediateOptions<TResult> = {
       targetSessionId?: string;
+      assertCommit?: (tx: Db) => Promise<void>;
       onAck?: (
         tx: Db,
         result: TResult,
@@ -538,12 +540,16 @@ export function createExecutionHosts(
       send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
       opts: ImmediateOptions<TResult> = {},
     ): Promise<TResult> {
-      const issued = await issue(
-        db,
-        kind,
-        payload,
-        opts.targetSessionId ?? null,
-      );
+      const issueForSession = (tx: Db) =>
+        issue(tx, kind, payload, opts.targetSessionId ?? null);
+      const { assertCommit } = opts;
+      const issued = assertCommit
+        ? await db.transaction(async (tx) => {
+            await assertCommit(tx);
+
+            return issueForSession(tx);
+          })
+        : await issueForSession(db);
 
       return deliver(issued, send, opts);
     }
@@ -1018,7 +1024,7 @@ export function createExecutionHosts(
       async sessionsForRun() {
         return transport.listSessionsForRun(current.runId);
       },
-      cancelPrompt(sessionId) {
+      cancelPrompt(sessionId, options) {
         return immediate<Record<string, never>, { cancelled: boolean }>(
           "session.cancel",
           {},
@@ -1028,7 +1034,7 @@ export function createExecutionHosts(
               env,
               timeoutFor("session.cancel"),
             ),
-          { targetSessionId: sessionId },
+          { targetSessionId: sessionId, assertCommit: options?.assertCommit },
         );
       },
       async prepareQuestionCheckpoint(tx, sessionId, commandId) {
@@ -1115,26 +1121,7 @@ export function createExecutionHosts(
           { targetSessionId: sessionId },
         );
       },
-      async deleteSession(sessionId, options) {
-        if (options) {
-          const issued = await db.transaction(async (tx) => {
-            await options.assertCommit(tx);
-
-            return issue(tx, "session.delete", {}, sessionId);
-          });
-
-          return deliver(
-            issued,
-            (envelope) =>
-              transport.deleteSession(
-                sessionId,
-                envelope,
-                timeoutFor("session.delete"),
-              ),
-            {},
-          );
-        }
-
+      deleteSession(sessionId, options) {
         return immediate<
           Record<string, never>,
           { outcome: DeleteSessionOutcome }
@@ -1147,7 +1134,7 @@ export function createExecutionHosts(
               env,
               timeoutFor("session.delete"),
             ),
-          { targetSessionId: sessionId },
+          { targetSessionId: sessionId, assertCommit: options?.assertCommit },
         );
       },
       async reserveRuntimeObject(payload) {

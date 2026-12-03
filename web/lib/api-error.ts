@@ -1,6 +1,7 @@
 import type { MaisterErrorCode } from "@/lib/errors-core";
 
 import { adminUserErrorKey } from "@/lib/admin-user-error";
+import { projectMemberErrorKey } from "@/lib/project-member-error";
 import { schedulerJobErrorKey } from "@/lib/scheduler/job-error";
 
 // Client-safe (no server-only): error-body reader for fetch calls against
@@ -17,6 +18,18 @@ const API_ERROR_CODES = [
   "CRASH",
   "NOT_FOUND",
 ] as const satisfies readonly (MaisterErrorCode | "NOT_FOUND")[];
+
+const SCRATCH_VISIBILITY_ERROR_CODES: Readonly<
+  Partial<Record<string, MaisterErrorCode>>
+> = {
+  run_unavailable: "PRECONDITION",
+  scratch_linked_to_task: "CONFLICT",
+  scratch_visibility_author_only: "UNAUTHORIZED",
+  scratch_already_linked: "CONFLICT",
+  linked_task_requires_project_visibility: "PRECONDITION",
+  private_scratch_managed_branch: "PRECONDITION",
+  project_git_source_unavailable: "PRECONDITION",
+};
 
 type Translate = (
   key: string,
@@ -50,8 +63,19 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
     return t("configPublicationBusy");
 
   const reason = body?.details?.reason;
+
+  if (
+    reason &&
+    Object.hasOwn(SCRATCH_VISIBILITY_ERROR_CODES, reason) &&
+    SCRATCH_VISIBILITY_ERROR_CODES[reason] === code
+  ) {
+    return t(reason);
+  }
+
   const reasonKey =
-    adminUserErrorKey(code, reason) ?? schedulerJobErrorKey(code, reason);
+    adminUserErrorKey(code, reason) ??
+    projectMemberErrorKey(code, reason) ??
+    schedulerJobErrorKey(code, reason);
 
   if (reasonKey) return t(reasonKey);
 

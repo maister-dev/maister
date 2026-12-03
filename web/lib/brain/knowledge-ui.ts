@@ -21,7 +21,7 @@ import {
   type KnowledgeOwnerChoice,
 } from "./knowledge-owner-selection";
 
-import { redactQueryError } from "@/lib/db/pg-error";
+import { queryErrorDiagnostics, redactQueryError } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
 export {
@@ -217,7 +217,7 @@ export async function readKnowledgeProvenanceMap(
     }
   } catch (error) {
     log.warn(
-      { err: error instanceof Error ? error.message : String(error) },
+      queryErrorDiagnostics(error),
       "[KnowledgeUi.provenance] failed to read provenance batch",
     );
   }

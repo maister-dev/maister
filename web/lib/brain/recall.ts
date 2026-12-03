@@ -28,7 +28,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-// Project Brain (ADR-122 / ADR-231) recall orchestration: attempt query
+// Project Brain (ADR-122 / ADR-236) recall orchestration: attempt query
 // embedding with transparent lexical-only fallback, then hand query + optional
 // embedding to RecallRanker (NO LLM at read — E-6).
 

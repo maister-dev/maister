@@ -6,6 +6,7 @@ export type TaskClarificationHistoryLabels = {
   awaiting: string;
   question: string;
   answer: string;
+  viaToken?: string;
 };
 
 type TaskClarificationHistoryProps = {
@@ -74,6 +75,10 @@ export function TaskClarificationHistory({
           <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded border border-line-soft bg-ivory p-2 font-mono text-[11px] text-ink-2">
             {formatAnswer(clarification.answer)}
           </pre>
+          {clarification.answerAttribution?.answeredVia === "personal_token" ? (
+            <p className="m-0 text-sm text-mute" title={clarification.answerAttribution.tokenLabel}>{labels.viaToken}</p>
+          ) : null}
+          {clarification.additionalNote ? <p className="m-0 whitespace-pre-wrap text-sm text-ink-2">{clarification.additionalNote}</p> : null}
         </article>
       ))}
     </section>

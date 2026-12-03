@@ -9,6 +9,7 @@ export type ClarificationHistoryRow = {
   seq: number;
   question: string;
   answer: unknown;
+  additionalNote?: string | null;
   answeredAt: Date | null;
   supersededAt: Date | null;
 };
@@ -18,6 +19,7 @@ export type TaskClarificationContext = {
   seq: number;
   question: string;
   answer: unknown;
+  additionalNote?: string;
 };
 
 export type ClarificationRequestState = {
@@ -59,6 +61,7 @@ export function orderedAnsweredClarifications(
       seq: row.seq,
       question: bounded(row.question, MAX_CLARIFICATION_QUESTION_CHARS),
       answer: row.answer,
+      ...(row.additionalNote ? { additionalNote: row.additionalNote } : {}),
     }));
 }
 
@@ -86,6 +89,7 @@ export function composeEffectivePrompt(
       `### Clarification ${clarification.seq}`,
       `Question: ${clarification.question}`,
       `Answer: ${formatAnswer(clarification.answer)}`,
+      ...(clarification.additionalNote ? [`Additional note: ${clarification.additionalNote}`] : []),
     ]),
   ].join("\n\n");
 }

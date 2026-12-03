@@ -20,6 +20,7 @@ import {
   acknowledgeOperationalAttention,
   retryOperationalCleanup,
 } from "@/lib/runs/operational-attention";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 const acknowledgement = z
   .object({
@@ -43,6 +44,7 @@ export async function recheckOperationalContinuationRoute(
     const body = continuationRetry.safeParse(
       await req.json().catch(() => null),
     );
+
     if (!body.success)
       return NextResponse.json(
         { code: "CONFIG", message: "Invalid continuation observation" },
@@ -50,21 +52,29 @@ export async function recheckOperationalContinuationRoute(
       );
     const db = getDb();
     const [run] = await db
-      .select({ projectId: runs.projectId })
+      .select({ projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
       .where(eq(runs.id, runId));
+
     if (!run?.projectId)
       return NextResponse.json(
         { code: "PRECONDITION", message: "Run not found" },
         { status: 404 },
       );
-    await requireProjectActionForUser(user.id, run.projectId, "recoverRun");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, user.id, "recoverRun", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectActionForUser(user.id, run.projectId, "recoverRun");
+    }
     await rearmAgentContinuationSettlement(db, {
       runId,
       projectId: run.projectId,
       userId: user.id,
       ...body.data,
     });
+
     return NextResponse.json({ scheduled: true }, { status: 202 });
   } catch (error) {
     return operationalRouteError(error);
@@ -86,7 +96,11 @@ export async function acknowledgeOperationalRoute(
       );
     const db = getDb();
     const [run] = await db
-      .select({ projectId: runs.projectId, companyId: runs.companyId })
+      .select({
+        projectId: runs.projectId,
+        companyId: runs.companyId,
+        runKind: runs.runKind,
+      })
       .from(runs)
       .where(eq(runs.id, runId));
 
@@ -102,6 +116,10 @@ export async function acknowledgeOperationalRoute(
         runId,
         "assignments:answer",
       );
+    else if (run.runKind === "scratch")
+      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+        authMode: "session",
+      });
     else await requireProjectAction(run.projectId!, "answerHitl");
 
     return NextResponse.json(
@@ -131,7 +149,11 @@ export async function retryOperationalRoute(
       );
     const db = getDb();
     const [run] = await db
-      .select({ projectId: runs.projectId, companyId: runs.companyId })
+      .select({
+        projectId: runs.projectId,
+        companyId: runs.companyId,
+        runKind: runs.runKind,
+      })
       .from(runs)
       .where(eq(runs.id, runId));
 
@@ -147,6 +169,10 @@ export async function retryOperationalRoute(
         runId,
         "assignments:recover",
       );
+    else if (run.runKind === "scratch")
+      await authorizeProjectScratchRun(db, runId, user.id, "recoverRun", {
+        authMode: "session",
+      });
     else await requireProjectAction(run.projectId!, "recoverRun");
     const cleanup = await retryOperationalCleanup(db, {
       runId,

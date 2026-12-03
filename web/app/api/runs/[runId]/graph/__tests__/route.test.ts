@@ -6,6 +6,23 @@ import { MaisterError } from "@/lib/errors";
 import { buildGraphTopology } from "@/lib/queries/flow-graph-view";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: async () => [
+          {
+            id: "run-1",
+            runKind: "flow",
+            projectId: "project-1",
+            createdByUserId: "user-1",
+          },
+        ],
+      }),
+    }),
+  }),
+}));
+
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({
     id: "user-1",
@@ -155,7 +172,7 @@ describe("GET /api/runs/[runId]/graph", () => {
     const res = await invokeGet("missing-run");
 
     expect(res.status).toBe(404);
-    expect(requireProjectAction).not.toHaveBeenCalled();
+    expect(requireProjectAction).toHaveBeenCalledWith("project-1", "readBoard");
     expect(buildGraphTopology).not.toHaveBeenCalled();
   });
 

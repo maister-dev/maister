@@ -10,7 +10,7 @@ import { requireActiveSession } from "@/lib/authz";
 import { runDisclosureGovernedSql } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { parsePeekRunId, peekFailure, peekQuery } from "@/lib/runs/peek-http";
 import { authorizePeekRun, peekPath } from "@/lib/runs/peek-read-model";
 import { subscribePeekChanges } from "@/lib/runs/peek-wake";
@@ -76,7 +76,7 @@ async function hasGovernedPeekRun(runIds: readonly string[]): Promise<boolean> {
   if (runIds.length === 0) return false;
   const rows = await getDb()
     .select({
-      isGoverned: sql<boolean>`COALESCE(${runs.companyId} IS NOT NULL OR ${runDisclosureGovernedSql({ id: runs.id, knowledgeAccess: runs.knowledgeAccess, resultContract: runs.resultContract })}, false)`,
+      isGoverned: sql<boolean>`COALESCE(${runs.companyId} IS NOT NULL OR ${runs.runKind} = 'scratch' OR ${runDisclosureGovernedSql({ id: runs.id, knowledgeAccess: runs.knowledgeAccess, resultContract: runs.resultContract })}, false)`,
     })
     .from(runs)
     .where(inArray(runs.id, [...runIds]));
@@ -112,7 +112,13 @@ export async function GET(
   try {
     const user = await requireActiveSession();
     const anchor = parsePeekRunId((await params).runId);
-    const query = peekQuery(request, ["selected"]);
+    const query = peekQuery(request, ["selected", "inspector"]);
+
+    if (query.inspector !== undefined && query.inspector !== "1")
+      throw new MaisterError("CONFIG", "Invalid inspector subscription", {
+        details: { reason: "invalid_query" },
+      });
+    const inspector = query.inspector === "1";
     const requested =
       query.selected === undefined ? null : parsePeekRunId(query.selected);
     const anchorAccess = await authorizePeekRun(user.id, anchor);
@@ -125,6 +131,7 @@ export async function GET(
     let activePathIds: string[] = initialPath ?? [anchor];
     let governedScope =
       anchorAccess.run.companyId !== null ||
+      anchorAccess.run.runKind === "scratch" ||
       (await hasGovernedPeekRun(activePathIds));
     let lastAuthCheckedAt = Date.now();
     let hintsProcessed = 0;
@@ -135,12 +142,14 @@ export async function GET(
     let lost = false;
     const pending = new Map<string, PeekHint>();
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let idleAuthTimer: ReturnType<typeof setInterval> | null = null;
     let release: (() => Promise<void>) | null = null;
     const cleanup = async (): Promise<void> => {
       if (closed) return;
       closed = true;
       pending.clear();
       if (heartbeat) clearInterval(heartbeat);
+      if (idleAuthTimer) clearInterval(idleAuthTimer);
       request.signal.removeEventListener("abort", abort);
       const owned = release;
 
@@ -176,6 +185,15 @@ export async function GET(
     };
     const abort = (): void => finish();
     const shouldSkipHint = (hint: PeekHint): boolean => {
+      if (hint.source === "inspector") {
+        const sharedWorkspace =
+          hint.topic === "workspace" &&
+          hint.rootRunId === anchorRoot &&
+          (anchor === anchorRoot ||
+            anchorAccess.run.workspaceMode === "shared");
+
+        return hint.runId !== anchor && !sharedWorkspace;
+      }
       const skipReason = peekHintSkipReason(hint, {
         anchor,
         selected,
@@ -217,6 +235,7 @@ export async function GET(
         activePathIds = [anchor];
         governedScope =
           anchorAccess.run.companyId !== null ||
+          anchorAccess.run.runKind === "scratch" ||
           (await hasGovernedPeekRun(activePathIds));
       } else {
         activePathIds = nextPath;
@@ -254,6 +273,15 @@ export async function GET(
           ) {
             await recheckAccess();
             checkedAccess = true;
+          }
+          if (hint.source === "inspector") {
+            await ensurePreEmitDisclosure(checkedAccess);
+            send({
+              type: "inspector.changed",
+              runId: anchor,
+              kind: hint.topic,
+            });
+            continue;
           }
           // Messages affect only the conversation that owns them. Neither the
           // hierarchy nor titles, status, workspace or results depend on them.
@@ -294,6 +322,19 @@ export async function GET(
             send({ type: "run.changed", runId: anchor, kind: hint.topic });
           if (selected && (hint.runId === selected || shared))
             send({ type: "run.changed", runId: selected, kind: hint.topic });
+          if (
+            inspector &&
+            (hint.source === "workspaces" ||
+              hint.source === "node_attempts" ||
+              hint.source === "run_sync_attempts") &&
+            (hint.runId === anchor || shared)
+          ) {
+            send({
+              type: "inspector.changed",
+              runId: anchor,
+              kind: "workspace",
+            });
+          }
           send({ type: "peek.changed" });
         }
       } catch (error) {
@@ -308,6 +349,29 @@ export async function GET(
         finish();
       } finally {
         working = false;
+      }
+    };
+    const runIdleAuthRecheck = async (): Promise<void> => {
+      if (closed || !controller || !governedScope || working) return;
+      if (Date.now() - lastAuthCheckedAt < AUTH_RECHECK_INTERVAL_MS) return;
+      working = true;
+      try {
+        await recheckAccess();
+      } catch (error) {
+        log.warn(
+          {
+            anchorRunId: anchor,
+            code: isMaisterError(error) ? error.code : "CRASH",
+          },
+          "peek stream idle authorization recheck failed",
+        );
+        send({ type: "peek.resync", reason: "transport" });
+        finish();
+      } finally {
+        working = false;
+        if (!closed && pending.size > 0) {
+          void drain();
+        }
       }
     };
 
@@ -330,6 +394,7 @@ export async function GET(
         send({ type: "peek.resync", reason: "transport" });
         finish();
       },
+      { inspector },
     );
     if (request.signal.aborted || lost) {
       const owned = release;
@@ -361,6 +426,9 @@ export async function GET(
             finish();
           }
         }, 15000);
+        idleAuthTimer = setInterval(() => {
+          void runIdleAuthRecheck();
+        }, 500);
         void drain();
       },
       async cancel() {

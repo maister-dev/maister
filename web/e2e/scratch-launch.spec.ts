@@ -68,9 +68,14 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
     // assertion also rides out the async "Loading launch options…" phase.
     const form = page.locator("main");
 
-    await expectSelectedOption(form, "Project", fx.projectId);
+    await expectSelectedOption(
+      form,
+      form.locator('button[aria-label="Project"]'),
+      fx.projectId,
+    );
     await expectSelectedOption(form, "Base branch", "main");
     await expect(form.getByLabel("Branch name")).toHaveValue("");
+    await expect(form.getByLabel("Branch name")).toBeDisabled();
 
     await expectSelectedOption(form, "Runner", fx.runnerId);
 
@@ -78,6 +83,7 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
     await chooseSelectOption(form, /Reasoning effort/u, { value: "extra" });
 
     await form.getByLabel("Workspace name").fill("Existing branch");
+    await form.getByRole("button", { name: "Project team" }).click();
     await form.getByLabel("Branch name").fill(branchName);
     await form
       .getByLabel("What do you want to do?")
@@ -106,11 +112,12 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
 
     await page.getByRole("button", { name: "Launch scratch run" }).click();
 
-    expect((await launchResponse).status()).toBe(409);
-    // The launcher resolves every refusal to localized copy (never the server
-    // message) — the generic launch error is what the operator sees.
+    const refusal = await launchResponse;
+
+    expect(refusal.status()).toBe(409);
+    expect(await refusal.json()).toMatchObject({ code: "PRECONDITION" });
     await expect(
-      page.locator("form").getByText(/something went wrong/i),
+      form.getByText("Precondition failed", { exact: true }),
     ).toBeVisible();
 
     const afterRuns = await countRows("runs", "project_id = $1", [

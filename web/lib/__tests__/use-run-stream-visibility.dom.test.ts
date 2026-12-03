@@ -53,7 +53,7 @@ function Harness({
   retain: boolean;
   onSnapshot: (value: UseRunStreamResult) => void;
 }) {
-  const value = useRunStream(runId, { retain });
+  const value = useRunStream(runId, { retain, inspector: !retain });
 
   useEffect(() => {
     onSnapshot(value);
@@ -100,6 +100,21 @@ afterEach(() => {
 });
 
 describe("useRunStream visibility pause/resume", () => {
+  it("uses only the opted-in projection hint and ready when following a scratch Run", () => {
+    act(() => renderHarness("scratch", false));
+    const [source] = MockRunEventSource.instances;
+
+    expect(new URL(source.url).searchParams.get("inspector")).toBe("1");
+    act(() => source.emit({ type: "session.stream_ready" }));
+    act(() => source.emit({ type: "session.line" }));
+    act(() => source.emit({ type: "runtime_object.available" }));
+    expect([latest?.workspaceTick, latest?.usageTick]).toEqual([1, 1]);
+    act(() => source.emit({ type: "session.update", inspector: "workspace" }));
+    expect([latest?.workspaceTick, latest?.usageTick]).toEqual([2, 1]);
+    act(() => source.emit({ type: "usage.recorded", inspector: "usage" }));
+    expect([latest?.workspaceTick, latest?.usageTick]).toEqual([2, 2]);
+  });
+
   it("pauses tick-only streams while hidden without backoff and resumes with lastEventId plus one catch-up tick", () => {
     act(() => renderHarness("run-1", false));
     expect(MockRunEventSource.instances).toHaveLength(1);

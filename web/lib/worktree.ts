@@ -5,7 +5,9 @@ import {
   access as fsAccess,
   copyFile as fsCopyFile,
   mkdtemp as fsMkdtemp,
+  realpath as fsRealpath,
   rm as fsRm,
+  utimes as fsUtimes,
 } from "node:fs/promises";
 import { tmpdir as osTmpdir } from "node:os";
 import path from "node:path";
@@ -14,9 +16,24 @@ import { promisify } from "node:util";
 import pino from "pino";
 import { z } from "zod";
 
+import { disableGitPreviewFilters, isolatedGitPreviewObjects } from "../../runtime/git-preview-objects";
+import {
+  publicRepositoryTreePaths,
+  repositoryTreeArgs,
+  REPOSITORY_TREE_MAX_BYTES,
+  boundedGitPreviewOutput,
+  readGitChangePreview,
+  type WorkspaceChangePreview,
+  type WorkspaceChangeSelection,
+  type WorkspacePreviewReason,
+} from "../../runtime/workspace-change-preview";
+
 import { branchNameSchema } from "@/lib/git-ref-names";
 import { withRepositoryMutationFence } from "@/lib/project-config-persistence/repository-lock";
-import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
+import {
+  executeRepositoryGit,
+  executeRepositoryGitBytes,
+} from "@/lib/project-config-persistence/git-process";
 import { tracePreparationOperation } from "@/lib/agents/preparation-trace";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
@@ -543,7 +560,7 @@ export async function removeBranch(args: BranchRefArgs): Promise<void> {
 
 export async function listBranches(
   projectRepoPath: string,
-  opts?: { includeRemotes?: boolean },
+  opts?: { includeRemotes?: boolean; containsCommit?: string },
 ): Promise<string[]> {
   const repo = validate(absolutePathSchema, projectRepoPath, "projectRepoPath");
 
@@ -551,6 +568,11 @@ export async function listBranches(
     const { stdout } = await runGit(repo, [
       "for-each-ref",
       "--format=%(refname)",
+      ...(opts?.containsCommit === undefined
+        ? []
+        : [
+            `--contains=${validate(gitCommitSchema, opts.containsCommit, "containsCommit")}`,
+          ]),
       "refs/heads",
       ...(opts?.includeRemotes ? ["refs/remotes/origin"] : []),
     ]);
@@ -588,6 +610,30 @@ export async function listBranches(
       `git branch list failed: ${errorText(err) || asError(err).message}`,
       { cause: asError(err) },
     );
+  }
+}
+
+export async function hasTagContainingCommit(
+  projectRepoPath: string,
+  commit: string,
+): Promise<boolean> {
+  const repo = validate(absolutePathSchema, projectRepoPath, "projectRepoPath");
+  const sha = validate(gitCommitSchema, commit, "commit");
+
+  try {
+    const { stdout } = await runGit(repo, [
+      "for-each-ref",
+      "--format=%(refname)",
+      `--contains=${sha}`,
+      "--count=1",
+      "refs/tags",
+    ]);
+
+    return stdout.trim() !== "";
+  } catch (err) {
+    throw new MaisterError("CONFLICT", "Git tag reachability check failed", {
+      cause: asError(err),
+    });
   }
 }
 
@@ -2694,6 +2740,117 @@ async function withIntentToAddTempIndex<T>(
   });
 }
 
+async function verifyPreviewWorktreePath(
+  worktreePath: string,
+): Promise<boolean> {
+  return (await fsRealpath(worktreePath)) === worktreePath;
+}
+
+/** Capture a read-only, immutable Git object view without staging in the operator's index. */
+export async function readLocalWorktreeChangePreview(input: {
+  workspaceId: string;
+  worktreePath: string;
+  parentRepoPath: string;
+  base: string;
+  selection: WorkspaceChangeSelection;
+  signal: AbortSignal;
+}): Promise<WorkspaceChangePreview> {
+  const wt = validate(absolutePathSchema, input.worktreePath, "worktreePath");
+  const parent = validate(
+    absolutePathSchema,
+    input.parentRepoPath,
+    "parentRepoPath",
+  );
+  const fail = (reason: WorkspacePreviewReason): never => {
+    throw new MaisterError(
+      reason === "invalid_request" ? "CONFIG" : "PRECONDITION",
+      "The selected workspace preview is unavailable",
+      { details: { reason } },
+    );
+  };
+  const timer = AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]);
+  const execute = async (
+    repo: string,
+    args: readonly string[],
+    max: number,
+    env = cLocaleGitEnv(),
+    config: readonly string[] = [],
+  ) => {
+    timer.throwIfAborted();
+
+    return (
+      await executeRepositoryGitBytes(
+        repo,
+        [
+          "-c",
+          "core.fsmonitor=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "core.splitIndex=false",
+          "--no-optional-locks",
+          "--no-replace-objects",
+          ...config,
+          ...args,
+        ],
+        { timeout: 4000, maxBuffer: max, env },
+      )
+    ).stdout;
+  };
+  const output = async (repo: string, args: readonly string[]) =>
+    (await execute(repo, args, 8192)).toString("utf8").trim();
+
+  try {
+    if (
+      !(await verifyPreviewWorktreePath(wt)) ||
+      (await output(wt, ["rev-parse", "--show-toplevel"])) !== wt
+    )
+      return fail("stale_source");
+    const common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+
+    if ((await output(wt, common)) !== (await output(parent, common)))
+      return fail("stale_source");
+    const head = await output(wt, ["rev-parse", "--verify", "HEAD"]);
+    const repositoryObjects = await output(wt, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+    const disabledFilters = disableGitPreviewFilters(
+      await execute(wt, ["config", "--null", "--list", "--name-only"], 65536),
+    );
+    const result = await withTempIndexCopy(wt, async (env) => {
+      const index = env.GIT_INDEX_FILE;
+
+      if (!index) return fail("stale_source");
+      const previewEnv = { ...env, ...await isolatedGitPreviewObjects(index, repositoryObjects) };
+      await fsUtimes(index, 1, 1);
+      await execute(wt, ["add", "-A", "--", "."], 8192, previewEnv, disabledFilters);
+      const tree = (await execute(wt, ["write-tree"], 8192, previewEnv)).toString("utf8").trim();
+
+      return readGitChangePreview({
+        workspaceId: input.workspaceId,
+        identity: [head],
+        base: input.base,
+        tree,
+        fail,
+        git: (args, max) =>
+          boundedGitPreviewOutput(() => execute(wt, args, max + 1, previewEnv), max),
+      }, input.selection);
+    });
+
+    if (
+      (await output(wt, ["rev-parse", "--verify", "HEAD"])) !== head ||
+      !(await verifyPreviewWorktreePath(wt))
+    )
+      return fail("stale_source");
+
+    return result;
+  } catch (error) {
+    if (isMaisterError(error)) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return fail("workspace_released");
+
+    return fail("stale_source");
+  }
+}
+
 export async function diffWorkingTree(
   worktreePath: string,
   baseRef: string = "HEAD",
@@ -3876,6 +4033,26 @@ export type ListTreeArgs = {
 // Returns null when `dir` is not a tracked tree (`.git`, gitignored, untracked,
 // or unknown) — existence-hiding, never disclosing why. `ref` is server-state;
 // `dir` is validated against repoRelPathSchema before git is shelled.
+/** Read regular file names from a server-selected immutable Git tree. */
+export async function listRegularRepositoryFiles(
+  repoPath: string,
+  commit: string,
+): Promise<readonly string[]> {
+  const repo = validate(absolutePathSchema, repoPath, "repo");
+  const ref = validate(gitCommitSchema, commit, "commit");
+  const { stdout } = await executeRepositoryGitBytes(
+    repo,
+    ["--no-optional-locks", "--no-replace-objects", ...repositoryTreeArgs(ref)],
+    {
+      env: cLocaleGitEnv(),
+      timeout: 4000,
+      maxBuffer: REPOSITORY_TREE_MAX_BYTES,
+    },
+  );
+
+  return publicRepositoryTreePaths(stdout);
+}
+
 export async function listTree(
   args: ListTreeArgs,
 ): Promise<{ path: string; entries: RepoTreeEntry[] } | null> {

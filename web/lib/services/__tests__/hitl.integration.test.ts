@@ -61,6 +61,7 @@ vi.mock("@/lib/runs/resume-driver", () => ({
 }));
 vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async () => {}),
+  requireProjectActionForUser: vi.fn(async () => {}),
 }));
 
 beforeAll(async () => {
@@ -1383,6 +1384,7 @@ describe("respondToHitl — an answer closed without delivery is never 'already 
       runId,
       projectId,
       createdByUserId: userId,
+      visibility: "project",
       initialPrompt: "do the thing",
       baseBranch: "main",
       baseCommit: "deadbeef",

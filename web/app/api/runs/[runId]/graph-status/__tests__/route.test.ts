@@ -6,6 +6,23 @@ import { MaisterError } from "@/lib/errors";
 import { getRunNodeStatuses } from "@/lib/queries/run-node-status";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: async () => [
+          {
+            id: "run-1",
+            runKind: "flow",
+            projectId: "project-1",
+            createdByUserId: "user-1",
+          },
+        ],
+      }),
+    }),
+  }),
+}));
+
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({
     id: "user-1",
@@ -149,7 +166,7 @@ describe("GET /api/runs/[runId]/graph-status", () => {
     const res = await invokeGet("missing-run");
 
     expect(res.status).toBe(404);
-    expect(requireProjectAction).not.toHaveBeenCalled();
+    expect(requireProjectAction).toHaveBeenCalledWith("project-1", "readBoard");
     expect(getRunNodeStatuses).not.toHaveBeenCalled();
   });
 

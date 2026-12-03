@@ -1,10 +1,14 @@
 import "server-only";
 
 import type { SQL } from "drizzle-orm";
-import type { KnowledgeDatabase } from "./knowledge-access";
+import type {
+  KnowledgeDatabase,
+  KnowledgeTransaction,
+} from "./knowledge-access";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type {
+  KnowledgeRecordDto,
   KnowledgeSearch,
   KnowledgeSummaryDto,
 } from "./knowledge-read-types";
@@ -27,6 +31,7 @@ import {
   RRF_SCORE_SCALE,
   RRF_WEIGHTS,
   tryEmbedQueryWithFallback,
+  type EmbedQueryFallbackResult,
   type HighlightSnippetSegment,
   type HybridLegName,
   type RetrievalMode,
@@ -81,6 +86,15 @@ export type KnowledgePage = Readonly<{
   retrievalMode?: RetrievalMode;
 }>;
 
+export type KnowledgeNumberedPage = Readonly<{
+  items: readonly KnowledgeSearchSummaryDto[];
+  retrievalMode: RetrievalMode;
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+}>;
+
 function searchSelection(
   input: KnowledgeSearch,
   selected: readonly string[] | null,
@@ -125,6 +139,166 @@ function searchSelection(
   return sql.join(conditions, sql` AND `);
 }
 
+async function embedKnowledgeQuery(
+  db: KnowledgeDatabase,
+  query: string,
+): Promise<EmbedQueryFallbackResult | null> {
+  return query.trim().length > 0
+    ? await tryEmbedQueryWithFallback(query, {
+        circuitBreakerKey: "knowledge-search",
+        getClient: async () =>
+          getBrainEmbeddingClient(
+            db as unknown as Parameters<typeof getBrainEmbeddingClient>[0],
+          ),
+      })
+    : null;
+}
+
+async function resolveRetrievalMode(
+  db: KnowledgeTransaction,
+  embedding: EmbedQueryFallbackResult | null,
+): Promise<RetrievalMode> {
+  if (embedding) return embedding.mode;
+  const settings = await getBrainSettings(
+    db as unknown as Parameters<typeof getBrainSettings>[0],
+  );
+
+  return isEmbeddingConfigured(settings) ? "hybrid" : "lexical-only";
+}
+
+function rankedKnowledgeCte(
+  policy: SQL,
+  input: KnowledgeSearch,
+  embedResult: EmbedQueryFallbackResult,
+): { cte: SQL; activeLegs: HybridLegName[] } {
+  const normalized = normalizeSearchQuery(input.q);
+  const tsQuery = buildMultilingualTsQuerySql(normalized);
+  const activeLegs: HybridLegName[] = [];
+  const vecLegLimit = Math.max(input.limit * 10, 200);
+
+  if (embedResult?.mode === "hybrid") activeLegs.push("vector");
+  if (tsQuery !== null) activeLegs.push("fts");
+  if (!normalized.isEmpty) activeLegs.push("trigram");
+
+  const vecLegSql =
+    embedResult?.mode === "hybrid"
+      ? (() => {
+          const nRaw = sql.raw(String(embedResult.dimensions));
+          const modelLit = sql.raw(
+            `'${embedResult.model.replace(/'/g, "''")}'`,
+          );
+          const queryVec = toVectorLiteral(embedResult.vector);
+          const maxDist = sql.raw(String(MAX_VECTOR_COSINE_DISTANCE));
+
+          return sql`
+          SELECT e.item_id AS id,
+                 DENSE_RANK() OVER (ORDER BY MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) ASC) AS rnk
+          FROM brain_embeddings e
+          JOIN eligible i ON i.id = e.item_id
+          WHERE e.embedding_model = ${modelLit}
+            AND e.embedding_dimensions = ${nRaw}
+          GROUP BY e.item_id
+          HAVING MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) <= ${maxDist}
+          ORDER BY rnk ASC, e.item_id DESC
+          LIMIT ${vecLegLimit}
+        `;
+        })()
+      : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
+
+  const ftsLegSql =
+    tsQuery !== null
+      ? sql`
+        SELECT i.id,
+               DENSE_RANK() OVER (ORDER BY (${buildFtsRankSql(sql`i.tsv_multi`, tsQuery)}) DESC) AS rnk
+        FROM eligible i
+        WHERE ${buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery)}
+      `
+      : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
+
+  const trgmLegSql = !normalized.isEmpty
+    ? sql`
+      SELECT i.id,
+             DENSE_RANK() OVER (ORDER BY (${buildTrigramRankSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}) DESC) AS rnk
+      FROM eligible i
+      WHERE ${buildTrigramPredicateSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}
+    `
+    : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
+
+  const vecW = sql.raw(String(RRF_WEIGHTS.vector));
+  const ftsW = sql.raw(String(RRF_WEIGHTS.fts));
+  const trgmW = sql.raw(String(RRF_WEIGHTS.trigram));
+  const rrfK = sql.raw(String(RRF_K));
+  const rrfScale = sql.raw(String(RRF_SCORE_SCALE));
+
+  return {
+    activeLegs,
+    cte: sql`
+${policy},
+eligible AS MATERIALIZED (
+  SELECT i.id, i.created_at, i.tsv_multi, i.trgm_title, i.trgm_body,
+         to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+  FROM knowledge_readable_records i
+),
+vec_leg AS (${vecLegSql}),
+fts_leg AS (${ftsLegSql}),
+trgm_leg AS (${trgmLegSql}),
+fused_ids AS (
+  SELECT id FROM vec_leg
+  UNION
+  SELECT id FROM fts_leg
+  UNION
+  SELECT id FROM trgm_leg
+),
+scored AS (
+  SELECT i.id, i.created_at, i.at,
+         round((
+           COALESCE(${vecW}::numeric / (${rrfK} + v.rnk), 0)
+           + COALESCE(${ftsW}::numeric / (${rrfK} + f.rnk), 0)
+           + COALESCE(${trgmW}::numeric / (${rrfK} + t.rnk), 0)
+         ) * ${rrfScale})::bigint AS score_scaled
+  FROM fused_ids u
+  JOIN eligible i ON i.id = u.id
+  LEFT JOIN vec_leg v ON v.id = u.id
+  LEFT JOIN fts_leg f ON f.id = u.id
+  LEFT JOIN trgm_leg t ON t.id = u.id
+)
+`,
+  };
+}
+
+function summarizeKnowledge(
+  record: KnowledgeRecordDto,
+  query: string,
+): KnowledgeSearchSummaryDto {
+  const assertionPreview = truncateUtf16(record.assertion, 1000);
+  const baseSummary = knowledgeSummarySchema.parse({
+    id: record.id,
+    owner: record.owner,
+    revision: record.revision,
+    title: record.title,
+    assertionPreview,
+    assertionTruncated:
+      record.assertionTruncated ||
+      assertionPreview.length !== record.assertion.length,
+    kind: record.kind,
+    basis: record.basis,
+    lifecycle: record.lifecycle,
+    visibility: record.visibility,
+    confirmationState: record.confirmation.state,
+    freshnessState: record.freshness.state,
+    conflict: record.conflict,
+    updatedAt: record.updatedAt,
+  });
+  const snippet =
+    query.trim().length > 0
+      ? buildSafeHighlightSnippet(record.assertion, query, 240)
+      : [];
+  return {
+    ...baseSummary,
+    ...(snippet.length > 0 ? { snippet } : {}),
+  };
+}
+
 /** SQL filters source closure before LIMIT; only disclosed rows become signed page anchors. */
 export async function searchKnowledge(
   db: KnowledgeDatabase,
@@ -161,15 +335,7 @@ export async function searchKnowledgeWithScores(
   const hasQuery = filters.q.trim().length > 0;
 
   // Run embedding HTTP call outside the DB transaction so locks are never held across network IO.
-  const embedResult = hasQuery
-    ? await tryEmbedQueryWithFallback(filters.q, {
-        circuitBreakerKey: "knowledge-search",
-        getClient: async () =>
-          getBrainEmbeddingClient(
-            db as unknown as Parameters<typeof getBrainEmbeddingClient>[0],
-          ),
-      })
-    : null;
+  const embedResult = await embedKnowledgeQuery(db, filters.q);
 
   try {
     return await db.transaction(async (tx) => {
@@ -179,17 +345,7 @@ export async function searchKnowledgeWithScores(
         ? await lockSpaceKnowledgeRead(tx, spaceRead)
         : null;
 
-      let retrievalMode: RetrievalMode = embedResult?.mode ?? "lexical-only";
-
-      if (!hasQuery) {
-        const settings = await getBrainSettings(
-          tx as unknown as Parameters<typeof getBrainSettings>[0],
-        );
-
-        retrievalMode = isEmbeddingConfigured(settings)
-          ? "hybrid"
-          : "lexical-only";
-      }
+      const retrievalMode = await resolveRetrievalMode(tx, embedResult);
 
       if (selected) {
         if (
@@ -233,9 +389,9 @@ export async function searchKnowledgeWithScores(
 
       let rows: Array<Record<string, unknown>>;
       let upper: string;
-      const activeLegs: HybridLegName[] = [];
+      let activeLegs: HybridLegName[] = [];
 
-      if (!hasQuery) {
+      if (embedResult === null) {
         const cursor =
           rawCursor === undefined
             ? null
@@ -280,114 +436,26 @@ export async function searchKnowledgeWithScores(
             ).rows[0].at,
           );
 
-        const normalized = normalizeSearchQuery(filters.q);
-        const tsQuery = buildMultilingualTsQuerySql(normalized);
+        const policy = knowledgeReadPolicyCte(
+          identity,
+          sql`${searchSelection(parsed.data, selected)} AND i.created_at<=${upper}::timestamptz`,
+        );
+        const ranking = rankedKnowledgeCte(policy, parsed.data, embedResult);
+        activeLegs = ranking.activeLegs;
+        const after =
+          rankedCursor === null
+            ? sql`true`
+            : sql`(s.score_scaled, s.created_at, s.id) < (${rankedCursor.scoreScaled}::bigint, ${rankedCursor.at}::timestamptz, ${rankedCursor.id})`;
 
-        if (embedResult?.mode === "lexical-only" && normalized.isEmpty) {
-          rows = [];
-        } else {
-          const selection = sql`${searchSelection(parsed.data, selected)} AND i.created_at<=${upper}::timestamptz`;
-          const policy = knowledgeReadPolicyCte(identity, selection);
-          const vecLegLimit = Math.max(filters.limit * 10, 200);
-
-          if (embedResult?.mode === "hybrid") activeLegs.push("vector");
-          if (tsQuery !== null) activeLegs.push("fts");
-          if (!normalized.isEmpty) activeLegs.push("trigram");
-
-          const vecLegSql =
-            embedResult?.mode === "hybrid"
-              ? (() => {
-                  const nRaw = sql.raw(String(embedResult.dimensions));
-                  const modelLit = sql.raw(
-                    `'${embedResult.model.replace(/'/g, "''")}'`,
-                  );
-                  const queryVec = toVectorLiteral(embedResult.vector);
-                  const maxDist = sql.raw(String(MAX_VECTOR_COSINE_DISTANCE));
-
-                  return sql`
-                    SELECT e.item_id AS id,
-                           DENSE_RANK() OVER (ORDER BY MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) ASC) AS rnk
-                    FROM brain_embeddings e
-                    JOIN eligible i ON i.id = e.item_id
-                    WHERE e.embedding_model = ${modelLit}
-                      AND e.embedding_dimensions = ${nRaw}
-                    GROUP BY e.item_id
-                    HAVING MIN((e.vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})) <= ${maxDist}
-                    ORDER BY rnk ASC
-                    LIMIT ${vecLegLimit}
-                  `;
-                })()
-              : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
-
-          const ftsLegSql =
-            tsQuery !== null
-              ? sql`
-                  SELECT i.id,
-                         DENSE_RANK() OVER (ORDER BY (${buildFtsRankSql(sql`i.tsv_multi`, tsQuery)}) DESC) AS rnk
-                  FROM eligible i
-                  WHERE ${buildFtsMatchPredicateSql(sql`i.tsv_multi`, tsQuery)}
-                `
-              : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
-
-          const trgmLegSql = !normalized.isEmpty
-            ? sql`
-                SELECT i.id,
-                       DENSE_RANK() OVER (ORDER BY (${buildTrigramRankSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}) DESC) AS rnk
-                FROM eligible i
-                WHERE ${buildTrigramPredicateSql([sql`i.trgm_title`, sql`i.trgm_body`], normalized.trigramQuery)}
-              `
-            : sql`SELECT NULL::text AS id, 1::bigint AS rnk WHERE false`;
-
-          const afterRanked =
-            rankedCursor === null
-              ? sql`true`
-              : sql`(s.score_scaled, s.created_at, s.id) < (${rankedCursor.scoreScaled}::bigint, ${rankedCursor.at}::timestamptz, ${rankedCursor.id})`;
-
-          const vecW = sql.raw(String(RRF_WEIGHTS.vector));
-          const ftsW = sql.raw(String(RRF_WEIGHTS.fts));
-          const trgmW = sql.raw(String(RRF_WEIGHTS.trigram));
-          const rrfK = sql.raw(String(RRF_K));
-          const rrfScale = sql.raw(String(RRF_SCORE_SCALE));
-
-          rows = (
-            await tx.execute(sql`
-              ${policy},
-              eligible AS MATERIALIZED (
-                SELECT i.id, i.created_at, i.tsv_multi, i.trgm_title, i.trgm_body,
-                       to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
-                FROM knowledge_readable_records i
-              ),
-              vec_leg AS (${vecLegSql}),
-              fts_leg AS (${ftsLegSql}),
-              trgm_leg AS (${trgmLegSql}),
-              fused_ids AS (
-                SELECT id FROM vec_leg
-                UNION
-                SELECT id FROM fts_leg
-                UNION
-                SELECT id FROM trgm_leg
-              ),
-              scored AS (
-                SELECT i.id, i.created_at, i.at,
-                       round((
-                         COALESCE(${vecW}::numeric / (${rrfK} + v.rnk), 0)
-                         + COALESCE(${ftsW}::numeric / (${rrfK} + f.rnk), 0)
-                         + COALESCE(${trgmW}::numeric / (${rrfK} + t.rnk), 0)
-                       ) * ${rrfScale})::bigint AS score_scaled
-                FROM fused_ids u
-                JOIN eligible i ON i.id = u.id
-                LEFT JOIN vec_leg v ON v.id = u.id
-                LEFT JOIN fts_leg f ON f.id = u.id
-                LEFT JOIN trgm_leg t ON t.id = u.id
-              )
-              SELECT s.id, s.at, s.score_scaled::text AS score_scaled
-              FROM scored s
-              WHERE ${afterRanked}
-              ORDER BY s.score_scaled DESC, s.created_at DESC, s.id DESC
-              LIMIT ${filters.limit + 1}
-            `)
-          ).rows;
-        }
+        rows = (
+          await tx.execute(sql`
+          ${ranking.cte}
+          SELECT s.id, s.at, s.score_scaled::text AS score_scaled FROM scored s
+          WHERE ${after}
+          ORDER BY s.score_scaled DESC, s.created_at DESC, s.id DESC
+          LIMIT ${filters.limit + 1}
+        `)
+        ).rows;
       }
 
       const items: KnowledgeSearchSummaryDto[] = [];
@@ -409,32 +477,7 @@ export async function searchKnowledgeWithScores(
           recordId: String(row.id),
         });
         const { record } = result;
-        const assertionPreview = truncateUtf16(record.assertion, 1000);
-        const baseSummary = knowledgeSummarySchema.parse({
-          id: record.id,
-          owner: record.owner,
-          revision: record.revision,
-          title: record.title,
-          assertionPreview,
-          assertionTruncated:
-            record.assertionTruncated ||
-            assertionPreview.length !== record.assertion.length,
-          kind: record.kind,
-          basis: record.basis,
-          lifecycle: record.lifecycle,
-          visibility: record.visibility,
-          confirmationState: record.confirmation.state,
-          freshnessState: record.freshness.state,
-          conflict: record.conflict,
-          updatedAt: record.updatedAt,
-        });
-        const snippet = hasQuery
-          ? buildSafeHighlightSnippet(record.assertion, filters.q, 240)
-          : [];
-        const summary: KnowledgeSearchSummaryDto = {
-          ...baseSummary,
-          ...(snippet.length > 0 ? { snippet } : {}),
-        };
+        const summary = summarizeKnowledge(record, filters.q);
         const visited = [
           ...new Set([...access.visited, ...result.access.visited]),
         ];
@@ -467,7 +510,7 @@ export async function searchKnowledgeWithScores(
         }
         if (spaceRead)
           disclosed.push({
-            ...baseSummary,
+            ...summary,
             restrictions: restrictionsForKnowledgeAccess(result.access),
           });
         access = { visited, remaining: 256 - visited.length };
@@ -522,6 +565,114 @@ export async function searchKnowledgeWithScores(
           ...(items.length > 0 ? { retrievalMode } : {}),
         },
         scoresById,
+      };
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}
+
+export async function searchKnowledgeNumberedPage(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: Omit<KnowledgeSearch, "cursor">,
+  requestedPage: number,
+): Promise<KnowledgeNumberedPage> {
+  const parsed = knowledgeSearchSchema.safeParse({
+    ...input,
+    cursor: undefined,
+  });
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid structured knowledge search");
+  const { cursor: _cursor, ...filters } = parsed.data;
+  const safeRequestedPage =
+    Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+
+  const embedResult = await embedKnowledgeQuery(db, filters.q);
+
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      const consumer = await lockKnowledgeReadConsumer(tx, principal);
+      const identity = await resolveKnowledgePrincipal(
+        tx,
+        principal,
+        "knowledge:read",
+      );
+      const retrievalMode = await resolveRetrievalMode(tx, embedResult);
+      const policy = knowledgeReadPolicyCte(
+        identity,
+        sql`${searchSelection(parsed.data, null)} AND i.created_at <= transaction_timestamp()`,
+      );
+      const cte = embedResult
+        ? rankedKnowledgeCte(policy, parsed.data, embedResult).cte
+        : sql`${policy}, scored AS (
+            SELECT id, created_at, 0::bigint AS score_scaled FROM knowledge_readable_records
+          )`;
+      const rows = (
+        await tx.execute(sql`
+        ${cte},
+        page_count AS (
+          SELECT count(*)::int AS total,
+                 greatest(1, ceil(count(*)::numeric / ${filters.limit})::int) AS pages
+          FROM scored
+        )
+        SELECT p.total, p.pages, least(p.pages, ${safeRequestedPage}::numeric) AS page, r.id
+        FROM page_count p
+        LEFT JOIN LATERAL (
+          SELECT s.id,s.created_at,s.score_scaled FROM scored s
+          ORDER BY s.score_scaled DESC,s.created_at DESC,s.id DESC
+          LIMIT ${filters.limit} OFFSET ((least(p.pages, ${safeRequestedPage}::numeric) - 1) * ${filters.limit})
+        ) r ON true
+        ORDER BY r.score_scaled DESC,r.created_at DESC,r.id DESC
+      `)
+      ).rows;
+      const total = Number(rows[0]!.total);
+      const pageCount = Number(rows[0]!.pages);
+      const page = Number(rows[0]!.page);
+      const items: KnowledgeSearchSummaryDto[] = [];
+      let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
+
+      for (const row of rows) {
+        if (row.id === null) continue;
+        const result = await readKnowledgeRecord(tx, principal, {
+          recordId: String(row.id),
+        });
+        const summary = summarizeKnowledge(result.record, filters.q);
+        const visited = [
+          ...new Set([...access.visited, ...result.access.visited]),
+        ];
+
+        if (visited.length > 256) break;
+        items.push(summary);
+        access = { visited, remaining: 256 - visited.length };
+      }
+
+      await recordKnowledgeDisclosure(
+        tx,
+        consumer,
+        restrictionsForKnowledgeAccess(access),
+      );
+      log.debug(
+        {
+          queryHash: contentDigest(filters),
+          page,
+          pageCount,
+          total,
+          count: items.length,
+        },
+        "structured knowledge numbered page searched",
+      );
+
+      return {
+        items,
+        total,
+        page,
+        pageSize: filters.limit,
+        pageCount,
+        retrievalMode,
       };
     });
   } catch (error) {

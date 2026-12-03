@@ -119,10 +119,20 @@ test.describe("multi-run cost and delivery policy UI", () => {
     await advanced.locator("> summary").click();
     await expect(dialog.getByText(/Delivery policy/i)).toBeVisible();
 
-    await dialog.getByLabel("Strategy").click();
-    await page.getByRole("option", { name: /Pull request/i }).click();
+    await advanced
+      .getByRole("button", { name: "Merge Strategy", exact: true })
+      .click();
+    await page
+      .getByRole("option", { name: "Pull request", exact: true })
+      .click();
 
-    await expect(dialog.getByText(/Override/i)).toBeVisible();
+    await expect(
+      advanced.getByRole("button", {
+        name: "Pull request Strategy",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(advanced.getByText("Override", { exact: true })).toBeVisible();
   });
 
   test("board card shows run-count badge and settings expose policy default", async ({
@@ -143,16 +153,16 @@ test.describe("multi-run cost and delivery policy UI", () => {
 
     await page.goto(`/projects/${fx.projectSlug}?tab=settings`);
 
+    const policy = page.getByRole("region", {
+      name: "Delivery policy",
+      exact: true,
+    });
+
     await expect(
-      page.getByRole("heading", { name: "Delivery policy", exact: true }),
+      policy.getByRole("button", { name: "Merge Strategy", exact: true }),
     ).toBeVisible();
-    // Address it by ROLE: the settings tab also carries the branch-sync
-    // `<select>` (role combobox) labelled "Strategy", so a bare label lookup is
-    // ambiguous. The delivery control is a HeroUI Select — a button whose
-    // accessible name is "<current value> Strategy".
-    await expect(page.getByRole("button", { name: /Strategy/i })).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Save/i }).last(),
+      policy.getByRole("button", { name: "Save", exact: true }),
     ).toBeVisible();
   });
 

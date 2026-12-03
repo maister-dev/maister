@@ -19,6 +19,10 @@ import type {
 
 import pino from "pino";
 
+import {
+  pruneExpiredOidcLogoutRows,
+  type PruneExpiredOidcLogoutResult,
+} from "@/lib/auth/revocation";
 import { runAgentRetryAdmissionSweep } from "@/lib/agents/retry";
 import { reconcileAgentTriggerAttempts } from "@/lib/agents/trigger-attempts";
 import { runEventStreamHealthSweep } from "@/lib/execution-host/events/stream-health";
@@ -147,6 +151,7 @@ export type SystemSweepSummary = GcCompatibilitySummary & {
   // left it, and how many queued units the clear admitted. null when the
   // observation was not requested or the host reported no stream.
   pressure: HostPressureSweepSummary | null;
+  oidcLogoutCleanup: PruneExpiredOidcLogoutResult | null;
 };
 
 export type HostPressureSweepSummary = HostPressureObservation &
@@ -374,6 +379,7 @@ export async function runSystemSweep(
   let digest: SystemSweepSummary["digest"] = null;
   let executionObservability: ExecutionObservabilitySummary | null = null;
   let pressure: HostPressureSweepSummary | null = null;
+  let oidcLogoutCleanup: PruneExpiredOidcLogoutResult | null = null;
 
   try {
     const waitDeadlines = await runWaitDeadlineSweep(getDb());
@@ -408,15 +414,24 @@ export async function runSystemSweep(
   }
 
   try {
-    const { recoverExpiredReleaseClaims } = await import("@/lib/spaces/release-recovery");
+    const { recoverExpiredReleaseClaims } =
+      await import("@/lib/spaces/release-recovery");
     const released = await recoverExpiredReleaseClaims(getDb());
-    if (released.scanned) log.info(released, "system_sweep release claim reconciliation");
-    errors.push(...released.errors.map((id) => `release claim recovery failed: ${id}`));
+
+    if (released.scanned)
+      log.info(released, "system_sweep release claim reconciliation");
+    errors.push(
+      ...released.errors.map((id) => `release claim recovery failed: ${id}`),
+    );
   } catch (error) {
     const message = "release claim recovery failed";
+
     errors.push(message);
     bundleErrors.push(message);
-    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
   }
 
   if (process.env.MAISTER_STAND_AUTHORITY_PORT) {
@@ -475,6 +490,7 @@ export async function runSystemSweep(
     await reconcileProductArtifactPublications(getDb());
   } catch (error) {
     const message = "product artifact publication reconciliation failed";
+
     errors.push(message);
     bundleErrors.push(message);
     log.error(
@@ -617,6 +633,7 @@ export async function runSystemSweep(
     executionHost = await executionCommandReconcilePass();
     errors.push(...executionHost.commands.errors);
     const { recoverAddressedFlowStop } = await import("@/lib/runs/stop");
+
     await recoverAddressedFlowStop(getDb());
   } catch (err) {
     const message = errorMessage(err);
@@ -632,16 +649,30 @@ export async function runSystemSweep(
 
   for (const endpoint of configuredAdditionalExecutionEndpoints()) {
     const sampledAt = new Date();
+
     try {
-      const health = await pinnedExecutionHostTransport(endpoint).platformStatus();
-      if (health.kind === "ready" && health.health.host?.hostKey === endpoint.hostKey && health.health.stream) {
+      const health =
+        await pinnedExecutionHostTransport(endpoint).platformStatus();
+
+      if (
+        health.kind === "ready" &&
+        health.health.host?.hostKey === endpoint.hostKey &&
+        health.health.stream
+      ) {
         await recordHostPressureSample({
-          db: getDb(), hostKey: endpoint.hostKey, stream: health.health.stream, sampledAt, logger: log,
+          db: getDb(),
+          hostKey: endpoint.hostKey,
+          stream: health.health.stream,
+          sampledAt,
+          logger: log,
         });
       }
     } catch (error) {
       errors.push(`peer host pressure sample failed: ${errorMessage(error)}`);
-      log.warn({ hostKey: endpoint.hostKey, error: errorMessage(error) }, "peer host pressure sample failed");
+      log.warn(
+        { hostKey: endpoint.hostKey, error: errorMessage(error) },
+        "peer host pressure sample failed",
+      );
     }
   }
 
@@ -759,6 +790,31 @@ export async function runSystemSweep(
   bundleErrors.push(...gc.bundleErrors);
 
   try {
+    oidcLogoutCleanup = await pruneExpiredOidcLogoutRows(500);
+    if (
+      oidcLogoutCleanup.revocationsRemoved > 0 ||
+      oidcLogoutCleanup.jtisRemoved > 0 ||
+      oidcLogoutCleanup.hintsRemoved > 0
+    ) {
+      log.info(
+        oidcLogoutCleanup,
+        "[system-sweeps.oidcLogoutCleanup] pruned expired OIDC logout rows",
+      );
+    } else {
+      log.debug(
+        oidcLogoutCleanup,
+        "[system-sweeps.oidcLogoutCleanup] no expired OIDC logout rows",
+      );
+    }
+  } catch (err) {
+    const message = errorMessage(err);
+
+    errors.push(`oidc logout cleanup failed: ${message}`);
+    bundleErrors.push(`oidc logout cleanup failed: ${message}`);
+    log.error({ err: message }, "system_sweep oidc logout cleanup threw");
+  }
+
+  try {
     // Before the digest: the delta backstop is what actually makes a decision
     // notification fire, because the domain-event taxonomy has no kind for a
     // HITL opening or a top-level run reaching Review. Its per-reader failures
@@ -804,6 +860,7 @@ export async function runSystemSweep(
     brainReindex,
     executionObservability,
     pressure,
+    oidcLogoutCleanup,
     workspace: gc.workspace,
     workspaceReconciliation: gc.workspaceReconciliation,
     revision: gc.revision,

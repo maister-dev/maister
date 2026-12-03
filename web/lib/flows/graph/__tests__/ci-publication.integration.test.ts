@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
 import { dispatchDomainEvents } from "@/lib/domain-events/dispatch";
 import { buildWaitResolver } from "@/lib/domain-events/wait-resolver";
+import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
 import { generateToken } from "@/lib/tokens/secret";
 import { scanWaitPublications } from "@/lib/waits/provider-scan";
 import { recordWaitSignal } from "@/lib/waits/store";
@@ -31,6 +32,72 @@ beforeAll(async () => {
 afterAll(async () => {
   await database?.stop();
 });
+
+async function verifyPublicationScanLimits(
+  projectId: string,
+  runId: string,
+  headSha: string,
+): Promise<void> {
+  const readOpenPr = vi.fn(async () => ({
+    kind: "state" as const,
+    state: "open" as const,
+    headSha,
+    baseRef: "refs/heads/main",
+    hasConflicts: false,
+    mergedAt: null,
+    mergeCommitSha: null,
+  }));
+  const requests: URL[] = [];
+  const fetchPage: typeof fetch = async (request) => {
+    const url = new URL(String(request));
+
+    requests.push(url);
+    if (url.pathname.includes("/branches/"))
+      return Response.json({ commit: { sha: headSha } });
+    if (url.pathname.endsWith("/check-runs"))
+      return new Response(null, { status: 429 });
+
+    // The sibling GitHub status read has another page; the throttle cancels it.
+    return Response.json([], { headers: { "x-next-page": "2" } });
+  };
+  const inputs = {
+    projectId,
+    db: database.db,
+    getPrState: readOpenPr,
+    fetchPage,
+  };
+  // An unscanned PR wait precedes the already applied CI wait on this publication.
+  const limited = await runPrStateScanJob({
+    ...inputs,
+    budget: { waitCandidates: 1, workspaceCandidates: 0 },
+  });
+
+  expect(limited.work).toEqual({
+    waitCandidates: 1,
+    workspaceCandidates: 0,
+    rateLimited: false,
+  });
+  expect(readOpenPr).toHaveBeenCalledTimes(1);
+  expect(requests).toHaveLength(0);
+  const throttled = await runPrStateScanJob(inputs);
+
+  expect(throttled).toMatchObject({
+    scanned: 1,
+    work: { waitCandidates: 1, workspaceCandidates: 0, rateLimited: true },
+  });
+  expect(requests.map((url) => url.searchParams.get("page"))).toEqual([
+    null,
+    "1",
+    "1",
+  ]);
+  expect(readOpenPr).toHaveBeenCalledTimes(1);
+  const waiting = await database.pool.query(
+    "SELECT state,result FROM run_waits WHERE run_id=$1 AND condition_kind='pr'",
+    [runId],
+  );
+
+  expect(waiting.rows).toEqual([{ state: "open", result: null }]);
+}
 
 it.each([
   "green",
@@ -507,10 +574,9 @@ it.each([
       } else if (scenario !== "closed-pr") {
         remoteHeadSha = null;
       }
+      if (scenario === "merged-pr")
+        await verifyPublicationScanLimits(projectId, runId, head);
       if (scenario === "retargeted-pr") {
-        const { runPrStateScanJob } =
-          await import("@/lib/scheduler/handlers/pr-state-scan");
-
         await runPrStateScanJob({
           db,
           projectId,

@@ -203,7 +203,7 @@ export async function PATCH(
       await assertRunnerUsable(body.syncRunnerId);
     }
 
-    // ADR-232 lexical-first activation: Project Brain requires only that the Brain
+    // ADR-234 lexical-first activation: Project Brain requires only that the Brain
     // migration lineage is applied (no embedding or distill_model gate).
     if (
       body.brainEnabled === true ||

@@ -1,17 +1,11 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
+import { requireActiveSession } from "@/lib/authz";
 import { interruptScratchRun } from "@/lib/scratch-runs/service";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs } = schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-scratch-interrupt",
@@ -19,48 +13,6 @@ const log = pino({
 });
 
 type RouteParams = { params: Promise<{ runId: string }> };
-// FIXME(any): route tests use a minimal drizzle-like fake DB.
-type Db = { select: any };
-
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 400;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "EXECUTOR_UNAVAILABLE":
-      return 503;
-    default:
-      return 500;
-  }
-}
-
-function errorResponse(err: unknown, runId: string): NextResponse {
-  if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
-    );
-  }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error(
-    { runId, err: message },
-    "POST /api/scratch-runs/[runId]/interrupt",
-  );
-
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
 
 export async function POST(
   _req: Request,
@@ -69,20 +21,25 @@ export async function POST(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
-    const db = getDb() as unknown as Db;
-    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
-    const run = runRows[0];
+    log.debug(
+      {
+        route: "POST /api/scratch-runs/[runId]/interrupt",
+        runId,
+        userId: user.id,
+      },
+      "scratch interrupt request",
+    );
 
-    if (!run) {
-      throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
-    }
-
-    await requireProjectAction(run.projectId, "operateScratchRun");
-
-    return NextResponse.json(await interruptScratchRun(runId));
+    return NextResponse.json(
+      await interruptScratchRun(runId, { userId: user.id }),
+    );
   } catch (err) {
-    return errorResponse(err, runId);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "POST /api/scratch-runs/[runId]/interrupt",
+      runId,
+    });
   }
 }

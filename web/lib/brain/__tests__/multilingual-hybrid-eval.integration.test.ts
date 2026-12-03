@@ -229,10 +229,10 @@ const EVAL_CASES: EvalCase[] = [
     id: "mix-2",
     category: "mixed_code",
     substrate: "project_item",
-    query: "ошибка brain_items_revision_consistent в 0013",
-    title: "Constraint 0013",
+    query: "ошибка brain_items_revision_consistent в 0014",
+    title: "Constraint 0014",
     content:
-      "Migration 0013 avoids firing brain_items_revision_consistent during backfill.",
+      "Migration 0014 avoids firing brain_items_revision_consistent during backfill.",
     topicAxis: 14,
     targetId: "",
   },

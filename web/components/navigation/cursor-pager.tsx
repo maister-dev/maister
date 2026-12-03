@@ -198,8 +198,8 @@ export function CursorPager({
     <nav
       aria-label={labels.ariaLabel}
       className={clsx(
-        "flex flex-wrap items-center",
-        compact ? "justify-end gap-1" : "justify-between gap-3",
+        "flex flex-wrap items-center justify-end",
+        compact ? "gap-1" : "gap-2",
         surface === "panel" && "border-t border-line px-5 py-3",
         className,
       )}

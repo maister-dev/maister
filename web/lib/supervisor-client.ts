@@ -7,8 +7,19 @@ import type {
   AddressedPackageSkill,
   PackageSkillView,
 } from "../../runtime/package-skill-tree";
-import type { WorkspaceCheckpointRequest, WorkspaceRestoreRequest, WorkspaceRetainedRequest, WorkspacePublicationTarget, WorkspaceReviewFingerprint, WorkspaceRevisionObservation, WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
+import type {
+  WorkspaceChangeSummary,
+  WorkspaceChangeSummaryQuery,
+  WorkspaceCheckpointRequest,
+  WorkspaceRestoreRequest,
+  WorkspaceRetainedRequest,
+  WorkspacePublicationTarget,
+  WorkspaceReviewFingerprint,
+  WorkspaceRevisionObservation,
+  WorkspaceSourceRefPage,
+} from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
   WorkspacePublicationRequest,
@@ -74,7 +85,18 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { WorkspacePrepareAcceptanceSchema, WorkspaceCommandReceiptSchema, WorkspaceEvidenceObjectSchema, WorkspacePublicationTargetSchema, WorkspacePullRequestStatusSchema, WorkspaceReviewFingerprintSchema, WorkspaceStatusSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import {
+  WorkspaceRepositoryFilesSchema,
+  WorkspaceChangePreviewSchema,
+  WorkspacePrepareAcceptanceSchema,
+  WorkspaceCommandReceiptSchema,
+  WorkspaceEvidenceObjectSchema,
+  WorkspacePublicationTargetSchema,
+  WorkspacePullRequestStatusSchema,
+  WorkspaceChangeSummarySchema,
+  WorkspaceReviewFingerprintSchema,
+  WorkspaceStatusSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
 import {
   DEFAULT_EVENT_STREAM_LAG_AGE_MS,
   isHostBacklogLagEligible,
@@ -2134,6 +2156,41 @@ export async function getWorkspaceLog(handle: string, input: WorkspaceLogQuery):
   return getWorkspaceEvidence(handle, "log", query, input.generation);
 }
 
+export async function getWorkspaceChangeSummary(
+  handle: string,
+  input: WorkspaceChangeSummaryQuery,
+  signal: AbortSignal,
+): Promise<WorkspaceChangeSummary> {
+  const query = new URLSearchParams({ generation: String(input.generation) });
+  if (input.base) query.set("base", input.base);
+  if (input.checkpointId) query.set("checkpointId", input.checkpointId);
+  if (input.fingerprint) query.set("fingerprint", input.fingerprint);
+  const res = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/change-summary?${query}`,
+    ctx: "getWorkspaceChangeSummary",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    signal,
+  });
+  const parsed = WorkspaceChangeSummarySchema.safeParse(res.body);
+  if (
+    res.status !== 200 ||
+    !parsed.success ||
+    parsed.data.handle !== handle ||
+    parsed.data.generation !== input.generation ||
+    parsed.data.checkpointId !== input.checkpointId ||
+    (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
+    (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned a different workspace summary range",
+    );
+
+  return parsed.data;
+}
+
 export async function getWorkspaceReviewFingerprint(
   handle: string,
   input: { generation: number; base: string },
@@ -2151,6 +2208,71 @@ export async function getWorkspaceReviewFingerprint(
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned a different review fingerprint range");
 
   return parsed.data;
+}
+
+export async function getWorkspaceChangePreview(
+  handle: string,
+  input: WorkspaceChangeQuery,
+): Promise<WorkspaceChangePreview> {
+  const query = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) query.set(key, String(value));
+  }
+  const result = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/change-preview?${query}`,
+    ctx: "getWorkspaceChangePreview",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+  const preview = WorkspaceChangePreviewSchema.safeParse(result.body);
+
+  if (
+    !preview.success ||
+    preview.data.workspaceId !== handle ||
+    (input.sourceWitness !== undefined &&
+      preview.data.sourceWitness !== input.sourceWitness) ||
+    (input.mode === "changes") !== "items" in preview.data ||
+    ("preview" in preview.data &&
+      (input.mode === "file") !== (preview.data.entry !== undefined))
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned an invalid workspace preview",
+    );
+
+  return preview.data;
+}
+
+export async function getWorkspaceRepositoryFiles(
+  handle: string,
+  input: { generation: number; base: string },
+): Promise<readonly string[]> {
+  const query = new URLSearchParams({
+    generation: String(input.generation),
+    base: input.base,
+  });
+  const result = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/repository-files?${query}`,
+    ctx: "getWorkspaceRepositoryFiles",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+  const catalog = WorkspaceRepositoryFilesSchema.safeParse(result.body);
+
+  if (
+    !catalog.success ||
+    catalog.data.generation !== input.generation ||
+    catalog.data.baseCommit !== input.base
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned a different workspace repository catalog",
+    );
+
+  return catalog.data.paths;
 }
 
 async function getWorkspaceEvidence(handle: string, resource: "diff" | "log", query: URLSearchParams, generation: number): Promise<WorkspaceEvidenceObject> {

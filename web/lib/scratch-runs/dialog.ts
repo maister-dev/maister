@@ -4,6 +4,9 @@ import type { InjectedMemoryBlockView } from "@/components/brain/injected-memory
 import type { WorkbenchLifecycleActionId } from "@/lib/workbench-lifecycle/policy";
 import type { WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import type { HitlAnswerState } from "@/lib/hitl-response-contract";
+import type { QuickReply } from "@/lib/run-transcript/transcript";
+import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
 import { deriveWorkbenchLifecycleActions } from "@/lib/workbench-lifecycle/policy";
 import {
@@ -35,6 +38,7 @@ export type ScratchMessage = {
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   createdAt: string;
+  structuredAsk?: TranscriptStructuredAsk;
   // ADR-182: how a user row reached the agent (null on older and non-user rows).
   delivery?: ScratchMessageDelivery | null;
   injectedMemory?: InjectedMemoryBlockView | null;
@@ -62,6 +66,7 @@ export type HitlOption = {
 };
 
 export type ScratchDetail = {
+  structuredAskViewer?: { userId: string; canAct: boolean };
   context?: import("@/lib/runs/context-snapshot").ContextSnapshot;
   run: {
     id: string;
@@ -73,14 +78,22 @@ export type ScratchDetail = {
     currentStepId: string | null;
     startedAt: string;
     endedAt: string | null;
+    createdByUserId?: string | null;
     createdByDisplayName: string | null;
+    isOwn?: boolean;
+    authorName?: string | null;
+    authorInitials?: string | null;
   };
   scratch: {
     name: string | null;
     workMode: "auto" | "plan_first" | "manual_approval";
     reasoningEffort: "low" | "high" | "extra" | "ultra";
     planMode: "off" | "plan-first";
+    linkedTaskId?: string | null;
     linkedIssueUrl: string | null;
+    visibility?: ScratchVisibility;
+    visibilityChangedAt?: string | null;
+    visibilityChangedBy?: string | null;
     baseBranch: string;
     baseCommit: string;
     targetBranch: string | null;
@@ -105,6 +118,13 @@ export type ScratchDetail = {
     removedAt: string | null;
   } | null;
   messages: ScratchMessage[];
+  messagePage?: {
+    nextBeforeSequence: number | null;
+    nextAfterSequence: number | null;
+    latestClearSequence: number | null;
+    quickReplies: QuickReply[];
+    activeAsk: ScratchMessage | null;
+  };
   attachments: ScratchAttachment[];
   pendingHitl: {
     hitlRequestId: string;

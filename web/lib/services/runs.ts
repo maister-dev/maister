@@ -65,6 +65,7 @@ import {
 } from "@/lib/agents/carrier-launch-authority";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { assertAcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import {
   capabilityRefIdSetsFromRecords,
@@ -188,7 +189,6 @@ import { fetchProjectRemote, listProjectRemotes } from "@/lib/git-remotes";
 import {
   addWorktree,
   assertBaseCommitReachable,
-  listBranches,
   removeWorktree,
   resolveBaseCommit,
 } from "@/lib/worktree";
@@ -1808,7 +1808,12 @@ async function* executeFlowLaunch(
       }
 
       const knownBranches = new Set(
-        await listBranches(project.repoPath, { includeRemotes: true }),
+        await listVisibleProjectBranches({
+          db: _db as ExecutionDb,
+          repoPath: project.repoPath,
+          projectId: project.id,
+          viewerUserId: null,
+        }),
       );
 
       if (!knownBranches.has(base)) {
@@ -2351,7 +2356,7 @@ async function* executeFlowLaunch(
             // ADR-121 (INV-9): auto-drain origin marker, set ONLY for runs minted
             // by the unified admission funnel.
             queueAdmittedAt: input.queueAdmitted ? new Date() : null,
-            // ADR-232: resolve & snapshot launch-time ambient-brain decision.
+            // ADR-234: resolve & snapshot launch-time ambient-brain decision.
             brainContext: resolvedBrainContext,
             // ADR-163: run-tree linkage + the launch-time delegation snapshot
             // for a delegated flow child. All four are written in THIS insert,

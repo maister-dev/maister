@@ -25,11 +25,13 @@ function generatePassword(): string {
 }
 
 export interface UserCreateModalProps {
+  localLoginEnabled?: boolean;
   onClose: () => void;
   onSaved: () => void;
 }
 
 export function UserCreateModal({
+  localLoginEnabled = true,
   onClose,
   onSaved,
 }: UserCreateModalProps): ReactElement {
@@ -47,7 +49,8 @@ export function UserCreateModal({
   const [tempPassword, setTempPassword] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const passwordTooShort = password.length > 0 && password.length < 12;
+  const passwordTooShort =
+    localLoginEnabled && password.length > 0 && password.length < 12;
   const canSubmit =
     name.trim().length > 0 &&
     email.trim().length > 0 &&
@@ -66,7 +69,7 @@ export function UserCreateModal({
         status,
       };
 
-      if (password.length >= 12) body.password = password;
+      if (localLoginEnabled && password.length >= 12) body.password = password;
 
       const res = await fetch("/api/admin/users", {
         method: "POST",
@@ -80,10 +83,20 @@ export function UserCreateModal({
         return;
       }
 
-      const data = (await res.json()) as { id: string; tempPassword: string };
+      const data = (await res.json()) as {
+        id: string;
+        tempPassword: string | null;
+      };
+
+      onSaved();
+      if (data.tempPassword === null) {
+        router.refresh();
+        onClose();
+
+        return;
+      }
 
       setTempPassword(data.tempPassword);
-      onSaved();
     } catch {
       setError(tApiErrors("requestFailed"));
     } finally {
@@ -226,35 +239,45 @@ export function UserCreateModal({
           <div className="flex flex-col gap-2 rounded-lg border border-line bg-ivory/40 px-3.5 py-3">
             <div className="flex items-center justify-between">
               <span className={FIELD_LABEL_CLASS}>{t("tempPassword")}</span>
-              <Button
-                disabled={busy}
-                size="sm"
-                type="button"
-                onClick={() => setPassword(generatePassword())}
-              >
-                {t("generatePassword")}
-              </Button>
+              {localLoginEnabled ? (
+                <Button
+                  disabled={busy}
+                  size="sm"
+                  type="button"
+                  onClick={() => setPassword(generatePassword())}
+                >
+                  {t("generatePassword")}
+                </Button>
+              ) : null}
             </div>
-            <TextField
-              aria-label={t("tempPassword")}
-              autoComplete="new-password"
-              disabled={busy}
-              minLength={12}
-              name="create-password"
-              placeholder={t("passwordPlaceholder")}
-              spellCheck={false}
-              type="text"
-              value={password}
-              onChange={setPassword}
-            />
-            {passwordTooShort ? (
-              <span className="font-mono text-[10.5px] text-danger">
-                {t("passwordHint")}
-              </span>
+            {localLoginEnabled ? (
+              <>
+                <TextField
+                  aria-label={t("tempPassword")}
+                  autoComplete="new-password"
+                  disabled={busy}
+                  minLength={12}
+                  name="create-password"
+                  placeholder={t("passwordPlaceholder")}
+                  spellCheck={false}
+                  type="text"
+                  value={password}
+                  onChange={setPassword}
+                />
+                {passwordTooShort ? (
+                  <span className="font-mono text-[10.5px] text-danger">
+                    {t("passwordHint")}
+                  </span>
+                ) : (
+                  <span className="font-mono text-[10px] text-mute">
+                    {t("passwordBlankHint")}
+                  </span>
+                )}
+              </>
             ) : (
-              <span className="font-mono text-[10px] text-mute">
-                {t("passwordBlankHint")}
-              </span>
+              <p className="m-0 text-[12px] leading-[1.5] text-mute">
+                {t("createSsoOnlyPasswordHint")}
+              </p>
             )}
           </div>
 

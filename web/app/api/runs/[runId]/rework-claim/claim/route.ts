@@ -3,9 +3,12 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   loadProjectRun as loadRun,
   loadRunProjectId,
@@ -42,7 +45,14 @@ export async function POST(
     const user = await requireActiveSession();
     const db = getDb() as Db;
 
-    const projectId = await loadRunProjectId(db, runId);
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "answerHitl",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+    const projectId = auth.projectId ?? (await loadRunProjectId(db, runId));
 
     if (!projectId) {
       return NextResponse.json(
@@ -53,7 +63,9 @@ export async function POST(
 
     // Authorize BEFORE `loadRun` parses the pinned manifest, so a malformed
     // stored revision stays invisible to non-members.
-    await requireProjectAction(projectId, "answerHitl");
+    if (auth.runKind !== "scratch") {
+      await requireProjectAction(projectId, "answerHitl");
+    }
 
     // Pre-check run & workspace eligibility BEFORE `loadProjectRun` so
     // `host_owned`, removed/missing workspaces, and non-flow runs surface the
@@ -108,6 +120,10 @@ export async function POST(
 
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
+
     return reworkClaimErrorResponse(err, { runId, operation: "claim" }, log);
   }
 }

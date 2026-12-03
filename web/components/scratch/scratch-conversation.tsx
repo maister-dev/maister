@@ -10,6 +10,7 @@ import type { ProjectCapabilityCatalogEntry } from "@/lib/capabilities/project-c
 import type { RunningLiveCommand } from "@/lib/capabilities/running-catalog";
 import type { ReactElement } from "react";
 import type { HitlErrorMessage } from "@/lib/ui-error-message";
+import type { ScratchFlowActionResultPayload } from "@/lib/scratch-runs/transcript";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -19,12 +20,14 @@ import clsx from "clsx";
 import { isAcpContextFailureReason } from "../../../runtime/acp-context-failure";
 
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
+import { Button } from "@/components/ui/button";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
 import {
   ScratchTranscript,
   type TranscriptLabels,
 } from "@/components/scratch/scratch-transcript";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
+import { useScratchDetailPage } from "@/components/scratch/use-scratch-detail-page";
 import { ScratchPermissionPanel } from "@/components/scratch/scratch-permission-panel";
 import { ContextLimitMessage } from "@/components/runs/context-limit-message";
 import {
@@ -42,10 +45,6 @@ import {
 } from "@/lib/scratch-runs/dialog";
 import { buildRunningCommandCatalog } from "@/lib/capabilities/running-catalog";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
-import {
-  parseQuickReplies,
-  type ScratchFlowActionResultPayload,
-} from "@/lib/scratch-runs/transcript";
 import { useRunPageStream } from "@/components/runs/run-stream-provider";
 import { ContextUsageMeter } from "@/components/runs/context-usage-meter";
 import {
@@ -99,23 +98,7 @@ function scratchStatusTone(status: ScratchDialogStatus): StatusChipTone {
 // composes the transcript, permission panel, and composer. The former sidebar
 // (context, capabilities, diff, promote, lifecycle actions) now lives in the
 // shared run inspector + workbench rendered by the scratch layout.
-export function ScratchConversation({
-  runId,
-  canAct,
-  compact = false,
-  productPresentation = false,
-  runnerLabel,
-  messageEndpoint,
-  messageBodyExtras,
-  attachmentsEnabled = true,
-  recoverEndpoint,
-  interruptEndpoint,
-  sendDisabledReason = null,
-  renderFlowActionResult,
-  onBeforeSend,
-  onMessageSettled,
-  onHeaderInfo,
-}: {
+type ScratchConversationProps = {
   runId: string;
   canAct: boolean;
   compact?: boolean;
@@ -134,13 +117,52 @@ export function ScratchConversation({
   // the studio editor flushes unsaved buffer edits to disk and bails on failure).
   onBeforeSend?: () => Promise<boolean>;
   onMessageSettled?: () => void;
-  onHeaderInfo?: (info: ScratchHeaderInfo) => void;
-}): ReactElement {
+  onHeaderInfo?: (info: ScratchHeaderInfo | null) => void;
+};
+
+export function ScratchConversation(
+  props: ScratchConversationProps,
+): ReactElement {
+  return <ScratchConversationView key={props.runId} {...props} />;
+}
+
+function ScratchConversationView({
+  runId,
+  canAct,
+  compact = false,
+  productPresentation = false,
+  runnerLabel,
+  messageEndpoint,
+  messageBodyExtras,
+  attachmentsEnabled = true,
+  recoverEndpoint,
+  interruptEndpoint,
+  sendDisabledReason = null,
+  renderFlowActionResult,
+  onBeforeSend,
+  onMessageSettled,
+  onHeaderInfo,
+}: ScratchConversationProps): ReactElement {
   const t = useTranslations("scratch");
   const tRun = useTranslations("run");
+  const tHistory = useTranslations("runPeek");
   const router = useRouter();
-  const [detail, setDetail] = useState<ScratchDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { detail, page, loading, failure, refresh, navigate } =
+    useScratchDetailPage(runId);
+  const historyNavigation = useRef<HTMLDivElement>(null);
+  const restoreNavigationFocus = useRef(false);
+  const navigateHistory = (target: Parameters<typeof navigate>[0]): void => {
+    restoreNavigationFocus.current =
+      historyNavigation.current?.contains(document.activeElement) === true;
+    void navigate(target);
+  };
+
+  useEffect(() => {
+    if (loading || !restoreNavigationFocus.current) return;
+    restoreNavigationFocus.current = false;
+    if (document.activeElement === document.body)
+      historyNavigation.current?.focus({ preventScroll: true });
+  }, [loading, page]);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hitlError, setHitlError] = useState<
@@ -217,60 +239,11 @@ export function ScratchConversation({
   const resolvedInterruptEndpoint =
     interruptEndpoint ?? `/api/scratch-runs/${runId}/interrupt`;
 
-  const fetchDetail = useCallback(
-    (signal?: AbortSignal): Promise<void> =>
-      fetch(`/api/scratch-runs/${runId}`, signal ? { signal } : undefined)
-        .then(async (response) => {
-          if (signal?.aborted || activeRunId.current !== runId) return;
-
-          if (!response.ok) {
-            setError(t(errorText(await response.json().catch(() => null))));
-
-            return;
-          }
-
-          const nextDetail = (await response.json()) as ScratchDetail;
-
-          if (signal?.aborted || activeRunId.current !== runId) return;
-          setDetail(nextDetail);
-        })
-        .catch(() => {
-          if (signal?.aborted) return;
-          if (activeRunId.current === runId) setError(t("errorGeneric"));
-        })
-        .finally(() => {
-          if (!signal?.aborted && activeRunId.current === runId)
-            setLoading(false);
-        }),
-    [runId],
-  );
-
-  const loadDetail = useCallback(
-    (signal?: AbortSignal): Promise<void> => {
-      setLoading(true);
-      setError(null);
-
-      return fetchDetail(signal);
-    },
-    [fetchDetail],
-  );
-
-  // The mount, and every switch to another run, starts a fresh load.
-  const [loadingRunId, setLoadingRunId] = useState(runId);
-
-  if (loadingRunId !== runId) {
-    setLoadingRunId(runId);
-    setLoading(true);
+  const loadDetail = useCallback((): Promise<void> => {
     setError(null);
-  }
 
-  useEffect(() => {
-    const controller = new AbortController();
-
-    void fetchDetail(controller.signal);
-
-    return () => controller.abort();
-  }, [fetchDetail]);
+    return refresh();
+  }, [refresh]);
 
   const composerAgent: AdapterId = useMemo(() => {
     const rawAgent =
@@ -381,7 +354,7 @@ export function ScratchConversation({
   ]);
 
   const triggerDetailRefresh = useCoalescedRefresh(
-    (signal) => fetchDetail(signal),
+    refresh,
     DETAIL_REFRESH_COALESCE_MS,
     runId,
   );
@@ -408,6 +381,7 @@ export function ScratchConversation({
   const globalAttachments =
     detail?.attachments.filter((attachment) => !attachment.messageId) ?? [];
   const status = detail?.scratch.dialogStatus ?? "Starting";
+  const reportedStatus = detail?.scratch.dialogStatus;
   const context = latestContextSnapshot(
     detail?.context ?? null,
     streamedContext ?? null,
@@ -423,12 +397,17 @@ export function ScratchConversation({
   }
 
   useEffect(() => {
+    if (!reportedStatus) {
+      if (failure === "unavailable") onHeaderInfo?.(null);
+
+      return;
+    }
     onHeaderInfo?.({
-      status,
-      statusLabel: t(`status.${status}`),
+      status: reportedStatus,
+      statusLabel: t(`status.${reportedStatus}`),
       context,
     });
-  }, [status, context, onHeaderInfo, t]);
+  }, [reportedStatus, context, failure, onHeaderInfo, t]);
   const transcriptLabels: TranscriptLabels = {
     thinking: t("thinking"),
     rawEvent: t("rawEvent"),
@@ -447,14 +426,9 @@ export function ScratchConversation({
           ? t("deliveryNotSentBadge")
           : t("deliveryQueuedBadge"),
   };
-  const quickReplies = useMemo(() => {
-    if (!canCompose(status, detail?.run.status)) return [];
-    const lastAssistant = (detail?.messages ?? []).findLast(
-      (candidate) => candidate.role === "assistant",
-    );
-
-    return lastAssistant ? parseQuickReplies(lastAssistant.content) : [];
-  }, [detail?.messages, detail?.run.status, status]);
+  const quickReplies = canCompose(status, detail?.run.status)
+    ? (detail?.messagePage?.quickReplies ?? [])
+    : [];
   const renderMessageAttachments = useCallback(
     (messageId: string) => {
       const list = attachmentsByMessage.get(messageId) ?? [];
@@ -533,7 +507,7 @@ export function ScratchConversation({
             ? accepted.delivery
             : null,
         );
-        await loadDetail();
+        await navigate("latest");
         onMessageSettled?.();
 
         return true;
@@ -546,7 +520,7 @@ export function ScratchConversation({
       }
     },
     [
-      loadDetail,
+      navigate,
       messageBodyExtras,
       onBeforeSend,
       onMessageSettled,
@@ -576,7 +550,7 @@ export function ScratchConversation({
           return false;
         }
 
-        await loadDetail();
+        await navigate("latest");
         router.refresh();
         onMessageSettled?.();
 
@@ -589,7 +563,7 @@ export function ScratchConversation({
         setPendingAction(null);
       }
     },
-    [loadDetail, onMessageSettled, resolvedRecoverEndpoint, router],
+    [navigate, onMessageSettled, resolvedRecoverEndpoint, router],
   );
 
   const interrupt = useCallback(async (): Promise<boolean> => {
@@ -765,7 +739,12 @@ export function ScratchConversation({
   if (!detail) {
     return (
       <div className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger">
-        {error ?? t("runUnavailable")}
+        {failure === "transient" ? t("errorGeneric") : t("runUnavailable")}
+        {failure ? (
+          <Button size="sm" onPress={() => navigate("latest")}>
+            {tHistory("retry")}
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -774,6 +753,35 @@ export function ScratchConversation({
     (detail.run.status === undefined || isLiveRunStatus(detail.run.status)) &&
     liveness !== undefined &&
     liveness !== "closed";
+  const earlier = detail.messagePage?.nextBeforeSequence;
+  const later = detail.messagePage?.nextAfterSequence;
+  const latestClear = detail.messagePage?.latestClearSequence;
+  const lastSequence = detail.messages.at(-1)?.sequence;
+  // A later /clear can hide an unanswered question even on the current page.
+  const clearedAsk =
+    latestClear == null
+      ? undefined
+      : detail.messages.find(
+          (message) =>
+            message.sequence <= latestClear &&
+            message.structuredAsk &&
+            !message.structuredAsk.closed &&
+            !message.structuredAsk.answer,
+        );
+  const activeAsk = detail.messagePage?.activeAsk ?? clearedAsk;
+  const messages = clearedAsk
+    ? detail.messages.filter((message) => message.id !== clearedAsk.id)
+    : detail.messages;
+  const structuredAskActor = detail.structuredAskViewer
+    ? {
+        ...detail.structuredAskViewer,
+        runId,
+        canAct: canAct && detail.structuredAskViewer.canAct,
+        refresh: () => {
+          void loadDetail();
+        },
+      }
+    : undefined;
 
   return (
     <section
@@ -821,21 +829,81 @@ export function ScratchConversation({
         </ul>
       ) : null}
 
+      {earlier != null || later != null || page !== "latest" ? (
+        <div
+          ref={historyNavigation}
+          aria-busy={loading}
+          aria-label={t("historyNavigation")}
+          className="flex flex-wrap gap-2 px-4 py-2"
+          role="group"
+          tabIndex={-1}
+        >
+          {earlier != null ? (
+            <Button
+              data-testid="scratch-history-earlier"
+              isDisabled={loading}
+              size="sm"
+              onPress={() => navigateHistory(`beforeSequence=${earlier}`)}
+            >
+              {tHistory("earlierMessages")}
+            </Button>
+          ) : null}
+          {later != null ? (
+            <Button
+              data-testid="scratch-history-later"
+              isDisabled={loading}
+              size="sm"
+              onPress={() => navigateHistory(`afterSequence=${later}`)}
+            >
+              {tHistory("laterMessages")}
+            </Button>
+          ) : null}
+          {page !== "latest" ? (
+            <Button
+              data-testid="scratch-history-latest"
+              isDisabled={loading}
+              size="sm"
+              onPress={() => navigateHistory("latest")}
+            >
+              {tHistory("latestMessages")}
+            </Button>
+          ) : null}
+          {loading ? (
+            <span role="status">{tHistory("loadingTranscript")}</span>
+          ) : null}
+        </div>
+      ) : null}
       {detail.messages.length === 0 ? (
         <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-4 py-4">
           <p className="text-[13px] text-mute">{t("noMessages")}</p>
         </div>
       ) : (
         <ScratchTranscript
+          key={page}
           compactTools={productPresentation}
+          entirePageCleared={
+            latestClear != null &&
+            lastSequence != null &&
+            lastSequence <= latestClear
+          }
           labels={transcriptLabels}
-          messages={detail.messages}
+          messages={messages}
           renderAttachments={renderMessageAttachments}
           renderFlowActionResult={renderFlowActionResult}
           running={status === "Running" || status === "Starting"}
+          structuredAskActor={structuredAskActor}
           userLabel={detail.run.createdByDisplayName}
         />
       )}
+      {activeAsk ? (
+        <div className="min-w-0 border-t border-line-soft">
+          <ScratchTranscript
+            labels={transcriptLabels}
+            messages={[activeAsk]}
+            structuredAskActor={structuredAskActor}
+          />
+        </div>
+      ) : null}
 
       {visiblePendingHitl ? (
         <div className="min-w-0 border-t border-line-soft px-4 py-3">
@@ -877,7 +945,7 @@ export function ScratchConversation({
         </div>
       ) : null}
 
-      {visibleHitlError || error ? (
+      {visibleHitlError || error || failure ? (
         <div
           className="mx-4 mt-3 min-w-0 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger"
           role="alert"
@@ -889,7 +957,7 @@ export function ScratchConversation({
                   visibleHitlError.descriptor.values,
                 )
               : tRun(visibleHitlError.key)
-            : error}
+            : (error ?? t("errorGeneric"))}
           {visibleHitlError &&
           "descriptor" in visibleHitlError &&
           visibleHitlError.descriptor.causeCode ? (

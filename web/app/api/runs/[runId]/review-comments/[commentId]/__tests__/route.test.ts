@@ -209,14 +209,18 @@ describe("PATCH /api/runs/[runId]/review-comments/[commentId] — authz + existe
     expect(setStatus).not.toHaveBeenCalled();
   });
 
-  it("returns bare 404 for an unknown run, before project authz", async () => {
+  it("returns 404 run_unavailable for an unknown run, before project authz", async () => {
     const res = await invokePatch("does-not-exist", COMMENT_ID, {
       body: "tightened",
     });
     const body = (await res.json()) as Row;
 
     expect(res.status).toBe(404);
-    expect(body).toEqual({ message: "not found" });
+    expect(body).toEqual({
+      code: "PRECONDITION",
+      message: "Run is unavailable",
+      details: { reason: "run_unavailable" },
+    });
     expect(requireProjectAction).not.toHaveBeenCalled();
     expect(editBody).not.toHaveBeenCalled();
   });
@@ -517,12 +521,16 @@ describe("DELETE /api/runs/[runId]/review-comments/[commentId]", () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it("returns bare 404 for an unknown run, before project authz", async () => {
+  it("returns 404 run_unavailable for an unknown run, before project authz", async () => {
     const res = await invokeDelete("does-not-exist", COMMENT_ID);
     const body = (await res.json()) as Row;
 
     expect(res.status).toBe(404);
-    expect(body).toEqual({ message: "not found" });
+    expect(body).toEqual({
+      code: "PRECONDITION",
+      message: "Run is unavailable",
+      details: { reason: "run_unavailable" },
+    });
     expect(requireProjectAction).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
   });

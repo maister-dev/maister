@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { SqlDatabase } from "@/lib/db/sql-types";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 import type { RunResultContract } from "./types";
 
 import { sql } from "drizzle-orm";
@@ -22,6 +23,10 @@ import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
 import { databaseTimestamp } from "@/lib/db/timestamp";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  canViewerReadScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { postgresTextSchema } from "@/lib/text-schema";
 
 export const retainedResultSelectorSchema = z
@@ -100,7 +105,7 @@ export async function loadRetainedResultForUser(
   try {
     const metadata = (
       await db.execute(
-        sql`SELECT project_id,company_id,result_contract FROM runs WHERE id=${runId}`,
+        sql`SELECT project_id,company_id,run_kind,created_by_user_id,result_contract FROM runs WHERE id=${runId}`,
       )
     ).rows[0];
 
@@ -115,6 +120,33 @@ export async function loadRetainedResultForUser(
     if (projectId !== null)
       await requireProjectActionForUser(userId, projectId, "readBoard");
     const result = await db.transaction(async (tx) => {
+      if (metadata.run_kind === "scratch") {
+        const scratchRow = (
+          await tx.execute(
+            sql`SELECT visibility, created_by_user_id FROM scratch_runs WHERE run_id=${runId}`,
+          )
+        ).rows[0];
+        const rawVis = scratchRow?.visibility;
+        const visibility: ScratchVisibility | null =
+          rawVis === "private" || rawVis === "project" ? rawVis : null;
+        const createdByUserId =
+          typeof scratchRow?.created_by_user_id === "string"
+            ? scratchRow.created_by_user_id
+            : typeof metadata.created_by_user_id === "string"
+              ? metadata.created_by_user_id
+              : null;
+
+        if (
+          !scratchRow ||
+          !canViewerReadScratchRun({
+            visibility,
+            createdByUserId,
+            viewerUserId: userId,
+          })
+        ) {
+          throw unavailableScratchRun();
+        }
+      }
       if (projectId === null)
         await assertCompanyRunReadAccessInTransaction(tx, userId, runId);
       else await authorizeRunKnowledgeDisclosure(tx, recipient, runId);

@@ -87,7 +87,9 @@ vi.mock("@/lib/runs/launchability", async (importOriginal) => {
 vi.mock("@/lib/social/relations", () => ({
   getOpenRelationBlockers: mocks.getOpenRelationBlockers,
 }));
-vi.mock("@/lib/worktree", () => ({ listBranches: mocks.listBranches }));
+vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
+  listVisibleProjectBranches: () => mocks.listBranches(),
+}));
 vi.mock("@/lib/local-packages/versions", () => ({
   detectAvailablePackageVersions: async () => [],
 }));

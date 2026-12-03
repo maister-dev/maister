@@ -268,6 +268,8 @@ function seedScratchRun(
     dialogStatus: "Review",
     supervisorSessionId: null,
     updatedAt: null,
+    createdByUserId: "user-1",
+    visibility: "project",
   });
   dbState.tables.workspaces.push({
     id: "workspace-2",

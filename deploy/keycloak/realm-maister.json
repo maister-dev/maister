@@ -1,0 +1,167 @@
+{
+  "realm": "maister",
+  "displayName": "MAIster Local Dev",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "verifyEmail": false,
+  "roles": {
+    "realm": [
+      {
+        "name": "maister-admin",
+        "description": "Maps to MAIster global admin role"
+      },
+      {
+        "name": "maister-member",
+        "description": "Maps to MAIster global member role"
+      },
+      {
+        "name": "maister-viewer",
+        "description": "Maps to MAIster global viewer role"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "name": "maister:project:demo:admin",
+      "path": "/maister:project:demo:admin"
+    },
+    {
+      "name": "maister:project:demo:member",
+      "path": "/maister:project:demo:member"
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "maister-web",
+      "name": "MAIster Web Control Plane",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "maister-dev-client-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "rootUrl": "http://localhost:3000",
+      "baseUrl": "http://localhost:3000",
+      "redirectUris": [
+        "http://localhost:3000/api/auth/callback/keycloak",
+        "http://127.0.0.1:3000/api/auth/callback/keycloak",
+        "http://localhost:3000/api/auth/callback/oidc",
+        "http://127.0.0.1:3000/api/auth/callback/oidc"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*##http://127.0.0.1:3000/*",
+        "backchannel.logout.url": "http://host.docker.internal:3000/api/auth/oidc/backchannel-logout/keycloak",
+        "backchannel.logout.session.required": "true",
+        "backchannel.logout.revoke.offline.tokens": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "maister-realm-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "maister-groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "false",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "groups"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "kc-admin",
+      "email": "kc-admin@maister.local",
+      "firstName": "Keycloak",
+      "lastName": "Admin",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "maister-dev-password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["maister-admin"],
+      "groups": ["/maister:project:demo:admin"]
+    },
+    {
+      "username": "kc-member",
+      "email": "kc-member@maister.local",
+      "firstName": "Keycloak",
+      "lastName": "Member",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "maister-dev-password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["maister-member"],
+      "groups": ["/maister:project:demo:member"]
+    },
+    {
+      "username": "kc-viewer",
+      "email": "kc-viewer@maister.local",
+      "firstName": "Keycloak",
+      "lastName": "Viewer",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "maister-dev-password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["maister-viewer"]
+    },
+    {
+      "username": "kc-unmapped",
+      "email": "kc-unmapped@maister.local",
+      "firstName": "Keycloak",
+      "lastName": "Unmapped",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "maister-dev-password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": []
+    }
+  ]
+}

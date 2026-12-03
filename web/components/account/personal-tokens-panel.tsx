@@ -7,6 +7,7 @@ import {
   CheckIcon,
   NoSymbolIcon,
   PencilSquareIcon,
+  PlusIcon,
 } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -62,6 +63,9 @@ function scopeLabelKey(scope: TokenScope): string {
 const PERSONAL_EXACT_SCOPES = [
   "agent_memory:read",
   "decisions:review",
+  "runs:changes:read",
+  "runs:artifacts:read",
+  "hitl:lookup:repo",
 ] as const;
 const SCOPE_OPTIONS: ScopeOption[] = (
   [
@@ -318,6 +322,7 @@ export function PersonalTokensPanel({
           variant="primary"
           onClick={() => setCreateOpen(true)}
         >
+          <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           {t("actions.new")}
         </Button>
       </div>

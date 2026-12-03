@@ -11,11 +11,12 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
   baseURL,
 }) => {
   const fixtures = loadFixtures();
-  const { runId, projectId } = fixtures.byKey.board;
+  const { runId, projectId, projectSlug } =
+    fixtures.byKey.productArtifactReview;
   const colleague = fixtures.users.member;
   const grantId = randomUUID();
 
-  if (!runId) throw new Error("Board fixture needs a Run");
+  if (!runId) throw new Error("Artifact review fixture needs a Run");
   const id = randomUUID();
   const replyId = randomUUID();
   const html =
@@ -307,7 +308,7 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
 
       try {
         await expect(page).toHaveURL(
-          `/projects/${fixtures.byKey.board.projectSlug}/tasks/${number}`,
+          `/projects/${projectSlug}/tasks/${number}`,
         );
         await expect(
           page.getByRole("link", { name: "Pricing prototype · v1" }),

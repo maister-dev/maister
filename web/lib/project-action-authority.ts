@@ -40,6 +40,14 @@ export function lockProjectReadGrant(
   return lockProjectGrant(db, projectId, userId, ["readBoard"], sql`TRUE`);
 }
 
+export function lockProjectRepositoryReadGrant(
+  db: Connection,
+  projectId: string,
+  userId: string,
+): Promise<boolean> {
+  return lockProjectGrant(db, projectId, userId, ["readRepoFiles"], sql`TRUE`);
+}
+
 export function lockProjectWriteGrant(
   db: Connection,
   projectId: string,

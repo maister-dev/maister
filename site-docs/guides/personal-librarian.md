@@ -27,6 +27,11 @@ When the librarian needs your input, a question appears inside the conversation.
 
 Answer the open question or choose **Stop response** before sending a new message. **Answer queued** confirms that MAIster saved your reply. **Answer delivered** appears once the librarian finishes the continuation. If a continuation fails and delivery stays unconfirmed, the conversation continues to show your saved answer. Resetting context closes open questions and cancels answers still awaiting delivery.
 
+Some questions open as a Structured Ask. Fill the fields in the message or choose
+**Accept recommendations** to fill fields you have left untouched. You can add
+a note before submitting. The browser retains your draft while you move between
+pages. After acceptance, expand the summary to inspect the saved answers and note.
+
 ## Turn a request into work
 
 State the outcome you want and whether execution should begin:

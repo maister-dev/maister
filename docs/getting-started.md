@@ -177,6 +177,28 @@ created on first boot (override with `MAISTER_EXECUTION_HOST_STATE_DIR`):
 docker compose up -d postgres            # only Postgres runs in Docker
 ```
 
+### Optional: Local Keycloak OIDC stack
+
+To test OIDC single sign-on, role/project synchronization, RP-Initiated Logout,
+and Back-Channel Logout locally without adding a second database container,
+layer [`compose.keycloak.yml`](../compose.keycloak.yml) on top of
+`compose.yml`:
+
+```bash
+docker compose -f compose.yml -f compose.keycloak.yml up -d
+```
+
+Keycloak boots in dev mode (`start-dev --import-realm`) on
+`http://127.0.0.1:8080` and imports the pre-seeded `maister` realm from
+[`deploy/keycloak/realm-maister.json`](../deploy/keycloak/realm-maister.json)
+with four test users (`kc-admin@maister.local`, `kc-member@maister.local`,
+`kc-viewer@maister.local`, `kc-unmapped@maister.local`, password
+`maister-dev-password`). Copy the environment snippet from
+[`deploy/keycloak/.env.keycloak.example`](../deploy/keycloak/.env.keycloak.example)
+into your host `.env` and restart the web server. Leaving all `MAISTER_OIDC_*`
+and `MAISTER_AUTH_PROVIDERS` variables unset keeps simple local Postgres DB
+authentication unchanged.
+
 For a production VPS install (systemd services, TLS reverse proxy, firewall),
 see [`deployment.md`](deployment.md).
 
@@ -185,7 +207,7 @@ the credentials from `pnpm db:seed`. Active routes:
 
 | Route                        | Description                                                                                              |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `/login`                     | Credentials sign-in (Auth.js v5).                                                                        |
+| `/login`                     | Local credentials and optional OIDC/GitHub SSO sign-in (Auth.js v5).                                     |
 | `/`                          | Portfolio home — workspaces grid across all projects.                                                    |
 | `/projects`                  | Registered projects list + "Add project" button (admin only).                                            |
 | `/projects/new`              | Add-project form (admin only). Accepts a repository source; absent manifests use runtime defaults until an explicit reviewed save. |

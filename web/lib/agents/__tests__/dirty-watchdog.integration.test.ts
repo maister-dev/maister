@@ -811,6 +811,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
     // Literal branch resolves to the commit sha.
     const literal = await resolveWorkspaceRefCommittish(db, {
       agentId: "test-pkg:a",
+      projectId,
       workspaceRef: "main",
       repoPath,
       trigger: { source: "manual" },
@@ -822,6 +823,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
     await expect(
       resolveWorkspaceRefCommittish(db, {
         agentId: "test-pkg:a",
+        projectId,
         workspaceRef: "no-such-branch",
         repoPath,
         trigger: { source: "manual" },
@@ -833,6 +835,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
     // Webhook: payload `branch` wins, `ref` is the fallback, absence refuses.
     const viaBranch = await resolveWorkspaceRefCommittish(db, {
       agentId: "test-pkg:a",
+      projectId,
       workspaceRef: "trigger",
       repoPath,
       trigger: { source: "webhook", payload: { branch: "main" } },
@@ -842,6 +845,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
 
     const viaRef = await resolveWorkspaceRefCommittish(db, {
       agentId: "test-pkg:a",
+      projectId,
       workspaceRef: "trigger",
       repoPath,
       trigger: { source: "webhook", payload: { ref: "main" } },
@@ -852,6 +856,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
     await expect(
       resolveWorkspaceRefCommittish(db, {
         agentId: "test-pkg:a",
+        projectId,
         workspaceRef: "trigger",
         repoPath,
         trigger: { source: "webhook", payload: {} },
@@ -879,6 +884,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
 
     const viaEvent = await resolveWorkspaceRefCommittish(db, {
       agentId: "test-pkg:a",
+      projectId,
       workspaceRef: "trigger",
       repoPath,
       trigger: { source: "domain_event", eventId },
@@ -896,6 +902,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
     await expect(
       resolveWorkspaceRefCommittish(db, {
         agentId: "test-pkg:a",
+        projectId,
         workspaceRef: "trigger",
         repoPath,
         trigger: {
@@ -914,6 +921,7 @@ describe("resolveWorkspaceRefCommittish (RD6 v1)", () => {
     await expect(
       resolveWorkspaceRefCommittish(db, {
         agentId: "test-pkg:a",
+        projectId,
         workspaceRef: "trigger",
         repoPath,
         trigger: { source: "cron" },

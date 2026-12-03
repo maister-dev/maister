@@ -42,6 +42,7 @@ import { maskDbUrl, resolvePostgresDbUrl } from "./postgres-url";
 import { backfillAttentionPublicationPage } from "@/lib/notifications/attention-baseline";
 import { backfillAgentActivityPage } from "@/lib/runs/agent-activity-backfill";
 import { UPGRADE_MAINTENANCE_ENV } from "@/lib/maintenance/upgrade-fence";
+import { MaisterError } from "@/lib/errors";
 import {
   GRAPH_ONLY_CUTOVER_REASON,
   GRAPH_ONLY_CUTOVER_SOURCE,
@@ -51,6 +52,7 @@ const log = pino({ name: "db:migrate" });
 const MIGRATIONS_FOLDER = "./lib/db/migrations";
 const MIGRATIONS_DIR = join(process.cwd(), "lib/db/migrations");
 const STAGE_B_DESTRUCTIVE_CUTOVER_MIGRATION = "0134_lovely_tarot";
+const SCRATCH_VISIBILITY_CUTOVER = "0440_scratch_run_visibility";
 
 function canReadM43Telemetry(pending: readonly string[]): boolean {
   return pending[0] === M43_CUTOVER_MIGRATION;
@@ -86,6 +88,57 @@ function logM43CutoverTelemetry(telemetry: M43CutoverTelemetry): void {
 
 type MigrationDb = Parameters<typeof findPendingMigrations>[0] &
   Parameters<typeof migrate>[0];
+
+async function applyMainLineage(
+  db: MigrationDb,
+  pending: readonly string[],
+): Promise<void> {
+  if (pending.includes(SCRATCH_VISIBILITY_CUTOVER)) {
+    if (pending[0] !== SCRATCH_VISIBILITY_CUTOVER) {
+      const root = await createMigrationRootBefore(
+        MIGRATIONS_DIR,
+        SCRATCH_VISIBILITY_CUTOVER,
+      );
+
+      try {
+        await migrate(db, { migrationsFolder: root });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    }
+
+    const [activity] = (
+      await db.execute<{ otherSessions: number }>(sql`
+      SELECT count(*)::integer AS "otherSessions"
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        -- PostgreSQL can hide the backend type of sessions owned by another role.
+        AND (backend_type IS NULL OR backend_type = 'client backend')
+        AND pid <> pg_backend_pid()
+    `)
+    ).rows;
+
+    if (activity.otherSessions > 0) {
+      const reason = "scratch_visibility_requires_drained_database";
+
+      log.warn(
+        { migration: SCRATCH_VISIBILITY_CUTOVER, reason, ...activity },
+        "scratch visibility cutover refused",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Migration ${SCRATCH_VISIBILITY_CUTOVER} requires a drained database. Stop all previous Web processes, disconnect other database clients, then retry.`,
+        { details: { reason, ...activity } },
+      );
+    }
+    log.info(
+      { migration: SCRATCH_VISIBILITY_CUTOVER },
+      "scratch visibility cutover has no other database sessions",
+    );
+  }
+
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+}
 
 // D9 step 2: the destructive stages remove the compatibility state an active
 // legacy run still reads. Migration 0134 carries the same guard; refusing here
@@ -213,7 +266,8 @@ async function applyExecutionAbStage(
     stageRoot = plan.boundaryTag
       ? await createMigrationRootThrough(MIGRATIONS_DIR, plan.boundaryTag)
       : null;
-    await migrate(db, { migrationsFolder: stageRoot ?? MIGRATIONS_FOLDER });
+    if (stageRoot) await migrate(db, { migrationsFolder: stageRoot });
+    else await applyMainLineage(db, plan.plannedTags);
   } finally {
     if (stageRoot) await rm(stageRoot, { force: true, recursive: true });
   }
@@ -342,7 +396,7 @@ async function main(): Promise<void> {
         ? await findPendingMigrations(db)
         : pending;
 
-    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    await applyMainLineage(db, pendingToApply);
 
     if (pendingToApply.length > 0) {
       log.info(

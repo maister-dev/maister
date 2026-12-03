@@ -36,7 +36,7 @@ function sha256Hex(value: string): string {
 beforeAll(async () => {
   database = await startMainPostgresTestDbUpTo(
     { databaseName: "ambient_memory_defaults_upgrade" },
-    "0429_space_release_qualification_generation",
+    "0440_scratch_run_visibility",
   );
   await declareCurrentTestDatabaseWriter(database);
 
@@ -190,14 +190,14 @@ beforeAll(async () => {
     [librarianItemId, librarianContent],
   );
 
-  await applyMainMigration(database.db, "0430_ambient_memory_defaults");
+  await applyMainMigration(database.db, "0441_ambient_memory_defaults");
 }, 180_000);
 
 afterAll(async () => {
   await database?.stop();
 });
 
-describe("0430_ambient_memory_defaults populated upgrade", () => {
+describe("0441_ambient_memory_defaults populated upgrade", () => {
   it("runs standalone without Brain/pgvector and installs pg_trgm + maister_build_multilingual_tsv", async () => {
     const ext = await database.pool.query<{ extname: string }>(
       "SELECT extname FROM pg_extension WHERE extname IN ('pg_trgm', 'vector')",

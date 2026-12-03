@@ -35,6 +35,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import {
   getProjectRoleCached,
   getSessionUser,
+  isPasswordChangeEnforced,
   requireProjectAction,
 } from "@/lib/authz";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
@@ -49,7 +50,7 @@ import {
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
 import { getActivityFeed } from "@/lib/queries/activity";
-import { getBoardData } from "@/lib/queries/board";
+import { getBoardData, getBoardTaskCount } from "@/lib/queries/board";
 import { getProjectPackageContents } from "@/lib/queries/project-package-contents";
 import {
   getAvailablePackageInstalls,
@@ -89,7 +90,7 @@ import { getPlatformStatus } from "@/lib/execution-host";
 import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
 import { listTokens } from "@/lib/tokens/list";
 import { getProjectSpaceOriginContext } from "@/lib/spaces/overview";
-import { listBranches } from "@/lib/worktree";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 
 const brainTabLog = pino({
   name: "app:project-brain",
@@ -164,7 +165,11 @@ export async function generateMetadata({
   const fallback = { title: tPortfolio("heading") };
   const user = await getSessionUser();
 
-  if (!user || user.accountStatus !== "active" || user.mustChangePassword) {
+  if (
+    !user ||
+    user.accountStatus !== "active" ||
+    isPasswordChangeEnforced(user)
+  ) {
     return fallback;
   }
 
@@ -185,6 +190,19 @@ export async function generateMetadata({
   }
 
   return { title: project.name };
+}
+
+async function loadBoardPanel(projectId: string, userId: string) {
+  const [board, hitl, platformStatus] = await Promise.all([
+    getBoardData(projectId),
+    getHitlInbox(projectId, { recipient: { kind: "user", userId } }),
+    getPlatformStatus(),
+  ]);
+
+  return {
+    boardCount: board.totalTasks,
+    panel: { board, hitl, platformStatus },
+  };
 }
 
 export default async function ProjectBoardPage({
@@ -228,7 +246,7 @@ export default async function ProjectBoardPage({
 
   if (!user) notFound();
   if (user.accountStatus !== "active") redirect("/login");
-  if (user.mustChangePassword) redirect("/change-password");
+  if (isPasswordChangeEnforced(user)) redirect("/change-password");
 
   const project = await getProjectBySlugCached(slug);
 
@@ -294,14 +312,15 @@ export default async function ProjectBoardPage({
     fetchFailed: tWorkbench("files.fetchFailed"),
   };
 
-  const [pageData, board, hitl, platformStatus, projectDecisions, spaceOrigin] =
+  const [pageData, { boardCount, panel }, projectDecisions, spaceOrigin] =
     await Promise.all([
-      getProjectPageData(project),
-      getBoardData(project.id),
-      getHitlInbox(project.id, {
-        recipient: { kind: "user", userId: user.id },
-      }),
-      getPlatformStatus(),
+      getProjectPageData(project, user.id),
+      tab === "board"
+        ? loadBoardPanel(project.id, user.id)
+        : getBoardTaskCount(project.id).then((boardCount) => ({
+            boardCount,
+            panel: null,
+          })),
       // ADR-169 D8: the project-scoped slice of the SAME canonical queue, not a
       // second local sum that is free to disagree with the rail badge.
       getDecisionsCount(user.id, user.role, { projectId: project.id }),
@@ -335,9 +354,12 @@ export default async function ProjectBoardPage({
   // <select> has a matching value.
   const repoBranches =
     tab === "repo"
-      ? await listBranches(project.repoPath, { includeRemotes: true }).catch(
-          () => [project.mainBranch],
-        )
+      ? await listVisibleProjectBranches({
+          db: getDb(),
+          projectId: project.id,
+          repoPath: project.repoPath,
+          viewerUserId: user.id,
+        }).catch(() => [project.mainBranch])
       : [];
   const requestedRef = one(rawRef);
   const currentRef =
@@ -605,7 +627,7 @@ export default async function ProjectBoardPage({
 
       <ProjectTabs
         active={tab}
-        boardCount={board.totalTasks}
+        boardCount={boardCount}
         showBrain={showBrainTab}
         slug={slug}
       />
@@ -619,28 +641,28 @@ export default async function ProjectBoardPage({
           taskKey={project.taskKey}
         />
       ) : null}
-      {tab === "board" ? (
+      {panel ? (
         <section>
-          {hitl.count > 0 ? (
+          {panel.hitl.count > 0 ? (
             <section aria-label="Human-in-the-loop inbox" className="mb-7">
               <h2 className="mb-3.5 inline-flex items-center gap-2.5 font-sans text-sm font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-amber before:content-['']">
                 {t("hitlInbox")}
                 <span className="rounded-full border border-amber-line bg-paper px-2.5 py-[3px] font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber">
-                  {t("paused", { count: hitl.count })}
+                  {t("paused", { count: panel.hitl.count })}
                 </span>
               </h2>
               <HitlInboxGrid
                 canAct={canAct}
                 canReadRepoFiles={canReadRepoFiles}
                 currentUserId={user.id}
-                items={hitl.items}
+                items={panel.hitl.items}
               />
             </section>
           ) : null}
           <NativeProjectBoard
             canAct={canAct}
-            data={board}
-            platformStatus={platformStatus}
+            data={panel.board}
+            platformStatus={panel.platformStatus}
             slug={slug}
           />
         </section>

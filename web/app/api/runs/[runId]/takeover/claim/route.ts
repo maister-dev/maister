@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import {
   claimAssignment,
   completeAssignment,
@@ -14,6 +16,7 @@ import {
 } from "@/lib/assignments/service";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { claimTakeover } from "@/lib/flows/graph/ledger";
@@ -59,6 +62,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code);
 
@@ -97,7 +103,14 @@ export async function POST(
 
     const db = getDb() as Db;
 
-    const projectId = await loadRunProjectId(db, runId);
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "answerHitl",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+    const projectId = auth.projectId ?? (await loadRunProjectId(db, runId));
 
     if (!projectId) {
       return NextResponse.json(
@@ -108,7 +121,9 @@ export async function POST(
 
     // Authorize before `loadRun` parses the pinned manifest. This keeps a
     // malformed stored revision and its identifiers invisible to non-members.
-    await requireProjectAction(projectId, "answerHitl");
+    if (auth.runKind !== "scratch") {
+      await requireProjectAction(projectId, "answerHitl");
+    }
 
     // Run-not-found (loadRun throws PRECONDITION) → 404, distinct from a
     // wrong-state precondition (409).
@@ -175,6 +190,7 @@ export async function POST(
     const { workspace } = loaded;
     const addressed = workspace.ownershipKind === "host_owned";
     let claimHeadSha: string | null;
+
     if (addressed) {
       await requireProjectAction(projectId, "readRepoFiles");
       if (!run.executionAssignmentId)
@@ -209,6 +225,7 @@ export async function POST(
             .from(runs)
             .where(eq(runs.id, runId))
             .for("no key update");
+
           if (
             !current ||
             current.assignmentId !== run.executionAssignmentId ||

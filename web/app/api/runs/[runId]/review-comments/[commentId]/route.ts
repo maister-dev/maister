@@ -7,6 +7,8 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -15,6 +17,10 @@ import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { httpStatusForCode, toCommentDto } from "@/lib/review-comments/dto";
 import { editBody, remove, setStatus } from "@/lib/review-comments/service";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // ADR-072 review-comment item routes (PATCH edit|resolve, DELETE). Thin
 // handlers: zod parse, authz (projectId always derived from the run row),
@@ -49,6 +55,16 @@ function errorResponse(
   err: unknown,
   ctx: { runId: string; commentId: string; method: "PATCH" | "DELETE" },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) {
+    log.warn(
+      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      "review-comment item error",
+    );
+
+    return unavailable;
+  }
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code);
 
@@ -120,10 +136,20 @@ export async function PATCH(
     const run = await loadRun(dbh, runId);
 
     if (!run) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        dbh,
+        runId,
+        sessionUser.id,
+        "answerHitl",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
     const recipient = { kind: "user" as const, userId: sessionUser.id };
 
     await assertRunKnowledgeDisclosure(dbh, recipient, runId);
@@ -163,10 +189,20 @@ export async function DELETE(
     const run = await loadRun(dbh, runId);
 
     if (!run) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        dbh,
+        runId,
+        sessionUser.id,
+        "answerHitl",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
 
     const actor = {
       userId: sessionUser.id,

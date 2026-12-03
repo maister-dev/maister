@@ -178,7 +178,10 @@ function deref<T extends { $ref?: string }>(node: T): T {
 // the same routing `resolveRouting` encodes; restating it here as the contract
 // anchor means a divergence in either place is caught.
 const TOOL_OP: Record<string, { method: string; path: string }> = {
-  product_artifact_publish: { method: "post", path: "/api/v1/ext/runs/{runId}/product-artifacts" },
+  product_artifact_publish: {
+    method: "post",
+    path: "/api/v1/ext/runs/{runId}/product-artifacts",
+  },
   assignment_question_ask: {
     method: "post",
     path: "/api/v1/ext/specialist-assignments/{assignmentId}/questions",
@@ -248,14 +251,32 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     path: "/api/v1/ext/knowledge/{recordId}/confirmations",
   },
   knowledge_search: { method: "get", path: "/api/v1/ext/knowledge" },
-  knowledge_revisions_list: { method: "get", path: "/api/v1/ext/knowledge/{recordId}/revisions" },
+  knowledge_revisions_list: {
+    method: "get",
+    path: "/api/v1/ext/knowledge/{recordId}/revisions",
+  },
   proposal_reviews_list: { method: "get", path: "/api/v1/ext/inbox/reviews" },
-  proposal_review_get: { method: "get", path: "/api/v1/ext/inbox/reviews/{kind}/{proposalId}" },
-  proposal_review_decide: { method: "post", path: "/api/v1/ext/inbox/reviews/{kind}/{proposalId}/decision" },
+  proposal_review_get: {
+    method: "get",
+    path: "/api/v1/ext/inbox/reviews/{kind}/{proposalId}",
+  },
+  proposal_review_decide: {
+    method: "post",
+    path: "/api/v1/ext/inbox/reviews/{kind}/{proposalId}/decision",
+  },
   personal_vault_list: { method: "get", path: "/api/v1/ext/knowledge/vaults" },
-  personal_vault_view: { method: "get", path: "/api/v1/ext/knowledge/vaults/{locationId}/view" },
-  personal_vault_revisions: { method: "get", path: "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}/revisions" },
-  personal_vault_revision_get: { method: "get", path: "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}/revisions/{revisionId}" },
+  personal_vault_view: {
+    method: "get",
+    path: "/api/v1/ext/knowledge/vaults/{locationId}/view",
+  },
+  personal_vault_revisions: {
+    method: "get",
+    path: "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}/revisions",
+  },
+  personal_vault_revision_get: {
+    method: "get",
+    path: "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}/revisions/{revisionId}",
+  },
   knowledge_get: { method: "get", path: "/api/v1/ext/knowledge/{recordId}" },
   knowledge_evidence: {
     method: "get",
@@ -341,6 +362,14 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
   },
   run_get: { method: "get", path: "/api/v1/ext/runs/{runId}" },
   activity_pulse: { method: "get", path: "/api/v1/ext/activity" },
+  run_diff: { method: "get", path: "/api/v1/ext/runs/{runId}/diff" },
+  run_changes: { method: "get", path: "/api/v1/ext/runs/{runId}/changes" },
+  run_changed_file: { method: "get", path: "/api/v1/ext/runs/{runId}/changes" },
+  run_artifacts: { method: "get", path: "/api/v1/ext/runs/{runId}/artifacts" },
+  run_artifact_text: {
+    method: "get",
+    path: "/api/v1/ext/runs/{runId}/artifacts/{artifactId}",
+  },
   run_activity: {
     method: "get",
     path: "/api/v1/ext/runs/{runId}/activity",
@@ -406,7 +435,15 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     path: "/api/v1/ext/agent/memory",
   },
   hitl_list: { method: "get", path: "/api/v1/ext/runs/{runId}/hitl" },
+  hitl_lookup_options: {
+    method: "get",
+    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/lookup/{questionId}",
+  },
   hitl_inbox: { method: "get", path: "/api/v1/ext/hitl" },
+  hitl_review_preview: {
+    method: "post",
+    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview",
+  },
   hitl_respond: {
     method: "post",
     path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/respond",
@@ -535,7 +572,10 @@ function implementedEntries(
   props: Record<string, JsonSchema>,
 ): Record<string, JsonSchema> {
   return Object.fromEntries(
-    Object.entries(props).filter(([, schema]) => !isDesigned(schema) && !schema["x-maister-mcp-server-owned"]),
+    Object.entries(props).filter(
+      ([, schema]) =>
+        !isDesigned(schema) && !schema["x-maister-mcp-server-owned"],
+    ),
   );
 }
 
@@ -617,6 +657,18 @@ function bodySchema(op: {
 // not advertise it. Comparing base types keeps this check on real type drift
 // (string-vs-integer, string-vs-object) without that noise.
 function baseTypeSet(schema: JsonSchema): Set<string> {
+  const variants = schema.oneOf ?? schema.anyOf;
+
+  if (
+    variants &&
+    variants.every((variant) => !variant.$ref?.startsWith("#/definitions/"))
+  )
+    return new Set(
+      variants.flatMap((variant) => [
+        ...baseTypeSet(variant.$ref ? deref(variant) : variant),
+      ]),
+    );
+
   const raw = schema.type;
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
 
@@ -722,6 +774,14 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     const params = pathParams(path);
     const queryFields = queryParamSchemas(op);
 
+    // The shared changes HTTP operation switches to a file read when a path
+    // is present. The two MCP tools advertise the individual operation modes.
+    if (toolName === "run_changes") delete queryFields.path;
+    if (toolName === "run_changed_file") {
+      delete queryFields.cursor;
+      delete queryFields.limit;
+    }
+
     // Native MCP owner objects map to the two URL selector fields; nested ownership stays closed.
     if (
       toolName === "knowledge_search" ||
@@ -750,7 +810,12 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     const headerFields = headerParamNames(op);
 
     const generated = toolSpec(toolName);
-    const spec = toolName === "personal_vault_view" ? generated.anyOf?.find((variant) => variant.required?.includes("path")) ?? generated : generated;
+    const spec =
+      toolName === "personal_vault_view"
+        ? (generated.anyOf?.find((variant) =>
+            variant.required?.includes("path"),
+          ) ?? generated)
+        : generated;
     const toolProps = spec.properties ?? {};
     const toolRequired = spec.required ?? [];
 
@@ -795,14 +860,21 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     }
     if (toolName === "personal_vault_view") {
       it("also mirrors the stable note-ID selector without a path", () => {
-        const byNote = generated.anyOf?.find((variant) => variant.required?.includes("noteId"));
-        const notePath = "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}";
+        const byNote = generated.anyOf?.find((variant) =>
+          variant.required?.includes("noteId"),
+        );
+        const notePath =
+          "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}";
         const noteOp = openapi.paths[notePath]?.get;
 
         expect(noteOp).toBeDefined();
         expect(byNote?.additionalProperties).toBe(false);
         expect(byNote?.required?.sort()).toEqual(["locationId", "noteId"]);
-        expect(Object.keys(byNote?.properties ?? {}).sort()).toEqual(["cursor", "locationId", "noteId"]);
+        expect(Object.keys(byNote?.properties ?? {}).sort()).toEqual([
+          "cursor",
+          "locationId",
+          "noteId",
+        ]);
       });
     }
 
@@ -824,6 +896,7 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
       const expected = new Set([
         ...params,
         ...bodyRequired,
+        ...(toolName === "run_changed_file" ? ["path", "sourceWitness"] : []),
         ...queryParameters(op)
           .filter((parameter) => parameter.required)
           .map((parameter) => parameter.name),
@@ -909,7 +982,18 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
   // would compare `{}` with `{}` and PASS while checking nothing — a guard that
   // stopped looking is worse than no guard. Compare the ARM SETS instead.
   it("ask_human exposes the versioned recursive form grammar, including json and typed array items", () => {
-    const advertised = toolSpec("ask_human").properties!.schema;
+    const union = toolSpec("ask_human").properties!.schema.anyOf ?? [];
+    const advertised = union.find(
+      (schema) => schema.properties?.schemaVersion?.const === 1,
+    );
+    const structured = union.find(
+      (schema) => schema.properties?.kind?.const === "structured_ask",
+    );
+
+    expect(structured?.properties?.version.const).toBe(1);
+    expect(structured?.additionalProperties).toBe(false);
+    expect(advertised).toBeDefined();
+    if (!advertised) return;
     const form = deref(openapi.components!.schemas!.FormSchemaV1);
 
     expect(new Set(advertised.required)).toEqual(new Set(form.required));

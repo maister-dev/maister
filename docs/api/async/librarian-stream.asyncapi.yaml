@@ -35,6 +35,9 @@ info:
     `librarian.settings`, `librarian.work` and `librarian.heartbeat` carry no SSE `id` and never
     advance a message replay cursor. Settings notifications contain no runner
     configuration, credentials or runner identity.
+
+    Structured Ask (Implemented, ADR-232) uses the existing librarian.work invalidation for private question updates. The authorized private card read supplies the answer and checkpoint state.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster
@@ -61,10 +64,11 @@ channels:
         project token (librarian, agent or personal) never reaches this route.
         An unauthenticated request is refused `401` before streaming begins.
 
-        The server polls durable rows — every 500 ms while a turn of the
-        conversation is `admitted` or `running`, every 2 s while enabled and
-        idle, and every 30 s while disabled and idle — and
-        emits one frame per change:
+        The server subscribes to committed PostgreSQL changes before reading
+        the owner's state. A relevant notification or pending-card expiry
+        wakes the stream. Owners with an unexpired pending card also get a
+        deadline to recheck target eligibility across concurrent writes and
+        source evidence outside the main database. The stream emits change pointers.
 
         - `librarian.message` for each new `librarian_messages` row, in `seq`
           order (owner, librarian, update and system messages alike);
@@ -90,7 +94,7 @@ channels:
 
         Every connection also receives a `librarian.settings` notification,
         even before a conversation exists. Settings changes are observed by
-        the same server-side read loop, independently of conversation `seq`;
+        the shared database listener independently of conversation `seq`, so
         each open tab refreshes its state without client polling. A running
         response keeps its runner; the next response resolves current settings
         when it starts. Refreshing availability preserves the draft and history.
@@ -108,9 +112,9 @@ channels:
 
         A quiet stream emits `librarian.heartbeat` every 15 s. A stream with no
         non-heartbeat frame for 5 minutes is closed by the server; the
-        browser's `EventSource` reconnects with its last `id`. Poll interval,
-        heartbeat period and quiet close are module constants, not environment
-        variables.
+        browser's `EventSource` reconnects with its last `id`. Loss of the database
+        listener also closes the stream so reconnection reads current state.
+        Idle heartbeats require no database query.
       message:
         oneOf:
           - $ref: "#/components/messages/LibrarianMessage"

@@ -7,6 +7,7 @@ import type { PackageBom } from "@/lib/queries/package-bom";
 import type { CompositionKind } from "@/lib/local-packages/composition";
 import type { ReactElement, ReactNode } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useMemo, useState } from "react";
 import { parseDocument, stringify } from "yaml";
 import { useSearchParams } from "next/navigation";
@@ -231,6 +232,7 @@ export function PackageComposition({
         {filterable ? (
           <TextField
             aria-label={t("composition.filter")}
+            font="sans"
             placeholder={t("composition.filter")}
             size="sm"
             testId="composition-filter"
@@ -248,7 +250,8 @@ export function PackageComposition({
               variant="primary"
               onClick={onCreateFlow}
             >
-              + {t("local.createFlow.addAction")}
+              <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              {t("local.createFlow.addAction")}
             </Button>
             <CreateArtifactControl
               draftFiles={draftFiles}

@@ -7,6 +7,8 @@ import { z } from "zod";
 import { getDb } from "@/lib/db/client";
 import { tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { structuredAskNoteSchema } from "@/lib/structured-ask";
 import { answerClarification } from "@/lib/tasks/clarification-requests";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -20,7 +22,10 @@ const ENDPOINT =
   "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/clarifications/[id]/answer";
 const SCOPE = "hitl:respond:human";
 const bodySchema = z
-  .object({ answer: z.union([z.string(), z.boolean()]) })
+  .object({
+    answer: z.union([z.string(), z.boolean()]),
+    additionalNote: structuredAskNoteSchema,
+  })
   .strict();
 
 type RouteParams = {
@@ -46,10 +51,11 @@ export async function POST(
       db,
     },
     async (ctx) => {
+      const ownerUserId = ctx.actor.ownerUserId;
       if (
         ctx.actor.tokenKind !== "user" ||
         ctx.actor.projectId !== null ||
-        !ctx.actor.ownerUserId ||
+        !ownerUserId ||
         !tokenHasExactScope(ctx.actor.scopes, SCOPE)
       ) {
         return NextResponse.json(
@@ -72,13 +78,17 @@ export async function POST(
         );
 
       try {
-        const { answer } = bodySchema.parse(await req.json());
+        const { answer, additionalNote } = bodySchema.parse(
+          await readBoundedJson(req, 32_768),
+        );
         const receipt = await answerClarification(
           {
             taskId,
             clarificationId: id,
-            recipientUserId: ctx.actor.ownerUserId,
+            recipientUserId: ownerUserId,
             answer,
+            additionalNote,
+            personalTokenId: ctx.actor.tokenId,
             recordAnswered: (tx) =>
               recordRequiredTokenAudit(
                 {
@@ -89,6 +99,11 @@ export async function POST(
                   method: "POST",
                   result: "ok",
                   statusCode: 200,
+                  humanAnswer: {
+                    targetKind: "task_clarification",
+                    targetId: id,
+                    ownerUserId,
+                  },
                 },
                 tx,
               ),
@@ -109,7 +124,7 @@ export async function POST(
         return NextResponse.json(
           { code: err.code, message: err.message, details: err.details },
           {
-            status: httpStatusForExtCode(err.code),
+            status: err.details?.reason === "json_body_too_large" ? 413 : httpStatusForExtCode(err.code),
           },
         );
       }

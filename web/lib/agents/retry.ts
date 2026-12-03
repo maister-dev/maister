@@ -48,6 +48,7 @@ import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
 import { launchAgentRun } from "@/lib/agents/launch";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { recordAgentIncident } from "@/lib/runs/agent-incidents";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
@@ -174,7 +175,8 @@ export async function getAgentRetryOptions(
             "retry_runner_unavailable",
           ].includes(String(error.details?.reason))
         )) ||
-      error.details?.reason === "retry_source_unavailable"
+      error.details?.reason === "retry_source_unavailable" ||
+      isRunUnavailableError(error)
     )
       throw error;
 

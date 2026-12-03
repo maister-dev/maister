@@ -528,6 +528,8 @@ async function assembleDecisionsQueue(
 
   log.debug(
     {
+      surface: "decisions",
+      viewerId: userId,
       userId,
       projectCount: projectIds.length,
       hitlCount: hitlInbox.items.length,
@@ -536,6 +538,7 @@ async function assembleDecisionsQueue(
       flaggedCount: flagged.length,
       clarificationCount: clarifications.length,
       blockedOut: unfiltered.length - items.length,
+      returnedCount: items.length,
       count: items.length,
       elapsedMs: Date.now() - startedAt,
     },

@@ -11,23 +11,47 @@ import type { SelectedExecutionEndpoint } from "./selected-endpoint";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  configuredAdditionalExecutionEndpoints,
+  configuredSelectedExecutionEndpoint,
+} from "./selected-endpoint";
+
+import { assertCompanyRunReadAccessInTransaction } from "@/lib/agents/company-run-read-access";
 import { requireGlobalRole } from "@/lib/authz";
+import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { collectExecutionEventLag } from "@/lib/execution-host/events/lag-read-model";
 import { parseExecutionObservability } from "@/lib/execution-host/events/lag-observation";
 import { getPlatformStatus } from "@/lib/execution-host/platform-status";
-import { configuredAdditionalExecutionEndpoints, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
+import { loadRunTimings } from "@/lib/queries/run-timing";
 import { getSchedulerClockStatus } from "@/lib/queries/scheduler";
+import {
+  isRunUnavailableError,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
 import {
   DEFAULT_SYSTEM_SWEEP_JOB_ID,
   TERMINAL_SCHEDULER_JOB_RUN_STATUSES,
 } from "@/lib/scheduler/jobs";
 import { durableWorkersHealth } from "@/lib/workers/health";
 
-const defaultLogger = pino({ name: "admin-execution-host-status" });
+const defaultLogger = pino({
+  name: "admin-execution-host-status",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const HOST_LIMIT = 20;
+const ACTIVE_SLOT_LIMIT = 200;
+const ACTIVE_SLOT_STATUSES = [
+  "Pending",
+  "Running",
+  "NeedsInput",
+  "NeedsInputIdle",
+  "HumanWorking",
+] as const;
+const ACTIVE_SLOT_RUN_KINDS = ["flow", "agent", "scratch"] as const;
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CURSOR = /^(0|[1-9][0-9]{0,18})$/;
@@ -82,9 +106,54 @@ export type AdminExecutionHostRow = Readonly<{
 export type AdminPanelFailure = Readonly<{ unavailable: true }>;
 
 type AdminSelectedHost =
-  | Readonly<{ kind: "registered"; hostKey: string; hostId: string; draining?: true; maxConcurrentRuns?: number }>
+  | Readonly<{
+      kind: "registered";
+      hostKey: string;
+      hostId: string;
+      draining?: true;
+      maxConcurrentRuns?: number;
+    }>
   | Readonly<{ kind: "unregistered" | "registry_unavailable"; hostKey: string }>
   | Readonly<{ kind: "invalid_configuration" }>;
+
+export type AdminActiveSlotType =
+  "flow" | "agent" | "project_scratch" | "private_scratch";
+
+export type AdminActiveSlotAuthor = Readonly<{
+  id: string;
+  name: string | null;
+  email: string;
+}>;
+
+export type AdminActiveSlotProject = Readonly<{
+  id: string;
+  slug: string;
+  name: string;
+}>;
+
+export type AdminActiveSlotUsage = Readonly<{
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  totalTokens: number;
+}>;
+
+export type AdminActiveSlot = Readonly<{
+  runId: string;
+  type: AdminActiveSlotType;
+  status: string;
+  author: AdminActiveSlotAuthor | null;
+  project: AdminActiveSlotProject | null;
+  startedAt: string;
+  elapsedMs: number;
+  executionMs: number | null;
+  usage: AdminActiveSlotUsage;
+  title: string | null;
+  href: string | null;
+  canOpen: boolean;
+  canOperationalStop: boolean;
+}>;
 
 export type AdminExecutionHostStatus = Readonly<{
   sampledAt: string;
@@ -103,6 +172,7 @@ export type AdminExecutionHostStatus = Readonly<{
       }>
     | AdminPanelFailure
     | null;
+  activeSlots?: readonly AdminActiveSlot[] | AdminPanelFailure;
   workers: Readonly<Record<string, DurableWorkerState>>;
   schedulerClock: SchedulerClockStatus;
   poisonCursor: Readonly<{ runId: string; consumerName: string }> | null;
@@ -164,17 +234,24 @@ function observedConfiguredHost(
   const host = hosts.find(
     (candidate) => candidate.hostKey === hostKey && !candidate.retiredAt,
   );
+
   return host
-    ? { kind: "registered", hostKey, hostId: host.id,
+    ? {
+        kind: "registered",
+        hostKey,
+        hostId: host.id,
         ...(draining ? { draining: true } : {}),
         ...(maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns }),
       }
     : { kind: "unregistered", hostKey };
 }
 
-function readSelectedHost(hosts: AdminExecutionHostStatus["hosts"]): AdminSelectedHost | null {
+function readSelectedHost(
+  hosts: AdminExecutionHostStatus["hosts"],
+): AdminSelectedHost | null {
   try {
     const configured = configuredSelectedExecutionEndpoint();
+
     return configured ? observedConfiguredHost(hosts, configured) : null;
   } catch (error) {
     if (isMaisterError(error) && error.code === "CONFIG")
@@ -183,9 +260,13 @@ function readSelectedHost(hosts: AdminExecutionHostStatus["hosts"]): AdminSelect
   }
 }
 
-function readAdditionalHosts(hosts: AdminExecutionHostStatus["hosts"]): readonly AdminSelectedHost[] {
+function readAdditionalHosts(
+  hosts: AdminExecutionHostStatus["hosts"],
+): readonly AdminSelectedHost[] {
   try {
-    return configuredAdditionalExecutionEndpoints().map((host) => observedConfiguredHost(hosts, host));
+    return configuredAdditionalExecutionEndpoints().map((host) =>
+      observedConfiguredHost(hosts, host),
+    );
   } catch (error) {
     if (isMaisterError(error) && error.code === "CONFIG")
       return [{ kind: "invalid_configuration" }];
@@ -257,12 +338,232 @@ async function settlePanel<T>(
   }
 }
 
+type ActiveSlotRow = {
+  run_id: string;
+  run_kind: "flow" | "agent" | "scratch";
+  company_id: string | null;
+  status: string;
+  started_at: Date | string;
+  project_id: string | null;
+  project_slug: string | null;
+  project_name: string | null;
+  author_id: string | null;
+  author_name: string | null;
+  author_email: string | null;
+  is_project_scratch: boolean;
+  can_open: boolean;
+  slot_title: string | null;
+  input_tokens: number | string | null;
+  output_tokens: number | string | null;
+  cache_read_tokens: number | string | null;
+  cache_creation_tokens: number | string | null;
+};
+
+async function readCompanySlotControls(
+  db: AdminStatusDb,
+  companyId: string,
+  runId: string,
+  viewerUserId: string | null,
+): Promise<Pick<AdminActiveSlot, "canOpen" | "canOperationalStop">> {
+  if (viewerUserId === null)
+    return { canOpen: false, canOperationalStop: false };
+
+  try {
+    return await db.transaction(async (tx) => {
+      await assertCompanyRunReadAccessInTransaction(tx, viewerUserId, runId);
+
+      try {
+        await authorizeCompanyUserAction(
+          tx,
+          viewerUserId,
+          companyId,
+          "assignments:cancel",
+        );
+
+        return { canOpen: true, canOperationalStop: true };
+      } catch (error) {
+        if (!isMaisterError(error) || error.code !== "UNAUTHORIZED")
+          throw error;
+
+        return { canOpen: true, canOperationalStop: false };
+      }
+    });
+  } catch (error) {
+    if (!isRunUnavailableError(error) && !isRunKnowledgeUnavailable(error))
+      throw error;
+
+    return { canOpen: false, canOperationalStop: false };
+  }
+}
+
+async function listActiveSlots(
+  db: AdminStatusDb,
+  now: Date,
+  viewerUserId: string | null,
+  logger: Logger,
+): Promise<AdminActiveSlot[]> {
+  const statusList = sql.join(
+    ACTIVE_SLOT_STATUSES.map((status) => sql`${status}`),
+    sql`, `,
+  );
+  const kindList = sql.join(
+    ACTIVE_SLOT_RUN_KINDS.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
+  const viewerVisible = scratchRunVisibleSql(viewerUserId, {
+    runs: "r",
+    scratchRuns: "sr",
+  });
+  const projectVisible = scratchRunVisibleSql(null, {
+    runs: "r",
+    scratchRuns: "sr",
+  });
+
+  // Never select sr.initial_prompt, sr.error_message, r.error_message, or workspaces.branch.
+  const result = await db.execute(sql`
+    SELECT
+      r.id AS run_id,
+      r.run_kind,
+      r.company_id,
+      r.status,
+      r.started_at,
+      p.id AS project_id,
+      p.slug AS project_slug,
+      p.name AS project_name,
+      u.id AS author_id,
+      u.name AS author_name,
+      u.email AS author_email,
+      (r.run_kind = 'scratch' AND ${projectVisible}) AS is_project_scratch,
+      CASE
+        WHEN r.run_kind = 'scratch' THEN (${viewerVisible})
+        ELSE true
+      END AS can_open,
+      CASE
+        WHEN r.run_kind = 'scratch' THEN
+          CASE WHEN (${viewerVisible}) THEN sr.name ELSE NULL END
+        WHEN r.run_kind = 'flow' THEN COALESCE(t.title, f.flow_ref_id)
+        ELSE COALESCE(r.agent_activity_snapshot->>'displayName', a.name, r.agent_id)
+      END AS slot_title,
+      COALESCE(rcr.input_tokens, 0) AS input_tokens,
+      COALESCE(rcr.output_tokens, 0) AS output_tokens,
+      COALESCE(rcr.cache_read_tokens, 0) AS cache_read_tokens,
+      COALESCE(rcr.cache_creation_tokens, 0) AS cache_creation_tokens
+    FROM runs r
+    LEFT JOIN scratch_runs sr ON sr.run_id = r.id
+    LEFT JOIN projects p ON p.id = r.project_id
+    LEFT JOIN tasks t ON t.id = r.task_id
+    LEFT JOIN flows f ON f.id = r.flow_id
+    LEFT JOIN agents a ON a.id = r.agent_id
+    LEFT JOIN users u ON u.id = COALESCE(sr.created_by_user_id, r.created_by_user_id)
+    LEFT JOIN run_cost_rollups rcr ON rcr.run_id = r.id
+    WHERE r.status IN (${statusList})
+      AND r.run_kind IN (${kindList})
+    ORDER BY r.started_at DESC, r.id DESC
+    LIMIT ${ACTIVE_SLOT_LIMIT}
+  `);
+
+  const rows = rowsOf<ActiveSlotRow>(result);
+  const timings = await loadRunTimings(
+    db,
+    rows.map((row) => row.run_id),
+    now,
+  );
+
+  const slots: AdminActiveSlot[] = [];
+
+  // Each Company check takes short-lived authority locks under its own transaction.
+  for (const row of rows) {
+    const type: AdminActiveSlotType =
+      row.run_kind === "scratch"
+        ? row.is_project_scratch
+          ? "project_scratch"
+          : "private_scratch"
+        : row.run_kind;
+
+    const controls =
+      row.company_id === null
+        ? { canOpen: row.can_open, canOperationalStop: true }
+        : await readCompanySlotControls(
+            db,
+            row.company_id,
+            row.run_id,
+            viewerUserId,
+          );
+    const timing = timings.get(row.run_id);
+    const startedDate =
+      row.started_at instanceof Date
+        ? row.started_at
+        : new Date(row.started_at);
+    const elapsedMs =
+      timing?.durationMs ?? Math.max(0, now.getTime() - startedDate.getTime());
+    const executionMs = timing?.executionMs ?? null;
+    const inputTokens = Number(row.input_tokens ?? 0);
+    const outputTokens = Number(row.output_tokens ?? 0);
+    const cacheReadTokens = Number(row.cache_read_tokens ?? 0);
+    const cacheCreationTokens = Number(row.cache_creation_tokens ?? 0);
+
+    slots.push({
+      runId: row.run_id,
+      type,
+      status: row.status,
+      author:
+        row.author_id && row.author_email
+          ? {
+              id: row.author_id,
+              name: row.author_name,
+              email: row.author_email,
+            }
+          : null,
+      project:
+        row.project_id && row.project_slug && row.project_name
+          ? {
+              id: row.project_id,
+              slug: row.project_slug,
+              name: row.project_name,
+            }
+          : null,
+      startedAt: iso(row.started_at)!,
+      elapsedMs,
+      executionMs,
+      usage: {
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        totalTokens:
+          inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens,
+      },
+      title: controls.canOpen ? row.slot_title : null,
+      href: controls.canOpen
+        ? row.run_kind === "scratch"
+          ? `/scratch-runs/${row.run_id}`
+          : `/runs/${row.run_id}`
+        : null,
+      ...controls,
+    });
+  }
+
+  logger.debug(
+    {
+      adminUserId: viewerUserId,
+      totalActiveSlots: slots.length,
+      anonymizedPrivateCount: slots.filter(
+        (slot) => slot.type === "private_scratch" && !slot.canOpen,
+      ).length,
+    },
+    "admin active slots collected",
+  );
+
+  return slots;
+}
+
 export async function getAdminExecutionHostStatus(
   input: {
     db?: AdminStatusDb;
     now?: Date;
     poisonAfter?: { runId: string; consumerName: string };
     logger?: Logger;
+    viewerUserId?: string | null;
   } = {},
 ): Promise<AdminExecutionHostStatus> {
   const db = input.db ?? (getDb() as unknown as AdminStatusDb);
@@ -273,7 +574,7 @@ export async function getAdminExecutionHostStatus(
   // panel's failure — typically the collector hitting its 2 s statement
   // timeout, exactly the condition an operator came here to see — must not
   // take the stored sweep evidence and host list down with it.
-  const [hosts, lag, latestSweep] = await Promise.all([
+  const [hosts, lag, latestSweep, activeSlots] = await Promise.all([
     settlePanel(() => listHosts(db), "hosts", logger),
     settlePanel(
       () =>
@@ -287,9 +588,15 @@ export async function getAdminExecutionHostStatus(
       logger,
     ),
     settlePanel(() => latestSweepObservation(db), "latestSweep", logger),
+    settlePanel(
+      () => listActiveSlots(db, now, input.viewerUserId ?? null, logger),
+      "activeSlots",
+      logger,
+    ),
   ]);
 
   const additionalHosts = readAdditionalHosts(hosts);
+
   return {
     sampledAt: now.toISOString(),
     hosts,
@@ -297,6 +604,7 @@ export async function getAdminExecutionHostStatus(
     ...(additionalHosts.length ? { additionalHosts } : {}),
     lag,
     latestSweep,
+    activeSlots,
     workers: durableWorkersHealth(),
     schedulerClock: getSchedulerClockStatus(),
     poisonCursor: input.poisonAfter ?? null,
@@ -314,13 +622,14 @@ export async function requireAdminExecutionHostStatus(
     logger?: Logger;
   } = {},
 ): Promise<AdminExecutionHostStatus> {
-  await requireGlobalRole("admin");
+  const admin = await requireGlobalRole("admin");
 
   const { searchParams, ...rest } = input;
   const poisonAfter = parsePoisonCursorSearchParams(searchParams ?? {});
 
   return getAdminExecutionHostStatus({
     ...rest,
+    viewerUserId: admin?.id ?? null,
     ...(poisonAfter ? { poisonAfter } : {}),
   });
 }

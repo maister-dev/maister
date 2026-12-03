@@ -9,7 +9,6 @@ import {
   notFoundResponse,
 } from "@/lib/api/project-route-helpers";
 import { requireGlobalRole } from "@/lib/authz";
-import { assertHoldsLock } from "@/lib/local-packages/lock";
 import { getLocalPackage } from "@/lib/local-packages/service";
 import { interruptScratchRun } from "@/lib/scratch-runs/service";
 
@@ -36,7 +35,7 @@ export async function POST(
   { params }: RouteParams,
 ): Promise<NextResponse> {
   try {
-    await requireGlobalRole("member");
+    const user = await requireGlobalRole("member");
     const { id, runId } = await params;
     const parsed = bodySchema.safeParse(await req.json());
 
@@ -50,9 +49,10 @@ export async function POST(
       return notFoundResponse("local package not found");
     }
 
-    await assertHoldsLock(id, parsed.data.sessionId);
-
-    const result = await interruptScratchRun(runId);
+    const result = await interruptScratchRun(runId, {
+      userId: user.id,
+      editor: { packageId: id, sessionId: parsed.data.sessionId },
+    });
 
     log.info(
       { localPackageId: id, runId, cancelled: result.cancelled },

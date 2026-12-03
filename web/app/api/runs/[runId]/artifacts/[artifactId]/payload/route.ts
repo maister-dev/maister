@@ -12,7 +12,12 @@ import {
   isRunKnowledgeUnavailable,
   protectRunKnowledgeStream,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -108,6 +113,9 @@ function httpStatusForAuthz(code: string): number | null {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isRunKnowledgeUnavailable(err))
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -186,10 +194,22 @@ export async function GET(
     const detail = await getRunDetail(runId);
 
     if (!detail) {
-      return notFound();
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(detail.projectId, "readBoard");
+    const scratchRun = detail.runKind === "scratch";
+
+    if (scratchRun) {
+      await authorizeProjectScratchRun(
+        getDb(),
+        runId,
+        sessionUser.id,
+        "readBoard",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(detail.projectId, "readBoard");
+    }
     const recipient = { kind: "user" as const, userId: sessionUser.id };
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
@@ -217,13 +237,25 @@ export async function GET(
 
     // Execution objects and inline consensus output can quote private source.
     // Both require the repository-content grant used by direct object reads.
-    if (
+    const requiresRepoFiles =
       locator.kind === "execution-object" ||
       (locator.kind === "inline" &&
         artifact.artifactDefId !== null &&
-        CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS.has(artifact.artifactDefId))
-    )
+        CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS.has(artifact.artifactDefId));
+
+    if (requiresRepoFiles)
       await requireProjectAction(detail.projectId, "readRepoFiles");
+
+    const authorizeContent = scratchRun
+      ? async (): Promise<void> => {
+          await authorizeProjectScratchRun(
+            getDb(),
+            runId,
+            sessionUser.id,
+            requiresRepoFiles ? "readRepoFiles" : "readBoard",
+          );
+        }
+      : undefined;
     const views = new URL(req.url).searchParams.getAll("view");
     const preview = views.length === 1 && views[0] === "preview";
 
@@ -258,11 +290,6 @@ export async function GET(
         }),
       });
 
-      log.debug(
-        { runId, artifactId, mediaClass: "opaque", policy: "attachment" },
-        "artifact payload served",
-      );
-
       if (content.contentLength !== null) {
         headers.set("content-length", String(content.contentLength));
       }
@@ -286,18 +313,23 @@ export async function GET(
           headers.set("content-range", content.contentRange);
       }
 
-      return new Response(
-        await protectRunKnowledgeStream(
-          getDb(),
-          recipient,
-          runId,
-          content.body,
-        ),
-        {
-          status: !preview && content.contentRange ? 206 : 200,
-          headers,
-        },
+      const body = await protectRunKnowledgeStream(
+        getDb(),
+        recipient,
+        runId,
+        content.body,
+        authorizeContent,
       );
+
+      log.debug(
+        { runId, artifactId, mediaClass: "opaque", policy: "attachment" },
+        "artifact payload served",
+      );
+
+      return new Response(body, {
+        status: !preview && content.contentRange ? 206 : 200,
+        headers,
+      });
     }
 
     // ADR-120 (P2, D7): delegate to the SHARED resolver — the SAME locator
@@ -313,6 +345,7 @@ export async function GET(
     });
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    await authorizeContent?.();
     switch (resolved.kind) {
       case "text":
         if (preview)

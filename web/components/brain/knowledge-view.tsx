@@ -11,6 +11,7 @@ import Link from "next/link";
 import { getTranslations, getFormatter } from "next-intl/server";
 
 import { KnowledgeNavTabs } from "@/components/brain/knowledge-decision-controls";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { resolveKnowledgeOwnerName } from "@/lib/brain/knowledge-ui";
@@ -109,26 +110,11 @@ export async function KnowledgeHeader({
   children?: ReactNode;
 }): Promise<ReactElement> {
   const t = await getTranslations("knowledge");
-  const inferredTab =
-    activeTab ??
-    (title === t("reviewWorkspace")
-      ? "reviews"
-      : title === t("agentMemory")
-        ? "memory"
-        : undefined);
 
   return (
     <PageHeader
-      actions={
-        <div className="flex flex-wrap items-center gap-3">
-          <KnowledgeNavTabs activeTab={inferredTab} />
-          {children ? (
-            <div className="flex flex-wrap items-center gap-3 text-sm text-ink">
-              {children}
-            </div>
-          ) : null}
-        </div>
-      }
+      actions={children}
+      below={<KnowledgeNavTabs activeTab={activeTab} />}
       className="mb-6"
       eyebrow={t("eyebrow")}
       subtitle={t("subtitle")}
@@ -235,9 +221,11 @@ export async function KnowledgeEvidence({
 
   return (
     <section className={knowledgePanelClass}>
-      <h2 className="mb-3 text-base font-semibold text-ink">{t("evidence")}</h2>
+      <h2 className="mb-3 text-[14px] font-semibold text-ink">
+        {t("evidence")}
+      </h2>
       {evidence.length === 0 ? (
-        <p className="text-sm text-mute">{t("noEvidence")}</p>
+        <p className="text-[12.5px] text-mute">{t("noEvidence")}</p>
       ) : (
         <ul className="space-y-3">
           {evidence.map((entry, index) => (
@@ -247,7 +235,7 @@ export async function KnowledgeEvidence({
                   ? `${entry.relation}:${entry.witness.id}`
                   : `unavailable:${index}`
               }
-              className="border-l-2 border-line pl-3 text-sm"
+              className="border-l-2 border-line pl-3 text-[12.5px]"
             >
               <p>
                 {t(`relation.${entry.relation}`)} ·{" "}
@@ -261,7 +249,7 @@ export async function KnowledgeEvidence({
                     {entry.witness.sourceVersion ?? t("unknown")}
                   </p>
                   <Link
-                    className="underline"
+                    className="font-medium text-amber underline-offset-2 hover:underline"
                     href={`/knowledge/witnesses/${encodeURIComponent(entry.witness.id)}`}
                   >
                     {t("inspectEvidence")}
@@ -289,9 +277,9 @@ export async function KnowledgeWitnessView({
 
   return (
     <>
-      <KnowledgeHeader title={t("evidence")} />
+      <KnowledgeHeader activeTab="browse" title={t("evidence")} />
       <section className={knowledgePanelClass}>
-        <dl className="grid gap-4 text-sm sm:grid-cols-2">
+        <dl className="grid gap-4 text-[12.5px] sm:grid-cols-2">
           {[
             ["identity", witness.id],
             ["sourceIdentity", witness.sourceId ?? t("unknown")],
@@ -302,44 +290,46 @@ export async function KnowledgeWitnessView({
             ["independenceGroup", witness.independenceGroupId ?? t("unknown")],
           ].map(([label, value]) => (
             <div key={label}>
-              <dt className="text-mute">{t(label)}</dt>
-              <dd className="mt-1 break-all font-mono text-xs">{value}</dd>
+              <dt className={FIELD_LABEL_CLASS}>{t(label)}</dt>
+              <dd className="mt-1 break-all font-mono text-[11.5px] text-ink">
+                {value}
+              </dd>
             </div>
           ))}
           <div>
-            <dt className="text-mute">{t("submittedBy")}</dt>
-            <dd>
+            <dt className={FIELD_LABEL_CLASS}>{t("submittedBy")}</dt>
+            <dd className="mt-1">
               <KnowledgeActor actor={witness.attribution} />
             </dd>
           </div>
           <div>
-            <dt className="text-mute">{t("capturedAt")}</dt>
-            <dd>
+            <dt className={FIELD_LABEL_CLASS}>{t("capturedAt")}</dt>
+            <dd className="mt-1">
               <KnowledgeDate value={witness.capturedAt} />
             </dd>
           </div>
           <div>
-            <dt className="text-mute">{t("observedAt")}</dt>
-            <dd>
+            <dt className={FIELD_LABEL_CLASS}>{t("observedAt")}</dt>
+            <dd className="mt-1">
               <KnowledgeDate value={witness.observedAt} />
             </dd>
           </div>
           <div>
-            <dt className="text-mute">{t("sourceAt")}</dt>
-            <dd>
+            <dt className={FIELD_LABEL_CLASS}>{t("sourceAt")}</dt>
+            <dd className="mt-1">
               <KnowledgeDate value={witness.sourceAt} />
             </dd>
           </div>
         </dl>
         {witness.excerpt === null ? (
-          <p className="mt-5 text-sm text-mute">{t("noExcerpt")}</p>
+          <p className="mt-5 text-[12.5px] text-mute">{t("noExcerpt")}</p>
         ) : (
-          <pre className="mt-5 whitespace-pre-wrap break-words rounded-lg border border-line bg-ivory p-4 text-[13px] leading-6 text-ink">
+          <pre className="mt-5 whitespace-pre-wrap break-words rounded-lg border border-line bg-ivory p-4 font-mono text-[12px] leading-5 text-ink">
             {witness.excerpt}
           </pre>
         )}
         {witness.excerptTruncated ? (
-          <p className="mt-2 text-sm text-mute">{t("excerptTruncated")}</p>
+          <p className="mt-2 text-[12px] text-mute">{t("excerptTruncated")}</p>
         ) : null}
       </section>
     </>

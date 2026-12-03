@@ -331,6 +331,46 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     const owner = await insertUser("member", "Alice");
     const otherUser = await insertUser("member", "Bob");
     const globalAdmin = await insertUser("admin", "Root Admin");
+    const question = {
+      question: "Proceed with the joint rollout?",
+      schema: {
+        kind: "structured_ask",
+        version: 1,
+        sections: [
+          {
+            title: "Rollout",
+            questions: [
+              {
+                id: "confirm",
+                type: "boolean",
+                label: "Proceed?",
+                required: true,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    fake.setStreamEvents([
+      {
+        type: "session.update",
+        sessionId: "fake",
+        monotonicId: 1,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: [
+              "Grounded answer from A+B.",
+              "```space-ask",
+              JSON.stringify(question),
+              "```",
+            ].join("\n"),
+          },
+        },
+      },
+    ]);
 
     const projA = await seedProjectRow(database.db as never, {
       slug: "alpha-svc",
@@ -499,6 +539,7 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     expect(projectedReply.items.at(-1)).toMatchObject({
       body: assistantMsg.body,
       restricted: false,
+      structuredAsk: { ...question, canAnswer: true, answer: null },
     });
 
     await database.db.insert(spaceDiscussionMessages).values({
@@ -639,6 +680,70 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
         details: { reason: "runtime_object_not_found" },
       });
     }
+
+    const { answerSpaceDiscussionQuestion } = await import("../conversations");
+    const submission = {
+      expectedScopeGeneration: assistantMsg.scopeGeneration,
+      expectedContextEpoch: assistantMsg.contextEpoch,
+      response: { answers: { confirm: false } },
+      additionalNote: "Wait for the second team.",
+    };
+    const submit = (actor: SessionUser, answer = submission) =>
+      answerSpaceDiscussionQuestion(
+        database.db as unknown as SpaceDb,
+        actor,
+        discussionId,
+        assistantMsg.id,
+        answer,
+      );
+
+    await expect(submit(otherUser)).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    const [answer1, answer2] = await Promise.all([
+      submit(owner),
+      submit(owner),
+    ]);
+
+    expect(answer1.turn?.turnId).toBe(answer2.turn?.turnId);
+    const [ownedAnswer] = await database.db
+      .select()
+      .from(spaceDiscussionMessages)
+      .where(eq(spaceDiscussionMessages.askResponseToId, assistantMsg.id));
+
+    expect(ownedAnswer).toMatchObject({
+      id: answer1.message.id,
+      authorUserId: owner.id,
+    });
+    const [continuation] = await database.db
+      .select()
+      .from(spaceDiscussionTurns)
+      .where(eq(spaceDiscussionTurns.id, answer1.turn!.turnId));
+
+    expect(continuation).toMatchObject({
+      triggerMessageId: ownedAnswer.id,
+      status: "queued",
+    });
+    const reread = await listDiscussionMessages(
+      database.db,
+      owner,
+      discussionId,
+      { limit: 20 },
+    );
+
+    expect(
+      reread.items.find((item) => item.id === assistantMsg.id)?.structuredAsk,
+    ).toMatchObject({
+      canAnswer: false,
+      answer: {
+        userId: owner.id,
+        response: submission.response,
+        additionalNote: submission.additionalNote,
+      },
+    });
+    await expect(
+      submit(owner, { ...submission, additionalNote: "Inconsistent retry" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
   it("IT-SDS-06 enforces token isolation, A+B subset boundary on handleExt/handleKnowledgeExt, and PG launch-origin trigger", async () => {

@@ -15,7 +15,7 @@ import { ProjectTabs } from "@/components/board/project-tabs";
 import { StudyLab } from "@/components/evaluations/study-lab";
 import { getProjectRole, getSessionUser } from "@/lib/authz";
 import { isProjectBrainIndexingAvailable } from "@/lib/brain/availability";
-import { getBoardData } from "@/lib/queries/board";
+import { getBoardTaskCount } from "@/lib/queries/board";
 import {
   listComparableTaskRuns,
   listEnabledProfiles,
@@ -85,7 +85,7 @@ export default async function StudyDetailPage({
     comparableRuns,
     verdictRows,
     controlledLaunch,
-    board,
+    boardCount,
     showBrain,
   ] = await Promise.all([
     listParticipants(studyId),
@@ -99,7 +99,7 @@ export default async function StudyDetailPage({
       taskId: (study.taskId as string | null) ?? null,
       status: study.status as string,
     }),
-    getBoardData(project.id),
+    getBoardTaskCount(project.id),
     isProjectBrainIndexingAvailable(project),
   ]);
 
@@ -143,7 +143,7 @@ export default async function StudyDetailPage({
     <div className="w-full px-6 py-8">
       <ProjectTabs
         active="evaluations"
-        boardCount={board.totalTasks}
+        boardCount={boardCount}
         showBrain={showBrain}
         slug={slug}
       />

@@ -31,6 +31,9 @@
   --amber-soft: #dae0d0;
   --amber-line: #b9cfb9;
   --on-amber: #ffffff;
+  --primary-bg: var(--amber);
+  --primary-bg-hover: var(--amber-2);
+  --on-primary: #ffffff;
 
   --accent-2: #3a5a40;
   --accent-2-soft: #d3e3d6;
@@ -121,6 +124,9 @@
   --amber-soft: #233323;
   --amber-line: #344c34;
   --on-amber: #0c120d;
+  --primary-bg: #466e47;
+  --primary-bg-hover: #528053;
+  --on-primary: #ffffff;
 
   --accent-2: #7aaa83;
   --accent-2-soft: #172419;
@@ -189,6 +195,9 @@
   --color-amber-soft: var(--amber-soft);
   --color-amber-line: var(--amber-line);
   --color-on-amber: var(--on-amber);
+  --color-primary-bg: var(--primary-bg);
+  --color-primary-bg-hover: var(--primary-bg-hover);
+  --color-on-primary: var(--on-primary);
 
   --color-accent-2: var(--accent-2);
   --color-accent-2-soft: var(--accent-2-soft);

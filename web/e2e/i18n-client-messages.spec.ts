@@ -4,8 +4,12 @@
 // payload bytes as test annotations.
 import type { ConsoleMessage, Page } from "@playwright/test";
 
-import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 
+import { expect, test } from "@playwright/test";
+import bcrypt from "bcryptjs";
+
+import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
 const EMPTY_STORAGE = { cookies: [], origins: [] };
@@ -134,12 +138,22 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
       }
 
       // 3. Unauthenticated `/login` + forced `/change-password` flow
+      const passwordUserId = randomUUID();
+      const passwordUserEmail = `i18n-${locale}-${passwordUserId}@example.test`;
+      const password = fixtures.users.mustChange.password;
       const unauthContext = await browser.newContext({
         baseURL: resolvedBase,
         storageState: EMPTY_STORAGE,
       });
 
       try {
+        const hash = await bcrypt.hash(password, 10);
+        await withE2EDb((pool) =>
+          pool.query(
+            "INSERT INTO users (id,email,password_hash,role,account_status,must_change_password) VALUES ($1,$2,$3,'member','active',true)",
+            [passwordUserId, passwordUserEmail, hash],
+          ),
+        );
         const unauthPage = await unauthContext.newPage();
 
         attachMissingMessageWatcher(unauthPage, locale, () => routeLabel, hits);
@@ -155,17 +169,16 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
 
         // Sign in as mustChange user -> redirects to /change-password
         routeLabel = "/change-password";
-        await unauthPage
-          .locator('input[name="email"]')
-          .fill(fixtures.users.mustChange.email);
-        await unauthPage
-          .locator('input[name="password"]')
-          .fill(fixtures.users.mustChange.password);
+        await unauthPage.locator('input[name="email"]').fill(passwordUserEmail);
+        await unauthPage.locator('input[name="password"]').fill(password);
         await unauthPage.locator('form button[type="submit"]').click();
         await unauthPage.waitForURL("**/change-password", { timeout: 30_000 });
         await expect(unauthPage.getByRole("main")).toBeVisible();
       } finally {
         await unauthContext.close();
+        await withE2EDb((pool) =>
+          pool.query("DELETE FROM users WHERE id=$1", [passwordUserId]),
+        );
       }
 
       expect(hits, `MISSING_MESSAGE hits in ${locale}`).toEqual([]);

@@ -1,0 +1,4 @@
+CREATE INDEX "run_messages_scratch_clear_idx" ON "run_messages" USING btree ("run_id","sequence" DESC NULLS FIRST) WHERE "run_messages"."node_attempt_id" IS NULL AND "run_messages"."role" = 'user'
+    AND ("run_messages"."via_operation_id" IS NULL OR "run_messages"."via_operation_id" NOT LIKE 'scratch-ask:%')
+    AND btrim("run_messages"."content", U&'\0009\000a\000b\000c\000d\0020\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000\feff') = '/clear';--> statement-breakpoint
+CREATE INDEX "run_messages_scratch_assistant_idx" ON "run_messages" USING btree ("run_id","sequence" DESC NULLS FIRST) WHERE "run_messages"."node_attempt_id" IS NULL AND "run_messages"."role" = 'assistant';

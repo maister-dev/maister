@@ -54,6 +54,7 @@ test("S2: a live scratch launch is placed on the host with an adopted workspace 
     page.getByRole("heading", { name: "Start a scratch run." }),
   ).toBeVisible();
   await page.getByLabel("Workspace name").fill("Live execution-host smoke");
+  await page.getByRole("button", { name: "Project team" }).click();
   await page.getByLabel("Branch name").fill(branchName);
   await page
     .getByLabel("What do you want to do?")

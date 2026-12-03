@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { AssignmentContextPrincipal } from "@/lib/specialist-assignments/context-access";
 import type { AssignmentQuestionAnswer } from "@/lib/specialist-assignments/question-types";
 import type { AssignmentInputSnapshot } from "@/lib/specialist-assignments/types";
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
@@ -57,6 +58,9 @@ import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { authorizePersonalHumanAnswerSource, assertPersonalHumanAnswerAllowed, lockPersonalHumanAnswer } from "@/lib/services/human-hitl-authority";
+import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
+import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const log = pino({
   name: "assignment-question-response",
@@ -97,6 +101,7 @@ export function answerAssignmentQuestionToken(
   assignmentId: string,
   questionId: string,
   value: unknown,
+  recordSuccessAudit?: (tx: Db, status: number) => Promise<void>,
 ): Promise<AssignmentQuestionAnswerReceipt> {
   return persistAssignmentQuestionAnswer(
     db,
@@ -104,14 +109,20 @@ export function answerAssignmentQuestionToken(
     assignmentId,
     questionId,
     value,
+    recordSuccessAudit,
   );
 }
 
-async function resolveAnsweringUser(
+async function resolveAnsweringPrincipal(
   tx: Db,
   principal: AssignmentContextPrincipal,
-): Promise<string> {
-  if (principal.kind === "user") return principal.userId;
+): Promise<HumanAnswerAttribution> {
+  if (principal.kind === "user")
+    return {
+      version: 1,
+      answeredVia: "session",
+      ownerUserId: principal.userId,
+    };
   const identity = await resolveNativeTokenPrincipal(
     tx,
     principal.tokenId,
@@ -125,7 +136,12 @@ async function resolveAnsweringUser(
       { details: { reason: "personal_assignment_token_required" } },
     );
 
-  return identity.user.id;
+  const attribution = await lockPersonalHumanAnswer(tx, principal.tokenId);
+
+  if (attribution.ownerUserId !== identity.user.id)
+    throw new MaisterError("UNAUTHORIZED", "Personal answer owner changed");
+
+  return attribution;
 }
 
 /** Commit the exact human answer, attributed input and existing resume intent atomically; delivery remains the continuation worker's job. */
@@ -153,12 +169,13 @@ async function persistAssignmentQuestionAnswer(
       "CONFIG",
       "Invalid exact-revision assignment clarification response",
     );
-  const input = parsed.data;
+  const submission = parsed.data;
 
   try {
     const result = await db.transaction(async (tx) => {
       await beginAssignmentTransaction(tx);
-      const userId = await resolveAnsweringUser(tx, principal);
+      const answerAttribution = await resolveAnsweringPrincipal(tx, principal);
+      const userId = answerAttribution.ownerUserId;
       const selector = (
         await tx
           .select()
@@ -239,7 +256,11 @@ async function persistAssignmentQuestionAnswer(
         nodeAttemptId: null,
       });
 
-      assertAgentQuestionResponse(input.response, question.schema);
+      assertAgentQuestionResponse(submission.response, question.schema);
+      const input = {
+        ...submission,
+        response: canonicalStructuredAskResponse(question.schema, submission.response) as typeof submission.response,
+      };
       if (Buffer.byteLength(JSON.stringify(input), "utf8") > 32768)
         throw new MaisterError(
           "CONFIG",
@@ -249,6 +270,7 @@ async function persistAssignmentQuestionAnswer(
       const principalKey = contentDigest(authoritySnapshot.actor);
       const receipt = { assignmentId, questionId, runId: question.runId };
 
+      await authorizePersonalHumanAnswerSource(tx, answerAttribution, question.runId);
       if (question.respondedAt !== null) {
         const previous = assignmentQuestionAnswerSchema.safeParse(
           question.specialistAnswer,
@@ -299,8 +321,22 @@ async function persistAssignmentQuestionAnswer(
           "CONFLICT",
           "Clarification requires its active exact waiting assignment, input and checkpointed execution",
         );
+      assertPersonalHumanAnswerAllowed(answerAttribution);
       if (run.run_kind === "flow")
         await assertParkedAssignmentQuestionNode(tx, question);
+      await authorizeRunStructuredAskSelections(
+        tx,
+        answerAttribution,
+        {
+          id: question.runId,
+          projectId:
+            typeof head.project_id === "string" ? head.project_id : null,
+          companyId:
+            typeof head.company_id === "string" ? head.company_id : null,
+        },
+        question.schema,
+        input.response,
+      );
       await assertAssignmentQuestionCapacity(tx, question.runId, assignmentId);
       const original = await getSpecialistAssignmentInputInTransaction(
         tx,
@@ -359,6 +395,7 @@ async function persistAssignmentQuestionAnswer(
           questionId,
           question: question.prompt,
           response: input.response,
+          additionalNote: input.additionalNote,
         }),
       });
 
@@ -396,6 +433,8 @@ async function persistAssignmentQuestionAnswer(
         .update(hitlRequests)
         .set({
           response: input.response,
+          additionalNote: input.additionalNote ?? null,
+          answerAttribution,
           respondedAt: new Date(answer.acceptedAt),
           specialistAnswerInputRevision: inputRevision,
           specialistAnswer: answer,

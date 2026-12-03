@@ -4,7 +4,11 @@ import type { TokenLabels } from "@/components/board/panels/integrations-panel";
 import type { TokenListItem } from "@/lib/tokens/list";
 import type { ReactElement } from "react";
 
-import { CheckIcon, PencilSquareIcon } from "@heroicons/react/24/outline";
+import {
+  CheckIcon,
+  PencilSquareIcon,
+  PlusIcon,
+} from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
@@ -165,12 +169,18 @@ function scopeText(labels: TokenLabels, scope: UserTokenScope): string {
       return labels.scopeRunsLaunch;
     case "runs:read":
       return labels.scopeRunsRead;
+    case "runs:changes:read":
+      return labels.scopeRunsChangesRead;
+    case "runs:artifacts:read":
+      return labels.scopeRunsArtifactsRead;
     case "readiness:read":
       return labels.scopeReadinessRead;
     case "gates:report":
       return labels.scopeGatesReport;
     case "hitl:read":
       return labels.scopeHitlRead;
+    case "hitl:lookup:repo":
+      return labels.scopeHitlLookupRepo;
     case "hitl:request":
       return labels.scopeHitlRequest;
     case "hitl:respond":
@@ -503,6 +513,7 @@ export function CreateTokenModal({
         variant="primary"
         onClick={() => setOpen(true)}
       >
+        <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         {labels.create}
       </Button>
       {open ? (

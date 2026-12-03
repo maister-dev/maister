@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import {
   completeAssignment,
   ensureUserActor,
@@ -11,6 +13,7 @@ import {
 } from "@/lib/assignments/service";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
@@ -86,6 +89,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     const status = httpStatusForCode(err.code);
 
@@ -197,7 +203,14 @@ export async function POST(
 
     const db = getDb() as Db;
 
-    const projectId = await loadRunProjectId(db, runId);
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "answerHitl",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+    const projectId = auth.projectId ?? (await loadRunProjectId(db, runId));
 
     if (!projectId) {
       return NextResponse.json(
@@ -209,7 +222,9 @@ export async function POST(
     // Stored-manifest parsing happens only after the server-derived project
     // authorization gate, preventing revision details from leaking to a
     // caller who cannot answer HITL for this run.
-    await requireProjectAction(projectId, "answerHitl");
+    if (auth.runKind !== "scratch") {
+      await requireProjectAction(projectId, "answerHitl");
+    }
 
     let loaded;
 
@@ -311,6 +326,7 @@ export async function POST(
     // evidence) and refuse an empty (zero-commit) return BEFORE any ledger
     // write, so both stay in the "no state change, retryable" failure class.
     const addressed = workspace.ownershipKind === "host_owned";
+
     if (addressed) await requireProjectAction(projectId, "readRepoFiles");
     const evidence = addressed
       ? await readAddressedTakeoverReturn({
@@ -328,6 +344,7 @@ export async function POST(
           worktreePath: requireFlowWorktree(workspace.worktreePath),
           claimHeadSha: intent.claimHeadSha,
         });
+
     if (addressed) {
       await requireProjectAction(projectId, "answerHitl");
       await requireProjectAction(projectId, "readRepoFiles");
@@ -394,10 +411,12 @@ export async function POST(
             .where(eq(runs.id, runId))
             .for("no key update");
           const active = await getActiveTakeover(runId, tx);
+
           if (
             current?.status !== "HumanWorking" ||
             current.assignmentId !== run.executionAssignmentId ||
-            !active || active.id !== nodeAttemptId ||
+            !active ||
+            active.id !== nodeAttemptId ||
             active.ownerUserId !== user.id
           )
             throw new MaisterError(

@@ -139,7 +139,9 @@ Migration `web/lib/db/migrations/0004_petite_gamora.sql` added `users`,
 | Table                                  | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Cascades from                                                                                                                                     |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `users`                                | Authenticated users. `email` UNIQUE. `role` global: `admin\|member\|viewer`; `account_status` controls login eligibility.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | (root)                                                                                                                                            |
-| `accounts`                             | Auth.js OAuth account links (Drizzle adapter contract).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `users.id`                                                                                                                                        |
+| `accounts`                             | External OIDC/OAuth2 provider account links managed by `oidc-sync.ts` with AES-256-GCM encrypted tokens (`0430`, ADR-231).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `users.id`                                                                                                                                        |
+| `oidc_logout_revocations`              | Durable OIDC Back-Channel Logout 1.0 session revocation ledger pruned by `system_sweep` (`0430`, ADR-231).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | (root)                                                                                                                                            |
+| `oidc_logout_jti_cache`                | Single-use `(provider, jti)` replay guard for Back-Channel Logout tokens pruned by `system_sweep` (`0430`, ADR-231).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | (root)                                                                                                                                            |
 | `sessions`                             | Auth.js session tokens.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `users.id`                                                                                                                                        |
 | `verification_tokens`                  | Auth.js email-verification tokens. PK `(identifier, token)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | (root)                                                                                                                                            |
 | `project_members`                      | Per-project role assignments. UNIQUE `(project_id, user_id)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `projects.id`, `users.id`                                                                                                                         |
@@ -284,6 +286,9 @@ preparation evidence and the supervisor owns the verified cache files.
   accountStatusUpdatedAt?,
   accountStatusUpdatedBy?,
   mustChangePassword: boolean,    // DEFAULT false; true forces a password change
+  lastLoginAt?,                   // last successful sign-in timestamp
+  roleManagedByProvider?,         // (Implemented, 0430, ADR-231) nullable provider id owning global role under sync_on_login
+  lastAuthProvider?,              // (Implemented, 0430, ADR-231) "credentials" or external provider id
   createdAt,
   createdBy?,                     // audit (M-admin-surface, ADR-062) web-tier identity that created the row
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last admin edit timestamp
@@ -299,8 +304,8 @@ all edit surfaces (Implemented, ADR-062).
 
 **(Implemented, ADR-062 — hard-delete policy.)** Hard-delete of a `users` row is
 permitted only when ALL of the following hold: `accountStatus = 'pending'`, the
-user has never completed a sign-in (no `sessions` row and `emailVerified IS
-NULL`), and there are no referencing rows in `runs` (`created_by_user_id`),
+user has never completed a sign-in (`lastLoginAt IS NULL` and no `sessions`
+row), and there are no referencing rows in `runs` (`created_by_user_id`),
 `scratch_runs` (`created_by_user_id`), `node_attempts` (`owner_user_id`),
 `actor_identities` (`user_id`), `project_tokens` (`created_by`,
 `owner_user_id`), `tasks` (`created_by_user_id`),
@@ -326,19 +331,73 @@ the user to `/change-password` until they set a new password (cleared by the
 
 ## `accounts`
 
-(Introduced with the auth layer — Drizzle adapter contract for Auth.js v5.)
+(Introduced with the auth layer; upgraded in `0430_oidc_provider_support`, **Implemented — ADR-231**.)
 
 ```ts
 {
-  userId,                         // FK -> users.id (cascade)
+  userId,                         // FK -> users.id (cascade); indexed (accounts_user_id_idx)
   type, provider, providerAccountId,   // PK (provider, providerAccountId)
-  refresh_token?, access_token?, expires_at?,
-  token_type?, scope?, id_token?, session_state?
+  refresh_token?, access_token?, expires_at?, // tokens stored as AES-256-GCM enc:v1:... ciphertext
+  token_type?, scope?, id_token?, session_state?,
+  issuer?,                        // canonical OIDC issuer URL (null for GitHub OAuth2)
+  providerEmail?,                 // last lowercase email asserted by provider
+  providerUsername?,              // preferred_username / GitHub login
+  lastSyncedAt?,                  // last OIDC/OAuth2 reconciliation timestamp
+  syncedClaimsSummary?            // bounded jsonb {globalRoles, projectMappings, groups}
 }
 ```
 
-Stores OAuth provider account links. MAIster ships credentials-only auth;
-this table is populated by Auth.js when OAuth providers are added (Phase 2).
+Stores external OIDC/OAuth2 provider account links managed transactionally by `web/lib/auth/oidc-sync.ts`. Raw provider tokens are encrypted at rest with AES-256-GCM and row+field AAD (`web/lib/auth/token-crypto.ts`).
+
+## `oidc_logout_revocations`
+
+**(Implemented — migration `0430_oidc_provider_support`, ADR-231.)** Durable OIDC Back-Channel Logout 1.0 revocation ledger checked on live OIDC sessions and pruned past `expires_at` by `system_sweep`.
+
+```ts
+{
+  id,                             // PK UUID
+  provider,                       // configured OIDC provider id
+  providerAccountId?,             // OIDC sub (nullable if sid set)
+  oidcSid?,                       // OIDC sid (nullable if sub set)
+  revokedBefore,                  // timestamptz cutoff compared against sessionIssuedAtMs
+  expiresAt,                      // now() + 31 days (> 30d JWT maxAge; set by oidc-backchannel-logout.ts)
+  createdAt
+}
+```
+
+CHECK `oidc_logout_revocations_target_check` enforces `(provider_account_id IS NOT NULL OR oidc_sid IS NOT NULL)`.
+
+## `oidc_logout_jti_cache`
+
+**(Implemented — migration `0430_oidc_provider_support`, ADR-231.)** Single-use `(provider, jti)` replay guard for OIDC Back-Channel Logout tokens; pruned past `expires_at` by `system_sweep`.
+
+```ts
+{
+  provider,                       // PK (provider, jti)
+  jti,
+  expiresAt
+}
+```
+
+## `oidc_logout_hints`
+
+Migration `0431_oidc_logout_hints` adds per-session encrypted ID-token hints for
+RP-Initiated Logout. The composite account foreign key cascades when the
+account is removed. The sign-out handler consumes an unexpired hint only when
+its session handle and owner match. `system_sweep` prunes expired rows using
+`oidc_logout_hints_expires_idx`.
+
+```ts
+{
+  id,                             // UUID primary key, opaque session handle
+  userId,
+  provider,
+  providerAccountId,              // (provider, providerAccountId) -> accounts
+  issuer,
+  encryptedIdToken,               // AES-256-GCM, bound to handle and owner
+  expiresAt                       // 31 days after sign-in
+}
+```
 
 ## `sessions`
 
@@ -374,6 +433,7 @@ this table is populated by Auth.js when OAuth providers are added (Phase 2).
   projectId,                      // FK -> projects.id (cascade)
   userId,                         // FK -> users.id (cascade)
   role: 'owner' | 'admin' | 'member' | 'viewer',
+  managedByProvider?,             // (Implemented, 0430, ADR-231) NULL = manual, providerId = OIDC-synced
   createdAt,
   addedBy?,                       // audit (M-admin-surface, ADR-062) web-tier identity that added the member
   updatedAt?,                     // audit (M-admin-surface, ADR-062) last role-change timestamp
@@ -3487,6 +3547,10 @@ agent path drives `Review→Running→…→Review`. Behavior:
   activePromptIntent?,           // nullable private jsonb (migration 0192);
                                  //   version-1 object, at most 4 MiB;
                                  //   transactional dispatch/re-drive (ADR-192)
+  visibility: 'private' | 'project', // (Implemented — ADR-233, 0440) NOT NULL,
+                                 //   default 'private' (backfill 'project')
+  visibilityChangedAt?,          // (Implemented — ADR-233, 0440) timestamptz
+  visibilityChangedBy?,          // (Implemented — ADR-233, 0440) FK -> users.id (ON DELETE SET NULL)
   createdByUserId,               // FK -> users.id
   lastUserMessageAt?,
   lastAgentMessageAt?,
@@ -3522,8 +3586,13 @@ plan-first behavior and is derived from `workMode`: `plan_first` maps to
 `plan-first`; all other work modes map to `off`.
 
 Index: `scratch_runs_project_status_idx` on `(projectId, dialogStatus)` for
-active workspace lists. The primary key on `runId` covers detail joins from
-`runs`.
+active workspace lists. *(Implemented — ADR-233, migration `0440`)* Partial index
+`scratch_runs_project_visibility_owner_idx` on `(projectId, visibility,
+createdByUserId)` WHERE `project_id IS NOT NULL` supports visibility-filtered
+rails/lists, alongside `scratch_runs_visibility_check` (`CHECK (visibility IN
+('private', 'project'))`) and `scratch_runs_linked_task_visibility_check`
+(`CHECK (linked_task_id IS NULL OR visibility = 'project')`). The primary key on
+`runId` covers detail joins from `runs`.
 
 Migration `0192_scratch_prompt_intent` adds `active_prompt_intent` without
 backfilling existing rows. `scratch_runs_prompt_intent_shape_check` accepts NULL
@@ -5509,7 +5578,13 @@ Created via Drizzle:
 
 | Table                       | Index                                            | Columns                                                                              | Purpose                                                                                                                                                                          |
 | -----                       | -----                                            | -------                                                                              | -------                                                                                                                                                                          |
+| `accounts`                  | `accounts_user_id_idx`                           | `(userId)`                                                                           | **(ADR-231, migration 0430)** Fast lookup of linked external identity providers per user.                                                                                        |
 | `project_members`           | `project_members_user_idx`                       | `(userId)`                                                                           | Per-user project listing / authz lookups                                                                                                                                         |
+| `project_members`           | `project_members_managed_by_provider_idx`        | `(userId, managedByProvider)` PARTIAL WHERE `managed_by_provider IS NOT NULL`        | **(ADR-231, migration 0430)** Scoped OIDC project-membership sync and ownership release.                                                                                         |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sid_idx`                | `(provider, oidcSid)` PARTIAL WHERE `oidc_sid IS NOT NULL`                           | **(ADR-231, migration 0430)** Per-session OIDC Back-Channel Logout revocation lookup.                                                                                            |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sub_idx`                | `(provider, providerAccountId, revokedBefore)` PARTIAL WHERE `oidc_sid IS NULL`      | **(ADR-231, migration 0430)** Subject-wide (`sub`-only) Back-Channel Logout revocation lookup.                                                                                   |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_expires_idx`            | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded expiry pruning in `system_sweep`.                                                                                                          |
+| `oidc_logout_jti_cache`     | `oidc_logout_jti_cache_expires_idx`              | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded `jti` replay-cache pruning in `system_sweep`.                                                                                              |
 | `users`                     | `users_account_status_idx`                       | `(accountStatus)`                                                                    | Admin queue and status-filtered user management                                                                                                                                  |
 | `tasks`                     | `tasks_project_status_idx`                       | `(projectId, status)`                                                                | Board queries                                                                                                                                                                    |
 | `capability_records`        | `capability_records_project_kind_idx`            | `(projectId, kind, selectable)`                                                      | Scratch launch-options catalog lookup                                                                                                                                            |
@@ -5533,6 +5608,7 @@ Created via Drizzle:
 | `librarian_messages` | `librarian_messages_segment_seq_idx` | `(segmentId, seq)` | **(Implemented, migration 0410)** IDX-10 segment message retrieval. |
 | `librarian_turns` | `librarian_turns_segment_knowledge_idx` | `(segmentId)` PARTIAL WHERE `knowledge_access IS NOT NULL` | **(Implemented, migration 0410)** IDX-11 segment knowledge-turn retrieval. |
 | `scratch_runs`              | `scratch_runs_project_status_idx`                | `(projectId, dialogStatus)`                                                          | Project scratch workspace lists.                                                                                                                                                 |
+| `scratch_runs`              | `scratch_runs_project_visibility_owner_idx`      | `(projectId, visibility, createdByUserId)` PARTIAL WHERE `project_id IS NOT NULL`    | **(Implemented — ADR-233, migration 0440)** Visibility-filtered project scratch rails, lists, and attention queries.                                                                 |
 | `scratch_attachments`       | `scratch_attachments_run_idx`                    | `(runId)`                                                                            | Run-level attachment lookup.                                                                                                                                                     |
 | `scratch_attachments`       | `scratch_attachments_message_idx`                | `(messageId)`                                                                        | Message attachment lookup.                                                                                                                                                       |
 | `node_attempts`             | `node_attempts_run_step_attempt_uq`              | `(runId, nodeId, attempt)` UNIQUE                                                    | **(ADR-027)** Append-only one row per (run, node, attempt)                                                                                                                       |
@@ -5573,7 +5649,13 @@ Created via Drizzle:
 | `inbox_items`               | `inbox_items_recipient_idx`                      | `(recipientType, recipientId, readAt, createdAt DESC)`                               | **(ADR-083, Implemented)** Unread badge + inbox panel                                                                                                                            |
 | Table                       | Index                                            | Columns                                                                              | Purpose                                                                                                                                                                          |
 | -----                       | -----                                            | -------                                                                              | -------                                                                                                                                                                          |
+| `accounts`                  | `accounts_user_id_idx`                           | `(userId)`                                                                           | **(ADR-231, migration 0430)** Fast lookup of linked external identity providers per user.                                                                                        |
 | `project_members`           | `project_members_user_idx`                       | `(userId)`                                                                           | Per-user project listing / authz lookups                                                                                                                                         |
+| `project_members`           | `project_members_managed_by_provider_idx`        | `(userId, managedByProvider)` PARTIAL WHERE `managed_by_provider IS NOT NULL`        | **(ADR-231, migration 0430)** Scoped OIDC project-membership sync and ownership release.                                                                                         |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sid_idx`                | `(provider, oidcSid)` PARTIAL WHERE `oidc_sid IS NOT NULL`                           | **(ADR-231, migration 0430)** Per-session OIDC Back-Channel Logout revocation lookup.                                                                                            |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_sub_idx`                | `(provider, providerAccountId, revokedBefore)` PARTIAL WHERE `oidc_sid IS NULL`      | **(ADR-231, migration 0430)** Subject-wide (`sub`-only) Back-Channel Logout revocation lookup.                                                                                   |
+| `oidc_logout_revocations`   | `oidc_logout_revocations_expires_idx`            | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded expiry pruning in `system_sweep`.                                                                                                          |
+| `oidc_logout_jti_cache`     | `oidc_logout_jti_cache_expires_idx`              | `(expiresAt)`                                                                        | **(ADR-231, migration 0430)** Bounded `jti` replay-cache pruning in `system_sweep`.                                                                                              |
 | `users`                     | `users_account_status_idx`                       | `(accountStatus)`                                                                    | Admin queue and status-filtered user management                                                                                                                                  |
 | `tasks`                     | `tasks_project_status_idx`                       | `(projectId, status)`                                                                | Board queries                                                                                                                                                                    |
 | `capability_records`        | `capability_records_project_kind_idx`            | `(projectId, kind, selectable)`                                                      | Scratch launch-options catalog lookup                                                                                                                                            |
@@ -5582,6 +5664,7 @@ Created via Drizzle:
 | `runs`                      | `runs_project_status_kind_idx`                   | `(projectId, status, runKind)`                                                       | Active workspace queries across Flow and scratch runs.                                                                                                                           |
 | `runs`                      | `runs_kind_task_idx`                             | `(runKind, taskId)`                                                                  | Board/latest-attempt lookups that explicitly exclude scratch runs.                                                                                                               |
 | `scratch_runs`              | `scratch_runs_project_status_idx`                | `(projectId, dialogStatus)`                                                          | Project scratch workspace lists.                                                                                                                                                 |
+| `scratch_runs`              | `scratch_runs_project_visibility_owner_idx`      | `(projectId, visibility, createdByUserId)` PARTIAL WHERE `project_id IS NOT NULL`    | **(Implemented — ADR-233, migration 0440)** Visibility-filtered project scratch rails, lists, and attention queries.                                                                 |
 | `scratch_attachments`       | `scratch_attachments_run_idx`                    | `(runId)`                                                                            | Run-level attachment lookup.                                                                                                                                                     |
 | `scratch_attachments`       | `scratch_attachments_message_idx`                | `(messageId)`                                                                        | Message attachment lookup.                                                                                                                                                       |
 | `node_attempts`             | `node_attempts_run_step_attempt_uq`              | `(runId, nodeId, attempt)` UNIQUE                                                    | **(ADR-027)** Append-only one row per (run, node, attempt)                                                                                                                       |
@@ -6205,12 +6288,42 @@ Main-lineage migrations `0420`–`0429` follow `0419_rework_claim_failed_crashed
 | `0428_space_turn_teardown_and_stream` | Durable scoped-turn stop intent and transactional stream wakeups | `stop_outcome_json` holds a requested terminal outcome while the turn is running. The assignment stays owned until host quiescence. Discussion events and relevant grant changes publish identifier-only notifications on commit. |
 | `0429_space_release_qualification_generation` | `space_release_sets`, `space_release_checks` | Each receipt retains its qualification generation. A recheck records its request time and advances the generation. The installed review digest seals the current receipts. |
 
-## Memory and knowledge foundation persistence (Designed — ADR-231, ADR-232, ADR-233)
+## Structured Ask and personal answer persistence (Implemented)
 
-Main migration `0430_ambient_memory_defaults` (following `0429_space_release_qualification_generation`) and Brain migrations `0013_multilingual_hybrid_search` and `0014_ambient_snapshots_and_direct_authoring` (following `0012_agent_memory_vectors`) introduce multilingual hybrid retrieval, ambient inheritance defaults, surface-aware `brain_snapshots`, direct human authoring (`human_direct`), and non-destructive freshness overrides without breaking main-only installations. Canonical SQL functions and triggers regenerate into `web/lib/db/canonical/` via `pnpm --filter maister-web db:canonical-sql` (Designed).
+See [ADR-232](decisions.md#adr-232-structured-ask-and-personal-human-answers) and the [Human response lifecycle](system-analytics/hitl.md). Migrations `0432`–`0434` follow `0431_oidc_logout_hints` in the main journal.
+
+| Migration | Physical changes | Invariant |
+| --- | --- | --- |
+| 0432 | Nullable `answer_attribution jsonb` and `additional_note text` on `hitl_requests` and `task_clarifications`. Add nullable `human_answer_target_kind text`, `human_answer_target_id text` and `human_answer_owner_user_id text` to `token_audit_log`. | Provenance is a versioned object populated on first acceptance. Session attribution has an owner and no token keys. Personal attribution has owner, token ID and label. The note is absent or nonblank, at most 2,000 characters. Audit target fields are all present together. |
+| 0433 | Add nullable `additional_note text` to `librarian_cards`. Add nullable `structured_ask jsonb`, `structured_ask_recipient_id text`, `structured_ask_answer jsonb` and `ask_response_to_id text` to `space_discussion_messages`. An assistant question uses its message ID, turn, scope generation and context epoch. An answer is a user message with a same-discussion composite FK and partial unique index on that question. The native follow-up turn uses that user message as its trigger. | Private notes exist only for accepted question cards. The Space declaration belongs to its source turn and current context. Only one accepted answer and next turn can win for the source question. |
+| 0434 | Add nullable `scratch_question_source jsonb`, `scratch_question_incarnation_id text` and `scratch_question_ready_at timestamptz` on `hitl_requests`. Add `(run_id, id)` uniqueness on `run_session_incarnations` and a same-run FK from the ask. A partial unique index on `(run_id, source.commandId)` reserves one question per prompt. | The owner derives the prompt and incarnation from current native state. The request key and payload digest live in the immutable source envelope. A question becomes answerable after its original prompt settles normally. |
+
+CHECK expressions use `IS TRUE` for required combinations so SQL nulls cannot satisfy them accidentally. Attribution snapshots deliberately avoid live token and user foreign keys. Existing audit deletion behavior for token deletion remains. A user's display label is resolved only at authorized read time. Agent-origin task clarifications project their source HITL answer. User-origin clarifications own their original CAS. Old rows and v1 assignment receipts retain their bytes and unknown channel. New assignment receipts carry a versioned digest when a note participates in equality. Keep the private form under `structuredAsk` in server-owned JSON, preserving existing indexed ownership keys.
+
+**R1-04.** The upgrade must preserve every historic row's former schema, answer and ownership values and reject inconsistent new provenance and cross-owner anchors.
+
+Use the staged PostgreSQL migration harness on populated predecessor data. Check legacy pending, accepted and delivered rows, fresh DB install, repeated migrator invocation, actual named constraints, and an empty second Drizzle generate. Every migration ships as schema, SQL, journal and snapshot. Keep pre-upgrade readers active only while no tagged data has been admitted. Deploy additive schema first, upgrade all serving readers/writers, then admit v1 declarations and exact personal grants. Roll back to a compatible reader once v1 rows exist. Never delete accepted questions to roll back; the native recovery worker reconciles pending delivery.
+
+## Scratch run visibility persistence (`0440` Implemented — ADR-233)
+
+- `0440_scratch_run_visibility` **(Implemented — [ADR-233](decisions/adr-233.md))**:
+  adds `scratch_runs.visibility` (`text NOT NULL DEFAULT 'private'`, backfilling
+  pre-existing rows to `'project'` before setting `DEFAULT 'private'` and `NOT NULL`),
+  nullable `visibility_changed_at` (`timestamptz`), and nullable
+  `visibility_changed_by` (`text` FK `users.id ON DELETE SET NULL`). Enforces
+  `scratch_runs_visibility_check` (`CHECK (visibility IN ('private', 'project'))`),
+  `scratch_runs_linked_task_visibility_check` (`CHECK (linked_task_id IS NULL OR visibility = 'project')`),
+  and partial index `scratch_runs_project_visibility_owner_idx` on
+  `(project_id, visibility, created_by_user_id) WHERE project_id IS NOT NULL`.
+
+Apply `0440` using the [non-rolling Web cutover and rollback procedure](deployment.md#16-scratch-conversation-visibility-adr-233).
+
+## Memory and knowledge foundation persistence (Implemented — ADR-236, ADR-234, ADR-235)
+
+Main migration `0441_ambient_memory_defaults` (following `0440_scratch_run_visibility`) and Brain migrations `0014_multilingual_hybrid_search` and `0015_ambient_snapshots_and_direct_authoring` (following `0013_attention_wake`) introduce multilingual hybrid retrieval, ambient inheritance defaults, surface-aware `brain_snapshots`, direct human authoring (`human_direct`), and non-destructive freshness overrides without breaking main-only installations. Canonical SQL functions and triggers regenerate into `web/lib/db/canonical/` via `pnpm --filter maister-web db:canonical-sql` (Implemented).
 
 | Lineage & Migration | Tables / Functions Changed | Exact Invariants, CHECKs & Indexes |
 | --- | --- | --- |
-| Main `0430_ambient_memory_defaults` | `pg_trgm` extension; `maister_build_multilingual_tsv(title, body, extra_a, extra_b)`; `platform_runtime_settings.ambient_memory_enabled` (`bool NOT NULL DEFAULT true`); `projects.ambient_memory_enabled` (`bool NULL`); `spaces.ambient_company_knowledge_enabled` (`bool NOT NULL DEFAULT true`); `agent_memory_note_index.body_snippet` (`text NULL`, backfilled `left(content, 4000)` from `agent_memory_revision_payloads`); `librarian_memory_item_revisions`; `space_discussion_turn_sources_kind_check` | `maister_build_multilingual_tsv` is `IMMUTABLE` (`russian` + `english` + `simple`, weights `A`/`B`/`C`) and runs standalone without Brain lineage; GIN FTS + `gin_trgm_ops` indexes on `agent_memory_note_index` and `librarian_memory_item_revisions`; `space_discussion_turn_sources_kind_check` admits `'company_knowledge'` |
-| Brain `0013_multilingual_hybrid_search` | `pg_trgm` extension; `CREATE OR REPLACE maister_build_multilingual_tsv(...)` + `brain_jsonb_tags_text(jsonb)`; `brain_items` & `brain_chunks` (`tsv_multi`, `trgm_title`, `trgm_body`); `brain_index_jobs` (`project_id DROP NOT NULL`, `company_id`, `attempts`, `next_attempt_at`, `last_error`) | `tsv_multi`, `trgm_title`, `trgm_body` are `GENERATED ALWAYS AS (...) STORED` (zero table-wide `UPDATE` backfill tripping `brain_items_revision_consistent`) with GIN `tsv_multi` & `gin_trgm_ops` indexes; `brain_index_jobs` enforces `CHECK ((project_id IS NULL) <> (company_id IS NULL))` and `CHECK (company_id IS NULL OR source_id IS NULL)`, `company_id REFERENCES companies(id) ON DELETE RESTRICT`, keeping `brain_check_source_owner()` intact |
-| Brain `0014_ambient_snapshots_and_direct_authoring` | `brain_snapshots` (surface-aware CHECK, `embedding_model DROP NOT NULL`, `surface`, `librarian_turn_id`, `space_discussion_turn_id`, `scratch_message_id`, `scratch_turn_seq`, `retrieval_mode`, `rendered_chars`, `scope_counts`, `dismissed_refs`); `brain_record_revisions` (`'human_direct'`); `brain_direct_write_deliveries`; `brain_freshness_overrides` | `brain_snapshots` enforces `NOT (project_id IS NOT NULL AND company_id IS NOT NULL)` + per-surface anchor rules, `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`, `ON DELETE CASCADE` FKs to `librarian_turns` & `space_discussion_turns`, and unique dedup indexes; `brain_legacy_revision_write()` admits `old_provenance IN ('submitted', 'human_direct')`; `brain_direct_write_deliveries` enforces unique `(owner, principal_key, delivery_key)`; `brain_freshness_overrides` has `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, composite FK `(record_id, record_revision) -> brain_record_revisions`, `state IN ('stale','current')`, and immutability trigger |
+| Main `0441_ambient_memory_defaults` | `pg_trgm` extension; `maister_build_multilingual_tsv(title, body, extra_a, extra_b)`; `platform_runtime_settings.ambient_memory_enabled` (`bool NOT NULL DEFAULT true`); `projects.ambient_memory_enabled` (`bool NULL`); `spaces.ambient_company_knowledge_enabled` (`bool NOT NULL DEFAULT true`); `agent_memory_note_index.body_snippet` (`text NULL`, backfilled `left(content, 4000)` from `agent_memory_revision_payloads`); `librarian_memory_item_revisions`; `space_discussion_turn_sources_kind_check` | `maister_build_multilingual_tsv` is `IMMUTABLE` (`russian` + `english` + `simple`, weights `A`/`B`/`C`) and runs standalone without Brain lineage; GIN FTS + `gin_trgm_ops` indexes on `agent_memory_note_index` and `librarian_memory_item_revisions`; `space_discussion_turn_sources_kind_check` admits `'company_knowledge'` |
+| Brain `0014_multilingual_hybrid_search` | `pg_trgm` extension; `CREATE OR REPLACE maister_build_multilingual_tsv(...)` + `brain_jsonb_tags_text(jsonb)`; `brain_items` & `brain_chunks` (`tsv_multi`, `trgm_title`, `trgm_body`); `brain_index_jobs` (`project_id DROP NOT NULL`, `company_id`, `attempts`, `next_attempt_at`, `last_error`) | `tsv_multi`, `trgm_title`, `trgm_body` are `GENERATED ALWAYS AS (...) STORED` (zero table-wide `UPDATE` backfill tripping `brain_items_revision_consistent`) with GIN `tsv_multi` & `gin_trgm_ops` indexes; `brain_index_jobs` enforces `CHECK ((project_id IS NULL) <> (company_id IS NULL))` and `CHECK (company_id IS NULL OR source_id IS NULL)`, `company_id REFERENCES companies(id) ON DELETE RESTRICT`, keeping `brain_check_source_owner()` intact |
+| Brain `0015_ambient_snapshots_and_direct_authoring` | `brain_snapshots` (surface-aware CHECK, `embedding_model DROP NOT NULL`, `surface`, `librarian_turn_id`, `space_discussion_turn_id`, `scratch_message_id`, `scratch_turn_seq`, `retrieval_mode`, `rendered_chars`, `scope_counts`, `dismissed_refs`); `brain_record_revisions` (`'human_direct'`); `brain_direct_write_deliveries`; `brain_freshness_overrides` | `brain_snapshots` enforces `NOT (project_id IS NOT NULL AND company_id IS NOT NULL)` + per-surface anchor rules, `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`, `ON DELETE CASCADE` FKs to `librarian_turns` & `space_discussion_turns`, and unique dedup indexes; `brain_legacy_revision_write()` admits `old_provenance IN ('submitted', 'human_direct')`; `brain_direct_write_deliveries` enforces unique `(owner, principal_key, delivery_key)`; `brain_freshness_overrides` has `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, composite FK `(record_id, record_revision) -> brain_record_revisions`, `state IN ('stale','current')`, and immutability trigger |

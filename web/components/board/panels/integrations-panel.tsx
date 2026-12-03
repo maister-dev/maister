@@ -2,6 +2,7 @@ import type { TokenAuditEntry } from "@/lib/tokens/audit-list";
 import type { TokenListItem } from "@/lib/tokens/list";
 import type { ReactElement, ReactNode } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 
 import { Button } from "@/components/ui/button";
@@ -77,9 +78,12 @@ export interface TokenLabels {
   scopeTasksComplete: string;
   scopeRunsLaunch: string;
   scopeRunsRead: string;
+  scopeRunsChangesRead: string;
+  scopeRunsArtifactsRead: string;
   scopeReadinessRead: string;
   scopeGatesReport: string;
   scopeHitlRead: string;
+  scopeHitlLookupRepo: string;
   scopeHitlRequest: string;
   scopeHitlRespond: string;
   scopeHitlInboxRead: string;
@@ -169,12 +173,18 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
       return labels.scopeRunsLaunch;
     case "runs:read":
       return labels.scopeRunsRead;
+    case "runs:changes:read":
+      return labels.scopeRunsChangesRead;
+    case "runs:artifacts:read":
+      return labels.scopeRunsArtifactsRead;
     case "readiness:read":
       return labels.scopeReadinessRead;
     case "gates:report":
       return labels.scopeGatesReport;
     case "hitl:read":
       return labels.scopeHitlRead;
+    case "hitl:lookup:repo":
+      return labels.scopeHitlLookupRepo;
     case "hitl:request":
       return labels.scopeHitlRequest;
     case "hitl:respond":
@@ -299,6 +309,7 @@ export function TokensTable({
     createSlot ??
     (isAdmin ? (
       <Button size="sm" type="button" variant="primary">
+        <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         {labels.create}
       </Button>
     ) : null);
@@ -478,9 +489,12 @@ export async function IntegrationsPanel({
     scopeTasksComplete: t("scopeTasksComplete"),
     scopeRunsLaunch: t("scopeRunsLaunch"),
     scopeRunsRead: t("scopeRunsRead"),
+    scopeRunsChangesRead: t("scopeRunsChangesRead"),
+    scopeRunsArtifactsRead: t("scopeRunsArtifactsRead"),
     scopeReadinessRead: t("scopeReadinessRead"),
     scopeGatesReport: t("scopeGatesReport"),
     scopeHitlRead: t("scopeHitlRead"),
+    scopeHitlLookupRepo: t("scopeHitlLookupRepo"),
     scopeHitlRequest: t("scopeHitlRequest"),
     scopeHitlRespond: t("scopeHitlRespond"),
     scopeHitlInboxRead: t("scopeHitlInboxRead"),

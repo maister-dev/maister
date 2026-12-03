@@ -404,6 +404,7 @@ export function KnowledgeNavTabs({
       mode="nav"
       size="sm"
       testId="knowledge-nav-tabs"
+      tone="sans"
     />
   );
 }

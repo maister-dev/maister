@@ -2,21 +2,25 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Db } from "@/lib/execution-host/db";
 import type { FakeExecutionHost } from "@/test-support/fake-execution-host";
 
+import { getEventListeners } from "node:events";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import Ajv from "ajv";
 import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 
+import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import * as librarianAdmission from "@/lib/librarian/admission";
 import { submitOwnerMessage } from "@/lib/librarian/admission";
 import { cardTarget, proposeLibrarianCard } from "@/lib/librarian/cards";
 import {
   appendConversationMessage,
+  getOrCreateConversation,
   lockOwnerConversation,
 } from "@/lib/librarian/conversation";
 import {
@@ -33,6 +37,8 @@ import {
   removeProjectMember,
   seedActiveUser,
   seedLibrarianPlatform,
+  seedLibrarianTurn,
+  endLibrarianTurn,
 } from "@/test-support/librarian-seed";
 import {
   startMainPostgresTestDb,
@@ -50,7 +56,10 @@ let fake: FakeExecutionHost | undefined;
 const runningTurns: Promise<void>[] = [];
 let session: { id: string; role: "member" | "admin" } | null = null;
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/db/client", async (original) => ({
+  ...(await original<typeof import("@/lib/db/client")>()),
+  getDb: () => db,
+}));
 vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => {
@@ -88,10 +97,74 @@ async function sendAs(ownerId: string, body: string) {
   );
 }
 
+type StreamInput = Parameters<typeof librarianStreamFrames>[0];
+
+function openOwnerStream(
+  ownerId: string,
+  cursor: bigint | null = null,
+  options: Pick<StreamInput, "timings"> & { db?: Db } = {},
+) {
+  const controller = new AbortController();
+  // A missing wake must fail the assertion and release its database listener.
+  const signal = AbortSignal.any([
+    controller.signal,
+    AbortSignal.timeout(20_000),
+  ]);
+  const frames = librarianStreamFrames({
+    db: database.db,
+    ownerId,
+    cursor,
+    signal,
+    ...options,
+  });
+
+  return {
+    frames,
+    signal,
+    abort: () => controller.abort(),
+    close: async () => {
+      controller.abort();
+      await frames.return(undefined);
+    },
+  };
+}
+
+/** Consume all preceding state frames and leave the stream suspended at this type. */
+async function throughFrame(
+  frames: AsyncGenerator<string>,
+  type: string,
+): Promise<string[]> {
+  const received: string[] = [];
+
+  for (;;) {
+    const next = await frames.next();
+
+    if (next.done)
+      throw new Error(
+        `Librarian stream closed before ${type}; received ${received.join("")}`,
+      );
+    received.push(next.value);
+    if (next.value.includes(`"type":"${type}"`)) return received;
+  }
+}
+
+const workFrame = (reason: "sync" | "access" | "work") =>
+  `data: {"type":"librarian.work","reason":"${reason}"}\n\n`;
+
+async function expectWork(
+  frames: AsyncGenerator<string>,
+  reason: "sync" | "access" | "work",
+) {
+  expect((await throughFrame(frames, "librarian.work")).at(-1)).toBe(
+    workFrame(reason),
+  );
+}
+
 beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "librarian_routes",
   });
+  vi.stubEnv("DB_URL", database.databaseUrl);
   db = database.db as unknown as NodePgDatabase;
   ({ fake } = await fakeExecutionHosts(db));
   const startTurn = librarianRuntime.startLibrarianTurn;
@@ -137,81 +210,94 @@ afterAll(async () => {
       );
   } finally {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await database?.stop();
   }
 });
 
-it("acknowledges a durable private answer when post-commit host admission fails", async () => {
-  const owner = await seedActiveUser(db);
-  const sent = await sendAs(owner, "Prototype a customer journey");
-  const card = randomUUID();
-  const turnId = sent.turn!.id;
-  const answer = { page: "checkout" };
+it.each([false, true])(
+  "saves the private answer at its tagged=%s UTF-8 transport limit before host admission",
+  async (tagged) => {
+    const owner = await seedActiveUser(db);
+    const sent = await sendAs(owner, "Prototype a customer journey");
+    const card = randomUUID();
+    const turnId = sent.turn!.id;
+    const answer = tagged ? { answers: { page: "café" } } : { page: "café" };
 
-  await database.pool.query(
-    "UPDATE librarian_turns SET status='awaiting_answer' WHERE id=$1",
-    [turnId],
-  );
-  await database.pool.query(
-    `INSERT INTO librarian_cards
-       (id, conversation_id, segment_id, kind, status, target, payload,
-        payload_digest, requires_owner, expires_at, question_turn_id,
-        question_key, question_checkpoint_at)
-     VALUES ($1, $2, $3, 'question', 'pending', '{}', $4,
-             'test', true, now() + interval '1 day', $5, 'page', now())`,
-    [
-      card,
-      sent.message.conversationId,
-      sent.message.segmentId,
-      {
-        requestKey: "page",
-        question: "Which page?",
-        schema: {
-          schemaVersion: 1,
-          fields: [{ name: "page", type: "string", required: true }],
-        },
-      },
-      turnId,
-    ],
-  );
-  session = { id: owner, role: "member" };
-  const { POST } =
-    await import("@/app/api/librarian/cards/[cardId]/answer/route");
-  const admission = vi
-    .spyOn(librarianAdmission, "admitNextLibrarianTurn")
-    .mockRejectedValue(
-      new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline"),
+    await database.pool.query(
+      "UPDATE librarian_turns SET status='awaiting_answer' WHERE id=$1",
+      [turnId],
     );
-  const submit = () =>
-    POST(json(`/api/librarian/cards/${card}/answer`, "POST", { answer }), {
-      params: Promise.resolve({ cardId: card }),
-    });
+    await database.pool.query(
+      `INSERT INTO librarian_cards
+         (id, conversation_id, segment_id, kind, status, target, payload,
+          payload_digest, requires_owner, expires_at, question_turn_id,
+          question_key, question_checkpoint_at)
+       VALUES ($1, $2, $3, 'question', 'pending', '{}', $4,
+               'test', true, now() + interval '1 day', $5, 'page', now())`,
+      [
+        card,
+        sent.message.conversationId,
+        sent.message.segmentId,
+        {
+          requestKey: "page",
+          question: "Which page?",
+          schema: tagged ? { kind: "structured_ask", version: 1, sections: [{
+            title: "Page", questions: [{ id: "page", type: "text", label: "Page", required: true }],
+          }] } : {
+            schemaVersion: 1,
+            fields: [{ name: "page", type: "string", required: true }],
+          },
+        },
+        turnId,
+      ],
+    );
+    session = { id: owner, role: "member" };
+    const { POST } =
+      await import("@/app/api/librarian/cards/[cardId]/answer/route");
+    const admission = vi
+      .spyOn(librarianAdmission, "admitNextLibrarianTurn")
+      .mockRejectedValue(
+        new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline"),
+      );
+    const maxBytes = tagged ? 32768 : 65536;
+    const data = JSON.stringify({ answer });
+    const atLimit = data + " ".repeat(maxBytes - Buffer.byteLength(data));
+    const submit = (body = atLimit) =>
+      POST(new NextRequest(`http://localhost/api/librarian/cards/${card}/answer`, {
+        method: "POST", headers: { "content-type": "application/json" }, body,
+      }), { params: Promise.resolve({ cardId: card }) });
 
-  try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const response = await submit();
+    try {
+      const overflow = await submit(atLimit + " ");
+      expect(overflow.status).toBe(413);
+      expect(await overflow.json()).toMatchObject({ details: { reason: "json_body_too_large" } });
+      expect(admission).not.toHaveBeenCalled();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await submit();
 
-      expect(response.status).toBe(202);
-      expect(await response.json()).toEqual({
-        questionId: card,
-        state: "accepted",
-      });
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual({
+          questionId: card,
+          state: "accepted",
+        });
+      }
+      expect(
+        (
+          await database.pool.query(
+            `SELECT c.question_answer, t.status, count(m.id)::int AS receipts
+           FROM librarian_cards c JOIN librarian_turns t ON t.id = c.question_turn_id
+           JOIN librarian_messages m ON m.card_id = c.id AND m.body = 'private_answer_queued'
+           WHERE c.id = $1 GROUP BY c.id, t.id`,
+            [card],
+          )
+        ).rows,
+      ).toEqual([{ question_answer: answer, status: "queued", receipts: 1 }]);
+    } finally {
+      admission.mockRestore();
     }
-    expect(
-      (
-        await database.pool.query(
-          `SELECT c.question_answer, t.status, count(m.id)::int AS receipts
-         FROM librarian_cards c JOIN librarian_turns t ON t.id = c.question_turn_id
-         JOIN librarian_messages m ON m.card_id = c.id AND m.body = 'private_answer_queued'
-         WHERE c.id = $1 GROUP BY c.id, t.id`,
-          [card],
-        )
-      ).rows,
-    ).toEqual([{ question_answer: answer, status: "queued", receipts: 1 }]);
-  } finally {
-    admission.mockRestore();
-  }
-});
+  },
+);
 
 it("B1 scopes earlier actions by owner and generation and preserves tied timestamp order", async () => {
   const owner = await seedActiveUser(db);
@@ -259,31 +345,18 @@ it("B1 scopes earlier actions by owner and generation and preserves tied timesta
     items: [{ id: older, targets: [{ state: "unavailable" }] }],
     nextCursor: null,
   });
-  const abort = new AbortController();
-  let checks = 0;
-  const workFrames: string[] = [];
+  const stream = openOwnerStream(owner, 0n);
 
-  for await (const frame of librarianStreamFrames({
-    db: database.db,
-    ownerId: owner,
-    cursor: 0n,
-    signal: abort.signal,
-    sleep: async () => {
-      if (++checks === 1) {
-        await database.pool.query(
-          "UPDATE librarian_operations SET status='succeeded',settled_at=now() WHERE id=$1",
-          [older],
-        );
-      } else abort.abort();
-    },
-  })) {
-    if (frame.includes("librarian.work")) workFrames.push(frame);
+  try {
+    await expectWork(stream.frames, "sync");
+    await database.pool.query(
+      "UPDATE librarian_operations SET status='succeeded',settled_at=now() WHERE id=$1",
+      [older],
+    );
+    await expectWork(stream.frames, "work");
+  } finally {
+    await stream.close();
   }
-
-  expect(workFrames).toEqual([
-    'data: {"type":"librarian.work","reason":"sync"}\n\n',
-    'data: {"type":"librarian.work","reason":"work"}\n\n',
-  ]);
   session = { id: bob, role: "member" };
   expect((await GET(request(cursor))).status).toBe(404);
   session = { id: owner, role: "member" };
@@ -335,27 +408,15 @@ it("B1 counts unresolved work past the page cap and removes revoked target ident
   const path = "/api/librarian/history/actions?collection=attention&limit=20";
   const { GET } = await import("@/app/api/librarian/history/actions/route");
   const first = await (await GET(json(path, "GET"))).json();
-  const abort = new AbortController();
-  let ticks = 0;
-  const accessFrames: string[] = [];
+  const stream = openOwnerStream(owner, 0n);
 
-  for await (const frame of librarianStreamFrames({
-    db: database.db,
-    ownerId: owner,
-    cursor: 0n,
-    signal: abort.signal,
-    sleep: async () => {
-      if (++ticks === 1)
-        await removeProjectMember(db, { userId: owner, projectId: project.id });
-      else abort.abort();
-    },
-  })) {
-    if (frame.includes("librarian.work")) accessFrames.push(frame);
+  try {
+    await expectWork(stream.frames, "sync");
+    await removeProjectMember(db, { userId: owner, projectId: project.id });
+    await expectWork(stream.frames, "access");
+  } finally {
+    await stream.close();
   }
-  expect(accessFrames).toEqual([
-    'data: {"type":"librarian.work","reason":"sync"}\n\n',
-    'data: {"type":"librarian.work","reason":"access"}\n\n',
-  ]);
   const second = await (
     await GET(
       json(`${path}&cursor=${encodeURIComponent(first.nextCursor)}`, "GET"),
@@ -398,6 +459,7 @@ it("B1 invalidates stale confirmations independently of the transcript cursor", 
   });
   const runId = await seedRun(db, {
     projectId: project.id,
+    runKind: "flow",
     status: "NeedsInput",
   });
   const hitlRequestId = randomUUID();
@@ -453,37 +515,28 @@ it("B1 invalidates stale confirmations independently of the transcript cursor", 
     confirmation: { action: "hitl_respond", available: true },
   });
   expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
-  const abort = new AbortController();
-  let ticks = 0;
-  const frames: string[] = [];
+  const stream = openOwnerStream(owner, 0n);
 
-  for await (const frame of librarianStreamFrames({
-    db: database.db,
-    ownerId: owner,
-    cursor: 0n,
-    signal: abort.signal,
-    sleep: async () => {
-      ticks++;
-      if (ticks === 1) {
-        await database.pool.query(
-          "UPDATE hitl_requests SET prompt='New question' WHERE id=$1",
-          [hitlRequestId],
-        );
-      } else if (ticks === 2) {
-        const attention = await (
-          await GET(
-            json("/api/librarian/history/actions?collection=attention", "GET"),
-          )
-        ).json();
+  try {
+    await expectWork(stream.frames, "sync");
+    await database.pool.query(
+      "UPDATE hitl_requests SET prompt='New question' WHERE id=$1",
+      [hitlRequestId],
+    );
+    await expectWork(stream.frames, "work");
+    const attention = await (
+      await GET(
+        json("/api/librarian/history/actions?collection=attention", "GET"),
+      )
+    ).json();
 
-        expect(attention.items.map((item: { id: string }) => item.id)).toEqual([
-          cardId,
-        ]);
-        await forgetPersonalMemory(owner, remembered, database.db);
-      } else abort.abort();
-    },
-  })) {
-    if (frame.includes("librarian.work")) frames.push(frame);
+    expect(attention.items.map((item: { id: string }) => item.id)).toEqual([
+      cardId,
+    ]);
+    await forgetPersonalMemory(owner, remembered, database.db);
+    await expectWork(stream.frames, "work");
+  } finally {
+    await stream.close();
   }
   expect(
     await (
@@ -516,11 +569,6 @@ it("B1 invalidates stale confirmations independently of the transcript cursor", 
       (item: { confirmation?: unknown }) => item.confirmation === undefined,
     ),
   ).toBe(true);
-  expect(frames).toEqual([
-    'data: {"type":"librarian.work","reason":"sync"}\n\n',
-    'data: {"type":"librarian.work","reason":"work"}\n\n',
-    'data: {"type":"librarian.work","reason":"work"}\n\n',
-  ]);
 });
 
 describe("IT-LAU-01: the owner comes from the session, never the request", () => {
@@ -684,89 +732,298 @@ describe("IT-LCV-12: the stream replays by seq and carries no foreign frame", ()
       admin,
       db,
     );
-    const abort = new AbortController();
-    const frames: string[] = [];
-    let iteration = 0;
-
-    for await (const frame of librarianStreamFrames({
-      db: db as unknown as Db,
-      ownerId: owner,
-      cursor: 7n,
-      signal: abort.signal,
-      sleep: async () => {
-        iteration += 1;
-        if (iteration === 1)
-          await updateLibrarianSettings(
-            { enabled: true, runnerId: next.runnerId },
-            admin,
-            db,
-          );
-        else if (iteration === 2)
-          await db.execute(
-            sql`UPDATE platform_acp_runners SET readiness_status = 'Ready' WHERE id = ${next.runnerId}`,
-          );
-        else if (iteration === 3)
-          await db.execute(
-            sql`UPDATE platform_acp_runners SET model = 'claude-opus-4-6', env = '{"TEST_SECRET_REF":"env:PRIVATE"}'::jsonb WHERE id = ${next.runnerId}`,
-          );
-        else abort.abort();
-      },
-    }))
-      frames.push(frame);
-
-    expect(frames).toHaveLength(5);
-    expect(frames).toContain(
-      'data: {"type":"librarian.work","reason":"sync"}\n\n',
-    );
-    for (const frame of frames.filter(
-      (entry) => !entry.includes("librarian.work"),
-    )) {
-      expect(frame).toBe('data: {"type":"librarian.settings"}\n\n');
-    }
-    const reconnect = librarianStreamFrames({
-      db: db as unknown as Db,
-      ownerId: owner,
-      cursor: 7n,
-      signal: new AbortController().signal,
-    });
+    const stream = openOwnerStream(owner, 7n);
+    const settingsFrame = 'data: {"type":"librarian.settings"}\n\n';
 
     try {
-      expect((await reconnect.next()).value).toBe(frames[0]);
+      expect((await stream.frames.next()).value).toBe(settingsFrame);
+      await expectWork(stream.frames, "sync");
+      await updateLibrarianSettings(
+        { enabled: true, runnerId: next.runnerId },
+        admin,
+        db,
+      );
+      expect((await stream.frames.next()).value).toBe(settingsFrame);
+      await db.execute(
+        sql`UPDATE platform_acp_runners SET readiness_status = 'Ready' WHERE id = ${next.runnerId}`,
+      );
+      expect((await stream.frames.next()).value).toBe(settingsFrame);
+      await db.execute(
+        sql`UPDATE platform_acp_runners SET model = 'claude-opus-4-6', env = '{"TEST_SECRET_REF":"env:PRIVATE"}'::jsonb WHERE id = ${next.runnerId}`,
+      );
+      expect((await stream.frames.next()).value).toBe(settingsFrame);
     } finally {
-      await reconnect.return(undefined);
+      await stream.close();
+    }
+    const reconnect = openOwnerStream(owner, 7n);
+
+    try {
+      expect((await reconnect.frames.next()).value).toBe(settingsFrame);
+    } finally {
+      await reconnect.close();
     }
   });
 
-  it("uses the quiet poll interval while the librarian is disabled", async () => {
+  it("shares one listener across two idle owners and runs no SQL through six heartbeats", async () => {
     const owner = await seedActiveUser(db);
-    const abort = new AbortController();
-    const delays: number[] = [];
+    const other = await seedActiveUser(db);
+    const unrelated = await seedActiveUser(db);
+    const project = await seedProjectRow(db);
+    const unselected = await seedLibrarianPlatform(db, { ready: false });
 
-    await db.execute(sql`
-      UPDATE platform_runtime_settings SET librarian_enabled = false
-      WHERE id = 'singleton'
-    `);
-    try {
-      const frames = librarianStreamFrames({
-        db: db as unknown as Db,
-        ownerId: owner,
-        cursor: null,
-        signal: abort.signal,
-        sleep: async (ms) => {
-          delays.push(ms);
-          abort.abort();
+    await seedLibrarianPlatform(db);
+
+    await Promise.all([
+      getOrCreateConversation(owner, db),
+      getOrCreateConversation(other, db),
+    ]);
+    const queries: string[] = [];
+    const measured = drizzle(database.pool, {
+      schema,
+      logger: {
+        logQuery: (query) => {
+          queries.push(query);
         },
-      });
+      },
+    });
+    const options = {
+      db: measured,
+      timings: { heartbeatMs: 40, quietCloseMs: 30_000 },
+    };
+    const first = openOwnerStream(owner, null, options);
+    const second = openOwnerStream(other, null, options);
+    const listeners = async () =>
+      (
+        await database.pool.query<{ pid: number; query_start: Date }>(
+          "SELECT pid, query_start FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'maister-librarian-stream'",
+        )
+      ).rows;
+    const heartbeat = 'data: {"type":"librarian.heartbeat"}\n\n';
 
-      expect((await frames.next()).value).toContain('"librarian.settings"');
-      expect((await frames.next()).value).toContain('"librarian.work"');
-      expect((await frames.next()).done).toBe(true);
-      expect(delays).toEqual([30_000]);
+    try {
+      await Promise.all([
+        expectWork(first.frames, "sync"),
+        expectWork(second.frames, "sync"),
+      ]);
+      const idleListener = await listeners();
+
+      expect(idleListener).toHaveLength(1);
+      expect(queries.length).toBeGreaterThan(0);
+      queries.length = 0;
+      for (let i = 0; i < 3; i++) {
+        const ticks = await Promise.all([
+          first.frames.next(),
+          second.frames.next(),
+        ]);
+
+        expect(ticks.map((tick) => tick.value)).toEqual([heartbeat, heartbeat]);
+      }
+      expect(await listeners()).toEqual(idleListener);
+      expect(queries).toEqual([]);
+      await addProjectMember(db, {
+        userId: unrelated,
+        projectId: project.id,
+        role: "member",
+      });
+      await db.execute(
+        sql`UPDATE platform_acp_runners SET readiness_status = 'Ready' WHERE id = ${unselected.runnerId}`,
+      );
+      const rollback = new Error("intentional stream fixture rollback");
+
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(
+            sql`UPDATE users SET account_status = 'disabled' WHERE id = ${other}`,
+          );
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+      // Routing unrelated committed writes may query the shared listener, but neither owner re-reads.
+      expect((await first.frames.next()).value).toBe(heartbeat);
+      expect((await second.frames.next()).value).toBe(heartbeat);
+      expect(queries).toEqual([]);
+      await db.execute(
+        sql`UPDATE users SET account_status = 'disabled' WHERE id = ${other}`,
+      );
+      for await (const remaining of second.frames)
+        expect(remaining).toBe(heartbeat);
+      expect(second.signal.aborted).toBe(false);
+      expect(await listeners()).toHaveLength(1);
+      first.abort();
+      // The first iterator is still parked at its last yield; no further pull or return.
+      await vi.waitFor(async () => expect(await listeners()).toHaveLength(0));
     } finally {
-      await db.execute(sql`
-        UPDATE platform_runtime_settings SET librarian_enabled = true
-        WHERE id = 'singleton'
+      await Promise.all([first.close(), second.close()]);
+    }
+    expect(getEventListeners(first.signal, "abort")).toHaveLength(0);
+    expect(getEventListeners(second.signal, "abort")).toHaveLength(0);
+  });
+
+  it("refreshes a pending confirmation when its deadline passes without another write", async () => {
+    const owner = await seedActiveUser(db);
+    const turnId = await seedLibrarianTurn(db, owner);
+    const { conversation, segment } = await getOrCreateConversation(owner, db);
+    const proposal = {
+      action: "memory_suggest",
+      memory: {
+        kind: "preference",
+        scope: "general",
+        content: "Short replies",
+      },
+    } as const;
+    const card = await proposeLibrarianCard(
+      {
+        conversationId: conversation.id,
+        segmentId: segment.id,
+        ownerUserId: owner,
+        proposal,
+        turnId,
+        recordCreated: async () => {},
+      },
+      database.db,
+    );
+
+    await endLibrarianTurn(db, turnId, "completed");
+    const stream = openOwnerStream(owner);
+
+    try {
+      const first = await throughFrame(stream.frames, "librarian.work");
+
+      expect(first.join("")).toContain('"state":"action_required"');
+      // Start the clock only after the initial snapshot, even on a loaded test host.
+      await database.pool.query(
+        "UPDATE librarian_cards SET expires_at = clock_timestamp() + interval '2 seconds' WHERE id = $1",
+        [card.cardId],
+      );
+      await expectWork(stream.frames, "work");
+      const expired = await throughFrame(stream.frames, "librarian.work");
+
+      expect(expired.join("")).toContain('"type":"librarian.indicator"');
+      expect(expired.join("")).not.toContain('"state":"action_required"');
+      expect(expired.at(-1)).toBe(workFrame("work"));
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("rechecks a pending card when the target write precedes the card and commits after the snapshot", async () => {
+    const owner = await seedActiveUser(db);
+    const project = await seedProjectRow(db);
+
+    await addProjectMember(db, {
+      userId: owner,
+      projectId: project.id,
+      role: "owner",
+    });
+    const runId = await seedRun(db, {
+      projectId: project.id,
+      status: "Running",
+    });
+    const { conversation, segment } = await getOrCreateConversation(owner, db);
+    const stream = openOwnerStream(owner, null, {
+      timings: { pendingRecheckMs: 50 },
+    });
+
+    try {
+      await db.transaction(async (writer) => {
+        // The target trigger has fired before there is a card to notify.
+        await writer.execute(
+          sql`UPDATE runs SET status = 'Failed' WHERE id = ${runId}`,
+        );
+        await proposeLibrarianCard(
+          {
+            conversationId: conversation.id,
+            segmentId: segment.id,
+            ownerUserId: owner,
+            proposal: { action: "run_discard", runId },
+            recordCreated: async () => {},
+          },
+          database.db,
+        );
+        const first = await throughFrame(stream.frames, "librarian.work");
+
+        expect(first.join("")).toContain('"state":"action_required"');
+      });
+      // The target now has a different revision, with no further committed writes.
+      const stale = await throughFrame(stream.frames, "librarian.work");
+
+      expect(stale.join("")).toContain('"state":"none"');
+      expect(stale.at(-1)).toBe(workFrame("work"));
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("notifies a newly admitted member when an older project archive transaction commits", async () => {
+    const owner = await seedActiveUser(db);
+    const project = await seedProjectRow(db);
+    const stream = openOwnerStream(owner);
+
+    try {
+      await expectWork(stream.frames, "sync");
+      await db.transaction(async (writer) => {
+        await writer.execute(
+          sql`UPDATE projects SET archived_at = now() WHERE id = ${project.id}`,
+        );
+        await addProjectMember(db, {
+          projectId: project.id,
+          userId: owner,
+          role: "member",
+        });
+        await expectWork(stream.frames, "access");
+      });
+      await expectWork(stream.frames, "access");
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("reconnects after a lost listener and drains more than one committed replay page in order", async () => {
+    const owner = await seedActiveUser(db);
+    const { conversation, segment } = await getOrCreateConversation(owner, db);
+    const initial = openOwnerStream(owner);
+
+    try {
+      await expectWork(initial.frames, "sync");
+      const stopped = await database.pool.query<{ stopped: boolean }>(
+        "SELECT pg_terminate_backend(pid) AS stopped FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'maister-librarian-stream'",
+      );
+
+      expect(stopped.rows).toEqual([{ stopped: true }]);
+      expect((await initial.frames.next()).done).toBe(true);
+      expect(initial.signal.aborted).toBe(false);
+    } finally {
+      await initial.close();
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`
+        INSERT INTO librarian_messages (id, conversation_id, segment_id, seq, author_kind, body, delivery_state)
+        SELECT gen_random_uuid()::text, ${conversation.id}, ${segment.id}, n, 'librarian', 'replay', 'processed'
+        FROM generate_series(1, 205) n
       `);
+      await tx.execute(
+        sql`UPDATE librarian_conversations SET last_seq = 205 WHERE id = ${conversation.id}`,
+      );
+    });
+    const reconnect = openOwnerStream(owner, 1n);
+    let delivered = 1;
+
+    try {
+      for await (const frame of reconnect.frames) {
+        const id = /^id: (\d+)$/m.exec(frame)?.[1];
+
+        if (frame.includes('"type":"librarian.message"')) {
+          expect(Number(id)).toBe(++delivered);
+          if (delivered === 205) break;
+        } else if (id !== undefined) {
+          // A browser reconnecting after a state frame must never skip an unread message.
+          expect(Number(id)).toBeLessThanOrEqual(delivered);
+        }
+      }
+      expect(delivered).toBe(205);
+    } finally {
+      await reconnect.close();
     }
   });
 
@@ -777,17 +1034,13 @@ describe("IT-LCV-12: the stream replays by seq and carries no foreign frame", ()
     await sendAs(owner, "one");
     await sendAs(other, "other user's line");
     await sendAs(owner, "two");
-    const abort = new AbortController();
-    const frames: string[] = [];
+    const stream = openOwnerStream(owner, 1n);
+    let frames: string[];
 
-    for await (const frame of librarianStreamFrames({
-      db: db as unknown as Db,
-      ownerId: owner,
-      cursor: 1n,
-      signal: abort.signal,
-      sleep: async () => abort.abort(),
-    })) {
-      frames.push(frame);
+    try {
+      frames = await throughFrame(stream.frames, "librarian.work");
+    } finally {
+      await stream.close();
     }
     const parsed = frames.map((frame) => ({
       id: /^id: (.+)$/m.exec(frame)?.[1] ?? null,

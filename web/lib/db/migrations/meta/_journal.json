@@ -2987,8 +2987,85 @@
     {
       "idx": 430,
       "version": "7",
-      "when": 1796147967466,
-      "tag": "0430_ambient_memory_defaults",
+      "when": 1796111717316,
+      "tag": "0430_oidc_provider_support",
+      "breakpoints": true
+    },
+    {
+      "idx": 431,
+      "version": "7",
+      "when": 1796162920199,
+      "tag": "0431_oidc_logout_hints",
+      "breakpoints": true
+    },
+    {
+      "idx": 432,
+      "version": "7",
+      "when": 1796162920200,
+      "tag": "0432_r1_human_answer_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 433,
+      "version": "7",
+      "when": 1796162920201,
+      "tag": "0433_r1_conversation_question_owners",
+      "breakpoints": true
+    },
+    {
+      "idx": 434,
+      "version": "7",
+      "when": 1796162920202,
+      "tag": "0434_r1_scratch_question_owner",
+      "breakpoints": true
+    },
+    {
+      "idx": 435,
+      "version": "7",
+      "when": 1796222540067,
+      "tag": "0435_scratch_transcript_boundaries",
+      "breakpoints": true
+    },
+    {
+      "idx": 436,
+      "version": "7",
+      "when": 1796224263408,
+      "tag": "0436_librarian_stream_wake",
+      "breakpoints": true
+    },
+    {
+      "idx": 437,
+      "version": "7",
+      "when": 1796225695330,
+      "tag": "0437_execution_event_accepted_usage_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 438,
+      "version": "7",
+      "when": 1796236987409,
+      "tag": "0438_run_inspector_wake",
+      "breakpoints": true
+    },
+    {
+      "idx": 439,
+      "version": "7",
+      "when": 1796237542182,
+      "tag": "0439_attention_wake",
+      "breakpoints": true
+    },
+    {
+      "idx": 440,
+      "version": "7",
+      "when": 1796294369405,
+      "tag": "0440_scratch_run_visibility",
+      "breakpoints": true
+    },
+    {
+      "idx": 441,
+      "version": "7",
+      "when": 1796307678263,
+      "tag": "0441_ambient_memory_defaults",
       "breakpoints": true
     }
   ]

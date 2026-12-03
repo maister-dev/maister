@@ -14,6 +14,7 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { assertScratchCreateContinuation } from "./create-continuation";
+import { scratchQuestionFacade } from "./question-facade";
 
 import {
   mergeRunnerAdapterLaunch,
@@ -415,9 +416,22 @@ export async function respawnScratchSession(args: {
               execution.client,
             )
           : null;
+        const ask = rows.scratch.projectId
+          ? await scratchQuestionFacade(
+              db as unknown as ExecutionDb,
+              execution.client,
+            )
+          : null;
 
         return {
-          ...(facade ? { mcpServers: [facade] } : {}),
+          ...(facade || ask
+            ? {
+                mcpServers: [
+                  ...(facade ? [facade] : []),
+                  ...(ask ? [ask] : []),
+                ],
+              }
+            : {}),
           ...(packageId ? { readOnlySession: true } : {}),
           stepId: scratchStepId(),
           executor: rows.executor,

@@ -4,7 +4,7 @@ import type { ReactElement } from "react";
 
 import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
-import { TrashIcon } from "@heroicons/react/24/outline";
+import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
@@ -275,6 +275,7 @@ export function ProjectGitSettingsControl(
             </p>
           </div>
           <Button size="sm" type="button" variant="primary" onClick={openAdd}>
+            <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             {t("git.addRemote")}
           </Button>
         </div>

@@ -6,6 +6,7 @@
  */
 export const CLIENT_NAMESPACES = [
   "account",
+  "adminExecutionHost",
   "adminScheduler",
   "adminUsers",
   "agentActivity",
@@ -53,6 +54,7 @@ export const CLIENT_NAMESPACES = [
   "settingsEvaluations",
   "spaces",
   "specialistAssignments",
+  "structuredAsk",
   "studio",
   "taskDetail",
   "taskQualification",

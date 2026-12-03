@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import type { InjectedMemoryBlockView } from "@/components/brain/injected-memory-disclosure";
 import type { CompactionMarker } from "@/lib/run-transcript/compaction";
 import type { Components } from "react-markdown";
+import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
 import type {
   ScratchFlowActionResultPayload,
   ScratchToolPayload,
@@ -26,6 +27,8 @@ import {
 } from "@/components/product-workspace/artifact-selection";
 import { isScratchTranscriptClearCommand } from "@/lib/scratch-runs/commands";
 import { parseScratchMessageContent } from "@/lib/run-transcript/transcript";
+import { StructuredAskCard } from "@/components/hitl/structured-ask-card";
+import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
 
 export type TranscriptRole = "user" | "assistant" | "tool" | "system";
 
@@ -38,6 +41,7 @@ export type TranscriptMessage = {
   delivery?: "queued" | "prompted" | "steered" | null;
   preview?: { originalBytes: number; fullContentHref: string };
   injectedMemory?: InjectedMemoryBlockView | null;
+  structuredAsk?: TranscriptStructuredAsk;
 };
 
 export type TranscriptAttachmentBadge = {
@@ -581,17 +585,20 @@ export function TranscriptView({
   labels,
   running = false,
   compactTools = false,
+  entirePageCleared = false,
   userLabel,
   assistantLabel,
   renderAttachments,
   renderCustomMessage,
   renderFlowActionResult,
   renderMessageFooter,
+  structuredAskActor,
 }: {
   messages: TranscriptMessage[];
   labels: TranscriptLabels;
   running?: boolean;
   compactTools?: boolean;
+  entirePageCleared?: boolean;
   userLabel?: string | null;
   assistantLabel?: string | null;
   renderAttachments?: (messageId: string) => ReactElement | null;
@@ -600,6 +607,12 @@ export function TranscriptView({
     payload: ScratchFlowActionResultPayload,
   ) => ReactElement | null;
   renderMessageFooter?: (message: TranscriptMessage) => ReactElement | null;
+  structuredAskActor?: {
+    userId: string;
+    runId: string;
+    canAct: boolean;
+    refresh: () => void;
+  };
 }): ReactElement {
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -665,8 +678,11 @@ export function TranscriptView({
   }, [messages]);
   const repeated = useMemo(() => repeatedUserIds(messages), [messages]);
   const { historyBlocks, currentBlocks } = useMemo(
-    () => splitBlocksOnLatestClear(blocks),
-    [blocks],
+    () =>
+      entirePageCleared
+        ? { historyBlocks: blocks, currentBlocks: [] }
+        : splitBlocksOnLatestClear(blocks),
+    [blocks, entirePageCleared],
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const lastToolGroupKey = useMemo(() => {
@@ -694,6 +710,37 @@ export function TranscriptView({
     }
 
     const message = block.message;
+    const ask = message.structuredAsk;
+
+    if (ask) {
+      if (structuredAskActor && !ask.closed)
+        return (
+          <RunStructuredAskCard
+            key={message.id}
+            answer={ask.answer}
+            canAct={structuredAskActor.canAct}
+            pendingDelivery={ask.pendingDelivery}
+            requestId={ask.id}
+            runId={structuredAskActor.runId}
+            schema={ask.schema}
+            title={ask.prompt}
+            userId={structuredAskActor.userId}
+            onRespond={structuredAskActor.refresh}
+          />
+        );
+
+      return (
+        <StructuredAskCard
+          key={message.id}
+          answer={ask.answer}
+          closed={ask.closed}
+          requestKey={ask.id}
+          schema={ask.schema}
+          title={ask.prompt}
+          userId={structuredAskActor?.userId ?? ""}
+        />
+      );
+    }
     const customMessage = renderCustomMessage?.(message.id);
 
     if (customMessage) return <div key={message.id}>{customMessage}</div>;

@@ -11,11 +11,8 @@ import { requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspace";
-import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
-import {
-  addressedCheckpointId,
-  readAddressedWorkspaceReviewSnapshot,
-} from "@/lib/execution-host/workspace-review";
+import { readAddressedWorkspaceChangeSummary } from "@/lib/execution-host/workspace-preparation";
+import { addressedCheckpointId } from "@/lib/execution-host/workspace-review";
 import { MaisterError } from "@/lib/errors";
 import {
   isRunDiffScope,
@@ -23,11 +20,9 @@ import {
   type RunDiffScope,
 } from "@/lib/runs/diff-scopes";
 import { filterReviewableChangeEntries } from "@/lib/runs/reviewable-changes";
-import {
-  readAddressedReviewSource,
-  readReviewSource,
-} from "@/lib/runs/review-source";
+import { readReviewSource } from "@/lib/runs/review-source";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   diffChangeStats,
   diffWorkingTreeChangeStats,
@@ -135,6 +130,7 @@ export function parseRunChangeSummaryScope(
 
 export async function loadRunChangeSummaryAccess(
   runId: string,
+  viewerUserId?: string,
 ): Promise<RunChangeSummaryAccess | null> {
   const rows = await db()
     .select({
@@ -146,13 +142,23 @@ export async function loadRunChangeSummaryAccess(
     .where(eq(runs.id, runId));
   const row = rows[0];
 
-  return row
-    ? {
-        runId: row.runId,
-        projectId: row.projectId,
-        runKind: row.runKind,
-      }
-    : null;
+  if (!row) return null;
+
+  if (row.runKind === "scratch" && viewerUserId !== undefined) {
+    await authorizeProjectScratchRun(
+      db(),
+      runId,
+      viewerUserId,
+      "readScratchRun",
+      { authMode: "session" },
+    );
+  }
+
+  return {
+    runId: row.runId,
+    projectId: row.projectId,
+    runKind: row.runKind,
+  };
 }
 
 async function loadRun(client: NodePgDatabase<typeof schema>, runId: string) {
@@ -489,58 +495,46 @@ async function getAddressedChangeSummary(
     },
     uncommitted: { available: true },
   };
+
   assertScopeAvailable(input.scope, scopes);
   await requireProjectAction(workspace.projectId, "readRepoFiles");
-  const sourceInput = { db: input.client, workspace, signal: input.signal };
   const targetBranch =
     workspace.targetBranch ?? workspace.baseBranch ?? project.mainBranch;
-  if (input.scope === "review") {
-    const source = await readAddressedReviewSource(sourceInput);
-    await requireProjectAction(workspace.projectId, "readRepoFiles");
-
-    return buildResponse({
-      runId: input.run.id,
-      scope: input.scope,
-      scopes,
-      baseCommit: source.baseCommit,
-      sourceBranch: workspace.branch,
-      targetBranch,
-      reviewSourceFingerprint: source.fingerprint,
-      files: source.files,
-    });
-  }
   const base =
-    input.scope === "uncommitted"
-      ? (await readAddressedWorkspaceStatus(input.client, workspace)).workspace
-          .observedCommit
-      : input.scope === "since-last-review"
-        ? priorTip
-        : workspace.baseCommit;
+    input.scope === "since-last-review" ? priorTip : workspace.baseCommit;
   const range =
-    input.scope === "last-node" && checkpointId
-      ? { checkpointId }
-      : base
-        ? { base }
-        : null;
+    input.scope === "uncommitted"
+      ? {}
+      : input.scope === "last-node"
+        ? checkpointId && { checkpointId }
+        : base && { base };
   if (!range)
     throw new MaisterError(
       "PRECONDITION",
-      "The selected supervisor has no verified base commit",
+      "The selected supervisor has no verified diff base",
     );
-  const snapshot = await readAddressedWorkspaceReviewSnapshot({
-    ...sourceInput,
-    range,
-  });
+  const summary = await readAddressedWorkspaceChangeSummary(
+    input.client,
+    workspace,
+    {
+      ...range,
+      ...(input.scope === "review" ? { fingerprint: "review" } : {}),
+    },
+    input.signal,
+  );
   await requireProjectAction(workspace.projectId, "readRepoFiles");
 
   return buildResponse({
     runId: input.run.id,
     scope: input.scope,
     scopes,
-    baseCommit: snapshot.baseCommit,
+    baseCommit: summary.baseCommit,
+    reviewSourceFingerprint: summary.sha256
+      ? `sha256:${summary.sha256}`
+      : undefined,
     sourceBranch: workspace.branch,
     targetBranch,
-    files: filterReviewableChangeEntries(snapshot.files),
+    files: filterReviewableChangeEntries(summary.files),
   });
 }
 
@@ -551,6 +545,7 @@ async function getFlowChangeSummary(
     input.client,
     input.run,
   );
+
   if (retained.ownershipKind === "host_owned")
     return getAddressedChangeSummary(input, retained, project);
   const workspace = requireLegacyWorkspacePaths(retained);

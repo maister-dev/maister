@@ -5,7 +5,10 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedProject,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   startMainPostgresTestDb,
@@ -58,7 +61,12 @@ beforeAll(async () => {
   // A project run beside it, so an empty result cannot pass by accident.
   const projectId = await seedProject(db);
 
-  await seedRun(db, { projectId, runKind: "scratch", status: "Running" });
+  await seedScratchRun(db, {
+    projectId,
+    createdByUserId: adminId,
+    visibility: "project",
+    status: "Running",
+  });
 }, 180_000);
 
 afterAll(async () => {

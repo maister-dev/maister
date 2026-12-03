@@ -217,6 +217,8 @@ function seedScratchRun(): string {
     baseBranch: "main",
     baseCommit: "abc1234",
     targetBranch: null,
+    createdByUserId: "user-1",
+    visibility: "project",
   });
 
   return runId;

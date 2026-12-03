@@ -270,9 +270,12 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-228](#adr-228-failed-and-crashed-flow-node-rework-claim) | Failed and Crashed flow node rework claim | Accepted (Implemented) | 2026-11-29 |
 | [ADR-229](#adr-229-shared-space-scope-discussion-binding-and-source-gated-disclosure) | Shared Space scope, discussion binding, and source-gated disclosure | Implemented | 2026-11-29 |
 | [ADR-230](#adr-230-cross-repo-initiative-confirmation-review-evidence-release-qualification-and-target-scoped-rollout) | Cross-repo initiative confirmation, review evidence, release qualification, and target-scoped rollout | Implemented | 2026-11-29 |
-| [ADR-231](#adr-231-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) | Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing | Designed | 2026-12-01 |
-| [ADR-232](#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) | Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure | Designed | 2026-12-01 |
-| [ADR-233](#adr-233-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) | Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX | Designed | 2026-12-01 |
+| [ADR-231](#adr-231-oidc-and-oauth2-provider-federation-encrypted-token-persistence-role-synchronization-and-federated-logout) | OIDC and OAuth2 provider federation, encrypted token persistence, role synchronization, and federated logout | Implemented | 2026-12-01 |
+| [ADR-232](#adr-232-structured-ask-and-personal-human-answers) | Structured Ask and personal Human answers | Implemented | 2026-12-01 |
+| [ADR-233](#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs) | Per-conversation visibility controls for project-scoped scratch runs | Implemented | 2026-12-02 |
+| [ADR-234](#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) | Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure | Implemented | 2026-12-01 |
+| [ADR-235](#adr-235-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) | Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX | Implemented | 2026-12-01 |
+| [ADR-236](#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) | Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing | Implemented | 2026-12-01 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2629,29 +2632,54 @@ Full record: [`decisions/adr-230.md`](decisions/adr-230.md)
 
 ---
 
-### ADR-231: Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing
+### ADR-231: OIDC and OAuth2 provider federation, encrypted token persistence, role synchronization, and federated logout
 
-**Status:** Designed
+**Status:** Implemented
 **Date:** 2026-12-01
 
 Full record: [`decisions/adr-231.md`](decisions/adr-231.md)
 
 ---
+### ADR-232: Structured Ask and personal Human answers
 
-### ADR-232: Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure
-
-**Status:** Designed
+**Status:** Implemented
 **Date:** 2026-12-01
 
 Full record: [`decisions/adr-232.md`](decisions/adr-232.md)
 
 ---
 
-### ADR-233: Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX
+### ADR-233: Per-conversation visibility controls for project-scoped scratch runs
 
-**Status:** Designed
-**Date:** 2026-12-01
+**Status:** Implemented
+**Date:** 2026-12-02
 
 Full record: [`decisions/adr-233.md`](decisions/adr-233.md)
+
+---
+
+### ADR-234: Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure
+
+**Status:** Implemented
+**Date:** 2026-12-01
+
+Full record: [`decisions/adr-234.md`](decisions/adr-234.md)
+
+---
+
+### ADR-235: Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX
+
+**Status:** Implemented
+**Date:** 2026-12-01
+
+Full record: [`decisions/adr-235.md`](decisions/adr-235.md)
+
+---
+### ADR-236: Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing
+
+**Status:** Implemented
+**Date:** 2026-12-01
+
+Full record: [`decisions/adr-236.md`](decisions/adr-236.md)
 
 ---

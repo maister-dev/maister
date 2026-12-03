@@ -15,8 +15,12 @@ import { retain } from "@/lib/brain/retain";
 import { getDb } from "@/lib/db/client";
 import { isRunTerminalEventKind } from "@/lib/domain-events/taxonomy";
 import { isGraphOnlyCutoverFailure } from "@/lib/domain-events/cutover";
+import {
+  assertProjectAutomationSourceAvailable,
+  projectAutomationEventIsAvailable,
+} from "@/lib/domain-events/project-automation";
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 
 // Project Brain (ADR-122) harvest consumer. Rides the domain_events dispatcher
 // (startFrom "now", idempotent). Predicate = RUN_TERMINAL_EVENT_KINDS +
@@ -130,6 +134,13 @@ export async function harvestEvents(
       continue;
     }
     if (!isHarvestable(event.kind)) continue;
+    if (!(await projectAutomationEventIsAvailable(db, event))) {
+      log.debug(
+        { eventId: event.id },
+        "Brain harvest project source unavailable",
+      );
+      continue;
+    }
     if (event.runId !== null && !legacyRuns.has(event.runId)) {
       log.debug(
         {
@@ -156,40 +167,59 @@ export async function harvestEvents(
 
     const payload = (event.payload ?? {}) as Record<string, unknown>;
 
-    // distill throws on transient failure (EMBEDDING_UNAVAILABLE / CONFIG
-    // distill-unset) → propagate; returns null on schema-invalid → skip.
-    const lesson = await distill(
-      {
-        kind: event.kind,
-        projectId: event.projectId,
-        runId: event.runId,
-        taskId: event.taskId,
-        payload,
-      },
-      { db, client },
-    );
-
-    if (!lesson) {
-      log.warn(
-        { eventId: event.id, kind: event.kind, projectId: event.projectId },
-        "[brain.harvest] distill produced no valid lesson — skipping",
+    try {
+      const lesson = await distill(
+        {
+          kind: event.kind,
+          projectId: event.projectId,
+          runId: event.runId,
+          taskId: event.taskId,
+          payload,
+        },
+        {
+          db,
+          client,
+          authorizeProviderCall: () =>
+            assertProjectAutomationSourceAvailable(
+              db,
+              event.projectId,
+              event.id,
+            ),
+        },
       );
-      continue;
-    }
 
-    // retain embeds (may throw EMBEDDING_UNAVAILABLE → transient → propagate).
-    await retain(
-      event.projectId,
-      { kind: lesson.kind, content: lesson.content, tags: lesson.tags },
-      {
-        sourceRunId: event.runId,
-        sourceNodeAttemptId:
-          (payload.nodeAttemptId as string | undefined) ?? null,
-        sourceDomainEventId: event.id,
-        sourceGateKind: (payload.gateKind as string | undefined) ?? null,
-      },
-      { db, client },
-    );
+      if (!lesson) {
+        log.warn(
+          { eventId: event.id, kind: event.kind, projectId: event.projectId },
+          "[brain.harvest] distill produced no valid lesson — skipping",
+        );
+        continue;
+      }
+
+      await retain(
+        event.projectId,
+        { kind: lesson.kind, content: lesson.content, tags: lesson.tags },
+        {
+          sourceRunId: event.runId,
+          sourceNodeAttemptId:
+            (payload.nodeAttemptId as string | undefined) ?? null,
+          sourceDomainEventId: event.id,
+          sourceGateKind: (payload.gateKind as string | undefined) ?? null,
+        },
+        { db, client },
+      );
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        error.details?.reason !== "project_automation_source_unavailable"
+      )
+        throw error;
+
+      log.debug(
+        { eventId: event.id },
+        "Brain harvest project source no longer available",
+      );
+    }
   }
 }
 

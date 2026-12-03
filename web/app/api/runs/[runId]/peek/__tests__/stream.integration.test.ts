@@ -140,6 +140,7 @@ const validateFrame = new Ajv({
     "RunPeekReady",
     "RunPeekChanged",
     "RunPeekRunChanged",
+    "RunInspectorChanged",
     "RunPeekResync",
     "RunPeekSelectionUnavailable",
   ].map((name) => ({ $ref: `#/components/schemas/${name}` })),
@@ -350,6 +351,93 @@ it("IT-PKD-09: request abort and database shutdown terminate owned streams and a
 
   expect(await frame(fresh)).toMatchObject({ type: "peek.ready" });
   await fresh.cancel();
+});
+
+it("sends projection-specific inspector wakes for the anchor and shared tree after commit", async () => {
+  await database.pool.query(
+    "UPDATE runs SET workspace_mode='shared' WHERE id=$1",
+    [child],
+  );
+  const response = await streamGet(
+    new NextRequest(
+      `http://localhost/api/runs/${root}/peek/stream?inspector=1`,
+    ),
+    { params: Promise.resolve({ runId: root }) },
+  );
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toMatchObject({ type: "peek.ready" });
+    const rows: [string, string, object][] = [
+      [
+        root,
+        "session.update",
+        {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { text: "delta" },
+          },
+        },
+      ],
+      [
+        root,
+        "runtime_object.available",
+        { workspaceGitDiff: { format: "review" } },
+      ],
+      [
+        root,
+        "session.update",
+        {
+          update: {
+            sessionUpdate: "tool_call_update",
+            kind: "read",
+            status: "completed",
+          },
+        },
+      ],
+      [root, "usage.recorded", {}],
+      [child, "usage.recorded", {}],
+      [
+        child,
+        "session.update",
+        {
+          update: {
+            sessionUpdate: "tool_call_update",
+            kind: "edit",
+            status: "completed",
+          },
+        },
+      ],
+      [root, "session.command", { kind: "session.prompt", phase: "completed" }],
+    ];
+    const observed: unknown[] = [];
+
+    for (const [index, [runId, eventType, payload]] of rows.entries()) {
+      await database.pool.query(
+        "INSERT INTO execution_events(id,source,source_key,run_id,run_sequence,event_type,payload_schema,payload,occurred_at,received_at,ingest_disposition) VALUES($1,'manager',$1,$2,$3,$4,'fixture',$5,now(),now(),'accepted')",
+        [randomUUID(), runId, index + 1, eventType, JSON.stringify(payload)],
+      );
+      // A later committed transcript notification is a FIFO barrier, so silence is observable.
+      await database.pool.query(
+        "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,$3,'assistant','barrier')",
+        [randomUUID(), root, index + 1],
+      );
+      let next = await frame(reader);
+
+      while (next.kind !== "transcript") {
+        if (next.type === "inspector.changed")
+          observed.push([eventType, next.runId, next.kind]);
+        next = await frame(reader);
+      }
+    }
+    expect(observed).toEqual([
+      ["usage.recorded", root, "usage"],
+      ["session.update", root, "workspace"],
+      ["session.command", root, "workspace"],
+    ]);
+  } finally {
+    await reader.cancel();
+  }
 });
 
 it("unrelated transcript, execution_events, top-level root and foreign-root hints emit 0 frames and 0 DB auth/ancestry calls", async () => {
@@ -1046,4 +1134,139 @@ it("shared contextUsageOnly SQL predicate handles malformed JSONB and SQL NULL p
       contextUsageOnly: row.expected,
     })),
   );
+});
+
+it("project-scoped scratch run revokes immediately (< 2.5s) on transcript hint after project -> private", async () => {
+  const authorId = randomUUID();
+  const scratchId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
+    [authorId, `${authorId}@test.invalid`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,user_id,project_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), authorId, projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,created_by_user_id)
+     VALUES ($1,$2,'scratch','Running','scratch','manual',$3)`,
+    [scratchId, projectId, authorId],
+  );
+  await database.pool.query(
+    `INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id,visibility)
+     VALUES ($1,$2,'Shared Scratch','Prompt','main','abc123','Running',$3,'project')`,
+    [scratchId, projectId, authorId],
+  );
+
+  // Connect as teammate (userId), NOT authorId.
+  const response = await streamGet(
+    new NextRequest(`http://localhost/api/runs/${scratchId}/peek/stream`),
+    { params: Promise.resolve({ runId: scratchId }) },
+  );
+
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toEqual({
+      type: "peek.ready",
+      anchorRunId: scratchId,
+      selectedRunId: null,
+      selectionState: "none",
+    });
+
+    // Immediately hide scratch (well inside 2,500 ms) and emit a transcript hint.
+    await database.pool.query(
+      "UPDATE scratch_runs SET visibility = 'private' WHERE run_id = $1",
+      [scratchId],
+    );
+    await database.pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,1,'assistant','secret message after hide')",
+      [randomUUID(), scratchId],
+    );
+
+    const nextFrame = await Promise.race([
+      frame(reader),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Timed out waiting for immediate revocation")),
+          2_000,
+        ),
+      ),
+    ]);
+
+    expect(nextFrame).toEqual({
+      type: "peek.resync",
+      reason: "transport",
+    });
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+it("project-scoped scratch run revokes on idle recheck after project -> private with zero hints", async () => {
+  const authorId = randomUUID();
+  const scratchId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
+    [authorId, `${authorId}@test.invalid`],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,user_id,project_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), authorId, projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,created_by_user_id)
+     VALUES ($1,$2,'scratch','Running','scratch','manual',$3)`,
+    [scratchId, projectId, authorId],
+  );
+  await database.pool.query(
+    `INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id,visibility)
+     VALUES ($1,$2,'Idle Scratch','Prompt','main','abc123','Running',$3,'project')`,
+    [scratchId, projectId, authorId],
+  );
+
+  const response = await streamGet(
+    new NextRequest(`http://localhost/api/runs/${scratchId}/peek/stream`),
+    { params: Promise.resolve({ runId: scratchId }) },
+  );
+
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toEqual({
+      type: "peek.ready",
+      anchorRunId: scratchId,
+      selectedRunId: null,
+      selectionState: "none",
+    });
+
+    // Hide scratch with ZERO DB hints (idle connection).
+    await database.pool.query(
+      "UPDATE scratch_runs SET visibility = 'private' WHERE run_id = $1",
+      [scratchId],
+    );
+
+    const nextFrame = await Promise.race([
+      frame(reader),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Timed out waiting for idle auth recheck")),
+          5_000,
+        ),
+      ),
+    ]);
+
+    expect(nextFrame).toEqual({
+      type: "peek.resync",
+      reason: "transport",
+    });
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    await reader.cancel();
+  }
 });

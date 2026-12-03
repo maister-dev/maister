@@ -5,11 +5,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { MaisterError } = vi.hoisted(() => {
   class MaisterError extends Error {
     readonly code: string;
+    readonly details?: Record<string, unknown>;
 
-    constructor(code: string, message: string) {
+    constructor(
+      code: string,
+      message: string,
+      opts?: { details?: Record<string, unknown> },
+    ) {
       super(message);
       this.name = "MaisterError";
       this.code = code;
+      this.details = opts?.details;
       Object.setPrototypeOf(this, MaisterError.prototype);
     }
   }
@@ -298,6 +304,44 @@ describe("/api/projects/[slug]/members/[memberId]", () => {
       expect(res.status).toBe(403);
       expect(body.code).toBe("UNAUTHORIZED");
       expect(removeProjectMemberMock).not.toHaveBeenCalled();
+    });
+
+    it("returns 409 PRECONDITION with details.reason project_member_idp_managed on PATCH and DELETE", async () => {
+      changeProjectMemberRoleMock.mockRejectedValueOnce(
+        new MaisterError("PRECONDITION", "managed by IdP", {
+          details: { reason: "project_member_idp_managed" },
+        }),
+      );
+      removeProjectMemberMock.mockRejectedValueOnce(
+        new MaisterError("PRECONDITION", "managed by IdP", {
+          details: { reason: "project_member_idp_managed" },
+        }),
+      );
+      const { PATCH, DELETE } = await import("../route");
+
+      const patchRes = await PATCH(
+        patchRequest("demo", "mem-1", {
+          role: "admin",
+          expectedRole: "member",
+        }),
+        { params: Promise.resolve({ slug: "demo", memberId: "mem-1" }) },
+      );
+
+      expect(patchRes.status).toBe(409);
+      await expect(patchRes.json()).resolves.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_member_idp_managed" },
+      });
+
+      const delRes = await DELETE(deleteRequest("demo", "mem-1", "member"), {
+        params: Promise.resolve({ slug: "demo", memberId: "mem-1" }),
+      });
+
+      expect(delRes.status).toBe(409);
+      await expect(delRes.json()).resolves.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_member_idp_managed" },
+      });
     });
   });
 });

@@ -18,7 +18,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
-import { listBranches } from "@/lib/worktree";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 
 const {
   platformAcpRunners,
@@ -163,7 +163,8 @@ function runnerLabel(row: RunnerCatalogEntry): string {
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const db = getDb() as unknown as Db;
+    const client = getDb();
+    const db = client as unknown as Db;
     const url = new URL(req.url);
     const requestedProjectId = url.searchParams.get("projectId");
     const projectRows = await visibleProjects(db, user);
@@ -211,7 +212,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const [branchRows, runnerRows, runtimeRows, { catalog: capabilities }] =
       await Promise.all([
-        listBranches(project.repoPath, { includeRemotes: true }),
+        listVisibleProjectBranches({
+          db: client,
+          projectId: project.id,
+          repoPath: project.repoPath,
+          viewerUserId: null,
+        }),
         db.select().from(platformAcpRunners),
         db
           .select()

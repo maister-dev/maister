@@ -545,7 +545,10 @@ export async function gatherScopedTurnContext(
             );
           } else {
             log.warn(
-              { projectId: proj.id, err: String(err) },
+              {
+                projectId: proj.id,
+                code: isMaisterError(err) ? err.code : "UNKNOWN",
+              },
               "project knowledge search skipped during scoped context build",
             );
           }
@@ -649,7 +652,10 @@ export async function gatherScopedTurnContext(
               );
             } else {
               log.warn(
-                { turnId: input.turnId, err: String(err) },
+                {
+                  turnId: input.turnId,
+                  code: isMaisterError(err) ? err.code : "UNKNOWN",
+                },
                 "[SpaceSourceContext.ambient] company knowledge search skipped",
               );
             }

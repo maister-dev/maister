@@ -21,11 +21,21 @@ import {
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { recordTaskActivity } from "@/lib/social/activity";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-import { scanWaitPublications } from "@/lib/waits/provider-scan";
+import {
+  DEFAULT_WAIT_SCAN_CANDIDATES,
+  scanWaitPublications,
+} from "@/lib/waits/provider-scan";
 
 // One bounded batch per tick; the durable keyset cursor (this job's
 // `target->'cursor'`) paginates the rest through the partial candidate index.
-const PR_STATE_SCAN_BATCH = 50;
+export type PrScanBudget = {
+  workspaceCandidates: number;
+  waitCandidates: number;
+};
+export const DEFAULT_PR_SCAN_BUDGET = {
+  workspaceCandidates: 50,
+  waitCandidates: DEFAULT_WAIT_SCAN_CANDIDATES,
+} as const satisfies PrScanBudget;
 
 // The per-provider-call ceiling the adapters actually enforce. Imported, not
 // mirrored: this reserves it as lease headroom, so a copy that drifts below the
@@ -86,9 +96,10 @@ type CandidateRow = {
 
 type PrState = Extract<PrStateReadResult, { kind: "state" }>;
 
-type CandidateOutcome = "updated" | "skipped" | "stamped";
+type CandidateOutcome = "updated" | "skipped" | "rate_limited" | "stamped";
 
 export type PrStateScanSummary = {
+  work: PrScanBudget & { rateLimited: boolean };
   scanned: number;
   updated: number;
   skipped: number;
@@ -101,10 +112,11 @@ export type PrStateScanSummary = {
 // NEVER spawns a session, mutates git, or writes `runs.merge_commit_sha` (that
 // column stays owned by repo_delivery_scan). It applies edge-guarded,
 // exactly-once state transitions, and writes state ONLY from a successful read.
-// The durable keyset cursor is what bounds a bad row: it advances past anything
-// that fails, so no row can stall the per-project job.
+// The cursor advances past individual failures. A provider throttle leaves the
+// refused PR eligible for the next scan.
 export async function runPrStateScanJob(input: {
   projectId: string | null;
+  budget?: PrScanBudget;
   now?: Date;
   db?: PrStateScanDb;
   getPrState?: GetPrStateFn;
@@ -137,7 +149,19 @@ export async function runPrStateScanJob(input: {
 
   const provider = detectProvider(remoteUrl);
   const cursor = await readCursor(db, projectId);
-  const candidates = await loadCandidates(db, projectId, cursor);
+  const budget = input.budget ?? DEFAULT_PR_SCAN_BUDGET;
+  const workspaceLimit = budget.workspaceCandidates;
+
+  if (
+    !Number.isSafeInteger(workspaceLimit) ||
+    workspaceLimit < 0 ||
+    workspaceLimit > DEFAULT_PR_SCAN_BUDGET.workspaceCandidates
+  )
+    throw new MaisterError("CONFIG", "Invalid workspace PR scan budget");
+  const candidates =
+    workspaceLimit > 0
+      ? await loadCandidates(db, projectId, cursor, workspaceLimit)
+      : [];
 
   // A generic remote has no PR-state API (getPrState would only ever return
   // `unsupported`). Never loop or stamp — a generic project carries no PR
@@ -149,6 +173,7 @@ export async function runPrStateScanJob(input: {
     );
 
     return {
+      work: { workspaceCandidates: 0, waitCandidates: 0, rateLimited: false },
       scanned: 0,
       updated: 0,
       skipped: candidates.length,
@@ -164,7 +189,7 @@ export async function runPrStateScanJob(input: {
   let deadlineHit = false;
   const deadline = Date.now() + scanBudgetMs();
 
-  await scanWaitPublications({
+  const waitWork = await scanWaitPublications({
     db: db as unknown as WaitScanDb,
     projectId,
     provider,
@@ -172,25 +197,24 @@ export async function runPrStateScanJob(input: {
     readPr: getPrState,
     fetchPage: input.fetchPage,
     deadline,
+    limit: budget.waitCandidates,
   });
+  let rateLimited = waitWork.rateLimited;
+  let workspaceCandidates = 0;
 
-  // The cursor must name the last candidate we VISITED, never the window end —
-  // advancing past unvisited rows would silently skip them until the cursor
-  // wrapped. On a deadline stop we resume exactly where we left off (and hold
-  // the incoming cursor if we visited nothing at all).
-  // Otherwise: a full window advances; a short (tail) batch resets so the next
-  // tick wraps to the head — every candidate is visited within ceil(N / batch)
-  // ticks regardless of never-moving rows. THIS is the mechanism that keeps one
-  // bad row from stalling the job.
-  const nextCursorNow = (): string | null =>
-    deadlineHit || failed > 0
-      ? (lastProcessedId ?? cursor)
-      : candidates.length === PR_STATE_SCAN_BATCH
-        ? candidates[candidates.length - 1].id
-        : null;
+  // A deadline or quota leaves the cursor immediately before the unprocessed
+  // work. Individual poison rows advance it. A fully consumed short page
+  // wraps to the head, using the actual page limit for this invocation.
+  const nextCursorNow = (): string | null => {
+    if (rateLimited || deadlineHit || failed > 0 || workspaceLimit === 0)
+      return lastProcessedId ?? cursor;
+
+    return candidates.length === workspaceLimit ? lastProcessedId : null;
+  };
 
   try {
     for (const candidate of candidates) {
+      if (rateLimited) break;
       // Never START a candidate we cannot finish inside the lease. A full batch of
       // slow providers (50 × the adapter's 60s budget) would otherwise run ~10x
       // past the lease: the scheduler would reap this attempt as LEASE_EXPIRED and
@@ -201,6 +225,7 @@ export async function runPrStateScanJob(input: {
         break;
       }
 
+      workspaceCandidates++;
       try {
         const outcome = await processCandidate({
           db,
@@ -212,7 +237,12 @@ export async function runPrStateScanJob(input: {
         });
 
         if (outcome === "updated") updated += 1;
-        else if (outcome === "skipped") skipped += 1;
+        else if (outcome === "rate_limited") {
+          skipped += 1;
+          rateLimited = true;
+          // A shared quota stops this scan before recording progress on the refused PR.
+          break;
+        } else if (outcome === "skipped") skipped += 1;
       } catch (err) {
         // One poison row may not take the scan down with it. Letting it throw
         // would abandon the cursor write, reload the identical window next tick,
@@ -253,6 +283,11 @@ export async function runPrStateScanJob(input: {
   }
 
   const summary: PrStateScanSummary = {
+    work: {
+      workspaceCandidates,
+      waitCandidates: waitWork.waitCandidates,
+      rateLimited,
+    },
     scanned: candidates.length,
     updated,
     skipped,
@@ -292,6 +327,7 @@ async function loadCandidates(
   db: PrStateScanDb,
   projectId: string,
   cursor: string | null,
+  limit: number,
 ): Promise<CandidateRow[]> {
   return rowsOf<CandidateRow>(
     await db.execute(sql`
@@ -311,7 +347,7 @@ async function loadCandidates(
         AND r.run_kind <> 'scratch'
         AND (${cursor}::text IS NULL OR w.id > ${cursor})
       ORDER BY w.id ASC
-      LIMIT ${PR_STATE_SCAN_BATCH}
+      LIMIT ${limit}
     `),
   );
 }
@@ -350,7 +386,7 @@ async function processCandidate(args: {
       "pr state candidate skipped",
     );
 
-    return "skipped";
+    return result.rateLimited ? "rate_limited" : "skipped";
   }
 
   // Defensive — step 1 already returns early for a generic provider, so a live

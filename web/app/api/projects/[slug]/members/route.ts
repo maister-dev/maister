@@ -4,12 +4,14 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { typedErrorResponse } from "@/lib/api/admin-error-response";
 import {
   requireActiveSession,
   requireProjectAction,
   requireProjectRole,
 } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isProjectMemberErrorReason } from "@/lib/project-member-error";
 import { addProjectMember, listProjectMembers } from "@/lib/project-members";
 import { getProjectBySlug } from "@/lib/queries/project";
 
@@ -25,30 +27,9 @@ const postBodySchema = z
   })
   .strict();
 
-function statusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 422;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    default:
-      return 500;
-  }
-}
-
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: statusForCode(err.code) },
-    );
+    return typedErrorResponse(err, isProjectMemberErrorReason);
   }
 
   log.error(

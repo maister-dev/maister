@@ -17,6 +17,8 @@ import {
 import { isProjectBrainEnabled } from "./guard";
 import { BRAIN_POLICY } from "./policy";
 
+import { isMaisterError } from "@/lib/errors";
+
 const log = pino({
   name: "brain:ambient",
   level: process.env.LOG_LEVEL ?? "info",
@@ -99,7 +101,7 @@ export async function getAmbientBrainProjection(
     markAmbientFailure(nowMs);
     log.warn(
       {
-        err: err instanceof Error ? err.message : String(err),
+        code: isMaisterError(err) ? err.code : "UNKNOWN",
         runId: args.runId,
       },
       "[AmbientContext.projection] ambient brain recall failed (best-effort)",

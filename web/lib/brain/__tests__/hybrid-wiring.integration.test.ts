@@ -40,7 +40,10 @@ import {
   knowledgeCursorScope,
   signKnowledgeCursor,
 } from "@/lib/brain/knowledge-cursor";
-import { searchKnowledge } from "@/lib/brain/knowledge-search";
+import {
+  searchKnowledge,
+  searchKnowledgeNumberedPage,
+} from "@/lib/brain/knowledge-search";
 import { BRAIN_POLICY } from "@/lib/brain/policy";
 import { recall, writeBrainSnapshot } from "@/lib/brain/recall";
 import { RANKER_VERSION } from "@/lib/brain/recall-ranker";
@@ -250,7 +253,7 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
 
     expect(typoHits[0]?.id).toBe(typoId);
 
-    // Lexical-only snapshot persistence satisfies 0014 constraint
+    // Lexical-only snapshot persistence satisfies 0015 constraint
     await writeBrainSnapshot(ctx.db, {
       projectId,
       actorType: "user",
@@ -356,6 +359,12 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
       vector: topicVector("migration"),
     });
 
+    await insertProjectItem({
+      projectId: allowedProjectId,
+      title: "Flowers",
+      content: "Botanical catalogue of garden flowers",
+    });
+
     // Ensure brain_freshness_overrides coalesces onto rev 1 (trigger already created rev 1 on brain_items INSERT)
     await ctx.db.execute(sql`
       INSERT INTO brain_freshness_overrides
@@ -411,6 +420,39 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
     ]);
 
     expect(seen).toEqual(new Set([auth1, auth2, auth3]));
+
+    const filters = {
+      owner: { kind: "project" as const, projectId: allowedProjectId },
+      q: `${tag} миграции`,
+      limit: 2,
+    };
+    const first = await searchKnowledgeNumberedPage(
+      ctx.db,
+      memberPrincipal,
+      filters,
+      1,
+    );
+    const clamped = await searchKnowledgeNumberedPage(
+      ctx.db,
+      memberPrincipal,
+      filters,
+      99,
+    );
+
+    expect(first).toMatchObject({
+      items: p1.items,
+      total: 3,
+      page: 1,
+      pageCount: 2,
+      retrievalMode: "hybrid",
+    });
+    expect(clamped).toMatchObject({
+      items: p2.items,
+      total: 3,
+      page: 2,
+      pageCount: 2,
+      retrievalMode: "hybrid",
+    });
 
     // Switching mode mid-pagination (hybrid -> lexical-only) MUST reject with InvalidKeysetCursorError
     embedFault = "503";

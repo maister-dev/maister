@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { z } from "zod";
 
+import { generateToken } from "../lib/tokens/secret";
 import en from "../messages/en.json" with { type: "json" };
 import ru from "../messages/ru.json" with { type: "json" };
 
@@ -107,7 +108,7 @@ for (const locale of ["en", "ru"] as const) {
       const search =
         surface === "knowledge"
           ? main.getByRole("searchbox", { name: copy.search })
-          : main.locator('input[name="brain_query"]');
+          : main.getByTestId("brain-memory-search").getByRole("searchbox");
       const resultCard =
         surface === "knowledge"
           ? result
@@ -164,16 +165,17 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   context,
 }, testInfo) => {
   test.setTimeout(90_000);
-  const { adminEmail, adminPassword } = loadFixtures();
+  const { adminEmail, adminPassword, byKey } = loadFixtures();
+  const { projectId, helperAgentId: agentId } = byKey.platformAgents;
   const reviewerId = randomUUID();
-  const proposalId = randomUUID();
+  const runId = randomUUID();
+  const agentToken = generateToken();
   const email = `reviewer-${reviewerId}@example.test`;
-  const agentId = `maintenance:${proposalId}`;
-  const title = `Independent observation ${proposalId.slice(0, 8)}`;
+  const title = `Independent observation ${runId.slice(0, 8)}`;
   const main = page.getByRole("main");
   const copy = en.knowledge;
 
-  testInfo.annotations.push({ type: "proposalId", description: proposalId });
+  testInfo.annotations.push({ type: "runId", description: runId });
   const companyId = await withE2EDb(async (pool) => {
     const company = z
       .object({ id: z.string() })
@@ -188,6 +190,63 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
       `INSERT INTO company_grants(company_id,principal_type,principal_id,action,created_by)
        SELECT $1,'user',$2,action,$2 FROM unnest(ARRAY['knowledge:read','knowledge:propose','knowledge:review']) action`,
       [company.id, reviewerId],
+    );
+
+    await pool.query(
+      `INSERT INTO company_grants(company_id,principal_type,principal_id,action,created_by)
+       SELECT $1,'agent',$2,action,$3 FROM unnest(ARRAY['knowledge:read','knowledge:propose']) action
+       ON CONFLICT DO NOTHING`,
+      [company.id, agentId, reviewerId],
+    );
+    const pin = z
+      .object({
+        id: z.string(),
+        name: z.string(),
+        version_label: z.string(),
+        resolved_revision: z.string(),
+      })
+      .parse(
+        (
+          await pool.query(
+            `SELECT pi.id,pi.name,pi.version_label,pi.resolved_revision
+       FROM agents a JOIN project_package_attachments pa ON pa.package_name=a.package_name AND pa.project_id=$1
+       JOIN package_installs pi ON pi.id=pa.package_install_id WHERE a.id=$2`,
+            [projectId, agentId],
+          )
+        ).rows[0],
+      );
+
+    await pool.query(
+      `INSERT INTO runs(id,project_id,run_kind,agent_id,source_agent_id,status,flow_version,agent_workspace,activity_sort_at,activity_timestamp_provenance,launched_at,agent_activity_snapshot,knowledge_access)
+       VALUES ($1,$2,'agent',$3,$3,'Running','e2e','none',now(),'launch',now(),$4::jsonb,'{"schemaVersion":1,"state":"complete","generation":1,"restrictions":[]}')`,
+      [
+        runId,
+        projectId,
+        agentId,
+        JSON.stringify({
+          version: 1,
+          agentId,
+          displayName: "Knowledge reviewer fixture",
+          definitionSha256: "a".repeat(64),
+          packageInstallId: pin.id,
+          packageName: pin.name,
+          packageVersion: pin.version_label,
+          packageRevision: pin.resolved_revision,
+        }),
+      ],
+    );
+    await pool.query(
+      `INSERT INTO project_tokens(id,project_id,bound_run_id,origin_kind,name,token_kind,agent_id,prefix,token_hash,scopes,expires_at)
+       VALUES($1,$2,$3,'agent_run',$4,'agent',$5,$6,$7,'["knowledge:read","knowledge:propose"]',now()+interval '1 hour')`,
+      [
+        randomUUID(),
+        projectId,
+        runId,
+        `agent-run:${runId}`,
+        agentId,
+        agentToken.prefix,
+        agentToken.hash,
+      ],
     );
 
     return company.id;
@@ -213,7 +272,6 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     .object({ id: z.string(), sourceVersion: z.string(), sha256: z.string() })
     .parse(await source.json());
 
-  // Exercise the human review surface against a retained agent submission.
   const draft = {
     title,
     kind: "observation",
@@ -234,14 +292,24 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     missingEvidence: [],
   };
 
-  await withE2EDb((pool) =>
-    pool.query(
-      `INSERT INTO brain_proposals(id,company_id,kind,draft,actor,principal_key,submission_key,request_digest,knowledge_attribution,authority_snapshot,source_restrictions)
-     VALUES ($1,$2,'knowledge_add',$3::jsonb,jsonb_build_object('type','agent','id',$4::text),'agent:'||$4,$1,
-       encode(sha256(convert_to($3::text,'UTF8')),'hex'),jsonb_build_object('kind','agent','id',$4::text,'runId',NULL,'attemptId',NULL),'{}','[]')`,
-      [proposalId, companyId, JSON.stringify(draft), agentId],
-    ),
-  );
+  const submitted = await page.request.post("/api/v1/ext/knowledge/proposals", {
+    headers: { authorization: `Bearer ${agentToken.secret}` },
+    data: {
+      idempotencyKey: randomUUID(),
+      content: {
+        ...draft,
+        change: "add",
+        owner: { kind: "company", companyId },
+      },
+    },
+  });
+
+  expect(submitted.status(), await submitted.text()).toBe(201);
+  const { id: proposalId } = z
+    .object({ id: z.string() })
+    .parse(await submitted.json());
+
+  testInfo.annotations.push({ type: "proposalId", description: proposalId });
   await page.goto(`/knowledge/proposals/${proposalId}`);
   await expect(main.getByText(agentId, { exact: true })).toBeVisible();
   await expect(main.getByTestId("accept-btn")).toBeVisible();

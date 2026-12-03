@@ -1,5 +1,14 @@
 # Run inspector
 
+The pending-input panel opens Structured Ask with the draft associated with
+that Run request. The transcript keeps the recorded decision after delivery.
+[Decision controls in Inbox](../inbox.md#structured-ask)
+
+The **Human decisions** link opens the project Run's paginated, read-only
+history. Entries show the question, answer, responder, note and token badge
+where applicable. It uses the same disclosure boundary as the Run transcript.
+[HITL decision history](../../system-analytics/hitl.md#structured-ask-and-personal-acceptance-implemented)
+
 ## ADR-140 target state (Designed)
 
 The inspector consumes one workspace-presence model. `removed_at` renders
@@ -87,7 +96,7 @@ inspector must not repeat branch/worktree facts already visible there.
    [run timing](../../system-analytics/runs.md#run-timing), ADR-208; scratch Runs keep a
    single wall-clock fact), delivery policy, settings
    count, capability count, and resolved capability-set count. While the run is
-   live the token facts re-poll on each SSE tick and the wall-clock fact ticks
+   live the token facts refresh on billed usage and the wall-clock fact ticks
    client-side, so spend and elapsed time advance without a reload. Branch,
    target branch, base branch, and worktree path stay in the header or dedicated
    action dialogs instead of being duplicated here; the scratch inspector keeps
@@ -171,8 +180,8 @@ The live session inspector shows the latest physical session reading. The select
 ## Data & APIs
 
 - Overview uses `getRunDetail`, `getRunCostSummary`, `getRunTimeline`, and
-  workspace metadata; the live token facts re-poll `GET /api/runs/{runId}/cost-summary`
-  on each SSE tick while the run is live.
+  workspace metadata. A visible live inspector reads `GET /api/runs/{runId}/cost-summary?scope=run` after billed usage.
+- Changes refreshes after a tool reports a possible write, a prompt completes, or the workspace or node lifecycle changes. Reopening the inspector, returning to the tab, or reconnecting reconciles out-of-band edits. The initial server snapshot remains visible during catch-up.
 - Changes uses lightweight change-summary data when available, plus the same
   scope model as `GET /api/runs/{runId}/diff` and
   [`workbench.md`](workbench.md).
@@ -248,6 +257,6 @@ For a request-bearing agent or agent-driven Flow run, the inspector shows a plai
 
 In constrained space the inspector opens on demand and returns focus to its trigger on close. Explicit inspector and child-peek links retain their selection.
 
-## Aggregated run memory summary (Designed — ADR-232)
+## Aggregated run memory summary (Implemented — ADR-234)
 
-- **Overview summary card (`<RunMemorySummary>`):** Renders **"Memory used in this run"** on the inspector `Overview` tab using `GET /api/runs/{runId}/memory-context` (joining all `brain_snapshots` for `run_id`, `agent_memory_injections`, and legacy `runs.agent_memory_hash`). Every item is re-checked live via `loadInjectedMemoryForViewer`; revoked or redacted facts render as masked placeholders with zero leaked title, excerpt, URL, or ID ([ADR-232](../../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Designed).
+- **Overview summary card (`<RunMemorySummary>`):** Renders **"Memory used in this run"** on the inspector `Overview` tab using `GET /api/runs/{runId}/memory-context` (joining all `brain_snapshots` for `run_id`, `agent_memory_injections`, and legacy `runs.agent_memory_hash`). Every item is re-checked live via `loadInjectedMemoryForViewer`; revoked or redacted facts render as masked placeholders with zero leaked title, excerpt, URL, or ID ([ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Implemented).

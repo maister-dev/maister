@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 //     | { kind: "state"; state: "open" | "merged" | "closed";
 //         mergedAt: string | null; mergeCommitSha: string | null;
 //         hasConflicts: boolean | null; headSha: string | null; baseRef: string | null }
-//     | { kind: "skip"; transient: boolean; reason: string }
+//     | { kind: "skip"; transient: boolean; reason: string; rateLimited?: true }
 //     | { kind: "unsupported" };
 //
 //   export async function getPrState(args: {
@@ -81,18 +81,9 @@ const fetchCalls: FetchCall[] = [];
 type FetchHandler = (
   url: string,
   init: RequestInit | undefined,
-) => { status: number; json: unknown };
+) => { status: number; json: unknown; headers?: HeadersInit };
 
 let fetchHandler: FetchHandler = () => ({ status: 200, json: {} });
-
-function jsonResponse(status: number, json: unknown): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => json,
-    text: async () => JSON.stringify(json),
-  } as unknown as Response;
-}
 
 beforeEach(() => {
   execCalls.length = 0;
@@ -106,9 +97,9 @@ beforeEach(() => {
       const url = String(input);
 
       fetchCalls.push({ url, init });
-      const { status, json } = fetchHandler(url, init);
+      const { status, json, headers } = fetchHandler(url, init);
 
-      return jsonResponse(status, json);
+      return Response.json(json, { status, headers });
     }),
   );
 
@@ -345,6 +336,32 @@ describe("getPrState — github (gh CLI)", () => {
 
     expect(res).toMatchObject({ kind: "skip", transient: true });
   });
+
+  it.each([
+    ["HTTP 429: too many requests", true],
+    ["GraphQL: API rate limit exceeded for user", true],
+    ["You have exceeded a secondary rate limit.", true],
+    [
+      "GraphQL: Could not resolve pull request number 429 (NOT_FOUND)",
+      undefined,
+    ],
+  ])(
+    "recognizes shared quota only on an explicit CLI throttle: %s",
+    async (stderr, expected) => {
+      execImpls.gh = async () => {
+        throw Object.assign(new Error("gh failed"), { stderr });
+      };
+      const { getPrState } = await loadAdapter();
+      const result = await getPrState({
+        provider: "github",
+        remoteUrl: GH_REMOTE,
+        prNumber: 429,
+      });
+
+      expect(result.kind).toBe("skip");
+      expect(result.kind === "skip" && result.rateLimited).toBe(expected);
+    },
+  );
 
   it("unparseable remote URL → deterministic skip (transient:false)", async () => {
     execImpls["gh"] = async () => ({ stdout: "{}", stderr: "" });
@@ -748,6 +765,32 @@ describe("getPrState — gitea / gitverse (REST)", () => {
 
     expect(res).toMatchObject({ kind: "skip", transient: true });
   });
+
+  it.each<{
+    status: number;
+    headers: Record<string, string>;
+    expected: true | undefined;
+  }>([
+    { status: 429, headers: {}, expected: true },
+    { status: 403, headers: { "x-ratelimit-remaining": "0" }, expected: true },
+    { status: 403, headers: { "retry-after": "15" }, expected: true },
+    { status: 403, headers: {}, expected: undefined },
+  ])(
+    "distinguishes HTTP quotas from access refusal: $status $headers",
+    async ({ status, headers, expected }) => {
+      process.env.GITEA_TOKEN = "test-token";
+      fetchHandler = () => ({ status, json: {}, headers });
+      const { getPrState } = await loadAdapter();
+      const result = await getPrState({
+        provider: "gitea",
+        remoteUrl: GITEA_REMOTE,
+        prNumber: 1,
+      });
+
+      expect(result.kind).toBe("skip");
+      expect(result.kind === "skip" && result.rateLimited).toBe(expected);
+    },
+  );
 
   it("HTTP 500 → transient skip", async () => {
     process.env.GITEA_TOKEN = "tkn-gitea";

@@ -16,7 +16,7 @@ import {
 
 const BRAIN_MIGRATIONS_DIR = "./lib/db/brain-migrations";
 const BRAIN_MIGRATIONS_TABLE = "__drizzle_brain_migrations";
-const PRE_0013_CUTOFF_TAG = "0012_agent_memory_vectors";
+const PRE_0014_CUTOFF_TAG = "0013_attention_wake";
 
 let database: StartedPostgresTestDb;
 let projectId: string;
@@ -39,7 +39,7 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-async function applyPre0013BrainMigrations(
+async function applyPre0014BrainMigrations(
   db: StartedPostgresTestDb,
 ): Promise<void> {
   const journal = JSON.parse(
@@ -48,11 +48,11 @@ async function applyPre0013BrainMigrations(
     entries: Array<{ idx: number; tag: string; when: number }>;
   };
   const cutoffIdx = journal.entries.findIndex(
-    (entry) => entry.tag === PRE_0013_CUTOFF_TAG,
+    (entry) => entry.tag === PRE_0014_CUTOFF_TAG,
   );
 
   if (cutoffIdx < 0) {
-    throw new Error(`Missing brain baseline ${PRE_0013_CUTOFF_TAG}`);
+    throw new Error(`Missing brain baseline ${PRE_0014_CUTOFF_TAG}`);
   }
 
   const preEntries = journal.entries.slice(0, cutoffIdx + 1);
@@ -102,7 +102,7 @@ beforeAll(async () => {
   });
   await declareCurrentTestDatabaseWriter(database);
 
-  await applyPre0013BrainMigrations(database);
+  await applyPre0014BrainMigrations(database);
 
   companyId = (
     await database.pool.query<{ id: string }>("SELECT id FROM companies")
@@ -182,7 +182,7 @@ beforeAll(async () => {
     [spaceTurnId, spaceDiscussionId, spaceMsgId, userId],
   );
 
-  // Seed pre-0013 brain_items (project + company), brain_sources, brain_chunks, and brain_snapshots.
+  // Seed pre-0014 brain_items (project + company), brain_sources, brain_chunks, and brain_snapshots.
   preUpgradeProjItemId = randomUUID();
   await database.pool.query(
     `INSERT INTO brain_items (id, project_id, kind, title, content, status, confidence, content_hash, tags)
@@ -232,7 +232,7 @@ beforeAll(async () => {
     [preUpgradeAmbientSnapId, projectId, flowRunId],
   );
 
-  // Upgrade across 0013 and 0014 and verify idempotent re-run.
+  // Upgrade across 0014 and 0015 and verify idempotent re-run.
   await migrate(database.db, {
     migrationsFolder: BRAIN_MIGRATIONS_DIR,
     migrationsTable: BRAIN_MIGRATIONS_TABLE,
@@ -247,7 +247,7 @@ afterAll(async () => {
   await database?.stop();
 });
 
-describe("Brain migrations 0013 and 0014 populated upgrade", () => {
+describe("Brain migrations 0014 and 0015 populated upgrade", () => {
   it("generates tsv_multi, trgm_title, trgm_body on brain_items and brain_chunks without tripping brain_items_revision_consistent", async () => {
     const itemMatch = await database.pool.query<{
       id: string;

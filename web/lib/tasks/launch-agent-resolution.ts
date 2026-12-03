@@ -55,10 +55,10 @@ import { assertNoBlindShip } from "@/lib/runs/execution-policy";
 import { MaisterError } from "@/lib/errors";
 import { localDirectoryContentDigest } from "@/lib/flows";
 import {
-  resolveBaseCommit,
-  assertBaseCommitReachable,
-  listBranches,
-} from "@/lib/worktree";
+  listVisibleProjectBranches,
+  resolveVisibleProjectBase,
+} from "@/lib/scratch-runs/project-git-visibility";
+import { resolveBaseCommit, assertBaseCommitReachable } from "@/lib/worktree";
 import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
@@ -653,6 +653,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           await import("@/lib/agents/launch")
         ).resolveWorkspaceRefCommittish(db, {
           agentId: selection.agentId,
+          projectId: project.id,
           workspaceRef: declaredRef,
           repoPath: project.repoPath,
           trigger,
@@ -826,6 +827,7 @@ export async function resolveTaskLaunchBase(
     let observed: Awaited<ReturnType<typeof observeBase>> | undefined;
     await resolveWorkspaceRefCommittish(db, {
       agentId: request.agentId ?? "",
+      projectId: project.id,
       workspaceRef,
       repoPath: project.repoPath,
       trigger: settings.serverExecution
@@ -839,23 +841,26 @@ export async function resolveTaskLaunchBase(
     if (!observed) throw launchRefusal("launch_target_unavailable", "PRECONDITION");
     return observed;
   }
-  const branches = new Set(
-    await listBranches(project.repoPath, { includeRemotes: true }),
-  );
+  const gitSource = {
+    db,
+    projectId: project.id,
+    repoPath: project.repoPath,
+    viewerUserId: null,
+  };
+  const branches = new Set(await listVisibleProjectBranches(gitSource));
 
   if (
     !branches.has(settings.baseBranch) ||
     !branches.has(settings.targetBranch)
   )
     throw launchRefusal("launch_target_unavailable", "PRECONDITION");
-  const currentBaseCommit = await resolveBaseCommit({
-    projectRepoPath: project.repoPath,
-    baseRef:
-      settings.workspace === "repo_read" && settings.agentSnapshot
-        ? (settings.agentSnapshot.workspaceRef ?? "HEAD")
-        : settings.baseBranch,
-    preferRemote: "origin",
-  });
+  const currentBaseCommit = await resolveVisibleProjectBase(
+    gitSource,
+    settings.workspace === "repo_read" && settings.agentSnapshot
+      ? (settings.agentSnapshot.workspaceRef ?? "HEAD")
+      : settings.baseBranch,
+    "origin",
+  );
   const sharedSeed = settings.agentSnapshot?.sharedRoot?.baseCommit;
 
   if (sharedSeed && request.baseCommit && request.baseCommit !== sharedSeed)

@@ -1,4 +1,45 @@
 {
+  "structuredAsk": {
+    "backToRun": "Back to Run",
+    "contextUnavailable": "The pinned change is no longer available.",
+    "context": "Question context",
+    "brainReference": "Brain record {id}, revision {revision}",
+    "changeReference": "{path}, lines {start}–{end}",
+    "optionUnavailable": "A selected option is no longer available. Choose another option.",
+    "retryDelivery": "Retry delivery",
+    "pendingDelivery": "Your answer is saved. Delivery is still pending.",
+    "form": "Structured Ask",
+    "yes": "Yes",
+    "no": "No",
+    "answered": "Answered",
+    "viaToken": "via API token",
+    "responder": "Answered by {name}",
+    "note": "Additional note",
+    "acceptRecommendations": "Accept recommendations",
+    "submit": "Submit answer",
+    "closed": "This question is closed.",
+    "unavailable": "Unavailable",
+    "invalidAnswer": "Check the required answers and their format.",
+    "answerFailed": "Could not submit the answer.",
+    "draftUnavailable": "Browser storage is unavailable. Keep this tab open to retain the draft.",
+    "searchOptions": "Search options",
+    "lookupFailed": "Options are temporarily unavailable.",
+    "noOptions": "No matching options",
+    "moreOptions": "More options",
+    "selectedOption": "Selected option",
+    "removeSelection": "Remove {label}",
+    "moveUp": "Move {label} up",
+    "moveDown": "Move {label} down",
+    "useOrder": "Use this order",
+    "recommended": "Recommended",
+    "pros": "Pros: {list}",
+    "cons": "Cons: {list}",
+    "consequence": "Consequence: {detail}",
+    "other": "Other",
+    "datetimeExample": "2026-12-01T14:30:00+03:00",
+    "required": "Required",
+    "clear": "Clear answer"
+  },
   "transcriptUser": {
     "show": "Show fully ({count} chars)",
     "collapse": "Collapse",
@@ -1111,7 +1152,20 @@
     "strength1": "Add more characters — at least 12.",
     "strength2": "OK · add a digit or symbol for stronger.",
     "strength3": "Strong.",
-    "strength4": "Excellent."
+    "strength4": "Excellent.",
+    "ssoContinueWith": "Continue with {provider}",
+    "ssoDivider": "or continue with email",
+    "errorRegistrationDisabled": "Local self-registration is disabled on this instance.",
+    "errorDomainNotAllowed": "Your email domain is not allowed to sign in with this provider.",
+    "errorGroupRequired": "Your identity provider account is missing a required group.",
+    "errorRoleRequired": "Your identity provider account does not map to an allowed MAIster role.",
+    "errorAccountNotProvisioned": "No MAIster account exists for this identity yet. Ask an administrator to create it.",
+    "errorLinkConflict": "An account with this email already exists and automatic linking is disabled.",
+    "errorEmailUnverified": "Your email address must be verified by your identity provider before linking.",
+    "errorEmailConflict": "This email address is already assigned to another MAIster account.",
+    "errorEmailMissing": "Your identity provider did not supply an email address.",
+    "errorSessionRevoked": "Your session was ended by your identity provider. Please sign in again.",
+    "errorOidcGeneric": "Single sign-on failed. Try again or contact your administrator."
   },
   "side": {
     "spineEyeReady": "Supervisor ready · this instance",
@@ -1677,6 +1731,33 @@
     }
   },
   "scratch": {
+    "visibility": {
+      "label": "Visibility",
+      "private": "Private",
+      "project": "Project team",
+      "privateHint": "Only you can open this conversation while you have project access.",
+      "projectHint": "Project members with access can open this conversation.",
+      "linkedLockedHint": "Conversations linked to a task are shared with the project team.",
+      "readOnlyProject": "Project team",
+      "confirmShareTitle": "Share with the project team?",
+      "confirmShareBody": "Project members with access will be able to read the conversation history and view its diff and files.",
+      "confirmShareAction": "Share with project",
+      "confirmHideTitle": "Make this conversation private?",
+      "confirmHideBody": "Other project members will lose access to this conversation, its history, diff, and files in MAIster. Work you already published to Git stays available there.",
+      "confirmHideAction": "Make private",
+      "linkedCannotHide": "Conversations linked to a task cannot be made private.",
+      "updated": "Visibility updated."
+    },
+    "linkTask": {
+      "button": "Link to task",
+      "dialogTitle": "Link conversation to a task",
+      "searchPlaceholder": "Find a project task",
+      "privatePromoteNotice": "Linking this conversation will share its history, diff, and files with the project team.",
+      "confirmAction": "Link task",
+      "shareAction": "Share and link task",
+      "linkedBadge": "Linked to task",
+      "linked": "Conversation linked to task."
+    },
     "eyebrow": "Scratch workspace",
     "newTitle": "Start a scratch run.",
     "newSubtitle": "Open a conversation-style coding agent session outside the task board, with its own worktree, branch, attachments, and capability profile.",
@@ -1695,6 +1776,7 @@
     "baseBranch": "Base branch",
     "branchName": "Branch name",
     "branchNamePlaceholder": "branch name",
+    "privateBranchName": "Managed private branch",
     "prompt": "What do you want to do?",
     "promptPlaceholder": "Describe the change, investigation, or experiment.",
     "composerUnsupported": "not on this runner",
@@ -1742,6 +1824,7 @@
     },
     "noWorkspace": "no workspace",
     "noMessages": "No messages yet.",
+    "historyNavigation": "Conversation history",
     "messagePlaceholder": "Continue the conversation with the coding agent.",
     "messageDisabled": "This run is not waiting for user input.",
     "composerMessageAria": "Message",
@@ -3012,6 +3095,19 @@
       "attemptHeading": "Attempt {attemptId}",
       "legacyHashNote": "Legacy agent memory hash: {hash}"
     },
+    "humanDecisionHistory": {
+      "title": "Human decisions",
+      "empty": "No attributed decisions have been recorded for this Run.",
+      "asked": "Asked",
+      "accepted": "Answer accepted",
+      "closed": "Request closed",
+      "step": "Step {name}",
+      "takeover": "Take over",
+      "reworkTarget": "Rework target: {name}",
+      "newest": "Newest decisions",
+      "older": "Older decisions",
+      "cursorUnavailable": "This page is unavailable. Start from the newest decisions."
+    },
     "originalInput": {
       "title": "Original delegated input",
       "origin": "Originating execution",
@@ -3549,6 +3645,9 @@
     },
     "errorReasons": {
       "budget_restart_preview_required": "Preview the current request and settings before confirming a fresh restart, or launch the task with a new decision.",
+      "structured_ask_option_unavailable": "A selected option is no longer available. Choose another option.",
+      "human_hitl_session_only": "This decision requires a browser session.",
+      "review_workspace_dirty": "Resolve the worktree changes in the review workspace before answering.",
       "permission_resume_in_flight": "Your answer is already being delivered as the run resumes. Wait for the run to continue.",
       "assignment_fenced": "A newer execution has taken over this run. Check the refreshed run before retrying delivery.",
       "prompt_owner_deferred": "Execution is waiting for a recorded state change. Wait, then retry delivery if the answer is still pending.",
@@ -3562,6 +3661,7 @@
       "session_ended_scratch": "The agent session ended before your answer arrived, so it was not delivered. The dialog is being reconciled; if it can be recovered, Recover will ask again.",
       "permission_not_pending": "This request is no longer pending; the run has moved on.",
       "edit_lock_not_held": "Your edit lock on this package expired or passed to someone else. Reopen the package editor, then answer again to resume.",
+      "json_body_too_large": "This Structured Ask answer exceeds 32 KiB.",
       "delivery_unavailable": "Your answer is saved; delivery is pending. Retry delivery to send it.",
       "permission_delivery_rejected": "The checkpointed permission could not accept your answer. Relaunch the run.",
       "permission_delivery_rejected_scratch": "The checkpointed permission could not accept your answer. Recover the run or relaunch it.",
@@ -4270,6 +4370,9 @@
         "runsMessage": "Message running agents",
         "decisionsReview": "Settle authorized knowledge and vault reviews",
         "agentMemoryRead": "Read accessible agent memory",
+        "runsChangesRead": "Read originating run worktree changes",
+        "runsArtifactsRead": "Read shared run artifacts",
+        "hitlLookupRepo": "Search repository branches and files for Human requests",
         "assignmentsRead": "Read specialist assignments",
         "assignmentsSubmit": "Submit specialist assignments",
         "assignmentsUpdate": "Update assignments",
@@ -4316,9 +4419,43 @@
       "admin": "admin",
       "member": "member",
       "viewer": "viewer"
-    }
+    },
+    "connectedProvidersTitle": "Connected identity providers",
+    "connectedProvidersSub": "External single sign-on accounts linked to your MAIster profile.",
+    "roleManagedByProvider": "Role synced from {provider}",
+    "lastSyncedAt": "Last synced {date} UTC",
+    "passwordProviderManaged": "Your password is managed by your identity provider. Local password changes are unavailable for this account.",
+    "passwordLocalDisabled": "Local password sign-in is disabled on this instance. Use your identity provider to manage credentials."
   },
   "adminExecutionHost": {
+    "activeSlots": {
+      "title": "Active slots",
+      "subtitle": "Runs currently occupying execution slots.",
+      "empty": "No execution slots are occupied.",
+      "typePrivateScratch": "Private scratch",
+      "typeProjectScratch": "Project scratch",
+      "typeFlow": "Flow",
+      "typeAgent": "Agent",
+      "tokenCount": "{count, plural, one {# token} other {# tokens}}",
+      "runId": "Run {runId}",
+      "stopButton": "Stop run {runId}",
+      "stopConfirmTitle": "Stop this run?",
+      "stopConfirmBody": "Stopping run {runId} will interrupt execution and free its slot.",
+      "stopConfirmAction": "Stop run",
+      "stopSuccess": "Run stopped.",
+      "stopAlreadySettled": "Run reached {status} before Stop could apply.",
+      "stopFailed": "Could not stop the run. Try again.",
+      "fields": {
+        "author": "Author",
+        "project": "Project",
+        "type": "Type",
+        "status": "Status",
+        "elapsed": "Elapsed",
+        "execution": "Execution",
+        "usage": "Usage",
+        "actions": "Actions"
+      }
+    },
     "eyebrow": "Admin",
     "title": "Execution host",
     "subtitle": "Current host, event-stream, projection, worker, and command evidence in one operator view.",
@@ -4766,7 +4903,14 @@
       "admin": "admin",
       "member": "member",
       "viewer": "viewer"
-    }
+    },
+    "roleSyncedBy": "Synced ({provider})",
+    "roleManagedHint": "Role is automatically synced on login from {provider}.",
+    "externalProviderFallback": "your identity provider",
+    "linkedProviders": "Identity providers",
+    "passwordManagedByIdpHint": "This user signs in via an external identity provider and has no local password.",
+    "passwordLocalDisabledHint": "Local password sign-in is disabled for this deployment.",
+    "createSsoOnlyPasswordHint": "Local sign-in is disabled. The user will authenticate through your configured SSO provider."
   },
   "roles": {
     "admin": "admin",
@@ -5158,9 +5302,12 @@
     "scopeTasksComplete": "Complete delivered tasks",
     "scopeRunsLaunch": "Launch runs",
     "scopeRunsRead": "Read runs",
+    "scopeRunsChangesRead": "Read worktree changes",
+    "scopeRunsArtifactsRead": "Read run artifacts",
     "scopeReadinessRead": "Read readiness",
     "scopeGatesReport": "Report gates",
     "scopeHitlRead": "Read HITL",
+    "scopeHitlLookupRepo": "Search repository names for HITL",
     "scopeHitlRequest": "Request agent clarification",
     "scopeHitlRespond": "Respond to HITL",
     "scopeHitlInboxRead": "Read personal HITL inbox",
@@ -5574,7 +5721,10 @@
     "noCandidates": "No users found.",
     "alreadyMember": "This user is already a member.",
     "staleConflict": "This member was changed by someone else. Refresh and try again.",
-    "lastError": "Something went wrong. Try again."
+    "lastError": "Something went wrong. Try again.",
+    "idpSynced": "IdP: {provider}",
+    "idpManagedHint": "Membership is synced on login from {provider}.",
+    "idpManagedError": "This membership is managed by an identity provider and cannot be edited manually."
   },
   "flowEditor": {
     "toolbar": {
@@ -5958,6 +6108,13 @@
     }
   },
   "apiErrors": {
+    "run_unavailable": "This run is unavailable.",
+    "scratch_linked_to_task": "This conversation is linked to a task and must stay shared.",
+    "scratch_visibility_author_only": "Only the author can change conversation visibility.",
+    "scratch_already_linked": "This conversation is already linked to a different task.",
+    "linked_task_requires_project_visibility": "A conversation linked to a task must be shared with the project team.",
+    "private_scratch_managed_branch": "Choose Project team to set a custom branch name.",
+    "project_git_source_unavailable": "This Git source is unavailable. Choose another branch.",
     "schedulerJobIdInUse": "A scheduler job already uses this ID. Choose another ID.",
     "schedulerJobMissing": "This scheduler job no longer exists. Refresh the jobs list.",
     "schedulerJobSystemManaged": "System-managed scheduler jobs cannot be deleted.",
@@ -5983,7 +6140,11 @@
     "NOT_FOUND": "Not found",
     "requestFailed": "Request failed. Try again.",
     "serverResponse": "Show server response",
-    "configPublicationBusy": "Finish or recover the active configuration save in Settings → Git before changing exportable settings."
+    "configPublicationBusy": "Finish or recover the active configuration save in Settings → Git before changing exportable settings.",
+    "adminUserRoleIdpManaged": "This user's global role is managed by an identity provider.",
+    "adminUserPasswordIdpManaged": "Cannot set a local password for an identity-provider-only account.",
+    "adminUserPasswordLocalDisabled": "Local password sign-in is disabled for this deployment.",
+    "projectMemberIdpManaged": "This project membership is managed by an identity provider."
   },
   "webhooks": {
     "empty": "No webhook subscriptions configured.",
@@ -8583,6 +8744,14 @@
     }
   },
   "productWorkspace": {
+    "myConversations": "My conversations",
+    "teamConversations": "Team conversations",
+    "moveToMyArchive": "Move to my archive",
+    "restoreFromMyArchive": "Restore from my archive",
+    "visibilityPrivate": "Private",
+    "visibilityProject": "Project team",
+    "shareAndSendToTask": "Share and send to task",
+    "handoffPrivatePromoteNotice": "Adding material to the task will share this conversation, its history, diff, and files with the project team.",
     "newTask": "New task",
     "suggestReview": "Summarize what I should review in this project.",
     "suggestPlan": "Help me plan the next piece of work in this project.",
@@ -8989,6 +9158,7 @@
       "invalid_cursor": "The navigation cursor or revision header is invalid."
     },
     "discussions": {
+      "structuredAnswerSent": "Answered a structured question",
       "unboundHeading": "Unbound",
       "newUnbound": "New unbound discussion",
       "newShort": "New",

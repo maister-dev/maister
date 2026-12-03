@@ -23,7 +23,7 @@ export function changeSummaryRefreshUrl(runId: string, scope: string): string {
 }
 
 export function costSummaryRefreshUrl(runId: string): string {
-  return `/api/runs/${encodeURIComponent(runId)}/cost-summary`;
+  return `/api/runs/${encodeURIComponent(runId)}/cost-summary?scope=run`;
 }
 
 // Coarse single-unit wall-clock formatter shared by the server-rendered fact

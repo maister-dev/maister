@@ -113,6 +113,11 @@ import {
   retainDelegatedWorkInTransaction,
 } from "@/lib/specialist-assignments/delegated-intake";
 import { contentDigest } from "@/lib/evaluations/digest";
+import {
+  assertProjectAutomationSourceAvailable,
+  lockProjectAutomationSource,
+  scratchAutomationTriggerRunId,
+} from "@/lib/domain-events/project-automation";
 import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
 import { withSpecialistExecutor } from "@/lib/specialist-assignments/executor-lease";
 import {
@@ -404,9 +409,12 @@ import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import {
+  listVisibleProjectBranches,
+  resolveVisibleProjectBase,
+} from "@/lib/scratch-runs/project-git-visibility";
+import {
   addDetachedWorktree,
   addWorktree,
-  listBranches,
   listWorktrees,
   removeWorktree,
   resolveBaseCommit,
@@ -896,6 +904,7 @@ export async function resolveWorkspaceRefCommittish(
   _db: Db,
   args: {
     agentId: string;
+    projectId: string;
     workspaceRef: string;
     taskQualificationSnapshot?: TaskQualificationLaunchSnapshot | null;
     repoPath: string;
@@ -983,10 +992,15 @@ export async function resolveWorkspaceRefCommittish(
   // PRECONDITION on an unresolvable ref — v1 never auto-fetches.
   if (args.observeRevision) return args.observeRevision(ref);
 
-  return resolveBaseCommit({
-    projectRepoPath: args.repoPath,
-    baseRef: ref,
-  });
+  return resolveVisibleProjectBase(
+    {
+      db: _db as ExecutionDb,
+      projectId: args.projectId,
+      repoPath: args.repoPath,
+      viewerUserId: null,
+    },
+    ref,
+  );
 }
 
 // M39 (ADR-106): an agent declaring a same-package flow_ref drives that flow as
@@ -1654,6 +1668,13 @@ async function launchAgentRunWithAdmission(
       return { deduped: true, triggerEventId: input.trigger.eventId };
     }
   }
+  if (input.trigger.source === "domain_event" && input.trigger.eventId != null)
+    await assertProjectAutomationSourceAvailable(
+      _db,
+      input.projectId,
+      input.trigger.eventId,
+      scratchAutomationTriggerRunId(input.trigger.payload),
+    );
 
   // M39 (ADR-106): branch on the flow_ref discriminant BEFORE the standalone
   // routing — an agent that declares a same-package flow drives that flow
@@ -1905,6 +1926,7 @@ async function launchAgentRunWithAdmission(
       else
         await resolveWorkspaceRefCommittish(_db, {
           agentId: input.agentId,
+          projectId: input.projectId,
           workspaceRef: ctx.effective.parsed.workspaceRef,
           taskQualificationSnapshot,
           repoPath: ctx.project.repoPath,
@@ -2042,6 +2064,12 @@ async function launchAgentRunWithAdmission(
     // forks the worktree and is the promote target on the workspaces row. Stays
     // project main for non-worktree modes (unused there).
     let resolvedBranchBase = ctx.project.mainBranch;
+    const gitSource = {
+      db: _db as ExecutionDb,
+      projectId: input.projectId,
+      repoPath: ctx.project.repoPath,
+      viewerUserId: null,
+    };
     // M37 Phase 10 (ADR-099): a shared-mode child whose tree a sibling already
     // allocated reuses that tree — it gets NO workspaces row of its own (the
     // worktree_path column is UNIQUE; the allocating sibling owns the record).
@@ -2075,6 +2103,7 @@ async function launchAgentRunWithAdmission(
           (ctx.effective.parsed.workspaceRef
             ? await resolveWorkspaceRefCommittish(_db, {
                 agentId: input.agentId,
+                projectId: input.projectId,
                 workspaceRef: ctx.effective.parsed.workspaceRef,
                 taskQualificationSnapshot,
                 repoPath: ctx.project.repoPath,
@@ -2107,7 +2136,9 @@ async function launchAgentRunWithAdmission(
         resolvedBranchBase = replacement.worktree.baseBranch;
 
       if (declaredBranchBase && !acceptedExecution && !replacement?.worktree) {
-        const knownBranches = new Set(await listBranches(ctx.project.repoPath));
+        const knownBranches = new Set(
+          await listVisibleProjectBranches(gitSource),
+        );
 
         if (!knownBranches.has(declaredBranchBase)) {
           throw new MaisterError(
@@ -2194,17 +2225,14 @@ async function launchAgentRunWithAdmission(
             baseCommit =
               acceptedExecution?.settings.agentSnapshot?.sharedRoot
                 ?.baseCommit ??
-              (await resolveBaseCommit({
-                projectRepoPath: ctx.project.repoPath,
-                baseRef: resolvedBranchBase,
-              }));
+              (await resolveVisibleProjectBase(gitSource, resolvedBranchBase));
 
             try {
               await addWorktree({
                 projectRepoPath: ctx.project.repoPath,
                 worktreePath,
                 branch,
-                startPoint: acceptedExecution ? baseCommit : resolvedBranchBase,
+                startPoint: baseCommit,
                 provenance: {
                   version: 2,
                   runId,
@@ -2289,10 +2317,7 @@ async function launchAgentRunWithAdmission(
         worktreePath = agentWorkdirPath(ctx.project.slug, runId);
         const pinnedBaseCommit: string =
           replacement?.worktree?.baseCommit ??
-          (await resolveBaseCommit({
-            projectRepoPath: ctx.project.repoPath,
-            baseRef: resolvedBranchBase,
-          }));
+          (await resolveVisibleProjectBase(gitSource, resolvedBranchBase));
 
         baseCommit = pinnedBaseCommit;
         if (input.retryClaim) {
@@ -2309,7 +2334,7 @@ async function launchAgentRunWithAdmission(
             projectRepoPath: ctx.project.repoPath,
             worktreePath,
             branch,
-            startPoint: resolvedBranchBase,
+            startPoint: pinnedBaseCommit,
             provenance: {
               version: 2,
               runId,
@@ -2463,7 +2488,7 @@ async function launchAgentRunWithAdmission(
       // M37 Phase 10 (ADR-099): worktree allocation mode — read by the scheduler
       // serialization guard and by startAgentSession's shared-cwd resolution.
       workspaceMode: input.workspaceMode ?? null,
-      // ADR-232: resolve & snapshot launch-time ambient-brain decision.
+      // ADR-234: resolve & snapshot launch-time ambient-brain decision.
       brainContext: resolvedBrainContext,
     };
 
@@ -2624,6 +2649,16 @@ async function launchAgentRunWithAdmission(
             "PRECONDITION",
             "Addressed package skill selection changed since the admitted Run",
             { details: { reason: "package_skill_view_integrity", runId } },
+          );
+        if (
+          input.trigger.source === "domain_event" &&
+          input.trigger.eventId != null
+        )
+          await lockProjectAutomationSource(
+            tx,
+            input.projectId,
+            input.trigger.eventId,
+            scratchAutomationTriggerRunId(input.trigger.payload),
           );
 
         const rows = await tx
@@ -4669,6 +4704,7 @@ export function agentFacadeMcpServer(
     | "flow-node"
     | "product-artifact"
     | "product-flow"
+    | "scratch-ask"
     | undefined,
 ): AgentMcpServer | null {
   const launch = resolveFacadeLaunch();
@@ -4694,6 +4730,7 @@ function agentFacadeDescriptor(
     | "flow-node"
     | "product-artifact"
     | "product-flow"
+    | "scratch-ask"
     | undefined,
   webOrigin: string,
 ): AgentMcpServer {
@@ -4720,6 +4757,7 @@ export async function agentFacadeMcpServerForRun(
     | "flow-node"
     | "product-artifact"
     | "product-flow"
+    | "scratch-ask"
     | undefined,
 ): Promise<AgentMcpServer | null> {
   if (!configuredSelectedExecutionEndpoint())
@@ -5347,6 +5385,28 @@ async function driveAgentSession(
       return;
     }
   }
+  const projectEventSource =
+    !agentTurn &&
+    overridePrompt === undefined &&
+    !run.acpSessionId &&
+    run.companyId === null &&
+    run.projectId !== null &&
+    run.triggerSource === "domain_event" &&
+    run.triggerEventId !== null
+      ? {
+          projectId: run.projectId,
+          eventId: run.triggerEventId,
+          scratchRunId: scratchAutomationTriggerRunId(run.triggerPayload),
+        }
+      : null;
+
+  if (projectEventSource)
+    await assertProjectAutomationSourceAvailable(
+      _db,
+      projectEventSource.projectId,
+      projectEventSource.eventId,
+      projectEventSource.scratchRunId,
+    );
 
   const companyContext =
     run.companyId != null
@@ -5721,6 +5781,7 @@ async function driveAgentSession(
             preparation?.operation.resolvedCommit ??
             (await resolveWorkspaceRefCommittish(_db, {
               agentId: run.agentId as string,
+              projectId: project.id,
               workspaceRef: effective.parsed.workspaceRef,
               taskQualificationSnapshot: run.taskQualificationSnapshot,
               repoPath: project.repoPath as string,
@@ -6515,14 +6576,22 @@ async function driveAgentSession(
               },
             },
           );
-        agentTurn = await _db.transaction((tx: ExecutionDb) =>
-          admitAgentGenerationTurn(tx, {
+        agentTurn = await _db.transaction(async (tx: ExecutionDb) => {
+          if (projectEventSource)
+            await lockProjectAutomationSource(
+              tx,
+              projectEventSource.projectId,
+              projectEventSource.eventId,
+              projectEventSource.scratchRunId,
+            );
+
+          return admitAgentGenerationTurn(tx, {
             runId,
             assignmentId: execution.client.assignment.id,
             variant: ownedVariant,
             prompt,
-          }),
-        );
+          });
+        });
       }
       const ownedTurn = agentTurn;
 

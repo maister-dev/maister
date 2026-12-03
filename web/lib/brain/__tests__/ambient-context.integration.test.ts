@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import {
   afterAll,
   afterEach,
@@ -447,6 +447,51 @@ describe("assembleAmbientMemoryContext", () => {
     expect(outageDegraded.retrievalMode).toBe("lexical-only");
     expect(outageDegraded.embeddingModel).toBeNull();
     expect(outageDegraded.facts.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("reports the persisted snapshot when its write crosses the retrieval deadline", async () => {
+    const projectId = await seedBrainProject(ctx.db);
+    const runId = await seedRun(projectId, null);
+    const writeStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const bundle = assembleAmbientMemoryContext({
+        db: {
+          async execute(query: SQL) {
+            const result = await ctx.db.execute(query);
+
+            if (result.rows[0]?.id) {
+              writeStarted.resolve();
+              await release.promise;
+            }
+            return result;
+          },
+        },
+        anchor: { surface: "agent", projectId, runId },
+        actor: { type: "system", id: runId },
+        queryText: "bounded disclosure",
+        personalFacts: [makeFact({ scope: "personal" })],
+      });
+
+      await writeStarted.promise;
+      await vi.advanceTimersByTimeAsync(
+        getAmbientRuntimeLimits().timeoutMs + 1,
+      );
+      release.resolve();
+      const result = await bundle;
+      const stored = await ctx.db.execute(
+        sql`SELECT id FROM brain_snapshots WHERE run_id = ${runId}`,
+      );
+
+      expect(stored.rows).toHaveLength(1);
+      expect(result.snapshotId).toBe(stored.rows[0]!.id);
+      expect(result.facts).toHaveLength(1);
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+    }
   });
 
   it("fails open with 60s negative cache on DB/retrieval failure and recovers after TTL", async () => {

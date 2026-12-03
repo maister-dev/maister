@@ -37,6 +37,11 @@ import {
   parseSpaceProposalReply,
   spaceProposalPrompt,
 } from "./proposal-contract";
+import {
+  parseSpaceAskReply,
+  SPACE_ASK_OPEN,
+  SPACE_ASK_PROMPT,
+} from "./structured-ask-contract";
 import { spaceUuidSchema } from "./schemas";
 import {
   gatherScopedTurnContext,
@@ -61,7 +66,7 @@ import {
   SPACE_DISCUSSION_ASSISTANT_BODY_MAX,
   SPACE_LIBRARIAN_TURN_MAX_MINUTES,
 } from "./types";
-
+import { structuredAskUsesRepositoryFiles } from "@/lib/structured-ask";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import {
   assertAgentCancellationExecutionQuiescent,
@@ -132,7 +137,7 @@ type SpaceDiscussionRef = Extract<
 >["ref"];
 
 export type SpaceTurnSettlementOutcome =
-  | Readonly<{ status: "completed"; reply: string }>
+  | Readonly<{ status: "completed"; reply: string; replyTruncated?: boolean }>
   | Readonly<{
       status: "failed";
       errorCode: string;
@@ -415,6 +420,7 @@ async function readSpaceTurnOutcome(
   }
 
   let reply = "";
+  let replyTruncated = false;
   let halted = false;
 
   for await (const event of outcome.events) {
@@ -429,8 +435,11 @@ async function readSpaceTurnOutcome(
 
     const text = agentMessageText(event.payload?.update);
 
-    if (text !== null && reply.length < SPACE_DISCUSSION_ASSISTANT_BODY_MAX) {
-      reply += text;
+    if (text !== null) {
+      const left = SPACE_DISCUSSION_ASSISTANT_BODY_MAX - reply.length;
+
+      replyTruncated ||= text.length > left;
+      reply += text.slice(0, left);
     }
   }
 
@@ -453,6 +462,7 @@ async function readSpaceTurnOutcome(
   return {
     status: "completed",
     reply: reply.slice(0, SPACE_DISCUSSION_ASSISTANT_BODY_MAX).trim() || "…",
+    replyTruncated,
   };
 }
 
@@ -654,9 +664,28 @@ export async function settleSpaceDiscussionTurnInTx(
     `);
     const nextSeq = BigInt(maxSeqResult.rows[0]?.max_seq ?? "0") + 1n;
     const msgId = randomUUID();
-    const parsedReply = parseSpaceProposalReply(effectiveOutcome.reply);
+    const askReply = parseSpaceAskReply(
+      effectiveOutcome.reply,
+      effectiveOutcome.replyTruncated ? 0 : SPACE_DISCUSSION_ASSISTANT_BODY_MAX,
+    );
+    const hasAskTag = ("\n" + effectiveOutcome.reply).includes(SPACE_ASK_OPEN);
+    const parsedReply = hasAskTag
+      ? { text: askReply.text, envelope: null }
+      : parseSpaceProposalReply(effectiveOutcome.reply);
+    const candidate =
+      verifiedActor && turn.requestedByUserId ? askReply.question : null;
+    const unsupportedCatalog =
+      candidate && structuredAskUsesRepositoryFiles(candidate.schema);
+    const structuredAsk = unsupportedCatalog ? null : candidate;
+
+    if (unsupportedCatalog)
+      log.warn(
+        { discussionId: discussion.id, turnId: turn.id },
+        "[FIX:R1] Space ask requires a run-only repository catalog",
+      );
     const boundedBody =
       parsedReply.text.slice(0, SPACE_DISCUSSION_ASSISTANT_BODY_MAX).trim() ||
+      candidate?.question ||
       "…";
 
     await tx.insert(spaceDiscussionMessages).values({
@@ -672,9 +701,16 @@ export async function settleSpaceDiscussionTurnInTx(
       visibilityRefs,
       restrictedOnBind: false,
       clientMessageId: null,
+      structuredAsk,
+      structuredAskRecipientId: structuredAsk ? turn.requestedByUserId : null,
       createdAt: now,
     });
     responseMessageId = msgId;
+    if (structuredAsk)
+      log.info(
+        { discussionId: discussion.id, turnId: turn.id, questionId: msgId },
+        "Space Structured Ask opened",
+      );
     if (parsedReply.envelope && verifiedActor) {
       await storeSpaceProposalInTx(tx, discussion, {
         actor: verifiedActor,
@@ -1369,7 +1405,7 @@ export async function dispatchSpaceDiscussionTurn(
       prepared.isSpaceDiscussion && prepared.selectedProjectIds.length
         ? [spaceProposalPrompt, "Current draft data:", currentDraft].join("\n")
         : "";
-    const prompt = [draftInstructions, context.prompt]
+    const prompt = [SPACE_ASK_PROMPT, draftInstructions, context.prompt]
       .filter(Boolean)
       .join("\n\n");
     const cwd = await ensureSpaceLibrarianWorkspace(

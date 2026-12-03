@@ -25,6 +25,7 @@ import {
   knowledgeOwner,
   resolveKnowledgePrincipal,
 } from "./knowledge-access";
+import { configureKnowledgeReadExecution } from "./knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "./knowledge-query-policy";
 import { authorizeSourceRestrictions } from "./knowledge-restrictions";
 
@@ -130,6 +131,7 @@ type ReadDb = SqlDatabase | SqlTransaction;
 interface NormalizedSnapshotItem {
   readonly scope: InjectedMemoryScope;
   readonly tier: "owned" | "indexed" | "personal" | "vault";
+  readonly capturedRevision?: number;
   readonly itemKey: string;
   readonly recordId: string | null;
   readonly chunkId: string | null;
@@ -165,6 +167,7 @@ interface OwnedEval {
   readonly excerpt: string;
   readonly statusBadge: InjectedMemoryStatusBadge;
   readonly recordRevision: number;
+  readonly isCurrent: boolean;
   readonly canMarkStale: boolean;
   readonly canEdit: boolean;
 }
@@ -224,11 +227,14 @@ function normalizeReturnedItem(
 ): NormalizedSnapshotItem | null {
   if (isAmbientReturnedItem(entry)) {
     const scope = entry.scope;
+    const capturedRevision =
+      typeof entry.revision === "number" ? entry.revision : undefined;
 
     if (entry.tier === "personal") {
       return {
         scope: "personal",
         tier: "personal",
+        capturedRevision,
         itemKey: entry.itemKey,
         recordId: entry.recordId ?? entry.itemId,
         chunkId: null,
@@ -279,6 +285,7 @@ function normalizeReturnedItem(
     return {
       scope: scope === "company" ? "company" : "project",
       tier: "owned",
+      capturedRevision,
       itemKey: entry.itemKey,
       recordId: entry.recordId ?? entry.itemId,
       chunkId: null,
@@ -354,12 +361,12 @@ function statusBadgeForRecord(args: {
 }
 
 function maskedItem(
-  itemKey: string,
+  index: number,
   scope: InjectedMemoryScope,
   maskReason: string,
 ): InjectedMemoryMaskedItem {
   return {
-    itemKey,
+    itemKey: `masked:${index}`,
     scope,
     masked: true,
     maskReason,
@@ -628,6 +635,10 @@ async function fetchRunVaultInjectionBlocks(
   return blocks;
 }
 
+function ownedRevisionKey(recordId: string, revision?: number): string {
+  return JSON.stringify([recordId, revision ?? null]);
+}
+
 async function evaluateOwnedRecordsBatch(
   tx: SqlTransaction,
   viewerId: string,
@@ -639,16 +650,23 @@ async function evaluateOwnedRecordsBatch(
     (item): item is NormalizedSnapshotItem & { recordId: string } =>
       item.tier === "owned" && item.recordId !== null,
   );
-  const recordIds = [...new Set(ownedItems.map((i) => i.recordId))];
+  if (ownedItems.length === 0) return result;
 
-  if (recordIds.length === 0) return result;
-
+  await configureKnowledgeReadExecution(tx, "user");
   const principalIdentity = await resolveKnowledgePrincipal(
     tx,
     { kind: "user", userId: viewerId },
     "knowledge:read",
   );
-  const candidatesSql = sql`SELECT i.id AS record_id, i.current_revision AS revision FROM brain_items i WHERE i.id IN (${inListSql(recordIds)})`;
+  const selections = ownedItems.map((item) => ({
+    record_id: item.recordId,
+    revision: item.capturedRevision ?? null,
+  }));
+  const candidatesSql = sql`
+    SELECT DISTINCT s.record_id, coalesce(s.revision, i.current_revision) AS revision
+    FROM jsonb_to_recordset(${JSON.stringify(selections)}::jsonb) AS s(record_id text, revision integer)
+    JOIN brain_items i ON i.id = s.record_id
+  `;
   const { rows: readableRows } = await tx.execute(sql`
     ${knowledgeRevisionReadPolicyCte(principalIdentity, candidatesSql)}
     SELECT
@@ -658,20 +676,21 @@ async function evaluateOwnedRecordsBatch(
       r.status,
       r.visibility,
       r.current_revision,
+      r.selected_revision,
       rev.title,
       rev.assertion,
       rev.kind,
       rev.provenance,
       rev.freshness,
       (SELECT o.state FROM brain_freshness_overrides o
-       WHERE o.record_id = r.id AND o.record_revision = r.current_revision
+       WHERE o.record_id = r.id AND o.record_revision = r.selected_revision
        ORDER BY o.override_sequence DESC LIMIT 1) AS override_freshness,
       (SELECT c.decision FROM brain_confirmations c
-       WHERE c.record_id = r.id AND c.record_revision = r.current_revision
+       WHERE c.record_id = r.id AND c.record_revision = r.selected_revision
        ORDER BY c.decision_sequence DESC LIMIT 1) AS confirmation_decision
     FROM knowledge_readable_records r
     JOIN brain_record_revisions rev
-      ON rev.record_id = r.id AND rev.revision = r.current_revision
+      ON rev.record_id = r.id AND rev.revision = r.selected_revision
     WHERE r.status = 'active'
       AND (r.expires_at IS NULL OR r.expires_at > now())
   `);
@@ -684,7 +703,10 @@ async function evaluateOwnedRecordsBatch(
   for (const row of readableRows) {
     const id = String(row.id);
 
-    readableById.set(id, row);
+    readableById.set(ownedRevisionKey(id, Number(row.selected_revision)), row);
+    if (row.current_revision === row.selected_revision) {
+      readableById.set(ownedRevisionKey(id), row);
+    }
     if (typeof row.company_id === "string") companyIds.add(row.company_id);
     if (typeof row.project_id === "string") projectIds.add(row.project_id);
     if (row.visibility === "restricted") restrictedIds.add(id);
@@ -753,12 +775,14 @@ async function evaluateOwnedRecordsBatch(
   const reviewRoles = projectRolesForActions(["editSettings"]);
 
   for (const item of ownedItems) {
-    if (result.has(item.recordId)) continue;
+    const key = ownedRevisionKey(item.recordId, item.capturedRevision);
 
-    const row = readableById.get(item.recordId);
+    if (result.has(key)) continue;
+
+    const row = readableById.get(key);
 
     if (!row) {
-      result.set(item.recordId, {
+      result.set(key, {
         visible: false,
         maskReason:
           item.scope === "company"
@@ -768,6 +792,7 @@ async function evaluateOwnedRecordsBatch(
         excerpt: "",
         statusBadge: "active",
         recordRevision: 0,
+        isCurrent: false,
         canMarkStale: false,
         canEdit: false,
       });
@@ -827,7 +852,7 @@ async function evaluateOwnedRecordsBatch(
       provenance: typeof row.provenance === "string" ? row.provenance : null,
     });
 
-    result.set(item.recordId, {
+    result.set(key, {
       visible: true,
       maskReason: "",
       title: String(row.title ?? item.fallbackTitle),
@@ -836,7 +861,8 @@ async function evaluateOwnedRecordsBatch(
         600,
       ),
       statusBadge,
-      recordRevision: Number(row.current_revision),
+      recordRevision: Number(row.selected_revision),
+      isCurrent: row.current_revision === row.selected_revision,
       canMarkStale,
       canEdit,
     });
@@ -1857,19 +1883,21 @@ async function evaluateSnapshotBlocksForViewer(
     const scopeCounts = emptyScopeCounts();
     const evaluatedItems: InjectedMemoryItem[] = [];
 
-    for (const item of block.items) {
+    for (const [index, item] of block.items.entries()) {
       if (dismissed.has(item.itemKey)) continue;
 
       scopeCounts[item.scope] += 1;
 
       if (item.tier === "owned") {
-        const ev = item.recordId ? ownedMap.get(item.recordId) : undefined;
+        const ev = item.recordId
+          ? ownedMap.get(ownedRevisionKey(item.recordId, item.capturedRevision))
+          : undefined;
 
         if (!ev || !ev.visible) {
           maskedCount += 1;
           evaluatedItems.push(
             maskedItem(
-              item.itemKey,
+              index,
               item.scope,
               ev?.maskReason ?? "record_unavailable",
             ),
@@ -1880,14 +1908,20 @@ async function evaluateSnapshotBlocksForViewer(
             itemKey: item.itemKey,
             scope: item.scope,
             masked: false,
-            title: ev.title,
-            excerpt: ev.excerpt,
+            title:
+              item.capturedRevision === undefined
+                ? ev.title
+                : item.fallbackTitle,
+            excerpt:
+              item.capturedRevision === undefined
+                ? ev.excerpt
+                : item.fallbackExcerpt,
             statusBadge: ev.statusBadge,
-            sourceHref: `/knowledge/${encodeURIComponent(item.recordId!)}`,
+            sourceHref: `/knowledge/${encodeURIComponent(item.recordId!)}${ev.isCurrent ? "" : `?revision=${ev.recordRevision}`}`,
             recordId: item.recordId,
             recordRevision: ev.recordRevision,
-            canMarkStale: ev.canMarkStale,
-            canEdit: ev.canEdit,
+            canMarkStale: ev.isCurrent && ev.canMarkStale,
+            canEdit: ev.isCurrent && ev.canEdit,
             canForget: false,
             canDismiss: item.canDismiss && blockCanDismiss,
           });
@@ -1902,7 +1936,7 @@ async function evaluateSnapshotBlocksForViewer(
           maskedCount += 1;
           evaluatedItems.push(
             maskedItem(
-              item.itemKey,
+              index,
               item.scope,
               ev?.maskReason ?? "project_access_revoked",
             ),
@@ -1931,13 +1965,18 @@ async function evaluateSnapshotBlocksForViewer(
       if (item.tier === "personal") {
         const ev = item.recordId ? personalMap.get(item.recordId) : undefined;
 
-        if (!ev || !ev.visible) {
+        if (
+          !ev ||
+          !ev.visible ||
+          (item.capturedRevision !== undefined &&
+            item.capturedRevision !== ev.recordRevision)
+        ) {
           maskedCount += 1;
           evaluatedItems.push(
             maskedItem(
-              item.itemKey,
+              index,
               "personal",
-              ev?.maskReason ?? "personal_memory_unavailable",
+              ev?.maskReason || "personal_memory_unavailable",
             ),
           );
         } else {
@@ -1946,8 +1985,8 @@ async function evaluateSnapshotBlocksForViewer(
             itemKey: item.itemKey,
             scope: "personal",
             masked: false,
-            title: ev.title,
-            excerpt: ev.excerpt,
+            title: item.fallbackTitle || ev.title,
+            excerpt: item.fallbackExcerpt || ev.excerpt,
             statusBadge: "note",
             sourceHref: null,
             recordId: ev.recordId,
@@ -1970,11 +2009,7 @@ async function evaluateSnapshotBlocksForViewer(
       if (!ev || !ev.visible) {
         maskedCount += 1;
         evaluatedItems.push(
-          maskedItem(
-            item.itemKey,
-            "vault",
-            ev?.maskReason ?? "vault_access_revoked",
-          ),
+          maskedItem(index, "vault", ev?.maskReason ?? "vault_access_revoked"),
         );
       } else {
         visibleCount += 1;

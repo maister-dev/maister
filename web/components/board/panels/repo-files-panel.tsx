@@ -12,7 +12,10 @@ import {
 import FileTree from "@/components/workbench/file-tree";
 import { requireProjectAction } from "@/lib/authz";
 import { workbenchMaxFileBytes } from "@/lib/instance-config";
-import { localBranchHead, readBlob, repoRelPathSchema } from "@/lib/worktree";
+import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
+import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
+import { readBlob, repoRelPathSchema } from "@/lib/worktree";
 
 const log = pino({
   name: "repo-files-panel",
@@ -74,10 +77,22 @@ export async function RepoFilesPanel({
     );
   }
 
-  await requireProjectAction(projectId, "readRepoFiles");
-  const revision = await localBranchHead({
-    projectRepoPath: repoPath,
-    branch: currentRef,
+  const { user } = await requireProjectAction(projectId, "readRepoFiles");
+  const revision = await resolveVisibleProjectBase(
+    {
+      db: getDb(),
+      projectId,
+      repoPath,
+      viewerUserId: user.id,
+    },
+    currentRef,
+  ).catch((error: unknown) => {
+    if (
+      isMaisterError(error) &&
+      error.details?.reason === "project_git_source_unavailable"
+    )
+      return null;
+    throw error;
   });
 
   let pane: ReactElement;

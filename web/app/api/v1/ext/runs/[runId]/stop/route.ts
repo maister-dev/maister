@@ -4,9 +4,16 @@ import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "../ext-run-visibility";
+
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
@@ -14,7 +21,7 @@ import {
   recordRequiredTokenAudit,
   unknownLibrarianEffectResponse,
 } from "@/lib/tokens/ext-handler";
-import { runProjectResolver } from "@/lib/tokens/run-project";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 import { stopWorkbenchRunForToken } from "@/lib/workbench-lifecycle/service";
 import { isStoppableRunStatus } from "@/lib/workbench-lifecycle/policy";
 
@@ -37,7 +44,7 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       admitLibrarian: true,
-      resolveLibrarianProjectId: runProjectResolver(runId),
+      resolveLibrarianProjectId: visibleRunProjectResolver(runId),
       successAuditInWork: true,
       idempotency: {
         kind: "run_stop",
@@ -65,11 +72,21 @@ export async function POST(
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (!run) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
-        );
+        return extResourceNotFoundResponse();
       }
+
+      const ownerUserId = actorUserIdForToken(ctx.actor);
+
+      try {
+        await assertScratchRunVisibleForActor(db, runId, ownerUserId);
+      } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
+
+        throw err;
+      }
+
       if (!isStoppableRunStatus(run.status)) {
         return NextResponse.json(
           {
@@ -83,6 +100,7 @@ export async function POST(
       try {
         const stopped = await stopWorkbenchRunForToken(runId, {
           projectId: ctx.projectId,
+          ...(ownerUserId !== null ? { ownerUserId } : {}),
         });
         const receipt = { runId, status: stopped.runStatus };
 
@@ -110,6 +128,9 @@ export async function POST(
 
         return NextResponse.json(receipt);
       } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
         if (ctx.operationId) {
           return unknownLibrarianEffectResponse(
             {

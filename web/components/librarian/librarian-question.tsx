@@ -6,10 +6,13 @@ import { useState, type FormEvent, type ReactElement } from "react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
+import { StructuredAskCard, StructuredAskSubmissionError } from "@/components/hitl/structured-ask-card";
+import { useStructuredAskLookup } from "@/components/hitl/use-structured-ask-lookup";
 import {
   FormFieldControl,
   coerceFormFieldValue,
 } from "@/components/board/hitl-decision-controls";
+import { isStructuredAskForm } from "@/lib/services/agent-question-contract";
 import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 
 type PrivateQuestion = NonNullable<LibrarianMessageDto["card"]>;
@@ -18,13 +21,78 @@ type AnswerReceipt = {
   answer: Record<string, unknown>;
 };
 
-export function LibrarianQuestion({
+type LibrarianQuestionProps = {
+  card: PrivateQuestion;
+  userId: string;
+  onSubmitted: () => Promise<void>;
+};
+
+export function LibrarianQuestion(props: LibrarianQuestionProps): ReactElement {
+  if (isStructuredAskForm(props.card.schema))
+    return <StructuredPrivateQuestion {...props} />;
+
+  return <LegacyLibrarianQuestion {...props} />;
+}
+
+function StructuredPrivateQuestion({
+  card,
+  userId,
+  onSubmitted,
+}: LibrarianQuestionProps): ReactElement | null {
+  const t = useTranslations("librarian");
+  const base = "/api/librarian/cards/" + encodeURIComponent(card.id);
+  const lookup = useStructuredAskLookup(base + "/lookup");
+
+  if (!isStructuredAskForm(card.schema)) return null;
+
+  return (
+    <StructuredAskCard
+      answer={
+        card.answer
+          ? {
+              response: card.answer,
+              note: card.additionalNote,
+              lookupLabels: card.lookupLabels,
+              attribution: {
+                version: 1,
+                answeredVia: "session",
+                ownerUserId: userId,
+              },
+            }
+          : undefined
+      }
+      closed={card.state !== "open"}
+      lookup={lookup}
+      requestKey={"librarian:" + card.id}
+      schema={card.schema}
+      submit={
+        card.state === "open"
+          ? async ({ additionalNote, ...answer }) => {
+              const response = await fetch(base + "/answer", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ answer, additionalNote }),
+              });
+
+              if (!response.ok) {
+                if (response.status === 404 || response.status === 409)
+                  await onSubmitted();
+                throw new StructuredAskSubmissionError(t("questionError"), response.status);
+              }
+              await onSubmitted();
+            }
+          : undefined
+      }
+      title={card.question}
+      userId={userId}
+    />
+  );
+}
+
+function LegacyLibrarianQuestion({
   card,
   onSubmitted,
-}: {
-  card: PrivateQuestion;
-  onSubmitted: () => Promise<void>;
-}): ReactElement {
+}: LibrarianQuestionProps): ReactElement {
   const t = useTranslations("librarian");
   const tApiErrors = useTranslations("apiErrors");
   const [values, setValues] = useState<ReadonlyMap<string, string>>(
@@ -36,6 +104,7 @@ export function LibrarianQuestion({
   const state = card.state === "open" ? (receipt?.state ?? "open") : card.state;
   const shownAnswer = card.state === "open" ? receipt?.answer : card.answer;
   const idPrefix = "private-question-" + card.id;
+  const fields = isStructuredAskForm(card.schema) ? [] : card.schema.fields;
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -46,7 +115,7 @@ export function LibrarianQuestion({
       const answer: Record<string, unknown> = Object.create(null);
 
       try {
-        for (const field of card.schema.fields) {
+        for (const field of fields) {
           const raw = values.get(field.name) ?? "";
 
           if (!field.required && raw === "") continue;
@@ -126,7 +195,7 @@ export function LibrarianQuestion({
       </p>
       {state === "open" ? (
         <>
-          {card.schema.fields.map((field) => (
+          {fields.map((field) => (
             <FormFieldControl
               key={field.name}
               disabled={busy}
@@ -147,7 +216,7 @@ export function LibrarianQuestion({
             className="self-start"
             isDisabled={
               busy ||
-              card.schema.fields.some(
+              fields.some(
                 (field) => field.required && !values.get(field.name)?.trim(),
               )
             }
@@ -165,8 +234,7 @@ export function LibrarianQuestion({
               {Object.entries(shownAnswer).map(([name, value]) => (
                 <div key={name}>
                   <dt>
-                    {card.schema.fields.find((field) => field.name === name)
-                      ?.label ?? name}
+                    {fields.find((field) => field.name === name)?.label ?? name}
                   </dt>
                   <dd>
                     {typeof value === "string" ? value : JSON.stringify(value)}

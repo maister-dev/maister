@@ -125,6 +125,13 @@ function stageOf(input: DeriveWorkStageInput): WorkStage {
     );
   }
 
+  return workStageForRun(runStatus, workspaceRemoved);
+}
+
+export function workStageForRun(
+  runStatus: RunStatusValue,
+  workspaceRemoved: boolean,
+): WorkStage {
   // A user-removed workspace turns a parked Review/Crashed result into
   // historical evidence, so the task must not stay in a lane it cannot be
   // relaunched from. Mirrors the board's existing rule.

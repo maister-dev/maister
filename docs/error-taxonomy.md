@@ -963,7 +963,7 @@ Operational contract/combination failures use CONFIG or PRECONDITION before exec
 
 New routes use existing typed domain/auth codes with safe `details.reason` and localized EN/RU remediation; no raw SQL/source/log/provider body is public. Session/API `CONFIG`/400 (existing external facade `CONFIG`/422): invalid_native_findings, invalid_owner, unsupported_stand_config, invalid_source_witness, plus rejecting `acceptAndConfirm: true` alongside `decision: "reject"`. `UNAUTHORIZED`/403: `human_only_direct_authoring` (agent/machine principal refused on `POST /api/knowledge/records` or `PATCH /api/knowledge/{recordId}`), `confirm_authority_required` (`acceptAndConfirm: true` without live `knowledge:confirm`). `PRECONDITION`/409 or existence-safe lookup 404: reference_unavailable, target_identity_mismatch, verification_required. `CONFLICT`/409: `stale_record_revision` (including direct edit and `POST /api/knowledge/{recordId}/freshness` `expectedRevision` drift), `knowledge_evidence_unavailable` (`acceptAndConfirm: true` lacking an available `supports` witness — rolls back publication and confirmation atomically), stale_assignment_revision, idempotency_payload_mismatch, assignment_fenced, resource_conflict, effect_unknown, verification_unhealthy, verification_inconclusive, and duplicate active `content_hash` (`23505`). `EXECUTOR_UNAVAILABLE`/503: target_unavailable, authority_unavailable, journal_unavailable. Current invalid/revoked authentication remains 401; known action forbidden 403; hidden resource 404; payload limit 413. Accepted pending/unknown operation returns 202 with explicit state, never an assertion of success. Transient read pressure/timeouts do not consume a business-effect failure budget or establish not-applied.
 
-**Lexical-only fallback semantics (Designed — ADR-231, ADR-232):** Search and recall read paths (`hybrid-search.ts`, `recall`, `searchKnowledge`, `agent-memory-vault/search`) and ambient context assembly (`ambient-context.ts`) do NOT surface `EMBEDDING_UNAVAILABLE` (503) to callers when an embedding provider is unconfigured, times out, or fails; instead they degrade transparently to `retrievalMode = "lexical-only"` (multilingual `tsv_multi` + `pg_trgm` RRF) with a 60s negative provider cache. Background `brain_index_jobs` still record transient provider errors for `next_attempt_at` retry backoff and fail deterministic 4xx/dimension mismatches with `CONFIG`. [Record](system-analytics/company-brain.md), [cooperation](system-analytics/specialist-cooperation.md) and [stand](system-analytics/stand-maintenance.md) tables own state/refusal decisions.
+**Lexical-only fallback semantics (Implemented — ADR-236, ADR-234):** Search and recall read paths (`hybrid-search.ts`, `recall`, `searchKnowledge`, `agent-memory-vault/search`) and ambient context assembly (`ambient-context.ts`) do NOT surface `EMBEDDING_UNAVAILABLE` (503) to callers when an embedding provider is unconfigured, times out, or fails; instead they degrade transparently to `retrievalMode = "lexical-only"` (multilingual `tsv_multi` + `pg_trgm` RRF) with a 60s negative provider cache. Background `brain_index_jobs` still record transient provider errors for `next_attempt_at` retry backoff and fail deterministic 4xx/dimension mismatches with `CONFIG`. [Record](system-analytics/company-brain.md), [cooperation](system-analytics/specialist-cooperation.md) and [stand](system-analytics/stand-maintenance.md) tables own state/refusal decisions.
 
 ## Human proposal review and vault availability (Implemented)
 
@@ -1083,3 +1083,27 @@ Rework claim on `Failed` and `Crashed` Flow nodes introduces **no new `MaisterEr
 | `422 CONFIG` | Invalid body or cursor, unsupported release topology, or a repository-source request outside the supported bounds. |
 
 The full preconditions and recovery actions are defined in [Spaces analytics](system-analytics/multi-project-spaces.md#authority-lock-order-and-refusal-contract), [discussion analytics](system-analytics/space-discussions.md#refusal-reason-taxonomy), and [coordinated release analytics](system-analytics/coordinated-release.md#refusal-reason-taxonomy).
+
+## OIDC and OAuth2 federation reasons (Implemented — ADR-231)
+
+OIDC/OAuth2 federation introduces **no new `MaisterError` code** (ADR-008 closed union). Route refusals reuse `UNAUTHORIZED` (403), `PRECONDITION` (409), and `CONFIG` (422/boot) with allow-listed `details.reason` tokens:
+
+| `details.reason` | Code / HTTP | Raised when | UI / Recovery action |
+| --- | --- | --- | --- |
+| `local_registration_disabled` | `UNAUTHORIZED` / 403 | `POST /api/auth/register` called while `MAISTER_AUTH_LOCAL_REGISTRATION_ENABLED` resolves to `false`. | Sign in with a configured SSO provider or ask an administrator to enable local registration. |
+| `admin_user_role_idp_managed` | `PRECONDITION` / 409 | `PATCH /api/admin/users/{userId}` attempts to edit `role` while `users.role_managed_by_provider` names an active `sync_on_login` provider. | Update the user's role in the identity provider; admin role selector stays locked. |
+| `admin_user_password_idp_managed` | `PRECONDITION` / 409 | `PATCH /api/admin/users/{userId}` attempts to set `password` or `mustChangePassword` on an OIDC-only account (`password_hash IS NULL`). | Credentials are managed by the identity provider; password reset controls are hidden. |
+| `local_auth_disabled` | `PRECONDITION` / 409 | `PATCH /api/admin/users/{userId}` attempts a password or rotation edit for an account with a local password while local sign-in is disabled. | Password controls become available when local sign-in resumes. |
+| `project_member_idp_managed` | `PRECONDITION` / 409 | `PATCH` or `DELETE /api/projects/{slug}/members/{memberId}` targets a membership whose `managed_by_provider` names an active `sync_on_login` provider. | Update the user's group/role mapping in the identity provider; manual edit/remove controls are locked. |
+
+Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group_required`, `role_required`, `account_not_provisioned`, `link_conflict`, `email_unverified`, `email_conflict`, `email_missing`, `session_revoked`, `oidc_error`) and Back-Channel Logout `400`/`404` responses are defined in [OIDC federation analytics](system-analytics/oidc-federation.md#refusal-and-precondition-allow-list-implemented).
+
+## Structured Ask and run evidence (ADR-232)
+
+| Reason or boundary | Result | Recovery |
+| --- | --- | --- |
+| `json_body_too_large` | HTTP 413 when a tagged answer envelope exceeds 32 KiB of UTF-8 JSON. | Shorten the answer or its note. |
+| `structured_ask_option_unavailable` | A dynamic choice became unavailable under current catalog authority. | Search again and select a current result. |
+| `human_hitl_session_only` | HTTP 403 for a new personal-token Human answer when the instance requires a browser session. | Answer with an authorized browser session. |
+| `stale_source` | A pinned run reference or a schema continuation can no longer resolve its original authorized data. | Reopen the question and use the current context. |
+| `artifact_revision_unsealed` | HTTP 409 because retained file artifact text has no captured revision. | Inspect the available artifact metadata. |

@@ -1,0 +1,43 @@
+# MAIster — optional LOCAL DEVELOPMENT & TESTING Keycloak OIDC overlay (ADR-231).
+#
+# WARNING: This file runs Keycloak in `start-dev` mode with embedded H2 storage
+# (no second Postgres container) and plain HTTP on loopback. It is for local
+# development and integration testing ONLY — never use `start-dev` in production.
+#
+# Usage:
+#   Standalone: docker compose -f compose.keycloak.yml up -d
+#   Layered:    docker compose -f compose.yml -f compose.keycloak.yml up -d
+#
+# Pair with `deploy/keycloak/.env.keycloak.example` in your host web `.env`.
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.2.5
+    command:
+      - start-dev
+      - --import-realm
+      - --health-enabled=true
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/keycloak/realm-maister.json:/opt/keycloak/data/import/realm-maister.json:ro
+    extra_hosts:
+      # Enables Keycloak Back-Channel Logout delivery to host-run MAIster (:3000).
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+    restart: unless-stopped

@@ -3,6 +3,7 @@
 import type { AccountStatus, GlobalRole, ProjectRole } from "@/lib/db/schema";
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useState, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -25,15 +26,26 @@ export interface AdminUserProjectRow {
   slug: string;
 }
 
+export interface AdminUserProviderItem {
+  id: string;
+  name: string;
+}
+
 export interface AdminUserRow {
   createdAt: string;
   email: string;
+  hasLocalPassword?: boolean;
   id: string;
+  isRoleIdpManaged?: boolean;
   lastLoginAt: string | null;
   mustChangePassword: boolean;
   name: string | null;
   projects: AdminUserProjectRow[];
+  providerItems?: AdminUserProviderItem[];
+  providers?: string[];
   role: GlobalRole;
+  roleManagedByProvider?: string | null;
+  roleManagedByProviderName?: string | null;
   status: AccountStatus;
   statusUpdatedAt: string | null;
   statusUpdatedBy: string | null;
@@ -53,6 +65,7 @@ export interface AdminUsersFilters {
 
 export interface AdminUsersTableProps {
   filters: AdminUsersFilters;
+  localLoginEnabled?: boolean;
   page: number;
   perPage: number;
   projectOptions: ProjectOption[];
@@ -82,6 +95,7 @@ function formatDateShort(iso: string | null, fallback: string): string {
 
 export function AdminUsersTable({
   filters,
+  localLoginEnabled = true,
   page,
   perPage,
   projectOptions,
@@ -143,6 +157,7 @@ export function AdminUsersTable({
             variant="primary"
             onClick={() => setCreating(true)}
           >
+            <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             {t("newUser")}
           </Button>
         </div>
@@ -237,17 +252,32 @@ export function AdminUsersTable({
                 </td>
               </tr>
             ) : (
-              users.map((user) => (
-                <UserRow
-                  key={user.id}
-                  editLabel={t("edit")}
-                  neverLabel={t("neverLoggedIn")}
-                  roleLabel={t(`role.${user.role}`)}
-                  statusLabel={t(`status.${user.status}`)}
-                  user={user}
-                  onEdit={() => setEditing(user)}
-                />
-              ))
+              users.map((user) => {
+                const roleProviderLabel =
+                  user.roleManagedByProviderName ?? user.roleManagedByProvider;
+
+                return (
+                  <UserRow
+                    key={user.id}
+                    editLabel={t("edit")}
+                    neverLabel={t("neverLoggedIn")}
+                    roleLabel={t(`role.${user.role}`)}
+                    roleManagedHint={
+                      user.isRoleIdpManaged && roleProviderLabel
+                        ? t("roleManagedHint", { provider: roleProviderLabel })
+                        : null
+                    }
+                    roleManagedLabel={
+                      user.isRoleIdpManaged && roleProviderLabel
+                        ? t("roleSyncedBy", { provider: roleProviderLabel })
+                        : null
+                    }
+                    statusLabel={t(`status.${user.status}`)}
+                    user={user}
+                    onEdit={() => setEditing(user)}
+                  />
+                );
+              })
             )}
           </tbody>
         </table>
@@ -270,6 +300,7 @@ export function AdminUsersTable({
 
       {editing ? (
         <UserEditModal
+          localLoginEnabled={localLoginEnabled}
           user={editing}
           onClose={() => setEditing(null)}
           onSaved={() => startTransition(() => router.refresh())}
@@ -278,6 +309,7 @@ export function AdminUsersTable({
 
       {creating ? (
         <UserCreateModal
+          localLoginEnabled={localLoginEnabled}
           onClose={() => setCreating(false)}
           onSaved={() => startTransition(() => router.refresh())}
         />
@@ -289,6 +321,8 @@ export function AdminUsersTable({
 function UserRow({
   user,
   roleLabel,
+  roleManagedHint,
+  roleManagedLabel,
   statusLabel,
   neverLabel,
   editLabel,
@@ -298,11 +332,16 @@ function UserRow({
   neverLabel: string;
   onEdit: () => void;
   roleLabel: string;
+  roleManagedHint: string | null;
+  roleManagedLabel: string | null;
   statusLabel: string;
   user: AdminUserRow;
 }): ReactElement {
   const shownProjects = user.projects.slice(0, 3);
   const overflow = user.projects.length - shownProjects.length;
+  const providerItems =
+    user.providerItems ??
+    (user.providers ?? []).map((id) => ({ id, name: id }));
 
   return (
     <tr className="border-b border-line align-middle last:border-b-0">
@@ -313,6 +352,15 @@ function UserRow({
         <div className="max-w-[280px] truncate font-mono text-[10.5px] tracking-[0.03em] text-mute">
           {user.email}
         </div>
+        {providerItems.length > 0 ? (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {providerItems.map((provider) => (
+              <StatusChip key={provider.id} title={provider.id} tone="muted">
+                {provider.name}
+              </StatusChip>
+            ))}
+          </div>
+        ) : null}
       </td>
       <td className="px-4 py-3.5">
         <StatusChip
@@ -328,7 +376,17 @@ function UserRow({
         </StatusChip>
       </td>
       <td className="px-4 py-3.5">
-        <StatusChip tone="muted">{roleLabel}</StatusChip>
+        <div className="flex flex-col items-start gap-1">
+          <StatusChip tone="muted">{roleLabel}</StatusChip>
+          {roleManagedLabel ? (
+            <span
+              className="font-mono text-[9.5px] text-mute"
+              title={roleManagedHint ?? undefined}
+            >
+              {roleManagedLabel}
+            </span>
+          ) : null}
+        </div>
       </td>
       <td className="px-4 py-3.5">
         {user.projects.length === 0 ? (

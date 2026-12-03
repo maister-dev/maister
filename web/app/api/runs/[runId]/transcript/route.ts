@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { peekQuery, peekResponse, parsePeekRunId } from "@/lib/runs/peek-http";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
@@ -16,6 +17,10 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { getRunDetail } from "@/lib/queries/run";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import {
   getAgentRunTranscript,
   getRunNodeTranscript,
@@ -49,6 +54,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     const status =
       err.code === "PRECONDITION" && err.details?.reason === "run_unavailable"
@@ -144,10 +152,24 @@ export async function GET(
       (detail as { runKind?: string } | null)?.runKind === "librarian" ||
       (detail as { runKind?: string } | null)?.runKind === "space_librarian"
     ) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    if (detail?.projectId) {
+    const authorizeScratchRead =
+      detail?.runKind === "scratch"
+        ? () =>
+            authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              user.id,
+              "readRepoFiles",
+              { authMode: "session" },
+            )
+        : undefined;
+
+    if (authorizeScratchRead) {
+      await authorizeScratchRead();
+    } else if (detail?.projectId) {
       await requireProjectAction(detail.projectId, "readRepoFiles");
     } else if (detail && detail.projectId === null) {
       const access = await authorizePeekRun(user.id, runId);
@@ -206,6 +228,7 @@ export async function GET(
       const transcript = await getAgentRunTranscript(runId);
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+      await authorizeScratchRead?.();
 
       const blocks =
         transcript.messages.length > 0
@@ -266,6 +289,7 @@ export async function GET(
     const transcript = await getRunNodeTranscript(runId, nodeId);
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
+    await authorizeScratchRead?.();
 
     const rawMessages = transcript?.messages ?? [];
     const blocks =

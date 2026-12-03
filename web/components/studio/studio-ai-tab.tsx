@@ -102,8 +102,7 @@ export function StudioAiTab({
   const [selectedRunnerId, setSelectedRunnerId] = useState<string>("");
   const [loadingRunners, setLoadingRunners] = useState(true);
 
-  // Change-tick only (retain:false): the run's SSE stream signals assistant
-  // activity. We re-read dialogStatus on each tick to drive busy/refresh.
+  // Share the run's activity stream with the conversation and editor.
   const stream = useRunStream(runId, { retain: false });
   const { eventCount } = stream;
   const adapter = useMemo<AdapterId>(
@@ -203,26 +202,16 @@ export function StudioAiTab({
     };
   }, [packageId, t]);
 
-  const refreshStatus = useCallback(async (): Promise<void> => {
-    if (!runId) return;
+  const reportHeader = useCallback(
+    (info: ScratchHeaderInfo | null): void => {
+      onBusyChange(info?.status === "Running" || info?.status === "Starting");
+      onHeaderInfo?.(info);
+    },
+    [onBusyChange, onHeaderInfo],
+  );
 
-    try {
-      const res = await fetch(`/api/scratch-runs/${runId}`);
-
-      if (!res.ok) return;
-      const detail = (await res.json()) as {
-        scratch?: { dialogStatus?: string };
-      };
-      const status = detail.scratch?.dialogStatus;
-
-      onBusyChange(status === "Running" || status === "Starting");
-    } catch {
-      /* a transient read failure leaves the last-known busy state */
-    }
-  }, [runId, onBusyChange]);
-
-  // On each assistant stream event: bump the editor refresh (writes may have
-  // landed) and re-read the run's busy state. A new run also kicks one refresh.
+  // The conversation publishes the busy state from its own detail snapshot.
+  // Stream ticks also invalidate the working directory shown in the editor.
   const lastTickRef = useRef(0);
 
   useEffect(() => {
@@ -230,8 +219,7 @@ export function StudioAiTab({
     if (eventCount === lastTickRef.current) return;
     lastTickRef.current = eventCount;
     onActivity();
-    void refreshStatus();
-  }, [eventCount, runId, onActivity, refreshStatus]);
+  }, [eventCount, runId, onActivity]);
 
   // Turn end (run gone / tab closed) must not strand the editor read-only.
   useEffect(() => {
@@ -413,7 +401,7 @@ export function StudioAiTab({
               runId={runId}
               sendDisabledReason={sendDisabledReason}
               onBeforeSend={onBeforeSend}
-              onHeaderInfo={onHeaderInfo}
+              onHeaderInfo={reportHeader}
               onMessageSettled={onActivity}
             />
           </RunStreamValueProvider>

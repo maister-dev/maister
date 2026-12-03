@@ -2,6 +2,7 @@ import "server-only";
 
 import type { ExecutionEvent } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
+import type { InspectorProjection } from "@/lib/runs/peek-stream-contract";
 import type { ContextSnapshot } from "@/lib/runs/context-snapshot";
 
 import { and, asc, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
@@ -34,7 +35,12 @@ import {
   shouldReplayRunStream,
   streamReadyEvent,
 } from "@/lib/runs/stream-options";
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 
 const log = pino({
@@ -209,12 +215,13 @@ type CanonicalRunEvent = Pick<
 > & {
   payloadIsNull: boolean;
   contextUsageOnly?: boolean;
+  inspector?: InspectorProjection | null;
 };
 
 async function readCanonicalRunEvents(
   runId: string,
   afterSequence: bigint,
-  context: boolean,
+  options: { context: boolean; inspector: boolean },
 ): Promise<CanonicalRunEvent[]> {
   const db = getDb() as unknown as Db;
   const baseColumns = {
@@ -225,7 +232,7 @@ async function readCanonicalRunEvents(
     hostSessionId: executionEvents.hostSessionId,
     payloadIsNull: sql<boolean>`${executionEvents.payload} IS NULL`,
   };
-  const columns = context
+  const columns = options.context
     ? {
         ...baseColumns,
         contextUsageOnly: contextUsageOnlySql({
@@ -236,7 +243,14 @@ async function readCanonicalRunEvents(
     : baseColumns;
 
   return db
-    .select(columns)
+    .select(
+      options.inspector
+        ? {
+            ...columns,
+            inspector: sql<InspectorProjection | null>`public.maister_run_inspector_event_kind(${executionEvents.eventType}, ${executionEvents.payload})`,
+          }
+        : columns,
+    )
     .from(executionEvents)
     .where(
       and(
@@ -265,6 +279,7 @@ function buildCanonicalBrowserEvent(
         : String(event.occurredAt),
     hostSessionId: event.hostSessionId ?? null,
     ...(contextUsageOnly ? { contextUsageOnly: true } : {}),
+    ...(event.inspector ? { inspector: event.inspector } : {}),
   };
 }
 
@@ -288,6 +303,7 @@ function canonicalRunEventStream(input: {
   replayCursor: bigint | null;
   startedAt: number;
   context: boolean;
+  inspector: boolean;
 }): Response {
   const cancellation = new AbortController();
   const signal = AbortSignal.any([input.req.signal, cancellation.signal]);
@@ -319,6 +335,7 @@ function canonicalRunEventStream(input: {
           // The client may have aborted while a database read completed.
         }
       };
+      const isScratch = input.run.runKind === "scratch";
       const verifyStreamAuth = async (): Promise<void> => {
         const now = Date.now();
         const elapsedMs = now - lastAuthCheck;
@@ -327,11 +344,20 @@ function canonicalRunEventStream(input: {
           await assertCompanyRunReadAccess(getDb(), input.userId, input.run.id);
         } else {
           if (input.run.projectId) {
-            await requireProjectRoleForUser(
-              input.userId,
-              input.run.projectId,
-              "viewer",
-            );
+            if (isScratch) {
+              await authorizeProjectScratchRun(
+                getDb(),
+                input.run.id,
+                input.userId,
+                "readScratchRun",
+              );
+            } else {
+              await requireProjectRoleForUser(
+                input.userId,
+                input.run.projectId,
+                "viewer",
+              );
+            }
           } else {
             await requireActiveUserById(input.userId);
           }
@@ -364,7 +390,7 @@ function canonicalRunEventStream(input: {
           const events = await readCanonicalRunEvents(
             input.run.id,
             cursor,
-            input.context,
+            input,
           );
           let context: ContextSnapshot | null = null;
           let attemptContext: ContextSnapshot | null = null;
@@ -465,7 +491,7 @@ function canonicalRunEventStream(input: {
           }
 
           if (
-            (governed && hasOutgoing) ||
+            ((governed || isScratch) && hasOutgoing) ||
             (isTerminal && hasOutgoing) ||
             Date.now() - lastAuthCheck >= AUTH_RECHECK_INTERVAL_MS
           ) {
@@ -651,10 +677,7 @@ export async function GET(
   const run = await loadRunLite(runId);
 
   if (!run || run.runKind === "space_librarian") {
-    return NextResponse.json(
-      { code: "PRECONDITION", message: `run not found: ${runId}` },
-      { status: 404 },
-    );
+    return runUnavailableTo404(unavailableScratchRun())!;
   }
 
   // Derive ownership from the retained Run; company reads require explicit current grants.
@@ -662,7 +685,20 @@ export async function GET(
     if (run.companyId) {
       await assertCompanyRunReadAccess(getDb(), sessionUser.id, runId);
     } else if (run.projectId) {
-      await requireProjectRoleForUser(sessionUser.id, run.projectId, "viewer");
+      if (run.runKind === "scratch") {
+        await authorizeProjectScratchRun(
+          getDb(),
+          runId,
+          sessionUser.id,
+          "readScratchRun",
+        );
+      } else {
+        await requireProjectRoleForUser(
+          sessionUser.id,
+          run.projectId,
+          "viewer",
+        );
+      }
     } else {
       await assertLocalPackageAssistantActor(run, sessionUser.id, {
         requireLock: false,
@@ -674,6 +710,9 @@ export async function GET(
       runId,
     );
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
     if (isMaisterError(err)) {
       const status =
         (err.details?.reason === "run_unavailable" ? 404 : null) ??
@@ -726,6 +765,7 @@ export async function GET(
     replayEvents,
     replayCursor,
     startedAt,
-    context: new URL(req.url).searchParams.get("context") === "1",
+    context: req.nextUrl.searchParams.get("context") === "1",
+    inspector: req.nextUrl.searchParams.get("inspector") === "1",
   });
 }

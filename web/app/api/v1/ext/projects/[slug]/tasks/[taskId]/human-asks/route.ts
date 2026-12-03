@@ -7,7 +7,10 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
-import { humanAskBodySchema } from "@/lib/services/agent-question-contract";
+import {
+  humanAskBodySchema,
+  humanAskSchemaIssues,
+} from "@/lib/services/agent-question-contract";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
@@ -78,11 +81,11 @@ export async function POST(
           {
             code: "CONFIG",
             message:
-              "Invalid Human-ask body: schema must use MAIster form schema {schemaVersion:1,fields:[{name,type,required?,options?}]}, not JSON Schema",
+              "Invalid Human-ask body: schema must use MAIster form schema or Structured Ask v1",
             details: {
               reason: "human_ask_body_invalid",
               format: "form_schema_v1",
-              issues: parsed.error.issues
+              issues: humanAskSchemaIssues(parsed.error)
                 .slice(0, 16)
                 .map(({ path, code }) => ({
                   path,

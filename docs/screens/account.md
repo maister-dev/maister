@@ -5,7 +5,6 @@
 - **Source:** `web/app/(app)/account/page.tsx`,
   `web/app/(app)/account/actions.ts`,
   `web/app/(app)/account/password/page.tsx`,
-  `web/app/(app)/account/password/actions.ts`,
   `web/components/account/profile-form.tsx`,
   `web/components/account/password-form.tsx`.
   Personal-token source:
@@ -56,9 +55,11 @@ flowchart TD
 ## Layout & regions
 
 - **Header**: compact account eyebrow, title, short description, and
-  "Change password" action.
+  "Change password" action (hidden for OIDC-only accounts with `password_hash IS NULL` or when `MAISTER_AUTH_LOCAL_ENABLED=false`; Implemented — ADR-231).
+- **Notifications section**: push-notification preferences.
 - **Profile section**: existing display-name form, read-only email, and global
-  role badge. This remains first.
+  role badge.
+- **Connected Identity Providers section (Implemented — ADR-231)**: displays linked external providers (`providerName`, `providerEmail ?? providerUsername ?? providerId`, `lastSyncedAt`, role-sync badge). `/account/password` shows a provider-managed or local-auth-disabled notice and refuses password writes when unavailable.
 - **Personal API tokens section**: appears below Profile. It has a compact
   header, primary "New token" action, table-first body, and no marketing copy.
   The table columns are name, prefix, capability summary, human HITL capability,
@@ -102,8 +103,7 @@ stateDiagram-v2
 
 ## Data & APIs
 
-- Profile update: `web/app/(app)/account/actions.ts`.
-- Password update: `web/app/(app)/account/password/actions.ts`.
+- Profile & password update: `web/app/(app)/account/actions.ts`.
 - Personal token list/create: `GET/POST /api/account/tokens`.
 - Personal token revoke: `DELETE /api/account/tokens/{tokenId}`.
 - Token behavior and authz:

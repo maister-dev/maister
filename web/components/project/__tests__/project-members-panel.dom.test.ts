@@ -132,3 +132,85 @@ it("UT-UIB-13 submits the selected role through the existing member mutation", a
   );
   expect(refresh).toHaveBeenCalledOnce();
 });
+
+it("shows synced provider badge and disables role/remove buttons only when isIdpManaged is true, and uses localized API errors", async () => {
+  act(() =>
+    root.render(
+      createElement(ProjectMembersPanel, {
+        slug: "fixture",
+        canManage: true,
+        selfUserId: "admin-1",
+        members: [
+          {
+            addedBy: "oidc:keycloak",
+            createdAt: "2026-01-01T00:00:00Z",
+            email: "synced@example.test",
+            memberId: "member-idp",
+            name: "Synced User",
+            role: "member",
+            userId: "user-idp",
+            managedByProvider: "keycloak",
+            managedByProviderName: "Corporate Keycloak",
+            isIdpManaged: true,
+          },
+          {
+            addedBy: "oidc:legacy",
+            createdAt: "2026-01-01T00:00:00Z",
+            email: "stale@example.test",
+            memberId: "member-stale",
+            name: "Stale Provider User",
+            role: "member",
+            userId: "user-stale",
+            managedByProvider: "removed-idp",
+            isIdpManaged: false,
+          },
+        ],
+      }),
+    ),
+  );
+
+  // Active IdP-managed row shows badge with human-friendly name and disables buttons with full sr-only hint
+  const badges = host.querySelectorAll('[data-testid="idp-managed-badge"]');
+
+  expect(badges).toHaveLength(1);
+  const changeBtn = findButton(host, "changeRole · Synced User");
+  const removeBtn = findButton(host, "remove · Synced User");
+
+  expect(changeBtn.disabled).toBe(true);
+  expect(removeBtn.disabled).toBe(true);
+  const hintId = changeBtn.getAttribute("aria-describedby");
+
+  expect(hintId).toBe("idp-hint-member-idp");
+  expect(removeBtn.getAttribute("aria-describedby")).toBe(hintId);
+  const srHint = host.querySelector(`#${hintId}`);
+
+  expect(srHint).not.toBeNull();
+  expect(srHint?.className).toContain("sr-only");
+
+  // Stale managedByProvider with isIdpManaged=false does NOT show badge or disable buttons
+  const staleChangeBtn = findButton(host, "changeRole · Stale Provider User");
+  const staleRemoveBtn = findButton(host, "remove · Stale Provider User");
+
+  expect(staleChangeBtn.disabled).toBe(false);
+  expect(staleRemoveBtn.disabled).toBe(false);
+
+  // Unknown server error never leaks raw body.message into the dialog alert
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ code: "INTERNAL", message: "raw internal secret" }),
+          { status: 500, headers: { "content-type": "application/json" } },
+        ),
+    ),
+  );
+
+  const { dialog } = await open("remove · Stale Provider User");
+
+  await act(async () => findButton(dialog, "remove").click());
+  const alert = dialog.querySelector('[role="alert"]');
+
+  expect(alert?.textContent).not.toContain("raw internal secret");
+  expect(alert?.textContent).toBe("requestFailed");
+});

@@ -52,6 +52,7 @@ docs/screens/
     add-project.md   # /projects/new add-project form
     project-settings-git.md # /projects/:slug?tab=settings Git section (block)
   inbox.md           # /inbox
+  login.md           # /login local credentials, registration, and OIDC/GitHub SSO
   account.md         # /account personal profile, password, personal API tokens
   admin-users.md     # /admin/users account management (admin)
   mcps.md            # /mcps (admin)
@@ -133,7 +134,7 @@ flowchart TD
     Rail --> Work["work /work — cross-project work table"]
     Rail --> Activity["activity /activity — cross-project feed"]
     Rail --> Inbox["Inbox /inbox — needs-you HITL plus mentions"]
-    Rail --> Knowledge["Memory & Knowledge /knowledge — records, reviews, memory (ADR-233 Designed)"]
+    Rail --> Knowledge["Memory & Knowledge /knowledge — records, reviews, memory (ADR-235 Implemented)"]
     Settings --> CompanyAccess["Company access /settings/company-grants — explicit authority"]
     Rail --> FlowStudio["Flow Studio /studio"]
     Desk --> Work
@@ -161,7 +162,7 @@ flowchart TD
     Board --> Evaluations["projects/project-evaluations /projects/SLUG/evaluations"]
     Board --> SettingsGit["projects/project-settings-git /projects/SLUG?tab=settings — admin/owner"]
     Board --> SettingsAgents["projects/project-settings-agents /projects/SLUG?tab=settings — Implemented (ADR-106)"]
-    Board --> ProjectBrain["projects/project-brain /projects/SLUG?tab=brain — available after Brain schema applied (ADR-232 Designed)"]
+    Board --> ProjectBrain["projects/project-brain /projects/SLUG?tab=brain — available after Brain schema applied (ADR-234 Implemented)"]
     Board --> McpHub["projects/project-mcps-hub /projects/SLUG?tab=mcps — Designed (ADR-129)"]
     Board --> SettingsBrain["projects/project-settings-brain /projects/SLUG?tab=settings — Implemented (ADR-127/128)"]
     Settings --> SettingsBrainAdmin["settings-brain — Admin Brain settings"]
@@ -191,6 +192,7 @@ flowchart TD
 | [`work.md`](work.md) | Cross-project work table | `/work` | Implemented (ADR-170, ADR-174) |
 | [`activity.md`](activity.md) | Cross-project activity feed + read cursor | `/activity` | Implemented (ADR-169, ADR-171) |
 | [`inbox.md`](inbox.md) | Unified inbox | `/inbox` | Implemented (WI-1) |
+| [`login.md`](login.md) | Login and registration (local credentials + OIDC/OAuth2 SSO) | `/login` | Implemented (local + OIDC/SSO, ADR-231) |
 | [`account.md`](account.md) | Account settings (profile, password, personal API tokens) | `/account` | Implemented profile/password; personal API tokens Implemented |
 | [`mcps.md`](mcps.md) | Platform MCP catalog (admin) | `/mcps` | Implemented (WI-2) |
 | [`observatory.md`](observatory.md) | Observatory (delivery attribution, cost/budget, flow-ledger process metrics) | `/observatory`, `/projects/{slug}/observatory` | Existing panels and ADR-134 additions Implemented |
@@ -215,7 +217,7 @@ flowchart TD
 | [`projects/project-settings-git.md`](projects/project-settings-git.md) | Project Settings → Git (remotes and reviewed configuration commits) | `/projects/{slug}?tab=settings` | Implemented (ADR-194) |
 | [`projects/project-settings-agents.md`](projects/project-settings-agents.md) | Project Settings → Agents (attach/enable, triggers, runner + autonomy policy) | `/projects/{slug}?tab=settings` | Implemented (ADR-106) |
 | [`projects/project-settings-brain.md`](projects/project-settings-brain.md) | Project Settings → Brain (enablement, home resolution, projection flow) | `/projects/{slug}?tab=settings` | Implemented (ADR-127/128) |
-| [`projects/project-brain.md`](projects/project-brain.md) | Project Brain (memory search, sources, proposals) | `/projects/{slug}?tab=brain` when Brain schema is applied (ADR-232 Designed) | Implemented (ADR-127/128) |
+| [`projects/project-brain.md`](projects/project-brain.md) | Project Brain (memory search, sources, proposals) | `/projects/{slug}?tab=brain` when Brain schema is applied (ADR-234 Implemented) | Implemented (ADR-127/128) |
 | [`studio/README.md`](studio/README.md) | Flow Studio redesign (area design: overview · sources · packages · package detail · editor · local workspace) | `/studio/*` | Implemented; standalone artifact pickers / move-to-package planned |
 | [`studio/sources.md`](studio/sources.md) | Package sources (admin: kind toggle git/local, local-path validation, per-source base branch, re-check) | `/studio/sources` | Implemented (Phase A); kinds/base-branch/re-check ADR-132 |
 | [`studio/package-viewer.md`](studio/package-viewer.md) | Package viewer (BoM tabs, wide flow previews, flow/skill/agent detail) | `/studio/packages/{ref}` | Implemented |

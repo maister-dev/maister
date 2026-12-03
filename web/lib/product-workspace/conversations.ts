@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
@@ -22,8 +23,10 @@ import {
   runs,
   scratchRuns,
   tasks,
+  users,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "product-conversations",
@@ -83,16 +86,71 @@ function decodeCursor(cursor: string): ConversationCursor {
   }
 }
 
+export function authorInitials(
+  name: string | null,
+  email: string | null,
+): string | null {
+  const trimmedName = name?.trim() || null;
+  const trimmedEmail = email?.trim() || null;
+  const source = trimmedName ?? trimmedEmail;
+
+  if (!source) return null;
+  const parts = source.split(/[\s@.]+/).filter(Boolean);
+
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+export function authorDisplayFields(
+  viewerId: string,
+  row: {
+    authorUserId: string | null;
+    authorRawName: string | null;
+    authorEmail: string | null;
+  },
+): {
+  isOwn: boolean;
+  authorName: string | null;
+  authorInitials: string | null;
+} {
+  const trimmedName = row.authorRawName?.trim() || null;
+  const trimmedEmail = row.authorEmail?.trim() || null;
+  const authorName =
+    row.authorUserId === null ? null : (trimmedName ?? trimmedEmail ?? null);
+
+  return {
+    isOwn: row.authorUserId !== null && row.authorUserId === viewerId,
+    authorName,
+    authorInitials:
+      row.authorUserId === null
+        ? null
+        : authorInitials(trimmedName, trimmedEmail),
+  };
+}
+
 export interface ProjectConversation {
   id: string;
   title: string | null;
   href: string;
   task: { key: string; href: string } | null;
+  visibility: ScratchVisibility | null;
+  isOwn: boolean;
+  authorName: string | null;
+  authorInitials: string | null;
 }
 
 export interface ConversationPage {
   items: ProjectConversation[];
   next: string | null;
+}
+
+export interface ArchivedProjectConversationGroup {
+  projectId: string;
+  projectName: string;
+  projectSlug: string;
+  items: ProjectConversation[];
 }
 
 export async function getProjectConversations(
@@ -133,6 +191,12 @@ export async function getProjectConversations(
       taskNumber: tasks.number,
       taskKey: projects.taskKey,
       slug: projects.slug,
+      visibility: scratchRuns.visibility,
+      authorUserId: sql<
+        string | null
+      >`COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+      authorRawName: users.name,
+      authorEmail: users.email,
     })
     .from(runs)
     .innerJoin(
@@ -140,6 +204,10 @@ export async function getProjectConversations(
       and(eq(runs.projectId, projects.id), isNull(projects.archivedAt)),
     )
     .leftJoin(scratchRuns, eq(runs.id, scratchRuns.runId))
+    .leftJoin(
+      users,
+      sql`${users.id} = COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+    )
     .leftJoin(
       tasks,
       and(
@@ -159,6 +227,7 @@ export async function getProjectConversations(
         eq(runs.projectId, projectId),
         isNull(runs.companyId),
         isNull(runs.localPackageId),
+        scratchRunVisibleSql(viewer.id),
         archived
           ? isNotNull(productRunArchives.runId)
           : isNull(productRunArchives.runId),
@@ -195,6 +264,8 @@ export async function getProjectConversations(
       title: row.title,
       href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
       task,
+      visibility: row.kind === "scratch" ? (row.visibility ?? null) : null,
+      ...authorDisplayFields(viewer.id, row),
     });
     if (items.length === limit) break;
   }
@@ -256,6 +327,12 @@ export async function loadProjectConversationSummaries(
       taskNumber: tasks.number,
       taskKey: projects.taskKey,
       slug: projects.slug,
+      visibility: scratchRuns.visibility,
+      authorUserId: sql<
+        string | null
+      >`COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+      authorRawName: users.name,
+      authorEmail: users.email,
     })
     .from(runs)
     .innerJoin(
@@ -263,6 +340,10 @@ export async function loadProjectConversationSummaries(
       and(eq(runs.projectId, projects.id), isNull(projects.archivedAt)),
     )
     .leftJoin(scratchRuns, eq(runs.id, scratchRuns.runId))
+    .leftJoin(
+      users,
+      sql`${users.id} = COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+    )
     .leftJoin(
       tasks,
       and(
@@ -282,6 +363,7 @@ export async function loadProjectConversationSummaries(
         inArray(runs.projectId, projectIds),
         isNull(runs.companyId),
         isNull(runs.localPackageId),
+        scratchRunVisibleSql(viewerId),
         isNull(productRunArchives.runId),
       ),
     )
@@ -316,8 +398,132 @@ export async function loadProjectConversationSummaries(
               key: `${row.taskKey}-${row.taskNumber}`,
               href: `/projects/${row.slug}/tasks/${row.taskNumber}`,
             },
+      visibility: row.kind === "scratch" ? (row.visibility ?? null) : null,
+      ...authorDisplayFields(viewerId, row),
     });
   }
 
   return result;
+}
+
+export async function getArchivedProjectConversations(
+  limit = 100,
+): Promise<ArchivedProjectConversationGroup[]> {
+  const viewer = await requireActiveSession();
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: runs.id,
+      projectId: projects.id,
+      projectName: projects.name,
+      projectSlug: projects.slug,
+      kind: runs.runKind,
+      governed: runDisclosureGovernedSql({
+        id: sql`${runs.id}`,
+        knowledgeAccess: sql`${runs.knowledgeAccess}`,
+        resultContract: sql`${runs.resultContract}`,
+      }),
+      title: sql<string | null>`coalesce(${scratchRuns.name}, ${tasks.title})`,
+      taskNumber: tasks.number,
+      taskKey: projects.taskKey,
+      visibility: scratchRuns.visibility,
+      authorUserId: sql<
+        string | null
+      >`COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+      authorRawName: users.name,
+      authorEmail: users.email,
+    })
+    .from(productRunArchives)
+    .innerJoin(runs, eq(productRunArchives.runId, runs.id))
+    .innerJoin(
+      projects,
+      and(eq(runs.projectId, projects.id), isNull(projects.archivedAt)),
+    )
+    .leftJoin(scratchRuns, eq(runs.id, scratchRuns.runId))
+    .leftJoin(
+      users,
+      sql`${users.id} = COALESCE(${scratchRuns.createdByUserId}, ${runs.createdByUserId})`,
+    )
+    .leftJoin(
+      tasks,
+      and(
+        eq(tasks.projectId, projects.id),
+        sql`${tasks.id} = COALESCE(${scratchRuns.linkedTaskId}, ${runs.taskId})`,
+      ),
+    )
+    .where(
+      and(
+        eq(productRunArchives.userId, viewer.id),
+        isNull(runs.companyId),
+        isNull(runs.localPackageId),
+        scratchRunVisibleSql(viewer.id),
+      ),
+    )
+    .orderBy(desc(productRunArchives.archivedAt), desc(runs.id))
+    .limit(limit);
+
+  if (rows.length === 0) return [];
+
+  const uniqueProjectIds = [...new Set(rows.map((row) => row.projectId))];
+  const accessChecks = await Promise.allSettled(
+    uniqueProjectIds.map((projectId) =>
+      requireProjectAction(projectId, "readRepoFiles").then(() => projectId),
+    ),
+  );
+  const allowedProjects = new Set<string>();
+
+  for (const check of accessChecks) {
+    if (check.status === "fulfilled") allowedProjects.add(check.value);
+  }
+
+  const permittedRows = rows.filter((row) =>
+    allowedProjects.has(row.projectId),
+  );
+  const governedIds = permittedRows
+    .filter((row) => row.governed)
+    .map((row) => row.id);
+  const readable = governedIds.length
+    ? await readableKnowledgeRunIds(
+        db,
+        { kind: "user", userId: viewer.id },
+        governedIds,
+      )
+    : new Set<string>();
+
+  const groups = new Map<string, ArchivedProjectConversationGroup>();
+
+  for (const row of permittedRows) {
+    if (row.governed && !readable.has(row.id)) continue;
+
+    let group = groups.get(row.projectId);
+
+    if (!group) {
+      group = {
+        projectId: row.projectId,
+        projectName: row.projectName,
+        projectSlug: row.projectSlug,
+        items: [],
+      };
+      groups.set(row.projectId, group);
+    }
+
+    group.items.push({
+      id: row.id,
+      title: row.title,
+      href: `/${row.kind === "scratch" ? "scratch-runs" : "runs"}/${row.id}`,
+      task:
+        row.taskNumber === null
+          ? null
+          : {
+              key: `${row.taskKey}-${row.taskNumber}`,
+              href: `/projects/${row.projectSlug}/tasks/${row.taskNumber}`,
+            },
+      visibility: row.kind === "scratch" ? (row.visibility ?? null) : null,
+      ...authorDisplayFields(viewer.id, row),
+    });
+  }
+
+  return [...groups.values()].sort((a, b) =>
+    a.projectName.localeCompare(b.projectName),
+  );
 }

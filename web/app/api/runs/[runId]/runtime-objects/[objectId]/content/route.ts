@@ -4,6 +4,8 @@ import { NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { httpStatusForAuthz, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
@@ -13,6 +15,10 @@ import {
   openRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
 import { authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { parseSingleByteRange } from "@/lib/http/single-byte-range";
 
@@ -27,6 +33,9 @@ function errorResponse(
   error: unknown,
   ids: { runId: string; objectId: string },
 ): NextResponse {
+  const unavailable = runUnavailableTo404(error);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(error)) {
     const reason = error.details?.reason;
 
@@ -97,13 +106,13 @@ export async function GET(
     const sessionUser = await requireActiveSession();
 
     if (!z.string().guid().safeParse(objectId).success) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
     const db = getDb();
     const loaded = await getRuntimeObjectForRun({ db, runId, objectId });
 
     if (!loaded) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
     await authorizeRuntimeObjectContentActor(loaded, sessionUser.id);
     const range = parseSingleByteRange(request.headers.get("range"), {
@@ -138,16 +147,26 @@ export async function GET(
     if (content.contentRange)
       headers.set("content-range", content.contentRange);
 
-    log.debug(
-      { runId, objectId, mediaClass: "opaque", policy: "attachment" },
-      "runtime object content served",
-    );
-
     const body = await protectRunKnowledgeStream(
       db,
       { kind: "user", userId: sessionUser.id },
       runId,
       content.body,
+      loaded.projectId && loaded.runKind === "scratch"
+        ? async () => {
+            await authorizeProjectScratchRun(
+              db,
+              runId,
+              sessionUser.id,
+              "readRepoFiles",
+            );
+          }
+        : undefined,
+    );
+
+    log.debug(
+      { runId, objectId, mediaClass: "opaque", policy: "attachment" },
+      "runtime object content served",
     );
 
     return new Response(body, {

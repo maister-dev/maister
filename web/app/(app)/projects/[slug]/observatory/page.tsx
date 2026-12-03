@@ -41,7 +41,7 @@ import {
   getNodeObservatoryDetail,
   getProjectObservatory,
 } from "@/lib/queries/observatory";
-import { getBoardData } from "@/lib/queries/board";
+import { getBoardTaskCount } from "@/lib/queries/board";
 import { getProjectBySlug } from "@/lib/queries/project";
 
 interface PageProps {
@@ -84,17 +84,25 @@ export default async function ProjectObservatoryPage({
   const displayRepoPath = formatProjectRepoPath(project.repoPath, reposRoot());
   const parsed = parseObservatorySearchParams(await searchParams);
   const { filters } = parsed;
+  const scopedFilters = {
+    ...filters,
+    viewer: { userId: user.id, globalRole: user.role },
+  };
   const current = { ...parsed.current, project: undefined };
-  const [observatory, board, brainIndexingAvailable] = await Promise.all([
-    getProjectObservatory(project.id, filters),
-    getBoardData(project.id),
+  const [observatory, boardCount, brainIndexingAvailable] = await Promise.all([
+    getProjectObservatory(project.id, scopedFilters),
+    getBoardTaskCount(project.id),
     isProjectBrainIndexingAvailable(project),
   ]);
   const nodeDetail =
     current.view === "quality" &&
     current.nodeId &&
     isFlowLedgerApplicable(current.runKind)
-      ? await getNodeObservatoryDetail(project.id, current.nodeId, filters)
+      ? await getNodeObservatoryDetail(
+          project.id,
+          current.nodeId,
+          scopedFilters,
+        )
       : null;
 
   return (
@@ -113,7 +121,7 @@ export default async function ProjectObservatoryPage({
 
       <ProjectTabs
         active="observatory"
-        boardCount={board.totalTasks}
+        boardCount={boardCount}
         showBrain={brainIndexingAvailable}
         slug={slug}
       />

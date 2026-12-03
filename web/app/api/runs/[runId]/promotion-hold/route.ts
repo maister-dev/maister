@@ -7,11 +7,17 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { LIVE_EVALUATION_STUDY_STATUSES } from "@/lib/evaluations/membership";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // ADR-126 §4.8: pause/resume a run's auto-promotion. Pure DB (no downstream
 // side-effect) — authz is the same project action that could promote manually
@@ -50,6 +56,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -68,14 +77,26 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   );
 }
 
-async function loadRunProjectId(db: any, runId: string): Promise<string> {
+async function loadAndAuthorizeRunProjectId(
+  db: any,
+  runId: string,
+  userId: string,
+): Promise<string> {
   const rows = await db
-    .select({ id: runs.id, projectId: runs.projectId })
+    .select({ id: runs.id, projectId: runs.projectId, runKind: runs.runKind })
     .from(runs)
     .where(eq(runs.id, runId));
 
-  if (!rows[0]) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+  if (!rows[0] || !rows[0].projectId) {
+    throw unavailableScratchRun();
+  }
+
+  if (rows[0].runKind === "scratch") {
+    await authorizeProjectScratchRun(db, runId, userId, "promoteRun", {
+      authMode: "session",
+    });
+  } else {
+    await requireProjectAction(rows[0].projectId as string, "promoteRun");
   }
 
   return rows[0].projectId as string;
@@ -133,12 +154,10 @@ export async function PUT(
     // Auth-first: authenticate + resolve + authorize BEFORE touching the request
     // body, so an unauthenticated caller gets 401/403 and can never probe the body
     // schema or force body parsing via a validation error (mirrors settings PATCH).
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
     const db = getDb() as any;
-    const projectId = await loadRunProjectId(db, runId);
-
-    await requireProjectAction(projectId, "promoteRun");
+    const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
 
     let body: z.infer<typeof putBodySchema>;
 
@@ -180,12 +199,10 @@ export async function DELETE(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
     const db = getDb() as any;
-    const projectId = await loadRunProjectId(db, runId);
-
-    await requireProjectAction(projectId, "promoteRun");
+    const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
 
     // Clears a user/system/launch hold; an `evaluation_study` hold is refused
     // above while its owning study is live (ADR-146 D15).

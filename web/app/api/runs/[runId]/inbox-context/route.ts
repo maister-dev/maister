@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import { getDb } from "@/lib/db/client";
@@ -11,6 +13,10 @@ import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosu
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { getInboxCardContext } from "@/lib/queries/inbox-context";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -41,6 +47,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -77,11 +86,15 @@ export async function GET(
     const run = runRows[0];
 
     if (!run) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     if (run.projectId === null)
       await assertCompanyRunReadAccess(getDb(), user.id, runId);
+    else if (run.runKind === "scratch")
+      await authorizeProjectScratchRun(getDb(), runId, user.id, "readBoard", {
+        authMode: "session",
+      });
     else await requireProjectAction(run.projectId, "readBoard");
     const recipient = { kind: "user" as const, userId: user.id };
 

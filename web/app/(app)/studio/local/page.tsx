@@ -66,10 +66,7 @@ export default async function StudioLocalPage(): Promise<ReactElement> {
       <PageHeader
         className="mb-7"
         eyebrow={
-          <Link
-            className="mb-4 inline-flex font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-mute hover:text-ink"
-            href="/studio"
-          >
+          <Link className="hover:text-ink" href="/studio">
             {t("backToStudio")}
           </Link>
         }

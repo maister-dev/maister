@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { eq, isNotNull } from "drizzle-orm";
+import { eq, isNotNull, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -48,6 +48,8 @@ import {
   loadPreviousSchedulerAttempt,
   reapStuckSchedulerAttempts,
   recordJobAttemptResult,
+  recordJobAttemptStarted,
+  renewSchedulerJobAttemptLease,
   requestSchedulerJobNow,
   type ClaimDueJobsInput,
 } from "@/lib/scheduler/jobs";
@@ -416,6 +418,120 @@ describe("scheduler job SQL integration", () => {
     expect(attempts).toHaveLength(1);
   });
 
+  it("rechecks the shared kind budget after a competing claim commits", async () => {
+    const now = new Date();
+
+    for (let i = 0; i < 2; i++)
+      await insertSchedulerJob({ jobKind: "pr_state_scan", nextRunAt: now });
+    let competing: ReturnType<typeof claimDueJobs> | undefined;
+
+    try {
+      await db.transaction(async (tx) => {
+        const holder = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid() AS pid`,
+        );
+        const first = await claimDueJobs({ db: tx, now, limit: 1 });
+
+        expect(first).toHaveLength(1);
+        competing = claimDueJobs({ db: schedulerDb, now, limit: 1 });
+        await vi.waitFor(async () => {
+          const waiting = await testDatabase.pool.query<{ waiting: boolean }>(
+            `SELECT EXISTS (
+               SELECT 1 FROM pg_stat_activity
+               WHERE wait_event = 'advisory' AND $1 = ANY(pg_blocking_pids(pid))
+             ) AS waiting`,
+            [holder.rows[0].pid],
+          );
+
+          expect(waiting.rows[0].waiting).toBe(true);
+        });
+      });
+    } finally {
+      if (competing) expect(await competing).toHaveLength(0);
+    }
+    expect(await db.select().from(schema.schedulerJobRuns)).toHaveLength(1);
+  });
+
+  it("chooses a less-served eligible kind and keeps future jobs outside the tick", async () => {
+    const cutoff = new Date("2026-06-05T10:00:00Z");
+    const dispatch = new Date("2026-06-05T10:02:10Z");
+    const oldest = await insertSchedulerJob({
+      jobKind: "pr_state_scan",
+      nextRunAt: new Date(+cutoff - 60_000),
+    });
+    const command = await insertSchedulerJob({
+      jobKind: "command",
+      nextRunAt: cutoff,
+    });
+
+    await insertSchedulerJob({
+      jobKind: "system_sweep",
+      nextRunAt: new Date(+cutoff + 1),
+    });
+    const input = {
+      dueThrough: cutoff,
+      now: dispatch,
+      limit: 1,
+      db: schedulerDb,
+    };
+    const [first] = await claimDueJobs({
+      ...input,
+      servedByKind: { pr_state_scan: 1 },
+    });
+
+    expect(first.id).toBe(command);
+    expect(first.nextRunAt).toEqual(new Date("2026-06-05T10:03:00Z"));
+    expect(
+      await claimDueJobs({ ...input, excludedJobKinds: ["pr_state_scan"] }),
+    ).toEqual([]);
+    expect(
+      await claimDueJobs({ ...input, dispatchDeadline: performance.now() }),
+    ).toEqual([]);
+    const [second] = await claimDueJobs(input);
+
+    expect(second.id).toBe(oldest);
+    expect(second.leaseExpiresAt).toEqual(new Date("2026-06-05T10:07:10Z"));
+    expect(await claimDueJobs(input)).toEqual([]);
+  });
+
+  it("gives a due singleton a turn on the next tick ahead of an older PR backlog", async () => {
+    const now = new Date("2026-06-05T10:00:00Z");
+    const backlogDue = new Date(+now - 60_000);
+
+    for (let i = 0; i < 2; i++)
+      await insertSchedulerJob({
+        jobKind: "pr_state_scan",
+        nextRunAt: backlogDue,
+      });
+    const singleton = await insertSchedulerJob({
+      jobKind: "system_sweep",
+      nextRunAt: now,
+    });
+    const [first] = await claimDueJobs({
+      db: schedulerDb,
+      limit: 1,
+      now,
+      servedByKind: {},
+    });
+
+    expect(first.jobKind).toBe("pr_state_scan");
+    await recordJobAttemptResult({
+      db: schedulerDb,
+      jobId: first.id,
+      attemptId: first.attemptId,
+      status: "Succeeded",
+      now,
+    });
+    const [next] = await claimDueJobs({
+      db: schedulerDb,
+      limit: 1,
+      now: new Date(+now + 1),
+      servedByKind: {},
+    });
+
+    expect(next.id).toBe(singleton);
+  });
+
   it("loads the immediate prior attempt by claimed time and id without skipping a reaped row", async () => {
     const claimedAt = new Date("2026-06-05T10:00:00.000Z");
     const leaseExpiresAt = new Date("2026-06-05T10:01:00.000Z");
@@ -502,6 +618,8 @@ describe("scheduler job SQL integration", () => {
     });
     const blocked = await claimDueJobs({ now, db: schedulerDb });
     const reapAt = new Date("2026-06-05T10:01:01.000Z");
+
+    expect(await claimDueJobs({ now: reapAt, db: schedulerDb })).toEqual([]);
     const reaped = await reapStuckSchedulerAttempts({
       now: reapAt,
       db: schedulerDb,
@@ -630,6 +748,59 @@ describe("scheduler job SQL integration", () => {
     expect(attempts[0].status).toBe("Failed");
     expect(attempts[0].errorCode).toBe("LEASE_EXPIRED");
     expect(jobs[0].consecutiveFailures).toBe(1);
+  });
+
+  it("reaps a superseded attempt without changing the current owner's lease or failure budget", async () => {
+    const now = new Date("2026-06-05T10:00:00Z");
+    const jobId = await insertSchedulerJob({
+      jobKind: "system_sweep",
+      nextRunAt: now,
+      maxFailures: 1,
+    });
+    const [owner] = await claimDueJobs({ now, db: schedulerDb });
+    const staleId = randomUUID();
+
+    // Old writers could reclaim an expired attempt before reaping its ledger row.
+    await db.insert(schema.schedulerJobRuns).values({
+      id: staleId,
+      jobId,
+      jobKind: "system_sweep",
+      status: "Claimed",
+      claimedAt: new Date(+now - 60_000),
+      leaseExpiresAt: now,
+    });
+    const stale = {
+      db: schedulerDb,
+      jobId,
+      attemptId: staleId,
+      now: new Date(+now - 1),
+    };
+
+    expect(await recordJobAttemptStarted(stale)).toBe(false);
+    expect(await renewSchedulerJobAttemptLease(stale)).toBe(false);
+    expect(await recordJobAttemptResult({ ...stale, status: "Failed" })).toBe(
+      false,
+    );
+    expect(await reapStuckSchedulerAttempts({ now, db: schedulerDb })).toEqual([
+      { jobId, attemptId: staleId },
+    ]);
+    const [job] = await db
+      .select()
+      .from(schema.schedulerJobs)
+      .where(eq(schema.schedulerJobs.id, jobId));
+
+    expect(job).toMatchObject({
+      leaseExpiresAt: owner.leaseExpiresAt,
+      disabledAt: null,
+      consecutiveFailures: 0,
+    });
+    expect(
+      await recordJobAttemptStarted({
+        attemptId: owner.attemptId,
+        now,
+        db: schedulerDb,
+      }),
+    ).toBe(true);
   });
 
   it("bootstraps the default system_sweep, run_schedule, webhook_delivery, domain_event_dispatch, agent_tick, auto_launch_triaged, auto_promote, evaluation_dispatch, and evaluation_suite_scan jobs idempotently", async () => {

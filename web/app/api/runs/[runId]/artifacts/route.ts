@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
@@ -15,6 +16,10 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { getArtifactsForRun } from "@/lib/flows/graph/artifact-store";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -32,7 +37,10 @@ function toArtifactDto(row: ArtifactInstance) {
     artifactDefId: row.artifactDefId,
     kind: row.kind,
     producer: row.producer,
-    locator: row.locator,
+    locator:
+      row.locator.kind === "file"
+        ? { kind: "file" as const, path: row.locator.path }
+        : row.locator,
     uri: row.uri,
     hash: row.hash,
     sizeBytes: row.sizeBytes,
@@ -71,6 +79,9 @@ function httpStatusForAuthz(code: string): number | null {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isRunKnowledgeUnavailable(err))
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -108,8 +119,7 @@ export async function GET(
     const db = getDb() as unknown as Db;
     const runRows = await db.select().from(runs).where(eq(runs.id, runId));
     const run = runRows[0] as
-      | { projectId: string | null; runKind?: string }
-      | undefined;
+      { projectId: string | null; runKind?: string } | undefined;
 
     if (
       !run ||
@@ -117,13 +127,26 @@ export async function GET(
       run.runKind === "librarian" ||
       run.runKind === "space_librarian"
     ) {
-      return NextResponse.json(
-        { code: "PRECONDITION", message: `run not found: ${runId}` },
-        { status: 404 },
-      );
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "readBoard");
+    const authorizeScratchRead =
+      run.runKind === "scratch"
+        ? () =>
+            authorizeProjectScratchRun(
+              getDb(),
+              runId,
+              sessionUser.id,
+              "readBoard",
+              { authMode: "session" },
+            )
+        : undefined;
+
+    if (authorizeScratchRead) {
+      await authorizeScratchRead();
+    } else {
+      await requireProjectAction(run.projectId, "readBoard");
+    }
     await assertRunKnowledgeDisclosure(
       getDb(),
       { kind: "user", userId: sessionUser.id },
@@ -149,6 +172,8 @@ export async function GET(
       { kind: "user", userId: sessionUser.id },
       runId,
     );
+
+    await authorizeScratchRead?.();
 
     return NextResponse.json({ artifacts: filtered.map(toArtifactDto) });
   } catch (err) {

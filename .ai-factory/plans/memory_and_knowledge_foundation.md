@@ -9,6 +9,10 @@ Refined: 2026-12-01 (SDD contract freeze, 14 audited schema/API/runtime fixes, s
 - Logging: verbose (`[Module.fn] message {meta}` — DEBUG/INFO/WARN/ERROR, never logging secrets or raw private memory bodies)
 - Docs: yes (SDD Phase 0 spec freeze before code + final as-built flip & contract gates)
 
+## Recovery checkpoint
+
+Antigravity completed tasks 1–20 at `4644fc6d4`. Task 21 is in progress. Local master `3ebb171c7` already assigned ADRs 231–232, main migrations 0430–0439 and Brain migration 0013. The foundation now follows those lineages.
+
 ## Roadmap Linkage
 Milestone: "Memory & Knowledge completion — Wave 1 foundation for runner-agnostic, invisible-by-default memory"
 Rationale: Completes MAIster's platform-native memory and knowledge layer on top of `CB0`/`CB1` and Project Brain (`ADR-122/127/128/202`), delivering multilingual hybrid retrieval, invisible-by-default context injection with live-RBAC inline provenance, and streamlined UX ahead of `R4` (Cross-Runner Run Handoff & Pluggable External Memory).
@@ -49,7 +53,7 @@ flowchart LR
   RRF --> OUT["Ranked Hits + Safe Highlight Snippets + retrievalMode + Signed Cursor v2"]
 ```
 
-- **Multilingual FTS**: IMMUTABLE SQL function `maister_build_multilingual_tsv(...)` (defined in main migration `0430`, `CREATE OR REPLACE` in Brain `0013`) combines weighted `russian`, `english`, and `simple` `to_tsvector` outputs (`A`: title/symbol/path, `B`: tags, `C`: body). Queried via `websearch_to_tsquery` (safe `plainto_tsquery` fallback on syntax error) over `russian || english || simple`.
+- **Multilingual FTS**: IMMUTABLE SQL function `maister_build_multilingual_tsv(...)` (defined in main migration `0441`, `CREATE OR REPLACE` in Brain `0014`) combines weighted `russian`, `english`, and `simple` `to_tsvector` outputs (`A`: title/symbol/path, `B`: tags, `C`: body). Queried via `websearch_to_tsquery` (safe `plainto_tsquery` fallback on syntax error) over `russian || english || simple`.
 - **Trigram Leg (`pg_trgm`)**: GIN `gin_trgm_ops` indexes on normalized title/symbol/path and bounded body prefix (`left(content, 4000)`) match typos, partial identifiers, file paths, and unsegmented non-Latin scripts (CJK, etc.).
 - **RRF Fusion & Quantized Cursor v2**: Weighted RRF (`w_vec=1.0, w_fts=0.85, w_trgm=0.55, k=60`, `RANKER_VERSION = "hybrid-rrf-v2"`) quantized to `bigint` (`round(score * 1_000_000_000)::bigint`) to eliminate IEEE-754 pagination drift, tie-broken on `(created_at DESC, id DESC)`. Vector outage/absence transparently sets `retrievalMode = "lexical-only"` without throwing.
 - **Pre-LIMIT Security Invariant**: Authorization CTEs (`knowledgeReadPolicyCte` + `sourceDependencyPolicy`, project ownership/visibility/expiry, vault revision visibility) execute inside every leg BEFORE `LIMIT`.
@@ -84,10 +88,10 @@ flowchart LR
 ### A. Dual-Lineage Migration & Canonical SQL Contract (Reserved IDs)
 | Namespace | Reserved IDs | Exact Schema & Trigger Invariants |
 | --- | --- | --- |
-| ADRs | `ADR-231`, `ADR-232`, `ADR-233` | `ADR-231`: Multilingual Hybrid Retrieval & Lexical Degradation; `ADR-232`: Invisible-by-Default Ambient Injection & Inline Disclosure; `ADR-233`: Two-Track Human Authoring, Non-Destructive Freshness, Atomic Accept & Confirm, Unified UX. (Next after `ADR-230`.) |
-| Main Drizzle (`web/lib/db/migrations/`) | `0430_ambient_memory_defaults.sql` (+ `_journal.json` + `meta/0430_snapshot.json`) | Runs **BEFORE** Brain lineage and standalone without Brain. Defines `CREATE EXTENSION IF NOT EXISTS pg_trgm;` and IMMUTABLE `maister_build_multilingual_tsv(title text, body text, extra_a text, extra_b text)`. Adds `platform_runtime_settings.ambient_memory_enabled` (bool NOT NULL default `true`), `projects.ambient_memory_enabled` (nullable bool), `spaces.ambient_company_knowledge_enabled` (bool NOT NULL default `true`), `agent_memory_note_index.body_snippet` (nullable text populated by `agent-memory-vault/indexes.ts:70` & backfilled from `agent_memory_revision_payloads`) + GIN FTS/trigram indexes, `librarian_memory_item_revisions` GIN FTS/trigram indexes, and expands `space_discussion_turn_sources_kind_check` to include `'company_knowledge'`. Must pass `drizzle-kit generate` = `"No schema changes"` and `pnpm --filter maister-web db:erd --check`. |
-| Brain SQL (`web/lib/db/brain-migrations/`) | `0013_multilingual_hybrid_search.sql` | `CREATE EXTENSION IF NOT EXISTS pg_trgm;`, `CREATE OR REPLACE` IMMUTABLE `maister_build_multilingual_tsv(...)` + `brain_jsonb_tags_text(jsonb)`. Adds `GENERATED ALWAYS AS (...) STORED` columns `tsv_multi`, `trgm_title`, `trgm_body` separately on `brain_items` `(title, content, tags)` and `brain_chunks` `(title, content, path, symbol)` (zero table-wide UPDATE backfill firing deferred `brain_items_revision_consistent`!). Creates GIN `tsv_multi` & `gin_trgm_ops` indexes. Alters `brain_index_jobs`: `project_id DROP NOT NULL`, adds `company_id REFERENCES companies(id) ON DELETE RESTRICT`, `CHECK ((project_id IS NULL) <> (company_id IS NULL))`, `CHECK (company_id IS NULL OR source_id IS NULL)` (company `native_submission` sources stay immutable via `brain_native_capture_immutable`), `attempts int NOT NULL DEFAULT 0`, `next_attempt_at timestamptz`, `last_error jsonb`. Keeps `brain_check_source_owner()` rejecting company `source_id` (preserving `company-records.integration.test.ts:213-221`). |
-| Brain SQL (`web/lib/db/brain-migrations/`) | `0014_ambient_snapshots_and_direct_authoring.sql` | 1. **`brain_snapshots`**: drops `brain_snapshots_owner_check` and replaces with surface-aware CHECK (`NOT (project_id IS NOT NULL AND company_id IS NOT NULL)` + per-surface anchor requirements); `ALTER COLUMN embedding_model DROP NOT NULL` + `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`; adds `surface`, `librarian_turn_id REFERENCES librarian_turns(id) ON DELETE CASCADE`, `space_discussion_turn_id REFERENCES space_discussion_turns(id) ON DELETE CASCADE`, `scratch_message_id text`, `scratch_turn_seq int`, `retrieval_mode`, `rendered_chars`, `scope_counts`, `dismissed_refs`; adds unique dedup indexes (`NULLS NOT DISTINCT` / partial unique per surface) + lookup indexes.<br>2. **`human_direct` provenance**: widens `brain_record_revisions_provenance_check`, `brain_record_revisions_content_bounds`, and `brain_legacy_revision_write()` (`old_provenance IN ('submitted','human_direct')`).<br>3. **`brain_direct_write_deliveries`**: immutable idempotency table (`id`, `project_id`, `company_id`, `principal_key`, `delivery_key`, `request_digest`, `record_id`, `revision`, `received_at`, unique per owner+principal+delivery_key).<br>4. **`brain_freshness_overrides`**: immutable append-only ledger (`id`, `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, `record_id`, `record_revision`, `state IN ('stale','current')`, `reason`, `actor jsonb`, `idempotency_key`, `request_digest`, `recorded_at`, FK `(record_id, record_revision) → brain_record_revisions`, immutability trigger). |
+| ADRs | `ADR-236`, `ADR-234`, `ADR-235` | `ADR-236`: Multilingual Hybrid Retrieval & Lexical Degradation; `ADR-234`: Invisible-by-Default Ambient Injection & Inline Disclosure; `ADR-235`: Two-Track Human Authoring, Non-Destructive Freshness, Atomic Accept & Confirm, Unified UX. (Numbered after accounting for Scratch visibility and Structured Ask.) |
+| Main Drizzle (`web/lib/db/migrations/`) | `0441_ambient_memory_defaults.sql` (+ `_journal.json` + `meta/0441_snapshot.json`) | Runs **BEFORE** Brain lineage and standalone without Brain. Defines `CREATE EXTENSION IF NOT EXISTS pg_trgm;` and IMMUTABLE `maister_build_multilingual_tsv(title text, body text, extra_a text, extra_b text)`. Adds `platform_runtime_settings.ambient_memory_enabled` (bool NOT NULL default `true`), `projects.ambient_memory_enabled` (nullable bool), `spaces.ambient_company_knowledge_enabled` (bool NOT NULL default `true`), `agent_memory_note_index.body_snippet` (nullable text populated by `agent-memory-vault/indexes.ts:70` & backfilled from `agent_memory_revision_payloads`) + GIN FTS/trigram indexes, `librarian_memory_item_revisions` GIN FTS/trigram indexes, and expands `space_discussion_turn_sources_kind_check` to include `'company_knowledge'`. Must pass `drizzle-kit generate` = `"No schema changes"` and `pnpm --filter maister-web db:erd --check`. |
+| Brain SQL (`web/lib/db/brain-migrations/`) | `0014_multilingual_hybrid_search.sql` | `CREATE EXTENSION IF NOT EXISTS pg_trgm;`, `CREATE OR REPLACE` IMMUTABLE `maister_build_multilingual_tsv(...)` + `brain_jsonb_tags_text(jsonb)`. Adds `GENERATED ALWAYS AS (...) STORED` columns `tsv_multi`, `trgm_title`, `trgm_body` separately on `brain_items` `(title, content, tags)` and `brain_chunks` `(title, content, path, symbol)` (zero table-wide UPDATE backfill firing deferred `brain_items_revision_consistent`!). Creates GIN `tsv_multi` & `gin_trgm_ops` indexes. Alters `brain_index_jobs`: `project_id DROP NOT NULL`, adds `company_id REFERENCES companies(id) ON DELETE RESTRICT`, `CHECK ((project_id IS NULL) <> (company_id IS NULL))`, `CHECK (company_id IS NULL OR source_id IS NULL)` (company `native_submission` sources stay immutable via `brain_native_capture_immutable`), `attempts int NOT NULL DEFAULT 0`, `next_attempt_at timestamptz`, `last_error jsonb`. Keeps `brain_check_source_owner()` rejecting company `source_id` (preserving `company-records.integration.test.ts:213-221`). |
+| Brain SQL (`web/lib/db/brain-migrations/`) | `0015_ambient_snapshots_and_direct_authoring.sql` | 1. **`brain_snapshots`**: drops `brain_snapshots_owner_check` and replaces with surface-aware CHECK (`NOT (project_id IS NOT NULL AND company_id IS NOT NULL)` + per-surface anchor requirements); `ALTER COLUMN embedding_model DROP NOT NULL` + `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`; adds `surface`, `librarian_turn_id REFERENCES librarian_turns(id) ON DELETE CASCADE`, `space_discussion_turn_id REFERENCES space_discussion_turns(id) ON DELETE CASCADE`, `scratch_message_id text`, `scratch_turn_seq int`, `retrieval_mode`, `rendered_chars`, `scope_counts`, `dismissed_refs`; adds unique dedup indexes (`NULLS NOT DISTINCT` / partial unique per surface) + lookup indexes.<br>2. **`human_direct` provenance**: widens `brain_record_revisions_provenance_check`, `brain_record_revisions_content_bounds`, and `brain_legacy_revision_write()` (`old_provenance IN ('submitted','human_direct')`).<br>3. **`brain_direct_write_deliveries`**: immutable idempotency table (`id`, `project_id`, `company_id`, `principal_key`, `delivery_key`, `request_digest`, `record_id`, `revision`, `received_at`, unique per owner+principal+delivery_key).<br>4. **`brain_freshness_overrides`**: immutable append-only ledger (`id`, `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, `record_id`, `record_revision`, `state IN ('stale','current')`, `reason`, `actor jsonb`, `idempotency_key`, `request_digest`, `recorded_at`, FK `(record_id, record_revision) → brain_record_revisions`, immutability trigger). |
 | Canonical SQL Mirror | `web/lib/db/canonical/*.sql` | Mandatory regeneration via `pnpm --filter maister-web db:canonical-sql` after every migration touching SQL functions/triggers (enforced by `web/lib/db/__tests__/canonical-sql.integration.test.ts`). |
 
 ### B. Strict `CB*` OpenAPI Parity & Cursor v2 Contract
@@ -129,7 +133,7 @@ flowchart LR
   - Every Brain write module (`proposals`, `knowledge-proposals`, `knowledge-direct`, `retain`) remains strictly forbidden under `lib/librarian/**`.
 - **Agent Vault Vectorization (KISS)**: `agent_memory_embeddings` PK `(vault_id, note_id, revision_id, model, dimensions, generation)` stays untouched; `embedding-sweep.ts` splits notes >8,000 chars via `splitForEmbedding`, embeds each segment, and stores the **L2-normalized mean vector** into the single revision row — full HNSW support (`ensureAgentMemoryEmbeddingIndex`), zero PK migration risk!
 - **Space Librarian Company Knowledge (All 4 Gates Together)**:
-  1. `0430` `space_discussion_turn_sources_kind_check` + `SPACE_DISCUSSION_SOURCE_KINDS` (`web/lib/spaces/types.ts:200`)
+  1. `0441` `space_discussion_turn_sources_kind_check` + `SPACE_DISCUSSION_SOURCE_KINDS` (`web/lib/spaces/types.ts:200`)
   2. `web/lib/spaces/visibility-refs.ts:47-51` (`projectId === null` company-grant branch)
   3. `web/lib/spaces/knowledge-disclosure.ts:65-100,138-142` (admit company records when `space.ambientCompanyKnowledgeEnabled` + live `company_grants`)
   4. `web/lib/brain/knowledge-records.ts:83-91` (allow company records under `spaceRead` when permitted)
@@ -144,7 +148,7 @@ Implementation can be parallelized cleanly with `/teamwork` (or parallel workers
 ```mermaid
 flowchart TD
   W0["Wave 0 (Serial — Spec Lead): Tasks 1-3 (ADRs, Analytics, ERDs, OpenAPI, Screens)"] --> W1
-  W1["Wave 1 (Serial — DB Lead): Tasks 4-5 (Migrations 0430, 0013, 0014 + schemas + db:canonical-sql + db:erd)"] --> W2A
+  W1["Wave 1 (Serial — DB Lead): Tasks 4-5 (Migrations 0441, 0014, 0015 + schemas + db:canonical-sql + db:erd)"] --> W2A
   W1 --> W2B
   W2A["Wave 2 / Lane A (Retrieval & Indexing): Tasks 6-9"] --> W3C
   W2A --> W3D
@@ -162,7 +166,7 @@ flowchart TD
 | Wave | Lane | Owner Role | Tasks | Exclusive Write Footprint (Zero Overlap Inside Wave) |
 | --- | --- | --- | --- | --- |
 | **0** | Serial | Spec Architect | T1–T3 | `docs/decisions*`, `docs/system-analytics/*`, `docs/db/*.md`, `docs/api/*`, `docs/screens/*`, `docs/configuration.md`, `docs/error-taxonomy.md` |
-| **1** | Serial | DB Engineer | T4–T5 | `web/lib/db/migrations/0430*`, `web/lib/db/brain-migrations/0013..0014*`, `web/lib/db/schema.ts`, `web/lib/brain/schema.ts`, `web/lib/db/canonical/*`, `docs/db/erd.dbml`, `web/lib/agent-memory-vault/indexes.ts` |
+| **1** | Serial | DB Engineer | T4–T5 | `web/lib/db/migrations/0441*`, `web/lib/db/brain-migrations/0014..0015*`, `web/lib/db/schema.ts`, `web/lib/brain/schema.ts`, `web/lib/db/canonical/*`, `docs/db/erd.dbml`, `web/lib/agent-memory-vault/indexes.ts` |
 | **2** | **Lane A** | Retrieval & Indexing | T6–T9 | `web/lib/brain/{hybrid-search,recall,recall-ranker,knowledge-search,knowledge-cursor,ui-queries,reindex,indexer,embedding-index,settings}.ts`, `web/lib/agent-memory-vault/{search,embedding-profile,embedding-sweep}.ts` |
 | **2** | **Lane B** | Governance & Authoring API | T10–T11 | `web/lib/brain/{knowledge-direct,knowledge-records,knowledge-proposals,knowledge-proposal-read,knowledge-write-types,knowledge-submit,knowledge-tool-contract}.ts`, `web/lib/queries/{inbox-review-actions,knowledge-memory-reviews}.ts`, `web/app/api/knowledge/**`, `web/app/api/v1/ext/knowledge/proposals/**`, `web/app/api/inbox/reviews/**`, `runtime/knowledge-tool-input.schema.json` |
 | **3** | **Lane C** | Runs/Agents Ambient | T12–T14 | `web/lib/brain/{ambient-config,ambient-context,ambient,availability,guard,policy}.ts`, `web/app/api/projects/[slug]/settings/route.ts`, `web/lib/services/runs.ts`, `web/lib/flows/{graph/runner-graph,runner-agent}.ts`, `web/lib/scratch-runs/{service,launch}.ts`, `web/lib/agents/{launch,company-session-context,company-agent-launch,company-flow-session-context}.ts`, `.env.example`, `compose*.yml` |
@@ -177,8 +181,8 @@ flowchart TD
 ---
 
 ## Commit Plan
-- **Commit 1** (Wave 0, T1–T3): `docs(brain): freeze Phase 0 ADRs (231-233), system analytics, ERDs, and OpenAPI/screen contracts`
-- **Commit 2** (Wave 1, T4–T5): `feat(db): add multilingual FTS/trigram, ambient snapshot, direct authoring & freshness migrations (0430, 0013-0014)`
+- **Commit 1** (Wave 0, T1–T3): `docs(brain): freeze Phase 0 ADRs (233-235), system analytics, ERDs, and OpenAPI/screen contracts`
+- **Commit 2** (Wave 1, T4–T5): `feat(db): add multilingual FTS/trigram, ambient snapshot, direct authoring & freshness migrations (0441, 0014-0015)`
 - **Commit 3** (Wave 2 Lane A, T6–T9): `feat(brain): implement universal multilingual hybrid RRF retrieval, dual-owner indexing & 28-case eval benchmark`
 - **Commit 4** (Wave 2 Lane B, T10–T11): `feat(brain): add direct human authoring, non-destructive Mark Stale, and atomic Accept & Confirm APIs`
 - **Commit 5** (Wave 3 Lanes C–D, T12–T15): `feat(brain): enable invisible-by-default ambient memory injection across all agent and librarian surfaces`
@@ -193,16 +197,16 @@ flowchart TD
 ### Phase 0: SDD Architecture, Analytics, ERD & Contract Freeze *(Wave 0 — Serial)*
 > Exit Gate: `pnpm validate:docs:all` and `pnpm validate:contracts` pass with 0 errors; every new expectation names its concrete enforcement mechanism and carries `(Designed)` tag.
 
-- [x] **Task 1: Author ADRs 231, 232, and 233**
-  - **Deliverable**: Create `docs/decisions/adr-231.md` (Universal Multilingual Hybrid Retrieval, Quantized Cursor v2, Lexical-Only Degradation & Dual-Owner Indexing), `docs/decisions/adr-232.md` (Invisible-by-Default Ambient Memory Injection, ADR-213 Relevance/Intent Guard & Live-RBAC Collapsible Inline Disclosure), and `docs/decisions/adr-233.md` (Two-Track Human Authoring `human_direct`, Append-Only `brain_freshness_overrides`, Atomic Accept & Confirm, and Unified Memory & Knowledge UX); add stubs + index rows in `docs/decisions.md` per `docs/CLAUDE.md` R4.
+- [x] **Task 1: Author ADRs 233, 234, and 235**
+  - **Deliverable**: Create `docs/decisions/adr-236.md` (Universal Multilingual Hybrid Retrieval, Quantized Cursor v2, Lexical-Only Degradation & Dual-Owner Indexing), `docs/decisions/adr-234.md` (Invisible-by-Default Ambient Memory Injection, ADR-213 Relevance/Intent Guard & Live-RBAC Collapsible Inline Disclosure), and `docs/decisions/adr-235.md` (Two-Track Human Authoring `human_direct`, Append-Only `brain_freshness_overrides`, Atomic Accept & Confirm, and Unified Memory & Knowledge UX); add stubs + index rows in `docs/decisions.md` per `docs/CLAUDE.md` R4.
   - **Acceptance Criteria**: All three ADRs specify concrete enforcement points (DB CHECK/trigger, SQL CTE, route guard, test), document accepted residual crash windows, and pass `pnpm validate:docs:all` stub↔record bijection & anchor checks.
   - **Logging**: N/A (docs-only).
-  - **Files**: `docs/decisions.md`, `docs/decisions/adr-231.md`, `docs/decisions/adr-232.md`, `docs/decisions/adr-233.md`.
+  - **Files**: `docs/decisions.md`, `docs/decisions/adr-236.md`, `docs/decisions/adr-234.md`, `docs/decisions/adr-235.md`.
 
 - [x] **Task 2: Freeze system-analytics & database ERD specifications** (depends on 1)
   - **Deliverable**:
     - Update `docs/system-analytics/project-brain.md`, `company-brain.md`, `company-brain-evidence.md`, `librarian-memory.md`, `agent-memory.md`, and Space discussion analytics doc with `(Designed)` tags, full state/action matrices, refusal tables, ADR-213 interaction rules, and reconcile the stale prose in `company-brain.md` claiming Personal Librarian excludes `knowledge_*` tools.
-    - Update BOTH ERD layers: `docs/database-schema.md` AND per-domain Mermaid ERDs in `docs/db/{brain,company-brain,librarian,agents}-domain.md` covering `0430`, `0013`, `0014` (`tsv_multi`, `pg_trgm`, `brain_index_jobs.company_id`, `brain_snapshots` surface/anchors, `brain_direct_write_deliveries`, `brain_freshness_overrides`, `agent_memory_note_index.body_snippet`).
+    - Update BOTH ERD layers: `docs/database-schema.md` AND per-domain Mermaid ERDs in `docs/db/{brain,company-brain,librarian,agents}-domain.md` covering `0441`, `0014`, `0015` (`tsv_multi`, `pg_trgm`, `brain_index_jobs.company_id`, `brain_snapshots` surface/anchors, `brain_direct_write_deliveries`, `brain_freshness_overrides`, `agent_memory_note_index.body_snippet`).
   - **Acceptance Criteria**: Every Expectation bullet names its enforcement mechanism; zero prose-vs-table contradictions; `pnpm validate:docs:all` passes Mermaid & link checks.
   - **Logging**: N/A (docs-only).
   - **Files**: `docs/system-analytics/{project-brain,company-brain,company-brain-evidence,librarian-memory,agent-memory}.md`, `docs/database-schema.md`, `docs/db/{brain,company-brain,librarian,agents}-domain.md`.
@@ -221,32 +225,32 @@ flowchart TD
 ### Phase 1: Dual-Lineage Schema, Indexes & Canonical SQL Spine *(Wave 1 — Serial)*
 > Exit Gate: Empty + populated upgrade migrations pass; `drizzle-kit generate` reports `"No schema changes"`; `db:erd --check` and `canonical-sql.integration.test.ts` pass; unit + Phase 1 integration green.
 
-- [x] **Task 4: Main Drizzle migration `0430` + `agent_memory_note_index` snippet writer (TDD)** (depends on 2, 3)
-  - **Spec Ref**: ADR-231, ADR-232, SDD Contract Table A.
+- [x] **Task 4: Main Drizzle migration `0441` + `agent_memory_note_index` snippet writer (TDD)** (depends on 2, 3)
+  - **Spec Ref**: ADR-236, ADR-234, SDD Contract Table A.
   - **RED** (Vitest `integration` — `web/lib/db/__tests__/ambient-memory-defaults-migration.integration.test.ts`):
-    - Write failing populated-upgrade test seeding `platform_runtime_settings`, `projects`, `spaces`, `agent_memory_note_index` + `agent_memory_revision_payloads`, `librarian_memory_item_revisions`, and `space_discussion_turn_sources`, then applying `0430` and asserting: defaults (`ambient_memory_enabled = true`, `projects.ambient_memory_enabled IS NULL`, `spaces.ambient_company_knowledge_enabled = true`), `agent_memory_note_index.body_snippet` backfilled from `agent_memory_revision_payloads`, `maister_build_multilingual_tsv` works standalone WITHOUT Brain migrations, GIN FTS/trigram indexes exist, and `'company_knowledge'` is admitted by `space_discussion_turn_sources_kind_check`.
+    - Write failing populated-upgrade test seeding `platform_runtime_settings`, `projects`, `spaces`, `agent_memory_note_index` + `agent_memory_revision_payloads`, `librarian_memory_item_revisions`, and `space_discussion_turn_sources`, then applying `0441` and asserting: defaults (`ambient_memory_enabled = true`, `projects.ambient_memory_enabled IS NULL`, `spaces.ambient_company_knowledge_enabled = true`), `agent_memory_note_index.body_snippet` backfilled from `agent_memory_revision_payloads`, `maister_build_multilingual_tsv` works standalone WITHOUT Brain migrations, GIN FTS/trigram indexes exist, and `'company_knowledge'` is admitted by `space_discussion_turn_sources_kind_check`.
   - **GREEN**:
-    - Update `web/lib/db/schema.ts`, generate/author `web/lib/db/migrations/0430_ambient_memory_defaults.sql` + `_journal.json` + `meta/0430_snapshot.json`, update `web/lib/agent-memory-vault/indexes.ts:70` to populate `body_snippet = content.slice(0, 4000)` on index write, regenerate `docs/db/erd.dbml` (`pnpm --filter maister-web db:erd`) and `web/lib/db/canonical/` (`pnpm --filter maister-web db:canonical-sql`).
+    - Update `web/lib/db/schema.ts`, generate/author `web/lib/db/migrations/0441_ambient_memory_defaults.sql` + `_journal.json` + `meta/0441_snapshot.json`, update `web/lib/agent-memory-vault/indexes.ts:70` to populate `body_snippet = content.slice(0, 4000)` on index write, regenerate `docs/db/erd.dbml` (`pnpm --filter maister-web db:erd`) and `web/lib/db/canonical/` (`pnpm --filter maister-web db:canonical-sql`).
   - **REFACTOR**: Confirm `drizzle-kit generate` reports `"No schema changes"`, run `canonical-sql.integration.test.ts`, keep SQL helper pure & IMMUTABLE (KISS/DRY).
   - **Acceptance Criteria**: Populated upgrade test, `db:erd --check`, and `canonical-sql.integration.test.ts` all pass; `indexes.ts` unit/integration tests pass.
-  - **Logging**: Migration runner logs `0430_ambient_memory_defaults` at INFO; `[AgentMemoryIndexes.upsert]` logs DEBUG `{ vaultId, noteId, snippetChars }`.
-  - **Files**: `web/lib/db/schema.ts`, `web/lib/db/migrations/0430_ambient_memory_defaults.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0430_snapshot.json`, `web/lib/agent-memory-vault/indexes.ts`, `web/lib/db/canonical/*`, `docs/db/erd.dbml`, `web/lib/db/__tests__/ambient-memory-defaults-migration.integration.test.ts`.
+  - **Logging**: Migration runner logs `0441_ambient_memory_defaults` at INFO; `[AgentMemoryIndexes.upsert]` logs DEBUG `{ vaultId, noteId, snippetChars }`.
+  - **Files**: `web/lib/db/schema.ts`, `web/lib/db/migrations/0441_ambient_memory_defaults.sql`, `web/lib/db/migrations/meta/_journal.json`, `web/lib/db/migrations/meta/0441_snapshot.json`, `web/lib/agent-memory-vault/indexes.ts`, `web/lib/db/canonical/*`, `docs/db/erd.dbml`, `web/lib/db/__tests__/ambient-memory-defaults-migration.integration.test.ts`.
 
-- [x] **Task 5: Brain migrations `0013` & `0014` + `web/lib/brain/schema.ts` + canonical SQL sync (TDD)** (depends on 4)
-  - **Spec Ref**: ADR-231, ADR-232, ADR-233, SDD Contract Table A.
+- [x] **Task 5: Brain migrations `0014` & `0015` + `web/lib/brain/schema.ts` + canonical SQL sync (TDD)** (depends on 4)
+  - **Spec Ref**: ADR-236, ADR-234, ADR-235, SDD Contract Table A.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/multilingual-migrations.integration.test.ts`):
-    - Write failing populated-upgrade test seeding pre-`0013` RU/EN/mixed/code `brain_items` (project + company), `brain_chunks`, `brain_record_revisions`, `brain_confirmations`, `brain_snapshots`, then applying `0013` + `0014` and asserting:
+    - Write failing populated-upgrade test seeding pre-`0014` RU/EN/mixed/code `brain_items` (project + company), `brain_chunks`, `brain_record_revisions`, `brain_confirmations`, `brain_snapshots`, then applying `0014` + `0015` and asserting:
       1. `tsv_multi`, `trgm_title`, `trgm_body` generated accurately on both `brain_items` and `brain_chunks` without tripping `brain_items_revision_consistent`.
       2. `brain_index_jobs` accepts company item job (`company_id` set, `project_id` & `source_id` null), rejects company `source_id` (`brain_source_owner_check`), rejects dual-null/dual-set owners.
       3. `brain_snapshots` accepts Personal Librarian (`librarian_turn_id`, null project/company), Space Librarian (`space_discussion_turn_id`), project-less Scratch (`run_id` + `scratch_message_id`), company specialist (`company_id`), AND lexical-only (`retrieval_mode='lexical-only', embedding_model IS NULL`); rejects `retrieval_mode='hybrid'` with null `embedding_model`, rejects both project+company set, enforces dedup uniqueness, cascades on turn delete.
       4. `brain_record_revisions` accepts `provenance='human_direct'` with content bounds and blocks legacy overwrites via `brain_legacy_revision_write()`.
       5. `brain_direct_write_deliveries` and `brain_freshness_overrides` enforce uniqueness and immutability triggers (UPDATE/DELETE rejected).
   - **GREEN**:
-    - Author `web/lib/db/brain-migrations/0013_multilingual_hybrid_search.sql` & `0014_ambient_snapshots_and_direct_authoring.sql`, update `web/lib/db/brain-migrations/meta/_journal.json`, sync `web/lib/brain/schema.ts`, regenerate `web/lib/db/canonical/` via `pnpm --filter maister-web db:canonical-sql`.
+    - Author `web/lib/db/brain-migrations/0014_multilingual_hybrid_search.sql` & `0015_ambient_snapshots_and_direct_authoring.sql`, update `web/lib/db/brain-migrations/meta/_journal.json`, sync `web/lib/brain/schema.ts`, regenerate `web/lib/db/canonical/` via `pnpm --filter maister-web db:canonical-sql`.
   - **REFACTOR**: Verify zero trigger redundancy, verify `company-records.integration.test.ts` & `foundation.integration.test.ts` & `canonical-sql.integration.test.ts` stay 100% green.
   - **Acceptance Criteria**: All new migration invariants + existing Brain schema tests + canonical SQL test pass.
   - **Logging**: `[BrainMigrate]` logs applied migrations count/tags at INFO and errors at ERROR.
-  - **Files**: `web/lib/db/brain-migrations/0013_multilingual_hybrid_search.sql`, `web/lib/db/brain-migrations/0014_ambient_snapshots_and_direct_authoring.sql`, `web/lib/db/brain-migrations/meta/_journal.json`, `web/lib/brain/schema.ts`, `web/lib/db/canonical/*`, `web/lib/brain/__tests__/multilingual-migrations.integration.test.ts`.
+  - **Files**: `web/lib/db/brain-migrations/0014_multilingual_hybrid_search.sql`, `web/lib/db/brain-migrations/0015_ambient_snapshots_and_direct_authoring.sql`, `web/lib/db/brain-migrations/meta/_journal.json`, `web/lib/brain/schema.ts`, `web/lib/db/canonical/*`, `web/lib/brain/__tests__/multilingual-migrations.integration.test.ts`.
 <!-- Commit checkpoint 2: Wave 1 (Tasks 4-5) -->
 
 ---
@@ -255,7 +259,7 @@ flowchart TD
 > Parallelism: Runs concurrently with Phase 4 (Lane B). Exit Gate: Shared hybrid engine live across all 4 substrates; 28-case multilingual `recall@5` & security negative benchmark green in hybrid + lexical-only modes; scheduler wiring-seam test green.
 
 - [x] **Task 6: Dual-owner background indexing, stale-hash re-embed & Agent Vault vector parity (TDD)** (depends on 5)
-  - **Spec Ref**: ADR-231, SDD Contract Table E.
+  - **Spec Ref**: ADR-236, SDD Contract Table E.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/dual-owner-indexing.integration.test.ts`):
     - Write failing tests driving real `runSchedulerTick({ jobKind: "system_sweep" })`:
       1. Company `brain_items` published → `enqueueKnowledgeItemEmbedJob` → sweep embeds company item into `brain_embeddings`.
@@ -271,7 +275,7 @@ flowchart TD
   - **Files**: `web/lib/brain/reindex.ts`, `web/lib/brain/indexer.ts`, `web/lib/brain/embedding-index.ts`, `web/lib/brain/settings.ts`, `web/lib/agent-memory-vault/embedding-profile.ts`, `web/lib/agent-memory-vault/embedding-sweep.ts`, `web/lib/brain/__tests__/dual-owner-indexing.integration.test.ts`.
 
 - [x] **Task 7: Shared multilingual hybrid retrieval core (`web/lib/brain/hybrid-search.ts`) (TDD)** (depends on 5)
-  - **Spec Ref**: ADR-231.
+  - **Spec Ref**: ADR-236.
   - **RED** (Vitest `unit` — `web/lib/brain/__tests__/hybrid-search.test.ts`):
     - Write failing unit tests for:
       1. `normalizeSearchQuery`: NFC normalization, `camelCase`/`snake_case`/path token expansion preserving exact symbol, mixed RU+EN+code queries, 2000-char bound.
@@ -286,7 +290,7 @@ flowchart TD
   - **Files**: `web/lib/brain/hybrid-search.ts`, `web/lib/brain/__tests__/hybrid-search.test.ts`.
 
 - [x] **Task 8: Wire shared hybrid retrieval & Cursor v2 across Project Brain, Company Brain, UI & Agent Vault (TDD)** (depends on 6, 7)
-  - **Spec Ref**: ADR-231, SDD Contract Table B.
+  - **Spec Ref**: ADR-236, SDD Contract Table B.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/hybrid-wiring.integration.test.ts`):
     - Write failing integration tests verifying:
       1. `recall()` degrades transparently to `lexical-only` when embeddings are unconfigured or fail, and ranks RU/EN/code hits across owned + indexed tiers with pre-LIMIT project/expiry/visibility filters.
@@ -302,7 +306,7 @@ flowchart TD
   - **Files**: `web/lib/brain/recall.ts`, `web/lib/brain/recall-ranker.ts`, `web/lib/brain/knowledge-cursor.ts`, `web/lib/brain/knowledge-search.ts`, `web/lib/brain/ui-queries.ts`, `web/lib/agent-memory-vault/search.ts`, `web/lib/brain/__tests__/hybrid-wiring.integration.test.ts`, `web/lib/brain/__tests__/recall.integration.test.ts`.
 
 - [x] **Task 9: Deterministic 28-case multilingual retrieval quality & security benchmark** (depends on 8)
-  - **Spec Ref**: ADR-231.
+  - **Spec Ref**: ADR-236.
   - **RED → GREEN** (Vitest `integration` — `web/lib/brain/__tests__/multilingual-hybrid-eval.integration.test.ts`):
     - Deterministic topic-clustered fixture corpus + synthetic embedding provider (zero network, 100% CI-reproducible) spanning Project Brain items, indexed chunks, Company Brain records, and Agent Vault notes.
     - **28 test cases** asserting `recall@5 >= 0.85` (hybrid) AND `recall@5 >= 0.75` (lexical-only fallback):
@@ -324,7 +328,7 @@ flowchart TD
 > Parallelism: Runs concurrently with Phase 2 (Lane A) once Wave 1 lands. Exit Gate: Direct human authoring, non-destructive Mark Stale, atomic Accept & Confirm, strict `CB*` contract validation, and agent refusals all green.
 
 - [x] **Task 10: Direct human create/edit (`human_direct`) & non-destructive Mark Stale (`brain_freshness_overrides`) (TDD)** (depends on 5)
-  - **Spec Ref**: ADR-233, SDD Contract Tables A, B, C.
+  - **Spec Ref**: ADR-235, SDD Contract Tables A, B, C.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/direct-authoring.integration.test.ts`):
     - Write failing tests for:
       1. Authorized project member creates & edits project note directly (`POST /api/knowledge/records`, `PATCH /api/knowledge/[recordId]`): writes `provenance='human_direct'`, `source_restrictions='[]'::jsonb`, readable by `getKnowledgeRecord()` without `CONFIG` crash, immediately searchable; editing resets confirmation on new revision.
@@ -341,7 +345,7 @@ flowchart TD
   - **Files**: `web/lib/brain/knowledge-direct.ts`, `web/lib/brain/knowledge-records.ts`, `web/lib/brain/knowledge-read-types.ts`, `web/app/api/knowledge/records/route.ts`, `web/app/api/knowledge/[recordId]/route.ts`, `web/app/api/knowledge/[recordId]/freshness/route.ts`, `web/app/api/knowledge/status/route.ts`, `web/lib/brain/__tests__/direct-authoring.integration.test.ts`.
 
 - [x] **Task 11: Atomic "Accept & Confirm" across Session, Inbox & External/MCP contracts (TDD)** (depends on 5)
-  - **Spec Ref**: ADR-233, SDD Contract Tables B, C.
+  - **Spec Ref**: ADR-235, SDD Contract Tables B, C.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/atomic-accept-confirm.integration.test.ts`):
     - Write failing tests for:
       1. Human reviewer with BOTH live `knowledge:review` + `knowledge:confirm` calls `POST /api/knowledge/proposals/[id]/decision` (and `/api/inbox/reviews/knowledge/[id]/decision`) with `acceptAndConfirm: true` → in ONE transaction publishes revision, writes separate `brain_record_changes` AND `brain_confirmations` rows (with monotonic `decision_sequence` & `policy_snapshot`), emits both `published` & `confirmed` `domain_events`, and returns `CBReceipt` (`confirmationId`, `confirmationStatus: "confirmed"`) passing Ajv contract validation.
@@ -363,7 +367,7 @@ flowchart TD
 > Exit Gate: All 4 agent classes inject bounded, deduplicated, provenance-tracked ambient memory out of the box with zero manual switches, strict RBAC/source-disclosure preservation, persisted `brain_snapshots`, deployment wiring complete, and all migrated + new integration tests green.
 
 - [x] **Task 12: Inheritance defaults, lexical-first Brain activation, shared `AmbientMemoryBundle` assembler & deployment wiring (TDD)** *(Wave 3 — Lane C, prerequisite for T13–T15)* (depends on 8)
-  - **Spec Ref**: ADR-232, SDD Deployment Touchpoints.
+  - **Spec Ref**: ADR-234, SDD Deployment Touchpoints.
   - **RED** (Vitest `unit` + `integration` — `web/lib/brain/__tests__/ambient-context.integration.test.ts` & migrated `availability.test.ts` + `brain-enable-gate.integration.test.ts`):
     - Write failing tests for:
       1. `resolveAmbientMemoryEnabled` inheritance (`platform=true` default ON; `project=false` overrides platform ON; `runOverride=false` opts out; `platform=false` kill switch disables all).
@@ -379,7 +383,7 @@ flowchart TD
   - **Files**: `web/lib/brain/ambient-config.ts`, `web/lib/brain/ambient-context.ts`, `web/lib/brain/ambient.ts`, `web/lib/brain/availability.ts`, `web/lib/brain/guard.ts`, `web/lib/brain/policy.ts`, `web/app/api/projects/[slug]/settings/route.ts`, `.env.example`, `compose.yml`, `compose.production.yml`, `web/lib/brain/__tests__/ambient-context.integration.test.ts`, `web/lib/brain/__tests__/availability.test.ts`, `web/app/api/projects/[slug]/settings/__tests__/brain-enable-gate.integration.test.ts`.
 
 - [x] **Task 13: Ambient injection for Flow runs, Scratch runs, and Project standalone agents (TDD)** *(Wave 3 — Lane C)* (depends on 12)
-  - **Spec Ref**: ADR-232, SDD Contract Table D.
+  - **Spec Ref**: ADR-234, SDD Contract Table D.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/ambient-runs-and-scratch.integration.test.ts` + migrated `ambient.integration.test.ts`):
     - Write failing tests for:
       1. **Flow run (both legacy & native transport)**: launch snapshots effective `runs.brain_context`; `runner-agent.ts` injects bounded `BEGIN INJECTED MEMORY CONTEXT` directly into initial node prompt (never duplicated on `permission_resume`), `.maister/run.json` synced for worktree flows, native run captures disclosed restrictions into `runs.knowledge_access` (`schemaVersion=2` if vault refs) + writes `brain_snapshots` bound to `(run_id, node_attempt_id)` BEFORE prompt dispatch; explicit `brainContext: false` opts out.
@@ -394,7 +398,7 @@ flowchart TD
   - **Files**: `web/lib/services/runs.ts`, `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/runner-agent.ts`, `web/lib/scratch-runs/service.ts`, `web/lib/scratch-runs/launch.ts`, `web/lib/agents/launch.ts`, `web/lib/brain/__tests__/ambient-runs-and-scratch.integration.test.ts`, `web/lib/brain/__tests__/ambient.integration.test.ts`.
 
 - [x] **Task 14: Ambient injection for Platform & Company Specialists (agent + company flow) (TDD)** *(Wave 3 — Lane C)* (depends on 12)
-  - **Spec Ref**: ADR-232, SDD Contract Table D.
+  - **Spec Ref**: ADR-234, SDD Contract Table D.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/ambient-company-specialists.integration.test.ts`):
     - Write failing tests for:
       1. Standalone company specialist (`company-session-context.ts`) and company flow node (`company-flow-session-context.ts` + `runner-agent.ts`) automatically inject matching authorized Company Brain procedures/runbooks/observations for `(objective, targetIds, input)`.
@@ -408,7 +412,7 @@ flowchart TD
   - **Files**: `web/lib/agents/company-session-context.ts`, `web/lib/agents/company-agent-launch.ts`, `web/lib/agents/company-flow-session-context.ts`, `web/lib/agents/launch.ts`, `web/lib/flows/runner-agent.ts`, `web/lib/brain/__tests__/ambient-company-specialists.integration.test.ts`.
 
 - [x] **Task 15: Proactive ambient blending for Personal Librarian & Space Librarian + ESLint fence update (TDD)** *(Wave 3 — Lane D, parallel with T13–T14)* (depends on 12)
-  - **Spec Ref**: ADR-232, SDD Contract Tables D & E.
+  - **Spec Ref**: ADR-234, SDD Contract Tables D & E.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/ambient-librarians.integration.test.ts`):
     - Write failing tests covering critical **policy-axis interactions**:
       1. **Personal Librarian — workspace query**: relevant Project/Company Brain query blends authorized Brain facts + relevance-ranked personal memory into `## Relevant workspace knowledge`, persists `librarian_turns.knowledge_access` + `brain_snapshots` (`surface='librarian'`, `librarian_turn_id`), forces `mode="new"`, and blocks `librarian_memory_remember` (`governed_memory_source`).
@@ -431,7 +435,7 @@ flowchart TD
 > Parallelism: Runs concurrently with Lanes C & D after Wave 2. Exit Gate: Live-RBAC masking verified across all 4 revocation classes; semantic light/dark tokens + i18n namespaces + DOM unit tests green.
 
 - [x] **Task 16: Live-RBAC `loadInjectedMemoryForViewer`, Run Memory Context API & Snapshot Feedback (TDD)** *(Wave 3 — Lane E)* (depends on 8, 10)
-  - **Spec Ref**: ADR-232, SDD Contract Tables C & D.
+  - **Spec Ref**: ADR-234, SDD Contract Tables C & D.
   - **RED** (Vitest `integration` — `web/lib/brain/__tests__/injected-memory-disclosure.integration.test.ts`):
     - Write failing tests verifying:
       1. `loadInjectedMemoryForViewer` and `GET /api/runs/[runId]/memory-context` return exact visible facts from `brain_snapshots` + `agent_memory_injections` + legacy `runs.agent_memory_hash` with accurate plain-language `statusBadge` (`note|active|verified|stale`), `sourceHref`, and permission booleans (`canMarkStale`, `canEdit`, `canForget`, `canDismiss`).
@@ -446,7 +450,7 @@ flowchart TD
   - **Files**: `web/lib/brain/injected-memory-read.ts`, `web/app/api/runs/[runId]/memory-context/route.ts`, `web/app/api/brain/snapshots/[snapshotId]/feedback/route.ts`, `web/lib/brain/__tests__/injected-memory-disclosure.integration.test.ts`.
 
 - [x] **Task 17: Semantic memory tokens, EN/RU i18n keys & shared UI primitives (`<InjectedMemoryDisclosure>`, `<BrainStatusStrip>`, `<DirectKnowledgeEditor>`) (TDD)** *(Wave 3 — Lane E)* (depends on 10, 16)
-  - **Spec Ref**: ADR-232, ADR-233, `web/CLAUDE.md` i18n & UI affordance conventions.
+  - **Spec Ref**: ADR-234, ADR-235, `web/CLAUDE.md` i18n & UI affordance conventions.
   - **RED** (Vitest `unit` DOM tests — `web/components/brain/__tests__/injected-memory-disclosure.dom.test.ts`, `direct-knowledge-editor.dom.test.ts`, `brain-status-strip.dom.test.ts`):
     - Write failing DOM tests asserting:
       1. `<InjectedMemoryDisclosure>`: collapsed by default (`aria-expanded="false"`), header shows `Memory context · N facts` + scope chips + mode badge, expands via click AND keyboard (`Enter`/`Space`), renders distinct `bg-memory-surface border-memory-border` classes, renders masked items without leaking title/ID/actions, triggers permission-gated **Mark stale**, **Edit**, **Forget**, and **Dismiss** callbacks.
@@ -468,7 +472,7 @@ flowchart TD
 > Parallelism: Lane F (transcripts/runs) and Lane G (knowledge/project/reviews pages) have zero file overlap and run concurrently!
 
 - [x] **Task 18: Wire `<InjectedMemoryDisclosure>` across all 5 surfaces + expose `attemptId` & fix company transcript auth (TDD)** *(Wave 4 — Lane F)* (depends on 13, 14, 15, 16, 17)
-  - **Spec Ref**: ADR-232, SDD Contract Table D.
+  - **Spec Ref**: ADR-234, SDD Contract Table D.
   - **RED** (Vitest `integration` — `web/lib/runs/__tests__/transcript-memory-disclosure.integration.test.ts`):
     - Write failing tests verifying:
       1. `getLibrarianConversationView` (`librarian/view.ts`) attaches live-rechecked `injectedMemory` ONLY to `authorKind === "librarian"` messages and suppresses when `options.masked === true`.
@@ -484,7 +488,7 @@ flowchart TD
   - **Files**: `web/lib/librarian/{view,conversation}.ts`, `web/lib/spaces/conversations.ts`, `web/app/api/scratch-runs/[runId]/route.ts`, `web/lib/scratch-runs/dialog.ts`, `web/lib/runs/{transcript-page,run-transcript-projector}.ts`, `web/app/api/runs/[runId]/transcript/route.ts`, `web/app/(app)/runs/[runId]/layout.tsx`, `web/components/librarian/librarian-panel.tsx`, `web/components/spaces/discussion-view.tsx`, `web/components/scratch/{scratch-transcript,scratch-conversation}.tsx`, `web/components/runs/{node-transcript-panel,agent-run-transcript,run-transcript-panel,run-inspector,run-memory-summary}.tsx`, `web/lib/runs/__tests__/transcript-memory-disclosure.integration.test.ts`.
 
 - [x] **Task 19: Unified "Memory & Knowledge" navigation, Brain Status Strip & Browse/Search UX (TDD)** *(Wave 4 — Lane G, parallel with T18)* (depends on 8, 17)
-  - **Spec Ref**: ADR-233, `docs/screens/company-brain.md`, `docs/screens/projects/project-brain.md`.
+  - **Spec Ref**: ADR-235, `docs/screens/company-brain.md`, `docs/screens/projects/project-brain.md`.
   - **RED** (Vitest `unit` DOM tests — `web/components/brain/__tests__/project-brain-panel.test.ts` + `knowledge-view.dom.test.ts`):
     - Write failing tests verifying:
       1. `<KnowledgeHeader>` renders styled active-state HeroUI tabs (`aria-current="page"`) for `Browse & Search`, `Reviews`, `Agent Memory`; `<KnowledgeOwner>` renders human-readable Project/Company name instead of raw UUID.
@@ -500,7 +504,7 @@ flowchart TD
   - **Files**: `web/components/chrome/{left-rail-sections,left-rail-nav}.ts*`, `web/app/(app)/layout.tsx`, `web/components/brain/{knowledge-view,project-brain-panel,project-brain-actions}.tsx`, `web/app/(app)/knowledge/{page,memory/page,proposals/page}.tsx`, `web/app/(app)/projects/[slug]/page.tsx`, `web/components/brain/__tests__/{project-brain-panel,knowledge-view.dom}.test.ts`.
 
 - [x] **Task 20: Streamlined direct authoring, Witness Picker, inline Accept & Confirm & Verification Details disclosure (TDD)** *(Wave 4 — Lane G)* (depends on 10, 11, 17, 19)
-  - **Spec Ref**: ADR-233, `docs/screens/company-brain.md`.
+  - **Spec Ref**: ADR-235, `docs/screens/company-brain.md`.
   - **RED** (Vitest `unit` DOM tests — `web/components/brain/__tests__/knowledge-proposal-form.dom.test.ts`, `web/components/inbox/__tests__/proposal-reviews-accept-confirm.dom.test.ts`):
     - Write failing DOM tests asserting:
       1. `<KnowledgeProposalForm>` renders visible `<label>`s & placeholders on all inputs/textareas and an interactive **Witness Picker** (searchable list of recent accessible witnesses alongside manual ID entry).
@@ -520,7 +524,7 @@ flowchart TD
 > Exit Gate: All E2E specs pass in EN + RU and light + dark; zero `(Designed)` tags left on Wave 1 behavior; pre-merge ADR/migration renumber audit done; all CI gates green.
 
 - [ ] **Task 21: Playwright E2E suite (EN + RU, light + dark) & existing E2E assertion migrations** (depends on 18, 19, 20)
-  - **Spec Ref**: ADR-231, ADR-232, ADR-233, `web/CLAUDE.md` Playwright conventions (scope inside `page.getByRole("main")`, never call `waitForLoadState("networkidle")`, `--workers=2`).
+  - **Spec Ref**: ADR-236, ADR-234, ADR-235, `web/CLAUDE.md` Playwright conventions (scope inside `page.getByRole("main")`, never call `waitForLoadState("networkidle")`, `--workers=2`).
   - **Deliverable**:
     - Create `web/e2e/memory-knowledge-foundation.spec.ts` and register in `AUTHED_SPEC` (`web/playwright.config.ts`) and `web/playwright.knowledge.config.ts`:
       1. **Unified Multilingual Search + Snippets (EN & RU)**: query Russian inflected phrase, English query, and mixed RU+EN+`camelCase` identifier on `/knowledge` and `/projects/[slug]?tab=brain`; verify highlighted `<mark>` snippets, readable owner names, and `<BrainStatusStrip>` (`Hybrid` / `Lexical-only` + one-click Reindex feedback).
@@ -533,13 +537,13 @@ flowchart TD
 
 - [ ] **Task 22: As-built docs finalization, contract regeneration, pre-merge renumber audit & full CI gates** (depends on 21)
   - **Deliverable**:
-    - Flip all Wave-1 `(Designed)` tags in `docs/decisions/adr-231..233.md`, `docs/system-analytics/*.md`, `docs/screens/*.md`, and `docs/db/*.md` to `(Implemented)`.
+    - Flip all Wave-1 `(Designed)` tags in `docs/decisions/adr-{234,235,236}.md`, `docs/system-analytics/*.md`, `docs/screens/*.md`, and `docs/db/*.md` to `(Implemented)`.
     - Update `AGENTS.md`, `.ai-factory/ARCHITECTURE.md`, and `.ai-factory/ROADMAP.md` (Wave 1 completion summary) via `/aif-docs`.
     - Regenerate and verify all SSOT artifacts:
       - `pnpm --filter maister-web db:canonical-sql`
       - `pnpm --filter maister-web db:erd` & `pnpm --filter maister-web db:erd --check`
       - `pnpm --filter maister-web generate:knowledge-tool-schema` & `pnpm --filter maister-web validate:knowledge-tool-schema`
-    - **Pre-merge ADR & Migration Renumber Audit**: compare `ADR-231..233`, main `0430`, and Brain `0013..0014` against `master` HEAD; renumber & grep all prose/test references if `master` advanced.
+    - **Pre-merge ADR & Migration Renumber Audit**: compare `ADR-234..236`, main `0441`, and Brain `0014..0015` against `master` HEAD; renumber & grep all prose/test references if `master` advanced.
     - Execute every validation gate as a separate command:
       1. `pnpm validate:docs:all`
       2. `pnpm validate:contracts`
@@ -550,5 +554,5 @@ flowchart TD
       7. `pnpm --filter maister-web test:e2e -- --workers=2 ...`
   - **Acceptance Criteria**: Every gate passes with 0 errors and 0 regressions; zero secrets or private memory contents appear in logs.
   - **Logging**: Audit test output logs confirming structured verbose logs and zero leaked secrets/bodies.
-  - **Files**: `docs/decisions/adr-231..233.md`, `docs/system-analytics/*.md`, `docs/screens/*.md`, `docs/db/erd.dbml`, `web/lib/db/canonical/*`, `runtime/knowledge-tool-input.schema.json`, `AGENTS.md`, `.ai-factory/ARCHITECTURE.md`, `.ai-factory/ROADMAP.md`.
+  - **Files**: `docs/decisions/adr-{234,235,236}.md`, `docs/system-analytics/*.md`, `docs/screens/*.md`, `docs/db/erd.dbml`, `web/lib/db/canonical/*`, `runtime/knowledge-tool-input.schema.json`, `AGENTS.md`, `.ai-factory/ARCHITECTURE.md`, `.ai-factory/ROADMAP.md`.
 <!-- Commit checkpoint 8: Wave 5 (Tasks 21-22) -->

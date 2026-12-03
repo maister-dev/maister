@@ -9,7 +9,10 @@ import pino, { type Logger } from "pino";
 
 import { getLatestAssignment } from "./assignments";
 import { findActiveLocalHost, getHostById } from "./hosts";
-import { ensureAdditionalExecutionDataPlane, ensureLocalExecutionDataPlane } from "./event-plane";
+import {
+  ensureAdditionalExecutionDataPlane,
+  ensurePrimaryExecutionDataPlane,
+} from "./event-plane";
 import { ensureAdditionalExecutionHost, ensureLocalExecutionHost } from "./registrar";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { HOST_IDENTITY_MISMATCH_REASON } from "./types";
@@ -117,7 +120,9 @@ export async function localHost(
   if (state.inflight) return state.inflight;
 
   state.inflight = (async () => {
-    const result = await ensureLocalExecutionDataPlane({
+    // Reject ambiguous endpoint configuration before probing the primary.
+    configuredAdditionalExecutionEndpoints();
+    const result = await ensurePrimaryExecutionDataPlane({
       db: opts.db,
       transport: opts.transport,
       now,
@@ -167,11 +172,16 @@ export async function hostForSelection(
     });
   const peer = configuredAdditionalExecutionEndpoints().find((endpoint) => endpoint.hostKey === host.hostKey);
   const transactional = is(db, NodePgTransaction);
+  const registerPeer = transactional
+    ? ensureAdditionalExecutionHost
+    : ensureAdditionalExecutionDataPlane;
+  const registerPrimary = transactional
+    ? ensureLocalExecutionHost
+    : ensurePrimaryExecutionDataPlane;
   const result = peer
-    ? await (transactional ? ensureAdditionalExecutionHost : ensureAdditionalExecutionDataPlane)(
-        peer, { db, now: opts.now, logger: opts.logger },
-      )
-    : await (transactional ? ensureLocalExecutionHost : ensureLocalExecutionDataPlane)({ ...opts, db });
+    ? await registerPeer(peer, { db, now: opts.now, logger: opts.logger })
+    : await registerPrimary({ ...opts, db });
+
   if (result.status !== "registered") throw hostUnavailableError(result);
   if (result.host.id !== host.id)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected execution host changed identity", {

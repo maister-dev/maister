@@ -43,8 +43,8 @@ without a repository.
 and KPI/OKR tracking belong in dedicated external tools; MAIster connects to
 them via API, MCP, or sync agents rather than duplicating them.
 
-The current shipped target includes credentials auth (with OIDC/OAuth
-providers in progress), admin-approved account activation, global roles,
+The current shipped target includes credentials auth and [OIDC/OAuth
+federation](system-analytics/oidc-federation.md), admin-approved account activation, global roles,
 project and Space memberships, action-level authorization, basic quotas,
 assignments, comments, subscriptions, and a shared decision inbox. Strong
 workload isolation with zero-secret credential brokering, organization
@@ -87,7 +87,7 @@ Detailed 30-area capability breakdown:
 | 6. Vendor-neutral runners, handoff & zero-secret "Hands" | `(Partially implemented)` | ACP multi-runner (`claude`, `codex`, gated `gemini`/`opencode`/`mimo`), platform agents, [specialist assignments](system-analytics/specialist-assignments.md), and [stand operations](system-analytics/stand-maintenance.md) are `(Implemented)`. Strong container/VM sandboxing, egress control, a **zero-secret credential vault/broker** (SSH/API sessions without secrets even via `env`, `R2`), cross-runner/model Run handoff (`R4`), and continuous daemons (`R7`) remain `(Phase 2)`. |
 | 7. Portable, runner-agnostic knowledge & memory | `(Implemented)` · external memory store `(Phase 2)` | [Project Brain](system-analytics/project-brain.md), [Company Brain](system-analytics/company-brain.md), and personal/backlog/procedure memory with evidence and separate confirmation; pluggable external memory backend reusable across runners and contexts stays `(Phase 2)` (`R4`). |
 | 8. Multi-provider Git, CI/prod signals, delivery & closed learning loop | `(Partially implemented)` | [Observatory](system-analytics/observatory.md), [Evaluation Lab](system-analytics/evaluations.md), token/time quotas, and 2-repo [Coordinated release](system-analytics/coordinated-release.md) are `(Implemented)`. Multi-provider Git (Bitbucket/Gitea), bidirectional CI signals, generic delivery observation, **closed operations feedback loop** (prod signals → diagnosis → Incoming tasks), External Effects Ledger (`R5`), and **learning/evolving Flows from rejected requests** (`R6`) remain `(Phase 2)`. |
-| 9. Multi-host, granular quotas, audit & identity | `(Partially implemented)` | Execution-host contract, path-free event/object plane, and base quotas are `(Implemented)`; **Stage C/D** multi-host and **OIDC/OAuth** are in progress. Per-host/runner/subscription quotas, platform audit UI, Preflight/Run Doctor (`R6`), and org administration (`R8`) remain in [`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) (USD limits are parked). |
+| 9. Multi-host, granular quotas, audit & identity | `(Partially implemented)` | Execution-host contract, path-free event/object plane, base quotas, and [OIDC/OAuth federation](system-analytics/oidc-federation.md) are `(Implemented)`. **Stage C/D** multi-host is in progress. Per-host/runner/subscription quotas, platform audit UI, Preflight/Run Doctor (`R6`), and org administration (`R8`) remain in [`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) (USD limits are parked). |
 
 ## Product Model
 
@@ -325,8 +325,8 @@ logs, or paying for tool noise.
 
 The knowledge, automation, observability, quotas, experiments, consensus,
 guardrail, Product Workspace, Spaces, Librarian, and default `docker-compose`
-agent runtime foundations now exist, while multi-host (`Stage C/D`) and
-OIDC/OAuth are in progress. The open productization gaps tracked in
+agent runtime foundations now exist, along with OIDC/OAuth federation.
+Multi-host (`Stage C/D`) is in progress. The open productization gaps tracked in
 [`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) are: Human-task
 completion via API/personal agents (`R1`), strong container/VM isolation and a
 zero-secret credential vault/broker (`R2`), managed preview environments and
@@ -435,7 +435,7 @@ spends attention on decisions rather than terminal babysitting.
 - Rich preview hosting or sandboxing.
 - Cross-run artifact reuse.
 - Full payload-schema validation for every artifact kind.
-- OIDC/SSO/MFA, session revocation, escalation calendars, external board sync,
+- Native MFA, escalation calendars, external board sync,
   notification channels (the outbound-webhook substrate ADR-077 is built;
   deferred is only the notifier consumers), and organization/team
   administration.

@@ -3,11 +3,14 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { loadRunProjectId } from "@/lib/flows/graph/runner-core";
 import { reworkClaimErrorResponse } from "@/lib/runs/rework-claim-http";
 import { releaseRunReworkClaim } from "@/lib/runs/rework-claim-service";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 
 // FIXME(any): dual drizzle-orm peer-dep variants — Db handle.
 type Db = any;
@@ -30,7 +33,14 @@ export async function POST(
     // server-state.
     const user = await requireActiveSession();
     const db = getDb() as Db;
-    const projectId = await loadRunProjectId(db, runId);
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "answerHitl",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+    const projectId = auth.projectId ?? (await loadRunProjectId(db, runId));
 
     if (!projectId) {
       return NextResponse.json(
@@ -39,12 +49,18 @@ export async function POST(
       );
     }
 
-    await requireProjectAction(projectId, "answerHitl");
+    if (auth.runKind !== "scratch") {
+      await requireProjectAction(projectId, "answerHitl");
+    }
 
     const result = await releaseRunReworkClaim({ db, runId, user });
 
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
+
     return reworkClaimErrorResponse(err, { runId, operation: "release" }, log);
   }
 }

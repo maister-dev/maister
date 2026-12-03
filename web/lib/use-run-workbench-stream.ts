@@ -18,6 +18,8 @@ type WorkbenchState = {
   mainTick: number;
   mainSummaryTick: number;
   mainExecutionTick: number;
+  workspaceTick: number;
+  usageTick: number;
   childTick: number;
   treeTick: number;
   liveness: RunStreamLifecycleKind;
@@ -44,6 +46,8 @@ function initialWorkbenchState(
     mainTick: 0,
     mainSummaryTick: 0,
     mainExecutionTick: 0,
+    workspaceTick: 0,
+    usageTick: 0,
     childTick: 0,
     treeTick: 0,
     liveness: "connecting",
@@ -122,8 +126,12 @@ export function useRunWorkbenchStream(
       if (disposed || active.current !== null || isDocumentHidden()) return;
       clearTimer();
 
+      const query = new URLSearchParams();
+
+      if (selected) query.set("selected", selected);
+      query.set("inspector", "1");
       const es = new EventSource(
-        `/api/runs/${encodeURIComponent(anchor)}/peek/stream${selected ? `?selected=${encodeURIComponent(selected)}` : ""}`,
+        `/api/runs/${encodeURIComponent(anchor)}/peek/stream?${query}`,
       );
 
       active.current = es;
@@ -195,11 +203,25 @@ export function useRunWorkbenchStream(
             selection: selected,
             mainTick: value.mainTick + 1,
             mainSummaryTick: value.mainSummaryTick + 1,
+            workspaceTick: value.workspaceTick + 1,
+            usageTick: value.usageTick + 1,
             childTick: value.childTick + 1,
             treeTick: value.treeTick + 1,
             liveness: "live",
             error: null,
             unavailable: frame.selectionState === "unavailable",
+          }));
+        } else if (frame.type === "inspector.changed") {
+          if (frame.runId !== anchor) {
+            fail("peek_identity");
+
+            return;
+          }
+          setState((value) => ({
+            ...value,
+            workspaceTick:
+              value.workspaceTick + (frame.kind === "workspace" ? 1 : 0),
+            usageTick: value.usageTick + (frame.kind === "usage" ? 1 : 0),
           }));
         } else if (frame.type === "run.changed") {
           if (frame.runId !== anchor && frame.runId !== selected) {
@@ -284,7 +306,12 @@ export function useRunWorkbenchStream(
     };
 
     return {
-      main: { ...shared, eventCount: state.mainTick },
+      main: {
+        ...shared,
+        eventCount: state.mainTick,
+        workspaceTick: state.workspaceTick,
+        usageTick: state.usageTick,
+      },
       child: {
         ...shared,
         eventCount: state.selection === selected ? state.childTick : 0,

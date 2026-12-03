@@ -308,6 +308,7 @@ export type E2EFixtures = {
   users: {
     admin: E2EUserFixture;
     mustChange: E2EUserFixture;
+    mustChangeI18n: E2EUserFixture;
     pending: E2EUserFixture;
     disabled: E2EUserFixture;
     member: E2EUserFixture;
@@ -323,6 +324,7 @@ export type E2EFixtures = {
     prReopen: E2EProjectFixture;
     workbenchGit: E2EWorkbenchGitFixture;
     board: E2EProjectFixture;
+    productArtifactReview: E2EProjectFixture;
     scratch: E2EProjectFixture;
     scratchDetail: { scratchRunId: string };
     registration: E2ERegistrationFixture;

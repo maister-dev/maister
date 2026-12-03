@@ -162,6 +162,7 @@ it("IT-UX-19 IT-UX-12 allows an operational qualifier to inspect held intake, re
   expect(
     await resolveWorkspaceRefCommittish(database.db, {
       agentId: source.agent_id,
+      projectId: source.project_id,
       repoPath: source.repo_path,
       workspaceRef: "task_target",
       taskQualificationSnapshot: receipt.task_qualification_snapshot,

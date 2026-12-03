@@ -15,6 +15,10 @@ import { getDb } from "@/lib/db/client";
 import { runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceHistory } from "@/lib/execution-host/workspace-review";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 
 const pageQuery = z
   .object({
@@ -33,6 +37,7 @@ export async function GET(
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
+
   try {
     const user = await requireActiveSession();
     const db = getDb();
@@ -53,18 +58,19 @@ export async function GET(
           isNull(workspaces.removedAt),
         ),
       );
-    if (!row || !row.workspace.projectId)
-      throw new MaisterError("PRECONDITION", "Run history is unavailable", {
-        details: { reason: "run_not_found" },
-      });
+
+    if (!row || !row.workspace.projectId) throw unavailableScratchRun();
 
     const { workspace, runKind } = row;
     const projectId = row.workspace.projectId;
     const authorize = async (): Promise<void> => {
-      await requireProjectAction(
-        projectId,
-        runKind === "scratch" ? "readScratchRun" : "readBoard",
-      );
+      if (runKind === "scratch") {
+        await authorizeProjectScratchRun(db, runId, user.id, "readScratchRun", {
+          authMode: "session",
+        });
+      } else {
+        await requireProjectAction(projectId, "readBoard");
+      }
       await requireProjectAction(projectId, "readRepoFiles");
       await assertRunKnowledgeDisclosure(
         db,
@@ -72,9 +78,11 @@ export async function GET(
         runId,
       );
     };
+
     await authorize();
     const search = new URL(request.url).searchParams;
     const page = pageQuery.safeParse(Object.fromEntries(search));
+
     if (
       !page.success ||
       [...search.keys()].some((key) => search.getAll(key).length !== 1)
@@ -89,6 +97,7 @@ export async function GET(
       page: page.data,
       signal: request.signal,
     });
+
     await authorize();
 
     return NextResponse.json(log, {

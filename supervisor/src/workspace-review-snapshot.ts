@@ -4,11 +4,18 @@ import type {
 } from "../../runtime/workspace-prepare";
 import type { WorkspaceRow } from "./host-state";
 
+import {
+  isolatedGitPreviewObjects,
+  type GitPreviewObjectEnvironment,
+} from "../../runtime/git-preview-objects";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
 import { SupervisorError } from "./types";
 import { withPreparedGitIndex } from "./workspace-git-index";
-import { executeWorkspaceGitBytes } from "./workspace-source";
+import {
+  executeWorkspaceGit,
+  executeWorkspaceGitBytes,
+} from "./workspace-source";
 
 function invalidStats(): SupervisorError {
   return new SupervisorError(
@@ -88,44 +95,106 @@ function parseFileStats(
   return files;
 }
 
-/** Capture one temporary index so patch and native Git stats describe identical bytes. */
+type DiffOutput = (flags: readonly string[]) => Promise<Buffer>;
+
+async function readFileStats(
+  diff: DiffOutput,
+): Promise<WorkspaceGitReviewFile[]> {
+  const [names, counts] = await Promise.all([
+    diff(["--name-status", "-z"]),
+    diff(["--numstat", "-z"]),
+  ]);
+  return parseFileStats(names, counts);
+}
+
+/** Read each representation against the same tree, even if the checkout changes. */
+async function withReviewTree<T>(
+  git: readonly string[],
+  base: string,
+  indexFile: string,
+  previewObjects: GitPreviewObjectEnvironment | undefined,
+  read: (tree: string, diff: DiffOutput) => Promise<T>,
+): Promise<T> {
+  const options = { indexFile, previewObjects };
+  await executeWorkspaceGitBytes([...git, "add", "-A", "--", "."], options);
+  const tree = (await executeWorkspaceGitBytes([...git, "write-tree"], options))
+    .toString("utf8")
+    .trim();
+  if (!GIT_OBJECT_ID.test(tree)) throw invalidStats();
+  const diff: DiffOutput = (flags) =>
+    executeWorkspaceGitBytes(
+      [
+        ...git,
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--find-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        ...flags,
+        base,
+        tree,
+        "--",
+      ],
+      { previewObjects },
+    );
+  return read(tree, diff);
+}
+
+async function snapshot(
+  baseCommit: string,
+  worktreeTree: string,
+  diff: DiffOutput,
+): Promise<WorkspaceGitReview> {
+  const [patch, files] = await Promise.all([diff([]), readFileStats(diff)]);
+  return {
+    baseCommit,
+    worktreeTree,
+    patch: new TextDecoder("utf-8", { fatal: true }).decode(patch),
+    files,
+  };
+}
+
 export async function readWorkspaceReviewSnapshot(
   workspace: WorkspaceRow,
   git: readonly string[],
   baseCommit: string,
 ): Promise<WorkspaceGitReview> {
-  return withPreparedGitIndex(workspace, git, async (indexFile) => {
-    await executeWorkspaceGitBytes([...git, "add", "-A", "--", "."], {
-      indexFile,
-    });
-    const worktreeTree = (
-      await executeWorkspaceGitBytes([...git, "write-tree"], { indexFile })
-    )
-      .toString("utf8")
-      .trim();
-    if (!GIT_OBJECT_ID.test(worktreeTree)) throw invalidStats();
-    const diff = [
-      ...git,
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--find-renames",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-    ];
-    const range = [baseCommit, worktreeTree, "--"];
-    const [patch, names, counts] = await Promise.all([
-      executeWorkspaceGitBytes([...diff, ...range]),
-      executeWorkspaceGitBytes([...diff, "--name-status", "-z", ...range]),
-      executeWorkspaceGitBytes([...diff, "--numstat", "-z", ...range]),
-    ]);
+  return withPreparedGitIndex(workspace, git, (index) =>
+    withReviewTree(git, baseCommit, index, undefined, (tree, diff) =>
+      snapshot(baseCommit, tree, diff),
+    ),
+  );
+}
 
-    return {
+/** Inline reads discard the temporary tree and blobs after collecting the requested representation. */
+export async function inspectWorkspaceReview(
+  workspace: WorkspaceRow,
+  git: readonly string[],
+  baseCommit: string,
+  fingerprint?: "review",
+): Promise<{ files: WorkspaceGitReviewFile[]; review?: WorkspaceGitReview }> {
+  const repositoryObjects = await executeWorkspaceGit([
+    ...git,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "objects",
+  ]);
+  return withPreparedGitIndex(workspace, git, async (index) =>
+    withReviewTree(
+      git,
       baseCommit,
-      worktreeTree,
-      patch: new TextDecoder("utf-8", { fatal: true }).decode(patch),
-      files: parseFileStats(names, counts),
-    };
-  });
+      index,
+      await isolatedGitPreviewObjects(index, repositoryObjects),
+      async (tree, diff) => {
+        if (fingerprint) {
+          const review = await snapshot(baseCommit, tree, diff);
+          return { files: review.files, review };
+        }
+        return { files: await readFileStats(diff) };
+      },
+    ),
+  );
 }

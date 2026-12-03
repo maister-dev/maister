@@ -3,15 +3,20 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { eq } from "drizzle-orm";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import pino from "pino";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { signOut } from "@/auth";
+import { auth, signOut } from "@/auth";
+import { resolveFederatedLogoutUrl } from "@/lib/auth/federated-logout";
+import { resolveRequestOriginFromHeaders } from "@/lib/auth/safe-redirect";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
-import { hashPassword } from "@/lib/password";
+import { isMaisterError } from "@/lib/errors";
+import { changeOwnLocalPassword } from "@/lib/users";
 
 const log = pino({
   name: "action-account",
@@ -40,7 +45,11 @@ export type AccountProfileState =
 
 export type AccountPasswordState =
   | { status: "saved" }
-  | { status: "error"; error: "weak" | "mismatch" | "generic" }
+  | {
+      status: "error";
+      error:
+        "weak" | "mismatch" | "provider_managed" | "local_disabled" | "generic";
+    }
   | undefined;
 
 export async function updateProfile(
@@ -86,18 +95,70 @@ export async function updateAccountPassword(
     return { status: "error", error: "mismatch" };
   }
 
-  const passwordHash = await hashPassword(parsed.data.password);
+  try {
+    await changeOwnLocalPassword(user.id, parsed.data.password);
+  } catch (err) {
+    if (isMaisterError(err) && err.code === "PRECONDITION") {
+      const reason = err.details?.reason;
 
-  await db()
-    .update(users)
-    .set({ passwordHash, mustChangePassword: false })
-    .where(eq(users.id, user.id));
+      log.warn(
+        { userId: user.id, reason },
+        "[action-account.updateAccountPassword] refused password change",
+      );
+
+      return {
+        status: "error",
+        error:
+          reason === "local_auth_disabled"
+            ? "local_disabled"
+            : "provider_managed",
+      };
+    }
+    throw err;
+  }
 
   log.info({ userId: user.id }, "account password updated");
 
   return { status: "saved" };
 }
 
+async function resolveRequestOrigin(): Promise<string | null> {
+  try {
+    const hdrs = await headers();
+
+    return resolveRequestOriginFromHeaders(hdrs);
+  } catch {
+    return resolveRequestOriginFromHeaders({ get: () => null });
+  }
+}
+
 export async function signOutUser(): Promise<void> {
-  await signOut({ redirectTo: "/login" });
+  const session = await auth();
+  const userId = session?.user?.id;
+  const authProvider = session?.user?.authProvider;
+  const oidcSub = session?.user?.oidcSub;
+  const oidcLogoutHintId = session?.user?.oidcLogoutHintId;
+
+  // Fail-closed: always terminate the local Auth.js session BEFORE redirecting
+  // to an external IdP end_session_endpoint (ADR-231 / OIDC-T06).
+  await signOut({ redirect: false });
+
+  let destination = "/login";
+
+  if (userId && authProvider && authProvider !== "credentials") {
+    const origin = await resolveRequestOrigin();
+    const federatedUrl = await resolveFederatedLogoutUrl({
+      userId,
+      authProvider,
+      oidcSub,
+      oidcLogoutHintId,
+      origin,
+    });
+
+    if (federatedUrl) {
+      destination = federatedUrl;
+    }
+  }
+
+  redirect(destination);
 }

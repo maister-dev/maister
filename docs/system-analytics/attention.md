@@ -106,8 +106,9 @@ flowchart TD
     UC --> B2["Activity badge, neutral tone"]
 ```
 
-Liveness. The stream polls durable read models and pushes a tick; the client
-refetches. It is never a state-transition trigger.
+The stream subscribes before reading the durable state. Committed changes wake
+readers with matching scope. A wait reaching its deadline or counted activity
+leaving a first-time visitor's 24-hour window also wakes the reader.
 
 ```mermaid
 sequenceDiagram
@@ -115,13 +116,17 @@ sequenceDiagram
     participant Stream as GET /api/attention/stream
     participant DB as Postgres read models
     Client->>Stream: EventSource, cursor and counts (the render's on first connect)
+    Stream->>DB: subscribe through the process listener
     Stream->>DB: replay tail from the cursor
     DB-->>Stream: rows
     Stream-->>Client: a tick only if something moved since the cursor
     loop while open
-        Stream->>DB: poll read models
-        DB-->>Stream: changed rows or none
-        Stream-->>Client: tick frame, or heartbeat when quiet
+        alt Relevant commit or timer deadline
+            Stream->>DB: check current access and read affected state
+            Stream-->>Client: tick for affected regions
+        else Idle heartbeat
+            Stream-->>Client: heartbeat
+        end
     end
     Client->>Stream: refetch trigger only, no state write
     Note over Stream: quiet cap closes an idle stream
@@ -142,18 +147,15 @@ sequenceDiagram
   (ADR-171 D7), so the stream scans the gap between rendering and subscribing
   itself. A page that is current is not refreshed at all, and a decision that
   became visible in that gap still ticks. Page navigation does not create
-  duplicate attention connections. Server-side `GET /api/attention/stream` uses
-  abort-aware `node:timers/promises` sleeps and removes its abort listener in
-  `finally` (`DEBUG` log on abort exit, Implemented; see
-  [`librarian-conversation.md`](librarian-conversation.md) for the matching
-  librarian stream cleanup).
+  duplicate attention connections. The server shares one PostgreSQL listener across
+  visible tabs in each web process. Closing the final subscription releases the
+  listener. A reconnect after a gap reconciles the regions on screen.
 - **Invalidate after a form becomes actionable.** The scan includes the
   `run.needs_input` row in `webhook_events`, which commits with the run's parked
   status and is indexed by project and event time. HITL creation can emit its
   domain event earlier, while the run is still `Running`; that earlier event
   alone cannot invalidate the later Inbox appearance. The parked event is read
-  on the next two-second scan without requiring a webhook subscription or
-  waiting for the fifteen-second counter check.
+  after its transaction commits, including on installations with no webhook subscribers.
 - **Every source of the queue takes the scope, including the one that resolves
   its own visibility.** Three of the four sources accept a project set as their
   first argument; `getCrossProjectHitlInbox` resolves `getVisibleProjectIds`
@@ -329,7 +331,7 @@ checks navigation and scope retention.
 - **ATN-08:** A `decision_request` HITL row MUST NOT appear on any external surface.
 - **ATN-09:** The activity feed MUST NEVER expose a worktree path, a diff body, or a raw ACP frame.
 - **ATN-10:** A cursor advance MUST be monotonic and idempotent; a stale or out-of-order request MUST NOT move `seen_through` backwards, and a future timestamp MUST be refused `PRECONDITION`.
-- **ATN-11:** The attention stream MUST emit no frame referencing a project outside the reader's visibility, MUST re-read the reader's ROLE and account status on every poll rather than trusting the connect-time session, MUST invalidate on every run transition and node-progress change rather than only on what `ATTENTION_EVENT_KINDS` counts, and MUST NEVER mutate persisted run state.
+- **ATN-11:** The attention stream MUST emit no frame referencing a project outside the reader's visibility, MUST re-read the reader's ROLE and account status before delivering an updated projection, MUST invalidate on every run transition and node-progress change rather than only on what `ATTENTION_EVENT_KINDS` counts, and MUST NEVER mutate persisted run state.
 - **ATN-12:** The digest MUST be deterministic — the same clock and the same rows MUST produce byte-identical output.
 
 ## Edge cases
@@ -339,8 +341,8 @@ checks navigation and scope retention.
 - **EDGE-ATN-03:** A stale or out-of-order cursor POST is absorbed by the `GREATEST` upsert with no change; a `seen_through` later than `now()` is refused with `MaisterError("PRECONDITION")`.
 - **EDGE-ATN-04:** Reconnect with `Last-Event-ID` replays the tail from durable rows without duplicating already-delivered frames; an unparseable id is clamped to a full replay rather than an error.
 - **EDGE-ATN-05:** A project VIEWER MUST receive an empty decision queue for a project full of decisions: they can read the board and can perform none of the four actions the queue asks for, so an entry would be a badge over an action that answers 403. A global admin, who acts everywhere by role, MUST still receive them.
-- **EDGE-ATN-07:** A project VIEWER, whose `decisions` count is always zero, MUST still be told that `/work` moved. The counter poll cannot serve them — nothing they see moves a number — so the changed-project scan reads the UNION `ATTENTION_PLANE_EVENT_KINDS` plus `node_attempts` of in-flight runs; borrowing the `updates` taxonomy left their page stale while the connection reported Live.
-- **EDGE-ATN-06:** Revocation MUST reach a stream that is already open. Demoting a connected admin ends the see-every-project bypass on the next poll, and an account that stops being active closes the stream with `attention.stream_timeout` / `access_revoked` — neither is bounded by the quiet cap while events keep arriving.
+- **EDGE-ATN-07:** A project VIEWER, whose `decisions` count is always zero, MUST still be told that `/work` moved. A relevant activity wake invalidates the surface even when its counters stay equal. The replay scan reads the UNION `ATTENTION_PLANE_EVENT_KINDS` plus `node_attempts` of in-flight runs; borrowing the `updates` taxonomy left their page stale while the connection reported Live.
+- **EDGE-ATN-06:** Revocation MUST reach a stream that is already open. Demoting a connected admin ends the see-every-project bypass when the authority change commits, and an account that stops being active closes the stream with `attention.stream_timeout` / `access_revoked` — neither is bounded by the quiet cap while events keep arriving.
 - **EDGE-ATN-09:** `getDecisionsQueue(userId, role, { companyIds: [] })` MUST stay project-only through the memoized reader: it MUST NOT return company decisions that the same reader without `companyIds` returns (Implemented).
 - **EDGE-ATN-08:** The first connection after a render MUST carry the render's cursor and its `decisions`/`updates` counts, and the stream MUST send no tick to a reader whose render is current. A count that moved, or a row the scan sees past the cursor, MUST still tick. A baseline that does not parse MUST be ignored rather than trusted (ADR-171 D7).
 - **EDGE-PERF-04:** Mounting `useAttentionStream` while `document.visibilityState === "hidden"` opens 0 sockets; hiding an active tab closes its `EventSource` and cancels reconnect timers without incrementing backoff while deferring `AttentionLiveRefresh` `router.refresh()`; returning to `"visible"` reconnects with the last ADR-171 D7 cursor and counters (`decisions`, `updates`, `reviews`, `reviewVersion`), triggers K13 `reviewResync` when a review is watched, and flushes any deferred refresh (Implemented).

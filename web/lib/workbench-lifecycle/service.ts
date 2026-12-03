@@ -21,6 +21,8 @@ import { and, eq, gt, inArray, isNull, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
 
+import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import {
   assertNativeProjectPublication,
@@ -42,7 +44,6 @@ import {
   nextRetainedWorkspaceFence,
   settleRetainedWorkspaceCommand,
 } from "@/lib/execution-host/workspace-retained-operation";
-import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { WORKTREE_ACTION_STATUSES } from "@/lib/workbench-git/policy";
 import { MaisterError } from "@/lib/errors";
 import { emitDelegatedReviewIfChild } from "@/lib/runs/delegated-review-emit";
@@ -75,8 +76,14 @@ import {
 } from "@/lib/execution-host";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { scratchGitIsShared } from "@/lib/scratch-runs/project-git-visibility";
 import { queuedConditionResumeExists } from "@/lib/waits/close";
 import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
+import {
+  assertScratchRunVisibleForActor,
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import {
   branchNameSchema,
   branchUpstream,
@@ -272,6 +279,12 @@ export type WorkbenchLifecycleDeps = {
   requireActiveSession: () => Promise<{ id: string }>;
   loadContext: (runId: string) => Promise<LifecycleContext>;
   authorize: (projectId: string, action: LifecycleAction) => Promise<void>;
+  authorizeRun?: (
+    runId: string,
+    projectId: string,
+    action: LifecycleAction,
+    viewerUserId?: string | null,
+  ) => Promise<void>;
   // ADR-166: the host the stop tears live sessions down through (a fenced
   // `session.delete` under the run's newest assignment).
   executionHosts: ExecutionHosts;
@@ -307,6 +320,7 @@ export type WorkbenchLifecycleDeps = {
     baseRef: string;
     runId: string;
     archivePush?: boolean;
+    authorizeArchivePush?: () => Promise<boolean>;
   }) => Promise<PreserveResult>;
   worktreeExists: (worktreePath: string) => Promise<boolean>;
   recordArchive: (args: RecordArchiveInput) => Promise<void>;
@@ -518,6 +532,20 @@ export function depsFromOptions(
   return options?.deps ?? defaultWorkbenchLifecycleDeps();
 }
 
+export async function authorizeLifecycleRun(
+  deps: WorkbenchLifecycleDeps,
+  runId: string,
+  projectId: string,
+  action: LifecycleAction,
+  viewerUserId?: string | null,
+): Promise<void> {
+  if (deps.authorizeRun) {
+    await deps.authorizeRun(runId, projectId, action, viewerUserId);
+  } else {
+    await deps.authorize(projectId, action);
+  }
+}
+
 // ADR-181 D1: the loader's facts when present, else the context's own row
 // (a hand-built context: every git-probed fact reads "not probed").
 function lifecyclePolicyInput(ctx: LifecycleContext): WorkbenchGitPolicyInput {
@@ -708,6 +736,9 @@ async function preservePresentWorkspace(
     // ADR-181 D17: operator archive/drop honour MAISTER_GC_ARCHIVE_PUSH exactly
     // like GC — the archive ref stays local unless the operator opted in.
     archivePush,
+    ...(ctx.run.runKind === "scratch" && archivePush
+      ? { authorizeArchivePush: () => scratchGitIsShared(db(), runId) }
+      : {}),
   });
 
   if (!result.ok) {
@@ -935,10 +966,20 @@ function throwRemovedWorkspaceConflict(workspace: LifecycleWorkspace): never {
   );
 }
 
-async function findAddressedWorkbench(client: ExecutionDb, runId: string): Promise<Workspace | undefined> {
-  const [workspace] = await client.select().from(workspaces).where(and(
-    eq(workspaces.runId, runId), eq(workspaces.ownershipKind, "host_owned"),
-  ));
+async function findAddressedWorkbench(
+  client: ExecutionDb,
+  runId: string,
+): Promise<Workspace | undefined> {
+  const [workspace] = await client
+    .select()
+    .from(workspaces)
+    .where(
+      and(
+        eq(workspaces.runId, runId),
+        eq(workspaces.ownershipKind, "host_owned"),
+      ),
+    );
+
   return workspace;
 }
 
@@ -949,19 +990,25 @@ export async function archiveWorkbench(
   const deps = depsFromOptions(options);
 
   const sessionUser = await deps.requireActiveSession();
+
   if (!options?.deps) {
     const client = db();
     const addressed = await findAddressedWorkbench(client, runId);
+
     if (addressed) {
-      await deps.authorize(
+      await authorizeLifecycleRun(
+        deps,
+        runId,
         requireRunProjectId(addressed.projectId, runId),
         "recoverRun",
+        sessionUser.id,
       );
 
       const receipt = await disposeAddressedWorkbench(client, addressed, {
         kind: "archive",
         actorUserId: sessionUser.id,
       });
+
       return addressedArchiveResult(runId, receipt);
     }
   }
@@ -970,7 +1017,13 @@ export async function archiveWorkbench(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
 
   return archiveWorkbenchForCtx(runId, ctx, deps, {
     allowPausedBudgetRun: options?.allowPausedBudgetRun,
@@ -1000,7 +1053,10 @@ function addressedArchiveResult(
   };
 }
 
-type AddressedDisposalReceipt = Pick<DropWorkbenchResult, "runStatus" | "idempotent">;
+type AddressedDisposalReceipt = Pick<
+  DropWorkbenchResult,
+  "runStatus" | "idempotent"
+>;
 
 type AddressedDisposalOwner =
   | { kind: "archive" | "drop" | "discard"; actorUserId: string | null }
@@ -1015,6 +1071,7 @@ export async function archiveExpiredAddressedWorkbench(
     .select()
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId));
+
   if (!candidate || candidate.ownershipKind !== "host_owned")
     throw new MaisterError(
       "CONFLICT",
@@ -1025,6 +1082,7 @@ export async function archiveExpiredAddressedWorkbench(
     kind: "retention_gc",
     now,
   });
+
   return addressedArchiveResult(candidate.runId, receipt);
 }
 
@@ -1048,6 +1106,7 @@ async function lockAddressedDisposalRun(
         );
       throw cause;
     });
+
   if (
     !run ||
     (run.runKind !== "flow" &&
@@ -1056,12 +1115,20 @@ async function lockAddressedDisposalRun(
     !WORKTREE_ACTION_STATUSES.has(run.status) ||
     run.workspaceMode === "shared"
   )
-    throw gitActionRefusal(runId, owner.kind === "drop" || owner.kind === "discard" ? "drop" : "archive", "unsupported-status");
-  assertCodeDeliveryAllowed(run, owner.kind === "retention_gc" ? "archive" : owner.kind);
+    throw gitActionRefusal(
+      runId,
+      owner.kind === "drop" || owner.kind === "discard" ? "drop" : "archive",
+      "unsupported-status",
+    );
+  assertCodeDeliveryAllowed(
+    run,
+    owner.kind === "retention_gc" ? "archive" : owner.kind,
+  );
   if (owner.kind === "retention_gc" && !workspace.removedAt) {
     const fallbackDeadline =
       run.endedAt && new Date(run.endedAt.getTime() + gcAgeDays() * 86_400_000);
     const deadline = workspace.scheduledRemovalAt ?? fallbackDeadline;
+
     if (
       !WORKTREE_TTL_RUN_STATUSES.some((status) => status === run.status) ||
       !deadline ||
@@ -1087,6 +1154,7 @@ async function lockAddressedDisposalRun(
         ),
       )
       .limit(1);
+
     if (evaluationHold)
       throw new MaisterError(
         "CONFLICT",
@@ -1109,9 +1177,11 @@ async function disposeAddressedWorkbench(
       .from(workspaces)
       .where(eq(workspaces.id, candidate.id))
       .for("update");
+
     if (!workspace)
       throw new MaisterError("CONFLICT", "The addressed workspace disappeared");
     const run = await lockAddressedDisposalRun(tx, workspace, owner);
+
     if (
       workspace.ownershipKind !== "host_owned" ||
       run.projectId !== candidate.projectId ||
@@ -1145,6 +1215,7 @@ async function disposeAddressedWorkbench(
     const assignment = run.executionAssignmentId
       ? await getAssignmentById(tx, run.executionAssignmentId)
       : null;
+
     if (
       !assignment ||
       assignment.state !== "released" ||
@@ -1175,7 +1246,9 @@ async function disposeAddressedWorkbench(
       workspaceId: workspace.id,
       operation: owner.kind,
       expectedRunStatus: run.status,
-      ...(owner.kind === "retention_gc" ? {} : { actorUserId: owner.actorUserId }),
+      ...(owner.kind === "retention_gc"
+        ? {}
+        : { actorUserId: owner.actorUserId }),
       ...(resumed &&
       resumed.state !== "failed" &&
       workspace.lifecycleOperationAttemptId
@@ -1204,6 +1277,7 @@ async function disposeAddressedWorkbench(
       assignmentEpoch: assignment.epoch,
     };
     let preserve: ExecutionCommand;
+
     if (resumed && resumed.payload.claimId === claim.attemptId) {
       preserve = resumed;
     } else {
@@ -1230,11 +1304,13 @@ async function disposeAddressedWorkbench(
       attemptId: claim.attemptId,
     } as const;
   });
+
   if (reserved.completed) return reserved.completed;
   const preservation = await settleRetainedWorkspaceCommand(
     client,
     reserved.preserve,
   );
+
   if (preservation.state === "failed") {
     await finalizeLifecycleOperation({
       database: client,
@@ -1248,6 +1324,7 @@ async function disposeAddressedWorkbench(
     );
   }
   const archive = RetainedArchiveResult.safeParse(preservation.result);
+
   if (
     !archive.success ||
     archive.data.dispositionId !== preservation.id ||
@@ -1263,9 +1340,11 @@ async function disposeAddressedWorkbench(
       .from(workspaces)
       .where(eq(workspaces.id, candidate.id))
       .for("update");
+
     if (!workspace)
       throw new MaisterError("CONFLICT", "The addressed workspace disappeared");
     const run = await lockAddressedDisposalRun(tx, workspace, owner);
+
     if (
       run.status !== reserved.run.status ||
       run.executionAssignmentId !== reserved.target.assignmentId ||
@@ -1289,6 +1368,7 @@ async function disposeAddressedWorkbench(
         action.payload.dispositionId === preservation.id &&
         action.state !== "failed",
     );
+
     if (retained) return retained;
 
     return insertCommand(tx, {
@@ -1306,6 +1386,7 @@ async function disposeAddressedWorkbench(
     });
   });
   const released = await settleRetainedWorkspaceCommand(client, release);
+
   if (released.state !== "succeeded")
     throw new MaisterError(
       "CONFLICT",
@@ -1315,8 +1396,12 @@ async function disposeAddressedWorkbench(
       },
     );
   const now = owner.kind === "retention_gc" ? owner.now : new Date();
-  const nextRunStatus = (owner.kind === "drop" || owner.kind === "discard") && reserved.run.status !== "Done"
-    ? "Abandoned" : null;
+  const nextRunStatus =
+    (owner.kind === "drop" || owner.kind === "discard") &&
+    reserved.run.status !== "Done"
+      ? "Abandoned"
+      : null;
+
   await recordDrop({
     database: client,
     runId,
@@ -1492,7 +1577,13 @@ export async function getWorkbenchHandoffMetadata(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   requireActionAllowed(ctx, "exportBranch", {
     allowPausedBudgetRun: options?.allowPausedBudgetRun,
   });
@@ -1546,7 +1637,13 @@ export async function snapshotWorkbenchCommit(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   // Its own id, as the panel shows it: a commit is local, and the publish id
   // (`exportBranch`) refuses a repo with no remote.
   requireActionAllowed(ctx, "snapshotCommit", {
@@ -1633,7 +1730,13 @@ export async function createWorkbenchHandoffBranch(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   await assertNativeProjectPublication(db, ctx.run);
   requireActionAllowed(ctx, "exportBranch", {
     allowPausedBudgetRun: args.allowPausedBudgetRun,
@@ -1858,12 +1961,26 @@ async function removeWorkbench(
   const deps = depsFromOptions(options);
 
   const sessionUser = await deps.requireActiveSession();
+
   if (!options?.deps) {
     const client = db();
     const addressed = await findAddressedWorkbench(client, runId);
+
     if (addressed) {
-      await deps.authorize(requireRunProjectId(addressed.projectId, runId), "recoverRun");
-      return removeAddressedWorkbench(client, addressed, operation, sessionUser.id);
+      await authorizeLifecycleRun(
+        deps,
+        runId,
+        requireRunProjectId(addressed.projectId, runId),
+        "recoverRun",
+        sessionUser.id,
+      );
+
+      return removeAddressedWorkbench(
+        client,
+        addressed,
+        operation,
+        sessionUser.id,
+      );
     }
   }
 
@@ -1871,7 +1988,13 @@ async function removeWorkbench(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
 
   return removeWorkbenchForCtx(runId, ctx, deps, operation);
 }
@@ -1882,14 +2005,27 @@ async function removeAddressedWorkbench(
   operation: DropWorkbenchResult["operation"],
   actorUserId: string | null,
 ): Promise<DropWorkbenchResult> {
-  const owner = { kind: operation, actorUserId } satisfies AddressedDisposalOwner;
+  const owner = {
+    kind: operation,
+    actorUserId,
+  } satisfies AddressedDisposalOwner;
+
   if (!workspace.removedAt) {
     const run = await lockAddressedDisposalRun(client, workspace, owner);
+
     await cascadeOrchestratorIfNeeded(run);
   }
   const receipt = await disposeAddressedWorkbench(client, workspace, owner);
-  return { ok: true, runId: workspace.runId, operation, ...receipt, workspaceRemoved: true,
-    preservationOutcome: "snapshot_created", archivedBranch: null };
+
+  return {
+    ok: true,
+    runId: workspace.runId,
+    operation,
+    ...receipt,
+    workspaceRemoved: true,
+    preservationOutcome: "snapshot_created",
+    archivedBranch: null,
+  };
 }
 
 async function removeWorkbenchForCtx(
@@ -2067,7 +2203,13 @@ export async function exportWorkbenchBranch(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "promoteRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "promoteRun",
+    sessionUser.id,
+  );
   await assertNativeProjectPublication(db, ctx.run);
   requireActionAllowed(ctx, "exportBranch");
 
@@ -2253,7 +2395,13 @@ export async function stopFlowWorkbench(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
 
   if (ctx.run.runKind !== "flow") {
     throw new MaisterError(
@@ -2311,7 +2459,9 @@ async function stopLiveSupervisorSession(
 // scheduler/query graph out of this module's static eval graph (mirrors the
 // agent/scratch service imports). The default WorkbenchLifecycleDeps wires this
 // as cascadeOrchestratorIfNeeded.
-async function cascadeOrchestratorIfNeeded(run: Pick<LifecycleRun, "id" | "runKind" | "status" | "taskId">): Promise<void> {
+async function cascadeOrchestratorIfNeeded(
+  run: Pick<LifecycleRun, "id" | "runKind" | "status" | "taskId">,
+): Promise<void> {
   if (run.runKind !== "flow") return;
 
   const { getChildRuns } = await import("@/lib/queries/run");
@@ -2460,10 +2610,23 @@ async function stopRunByKind(
     case "scratch": {
       const result = await deps.stopScratchWorkbench(runId);
 
+      if (result.runStatus !== "Review" && result.runStatus !== "Abandoned")
+        throw new MaisterError(
+          "CONFLICT",
+          "Scratch run changed before stop could apply",
+          {
+            details: {
+              reason: "run_state_changed",
+              runId,
+              status: result.runStatus,
+            },
+          },
+        );
+
       return {
         ok: true,
         runId,
-        runStatus: result.runStatus === "Review" ? "Review" : "Abandoned",
+        runStatus: result.runStatus,
         supervisorStopped: result.supervisorStopped,
       };
     }
@@ -2490,7 +2653,13 @@ export async function stopWorkbenchRun(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
 
   return stopRunByKind(runId, ctx, deps);
 }
@@ -2575,7 +2744,7 @@ async function cancelDelegatedFlowChild(
 // project). The run-kind dispatch and supervisor teardown are identical.
 export async function stopWorkbenchRunForToken(
   runId: string,
-  args: { projectId: string },
+  args: { projectId: string; ownerUserId?: string | null },
   options?: WorkbenchLifecycleOptions,
 ): Promise<StopWorkbenchRunResult> {
   const deps = depsFromOptions(options);
@@ -2587,6 +2756,14 @@ export async function stopWorkbenchRunForToken(
 
   if (ctx.run.projectId !== args.projectId) {
     throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+  }
+
+  if (!options?.deps) {
+    await assertScratchRunVisibleForActor(
+      db() as unknown as ExecutionDb,
+      runId,
+      args.ownerUserId ?? null,
+    );
   }
 
   if (ctx.run.runKind === "flow" && ctx.run.parentRunId) {
@@ -2602,16 +2779,24 @@ export async function stopWorkbenchRunForToken(
 // only the caller's identity differs.
 export async function discardWorkbenchForToken(
   runId: string,
-  args: { projectId: string },
+  args: { projectId: string; ownerUserId?: string | null },
   options?: WorkbenchLifecycleOptions,
 ): Promise<DropWorkbenchResult> {
   const deps = depsFromOptions(options);
+
   if (!options?.deps) {
     const client = db();
     const addressed = await findAddressedWorkbench(client, runId);
+
     if (addressed) {
       if (addressed.projectId !== args.projectId)
         throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+      await assertScratchRunVisibleForActor(
+        client,
+        runId,
+        args.ownerUserId ?? null,
+      );
+
       return removeAddressedWorkbench(client, addressed, "discard", null);
     }
   }
@@ -2625,13 +2810,21 @@ export async function discardWorkbenchForToken(
     throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
   }
 
+  if (!options?.deps) {
+    await assertScratchRunVisibleForActor(
+      db() as unknown as ExecutionDb,
+      runId,
+      args.ownerUserId ?? null,
+    );
+  }
+
   return removeWorkbenchForCtx(runId, ctx, deps, "discard");
 }
 
 async function stopForAddressedDisposal(
   runId: string,
   userId: string,
-  authorize: WorkbenchLifecycleDeps["authorize"],
+  deps: WorkbenchLifecycleDeps,
 ): Promise<{
   client: ExecutionDb;
   workspace: Workspace;
@@ -2639,11 +2832,20 @@ async function stopForAddressedDisposal(
 } | null> {
   const client = db();
   const workspace = await findAddressedWorkbench(client, runId);
+
   if (!workspace) return null;
-  await authorize(requireRunProjectId(workspace.projectId, runId), "recoverRun");
-  if (workspace.removedAt) return { client, workspace, supervisorStopped: false };
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    requireRunProjectId(workspace.projectId, runId),
+    "recoverRun",
+    userId,
+  );
+  if (workspace.removedAt)
+    return { client, workspace, supervisorStopped: false };
   const { stopRunForUser } = await import("@/lib/runs/stop");
   const { supervisorStopped } = await stopRunForUser(userId, runId);
+
   return { client, workspace, supervisorStopped };
 }
 
@@ -2658,17 +2860,15 @@ export async function stopThenArchive(
   const sessionUser = await deps.requireActiveSession();
 
   if (!options?.deps) {
-    const stopped = await stopForAddressedDisposal(
-      runId,
-      sessionUser.id,
-      deps.authorize,
-    );
+    const stopped = await stopForAddressedDisposal(runId, sessionUser.id, deps);
+
     if (stopped) {
       const { client, workspace, supervisorStopped } = stopped;
       const receipt = await disposeAddressedWorkbench(client, workspace, {
         kind: "archive",
         actorUserId: sessionUser.id,
       });
+
       return { ...addressedArchiveResult(runId, receipt), supervisorStopped };
     }
   }
@@ -2677,7 +2877,13 @@ export async function stopThenArchive(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
 
   const stop = await stopRunByKind(runId, ctx, deps);
   const parkedCtx = await deps.loadContext(runId);
@@ -2696,11 +2902,8 @@ export async function stopThenDrop(
   const sessionUser = await deps.requireActiveSession();
 
   if (!options?.deps) {
-    const stopped = await stopForAddressedDisposal(
-      runId,
-      sessionUser.id,
-      deps.authorize,
-    );
+    const stopped = await stopForAddressedDisposal(runId, sessionUser.id, deps);
+
     if (stopped) {
       const { client, workspace, supervisorStopped } = stopped;
       const drop = await removeAddressedWorkbench(
@@ -2709,6 +2912,7 @@ export async function stopThenDrop(
         "drop",
         sessionUser.id,
       );
+
       return { ...drop, supervisorStopped };
     }
   }
@@ -2717,7 +2921,13 @@ export async function stopThenDrop(
 
   ctx.viewerUserId = sessionUser.id;
 
-  await deps.authorize(ctx.run.projectId, "recoverRun");
+  await authorizeLifecycleRun(
+    deps,
+    runId,
+    ctx.run.projectId,
+    "recoverRun",
+    sessionUser.id,
+  );
 
   const stop = await stopRunByKind(runId, ctx, deps);
   const parkedCtx = await deps.loadContext(runId);
@@ -2742,6 +2952,15 @@ export function workbenchLifecycleDepsForUser(
 
       await requireProjectActionForUser(userId, projectId, action);
     },
+    authorizeRun: async (runId, _projectId, action) => {
+      await authorizeProjectScratchRun(
+        db() as unknown as ExecutionDb,
+        runId,
+        userId,
+        action,
+        { allowMissingScratchRowForNonScratch: true },
+      );
+    },
   };
 }
 
@@ -2758,6 +2977,15 @@ function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
       const { requireProjectAction } = await import("@/lib/authz");
 
       await requireProjectAction(projectId, action);
+    },
+    authorizeRun: async (runId, _projectId, action, viewerUserId) => {
+      await authorizeProjectScratchRun(
+        db() as unknown as ExecutionDb,
+        runId,
+        viewerUserId ?? null,
+        action,
+        { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+      );
     },
     executionHosts: createExecutionHosts({
       db: db() as unknown as ExecutionDb,
@@ -2795,12 +3023,8 @@ function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
     stopScratchWorkbench: async (runId) => {
       const { stopScratchWorkbench } =
         await import("@/lib/scratch-runs/service");
-      const result = await stopScratchWorkbench(runId);
 
-      return {
-        runStatus: result.runStatus === "Review" ? "Review" : "Abandoned",
-        supervisorStopped: result.supervisorStopped,
-      };
+      return stopScratchWorkbench(runId);
     },
     assertWorkspaceRemovalAllowed,
     preserveWorktree,
@@ -2856,9 +3080,7 @@ async function loadLifecycleContext(runId: string): Promise<LifecycleContext> {
     found.runKind === "space_librarian"
   ) {
     // C29: an unknown run is a 404 at every family-A route, not a 409.
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`, {
-      details: { reason: "run_not_found" },
-    });
+    throw unavailableScratchRun();
   }
   const run = withProjectRunKind(found);
   // Workbench lifecycle ops act on a project worktree; a project-less
@@ -3173,7 +3395,10 @@ export async function recordProjectRunStopped(
     endedAt: Date;
     reason: string;
     expectedRunStatus?: "Pending";
-    addressedOwner?: Readonly<{ assignmentId: string; status: (typeof runs.$inferSelect)["status"] }>;
+    addressedOwner?: Readonly<{
+      assignmentId: string;
+      status: (typeof runs.$inferSelect)["status"];
+    }>;
   }>,
 ): Promise<void> {
   const rows = await tx
@@ -3190,15 +3415,17 @@ export async function recordProjectRunStopped(
       and(
         eq(runs.id, args.runId),
         args.addressedOwner
-          ? and(eq(runs.executionAssignmentId, args.addressedOwner.assignmentId),
-              eq(runs.status, args.addressedOwner.status))
-          : args.expectedRunStatus === "Pending"
           ? and(
-              eq(runs.status, args.expectedRunStatus),
-              eq(runs.runKind, "flow"),
-              queuedConditionResumeExists(runs.id),
+              eq(runs.executionAssignmentId, args.addressedOwner.assignmentId),
+              eq(runs.status, args.addressedOwner.status),
             )
-          : inArray(runs.status, STOP_STATUSES),
+          : args.expectedRunStatus === "Pending"
+            ? and(
+                eq(runs.status, args.expectedRunStatus),
+                eq(runs.runKind, "flow"),
+                queuedConditionResumeExists(runs.id),
+              )
+            : inArray(runs.status, STOP_STATUSES),
       ),
     )
     .returning({

@@ -44,6 +44,7 @@ import {
 import { LibrarianQuestion } from "./librarian-question";
 
 import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
+import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { fieldRecipe } from "@/components/ui/primitives";
@@ -517,9 +518,17 @@ function SpaceDiscussionLibrarianPanel({
                     </p>
                   ) : (
                     <p className="m-0 whitespace-pre-wrap break-words text-ink">
-                      {message.body}
+                      {message.askResponseToId
+                        ? tSpaces("discussions.structuredAnswerSent")
+                        : message.body}
                     </p>
                   )}
+                  <SpaceStructuredAsk
+                    canSend={Boolean(detail?.canSend) && !thread.accessLost}
+                    message={message}
+                    refresh={thread.refresh}
+                    viewerId={librarian.ownerId}
+                  />
                   {!message.restricted && message.citations.length > 0 ? (
                     <div className="mt-1.5 flex flex-wrap gap-1">
                       {message.citations.map((citation, idx) => (
@@ -1677,6 +1686,7 @@ function LibrarianPanelBody({
                     return (
                       <LibrarianQuestion
                         card={question}
+                        userId={ownerId}
                         onSubmitted={refresh}
                       />
                     );

@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   removeWorktree: vi.fn(),
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
-  resolveBaseCommit: vi.fn(),
+  resolveVisibleProjectBase: vi.fn(),
   resolveCapabilityProfile: vi.fn(),
   runtimeRoot: vi.fn(),
   sendScratchPromptAndProjectEvents: vi.fn(),
@@ -285,6 +285,9 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
+vi.mock("@/lib/scratch-runs/question-facade", () => ({
+  scratchQuestionFacade: async () => null,
+}));
 
 // M42 (ADR-114): the scratch launch writes the resume handle on the run's
 // active run_sessions row; the fake DB models only the legacy tables, so stub
@@ -307,7 +310,7 @@ vi.mock("@/lib/scheduler", () => ({
     mocks.assertScratchCapacityAvailableInTransaction,
 }));
 vi.mock(import("@/lib/instance-config"), async (original) => ({
-  ...await original(),
+  ...(await original()),
   runtimeRoot: mocks.runtimeRoot,
   worktreesRoot: mocks.worktreesRoot,
 }));
@@ -316,8 +319,14 @@ vi.mock("@/lib/worktree", () => ({
   branchExists: mocks.branchExists,
   removeBranch: mocks.removeBranch,
   removeWorktree: mocks.removeWorktree,
-  resolveBaseCommit: mocks.resolveBaseCommit,
 }));
+vi.mock(
+  import("@/lib/scratch-runs/project-git-visibility"),
+  async (original) => ({
+    ...(await original()),
+    resolveVisibleProjectBase: mocks.resolveVisibleProjectBase,
+  }),
+);
 vi.mock("@/lib/supervisor-client", () => ({
   checkSupervisorHealth: mocks.checkSupervisorHealth,
   createSession: mocks.createSession,
@@ -478,7 +487,7 @@ beforeEach(async () => {
     cap: 3,
     liveCount: 0,
   });
-  mocks.resolveBaseCommit.mockResolvedValue("abcdef1");
+  mocks.resolveVisibleProjectBase.mockResolvedValue("a".repeat(40));
   mocks.branchExists.mockResolvedValue(false);
   mocks.removeBranch.mockResolvedValue(undefined);
   mocks.runtimeRoot.mockReturnValue(state.runtimeRoot);
@@ -530,6 +539,7 @@ function launchPayload(overrides: Record<string, unknown> = {}) {
     projectId,
     baseBranch: "main",
     branchName: "maister/demo/scratch/test",
+    visibility: "project",
     runnerId,
     planMode: "off",
     prompt: "Investigate the thing",
@@ -598,7 +608,7 @@ describe("POST /api/scratch-runs", () => {
     expect(mocks.addWorktree).toHaveBeenCalledWith(
       expect.objectContaining({
         branch: "maister/demo/scratch/test",
-        startPoint: "main",
+        startPoint: "a".repeat(40),
       }),
     );
     // ADR-166: the create is the handle form — no run/path fields on the wire.
@@ -688,8 +698,10 @@ describe("POST /api/scratch-runs", () => {
     );
   });
 
-  it("treats an empty branch name as the generated scratch branch fallback", async () => {
-    const res = await POST(launchRequest({ branchName: "" }));
+  it("treats an empty branch name as a managed branch for a private launch", async () => {
+    const res = await POST(
+      launchRequest({ branchName: "", visibility: undefined }),
+    );
     const frames = parseSseFrames(await res.text());
     const body = (frames.find((f) => f.type === "scratch.launch_result")
       ?.result ?? {}) as { runId?: string };
@@ -698,8 +710,7 @@ describe("POST /api/scratch-runs", () => {
 
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     expect(body.runId).toBeTruthy();
-    expect(addArgs?.branch).toMatch(/^maister\/demo\/scratch\/[0-9a-f-]+$/);
-    expect(addArgs?.branch).not.toBe("maister/demo/scratch/test");
+    expect(addArgs?.branch).toBe(`maister/private-scratch/${body.runId}`);
   });
 
   it("accepts multipart launch with mixed metadata and uploaded files", async () => {

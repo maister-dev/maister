@@ -5,7 +5,7 @@ import type { ReactElement, ReactNode } from "react";
 import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
@@ -39,6 +39,7 @@ import {
 } from "@/lib/flows/graph/attempt-decisions";
 import { readServerClockMs } from "@/lib/server-clock";
 import { getDb } from "@/lib/db/client";
+import { readPersonalReviewAnswer } from "@/lib/services/personal-hitl-review";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import {
@@ -138,7 +139,9 @@ import {
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
-import { workspaces } from "@/lib/db/schema";
+import { hitlRequests, workspaces } from "@/lib/db/schema";
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   readAddressedWorkspacePublicationTarget,
@@ -149,6 +152,10 @@ import {
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
 import {
   buildPreparedDiffCacheEntry,
@@ -172,7 +179,10 @@ import {
 import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
 import { buildGraphTopology } from "@/lib/queries/flow-graph-view";
-import { getRunNodeStatuses } from "@/lib/queries/run-node-status";
+import {
+  getRunNodeStatusesFromTimeline,
+  type RunNodeStatuses,
+} from "@/lib/queries/run-node-status";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import {
   getFlowRunVerification,
@@ -180,12 +190,11 @@ import {
 } from "@/lib/queries/readiness";
 import {
   getRunCapabilityProfiles,
-  getRunCostSummary,
   getRunDetail,
   lifecycleActionsForViewer,
   getRunResolvedCapabilitySet,
   getRunSettings,
-  getRunTimeline,
+  getRunTimelineAndCostSummary,
 } from "@/lib/queries/run";
 import { getRunPackageProvenance } from "@/lib/local-packages/versions";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
@@ -541,7 +550,7 @@ function unavailableChangeSummary(reason: string): RunInspectorChangeSummary {
 // The persistent run-detail boundary (ADR-066 / FINDING A): a nested layout
 // receives `params` but NOT `searchParams`, and Next preserves it across child
 // soft-navigations that only change the query string. ALL runId-scoped heavy
-// loads (flow-graph compile + getRunNodeStatuses + buildReviewPanelData + the
+// loads (flow-graph compile + graph statuses + buildReviewPanelData + the
 // timeline/evidence/readiness/settings/capability reads) live here so a
 // `?file=`/`?wb=`/`?diffview=` change re-renders ONLY the child page — never
 // these loaders. The `?file=`-driven blob read + <CodeView> are the `children`.
@@ -558,6 +567,21 @@ export default async function RunDetailLayout({
   const detail = await getRunDetail(runId);
 
   if (!detail) notFound();
+
+  try {
+    await authorizeProjectScratchRun(getDb(), runId, user.id, "readBoard", {
+      allowMissingScratchRowForNonScratch: true,
+      authMode: "session",
+    });
+  } catch (error) {
+    if (
+      isRunUnavailableError(error) ||
+      (isMaisterError(error) && error.code === "UNAUTHORIZED")
+    ) {
+      notFound();
+    }
+    throw error;
+  }
 
   const role =
     user.role === "admin"
@@ -576,6 +600,20 @@ export default async function RunDetailLayout({
     if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
     throw error;
   }
+  const structuredAskIds = detail.pendingHitls
+    .filter(({ schema }) => structuredAskDeclaration(schema) !== undefined)
+    .map(({ hitlRequestId }) => hitlRequestId);
+  const structuredAsks = new Map<string, NonNullable<Awaited<ReturnType<typeof projectSessionRunStructuredAsk>>>>();
+  if (structuredAskIds.length) {
+    const db = getDb();
+    const rows = await db.select({ id: hitlRequests.id, schema: hitlRequests.schema, response: hitlRequests.response })
+      .from(hitlRequests).where(and(eq(hitlRequests.runId, runId), inArray(hitlRequests.id, structuredAskIds)));
+    await Promise.all(rows.map(async ({ id, schema, response }) => {
+      const definition = await projectSessionRunStructuredAsk(db, user.id, { runId, projectId: detail.projectId }, schema, response);
+
+      if (definition) structuredAsks.set(id, definition);
+    }));
+  }
   const waitId =
     detail.runKind === "flow" ? await latestRunWaitId(detail.runId) : null;
 
@@ -585,10 +623,12 @@ export default async function RunDetailLayout({
   const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
     role,
   );
-  const [t, locale, mode] = await Promise.all([
+  const [t, locale, mode, tAsk, personalReview] = await Promise.all([
     getTranslations("run"),
     getLocale(),
     getWorkspaceMode(user.id),
+    getTranslations("structuredAsk"),
+    canReadRepoFiles && detail.runKind === "flow" ? readPersonalReviewAnswer(getDb(), runId) : null,
   ]);
   const productPresentation = mode === "product" && canReadRepoFiles;
   const productText = productPresentation
@@ -619,8 +659,7 @@ export default async function RunDetailLayout({
   const scheduledRequest = canReadRepoFiles
     ? await loadRunScheduledRequest(getDb(), runId, detail.projectId)
     : null;
-  const timeline = await getRunTimeline(runId);
-  const costSummary = await getRunCostSummary(runId);
+  const { timeline, costSummary } = await getRunTimelineAndCostSummary(runId);
   const settings = await getRunSettings(runId);
   const capabilityProfiles = await getRunCapabilityProfiles(runId);
   const resolvedSet = await getRunResolvedCapabilitySet(runId);
@@ -823,7 +862,7 @@ export default async function RunDetailLayout({
   let flowGraphData: {
     topology: ReturnType<typeof buildGraphTopology>;
     layout: Record<string, { x: number; y: number }>;
-    statuses: Awaited<ReturnType<typeof getRunNodeStatuses>>;
+    statuses: RunNodeStatuses;
     nodeTooltips: Record<string, string>;
     labels: FlowGraphViewLabels;
     tabLabels: WorkbenchTabsLabels;
@@ -838,7 +877,7 @@ export default async function RunDetailLayout({
       const compiled = compileManifest(loadedM.manifest);
       const topology = buildGraphTopology(compiled);
       const graphLayout = presentationLayout(loadedM.manifest);
-      const nodeStatuses = await getRunNodeStatuses(runId);
+      const nodeStatuses = await getRunNodeStatusesFromTimeline(runId, timeline);
 
       flowGraphData = {
         topology,
@@ -1847,6 +1886,7 @@ export default async function RunDetailLayout({
       <section className="min-w-0 max-w-full" data-testid="run-primary-result">
         {flowGraphData && !isOperational ? (
           <FlowRunCenter
+            askViewer={{ id: user.id, canAct }}
             checksLink={reviewOwnsChecks ? null : attention}
             graphView={
               <FlowGraphViewSection
@@ -1927,8 +1967,10 @@ export default async function RunDetailLayout({
             )}
             <AgentRunTranscript
               defaultOpen
+              canAnswerStructuredAsk={canAct}
               labels={flowRunCenterLabels.transcript}
               live={isLiveRunStatus(detail.status)}
+              readerId={user.id}
               runId={detail.runId}
             />
           </>
@@ -1984,11 +2026,11 @@ export default async function RunDetailLayout({
             : "outcomeReviewRequired",
       ),
     };
-  } else if (detail.continuation.reworkClaimAvailable) {
+  } else if (canAct && detail.continuation.reworkClaimAvailable) {
     nextAction = {
       label: t("handoff"),
       href: "#run-handoff",
-      reason: t(canAct ? "outcomeReworkClaimAvailable" : "outcomeReadOnly"),
+      reason: t("outcomeReworkClaimAvailable"),
     };
   } else if (detail.status === "Crashed" && !isOperational) {
     nextAction = {
@@ -2106,6 +2148,15 @@ export default async function RunDetailLayout({
             ) : null}
             {waitId ? (
               <RunWaitCard key={waitId} runId={detail.runId} waitId={waitId} />
+            ) : null}
+            {detail.projectId && canReadRepoFiles ? (
+              <Link
+                className="text-sm font-medium text-accent underline underline-offset-2"
+                href={`/work/runs/${encodeURIComponent(runId)}/decisions`}
+                prefetch={false}
+              >
+                {t("humanDecisionHistory.title")}
+              </Link>
             ) : null}
             {detail.projectId ? (
               <RunAutonomousDecisions
@@ -2244,6 +2295,7 @@ export default async function RunDetailLayout({
               >
                 <RunTranscriptHistory
                   compactTools
+                  canAnswerStructuredAsk={canAct}
                   nodeId={null}
                   readerId={user.id}
                   runId={detail.runId}
@@ -2558,20 +2610,31 @@ export default async function RunDetailLayout({
                       decision={
                         <RunHitlResponse
                           restoreFocusAfterResponse
+                          additionalNote={detail.pendingHitl.additionalNote}
+                          answerAttribution={
+                            detail.pendingHitl.answerAttribution
+                          }
                           answerState={detail.pendingHitl.answerState}
                           availableOptions={detail.pendingHitl.availableOptions}
                           budgetProgress={detail.pendingHitl.budgetProgress}
                           canAct={canAct}
                           canReadRepoFiles={canReadRepoFiles}
+                          canRetryDelivery={detail.pendingHitl.canRetryDelivery}
+                          lookupLabels={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.lookupLabels}
+                          displayedAskResponse={
+                            structuredAsks.get(detail.pendingHitl.hitlRequestId)?.displayedAskResponse ?? detail.pendingHitl.displayedAskResponse
+                          }
                           claimStage={detail.pendingHitl.claimStage}
                           criticality={detail.pendingHitl.criticality}
+                          currentUserId={user.id}
                           hitlRequestId={detail.pendingHitl.hitlRequestId}
                           kind={detail.pendingHitl.kind}
                           nodeInterrupt={detail.pendingHitl.nodeInterrupt}
                           options={detail.pendingHitl.options}
+                          prompt={detail.pendingHitl.prompt}
                           reviewCounts={reviewGateCounts}
                           runId={detail.runId}
-                          schema={detail.pendingHitl.schema}
+                          schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
                           storedResponse={detail.pendingHitl.storedResponse}
                         />
                       }
@@ -2589,20 +2652,29 @@ export default async function RunDetailLayout({
                   ) : (
                     <RunHitlResponse
                       restoreFocusAfterResponse
+                      additionalNote={detail.pendingHitl.additionalNote}
+                      answerAttribution={detail.pendingHitl.answerAttribution}
                       answerState={detail.pendingHitl.answerState}
                       availableOptions={detail.pendingHitl.availableOptions}
                       budgetProgress={detail.pendingHitl.budgetProgress}
                       canAct={canAct}
                       canReadRepoFiles={canReadRepoFiles}
+                      canRetryDelivery={detail.pendingHitl.canRetryDelivery}
+                          lookupLabels={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.lookupLabels}
+                      displayedAskResponse={
+                        structuredAsks.get(detail.pendingHitl.hitlRequestId)?.displayedAskResponse ?? detail.pendingHitl.displayedAskResponse
+                      }
                       claimStage={detail.pendingHitl.claimStage}
                       criticality={detail.pendingHitl.criticality}
+                      currentUserId={user.id}
                       hitlRequestId={detail.pendingHitl.hitlRequestId}
                       kind={detail.pendingHitl.kind}
                       nodeInterrupt={detail.pendingHitl.nodeInterrupt}
                       options={detail.pendingHitl.options}
+                      prompt={detail.pendingHitl.prompt}
                       reviewCounts={reviewGateCounts}
                       runId={detail.runId}
-                      schema={detail.pendingHitl.schema}
+                      schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
                       storedResponse={detail.pendingHitl.storedResponse}
                     />
                   )}
@@ -2658,28 +2730,50 @@ export default async function RunDetailLayout({
               </div>
               <RunHitlResponse
                 restoreFocusAfterResponse
+                additionalNote={pendingHitl.additionalNote}
+                answerAttribution={pendingHitl.answerAttribution}
                 answerState={pendingHitl.answerState}
                 availableOptions={pendingHitl.availableOptions}
                 budgetProgress={pendingHitl.budgetProgress}
                 canAct={canAct}
                 canReadRepoFiles={canReadRepoFiles}
+                canRetryDelivery={pendingHitl.canRetryDelivery}
+                displayedAskResponse={structuredAsks.get(pendingHitl.hitlRequestId)?.displayedAskResponse ?? pendingHitl.displayedAskResponse}
+                lookupLabels={structuredAsks.get(pendingHitl.hitlRequestId)?.lookupLabels}
                 claimStage={pendingHitl.claimStage}
                 criticality={pendingHitl.criticality}
+                currentUserId={user.id}
                 hitlRequestId={pendingHitl.hitlRequestId}
                 kind={pendingHitl.kind}
                 nodeInterrupt={pendingHitl.nodeInterrupt}
                 options={pendingHitl.options}
+                prompt={pendingHitl.prompt}
                 reviewCounts={
                   pendingHitl.kind === "human" ? reviewGateCounts : null
                 }
                 runId={detail.runId}
-                schema={pendingHitl.schema}
+                schema={structuredAsks.get(pendingHitl.hitlRequestId)?.schema ?? pendingHitl.schema}
                 storedResponse={pendingHitl.storedResponse}
               />
             </section>
           ))}
 
           {detail.pendingHitl && !isCutoverHistory ? primaryResult : null}
+
+          {personalReview?.deliveredAt ? (
+            <details className="mt-4 rounded-lg border border-line bg-paper p-3" data-testid="personal-review-answer">
+              <summary className="cursor-pointer text-sm font-semibold text-ink">
+                {tAsk("answered")} · {personalReview.decision}
+                <span className="ml-2 rounded border border-line px-2" title={personalReview.attribution.tokenLabel}>
+                  {tAsk("viaToken")}
+                </span>
+              </summary>
+              <p className="mt-2 text-sm text-mute">
+                {tAsk("responder", { name: personalReview.attribution.ownerUserId })}
+              </p>
+              {personalReview.note ? <p className="mt-2 whitespace-pre-wrap text-sm text-ink-2">{personalReview.note}</p> : null}
+            </details>
+          ) : null}
 
           {!hasReviewGate && !isOperational ? (
             <ReviewWorkspaceUnavailable

@@ -7,7 +7,7 @@ import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { RunTiming } from "@/lib/runs/run-timing";
 import type { TaskSource } from "@/lib/tasks/external-source/model";
 
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
 import { loadRunTimings } from "@/lib/queries/run-timing";
@@ -18,7 +18,7 @@ import {
   activeSessionRunnerId,
   activeSessionRunnerSnapshot,
 } from "@/lib/runs/active-run-session";
-import { reconcileManyRunCostRollups } from "@/lib/runs/cost-rollups";
+import { readTaskFlowCosts } from "@/lib/queries/task-flow-costs";
 import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
 import {
   getOpenRelationBlockers,
@@ -33,15 +33,8 @@ import {
 import { taskCompletionEvidence } from "@/lib/tasks/completion-evidence";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const {
-  flows,
-  runCostRollups,
-  runs,
-  taskActivity,
-  taskComments,
-  taskSubscribers,
-  workspaces,
-} = schemaModule as unknown as Record<string, any>;
+const { flows, runs, taskActivity, taskComments, taskSubscribers, workspaces } =
+  schemaModule as unknown as Record<string, any>;
 
 /** (ADR-151) One agent handle that resolved when the comment was written. */
 export type TimelineMentionedAgent = {
@@ -242,24 +235,6 @@ export type TaskDetailData = {
   } | null;
 };
 
-function tokenTotal(row: {
-  inputTokens: number | null;
-  outputTokens: number | null;
-  cacheReadTokens: number | null;
-  cacheCreationTokens: number | null;
-}): number | null {
-  const values = [
-    row.inputTokens,
-    row.outputTokens,
-    row.cacheReadTokens,
-    row.cacheCreationTokens,
-  ].filter((value): value is number => value !== null);
-
-  return values.length === 0
-    ? null
-    : values.reduce((total, value) => total + value, 0);
-}
-
 function runnerModelLabel(row: {
   runnerId: string | null;
   capabilityAgent: string | null;
@@ -413,38 +388,6 @@ export async function getTaskDetail(
       ),
     )) as Array<{ id: string }>;
 
-  const taskRunIdRows = (await db
-    .select({ id: runs.id })
-    .from(runs)
-    .where(and(eq(runs.taskId, taskId), eq(runs.runKind, "flow")))) as Array<{
-    id: string;
-  }>;
-
-  await reconcileManyRunCostRollups(taskRunIdRows.map((run) => run.id));
-
-  // ADR-119: there is NO per-task run cap (hundreds allowed). The display table
-  // is bounded to the 10 newest runs (full pagination is Phase 2), so the
-  // count-chip total and token aggregates MUST be computed over ALL runs via a
-  // SQL aggregate — a naive `.limit(10)` on the row query would make the chip
-  // and totals reflect only the 10 shown (a lying chip).
-  const [tokenAgg] = (await db
-    .select({
-      runCount: sql<string>`count(${runs.id})`,
-      inputTokens: sql<string>`coalesce(sum(${runCostRollups.inputTokens}), 0)`,
-      outputTokens: sql<string>`coalesce(sum(${runCostRollups.outputTokens}), 0)`,
-      cacheReadTokens: sql<string>`coalesce(sum(${runCostRollups.cacheReadTokens}), 0)`,
-      cacheCreationTokens: sql<string>`coalesce(sum(${runCostRollups.cacheCreationTokens}), 0)`,
-    })
-    .from(runs)
-    .leftJoin(runCostRollups, eq(runCostRollups.runId, runs.id))
-    .where(and(eq(runs.taskId, taskId), eq(runs.runKind, "flow")))) as Array<{
-    runCount: string;
-    inputTokens: string;
-    outputTokens: string;
-    cacheReadTokens: string;
-    cacheCreationTokens: string;
-  }>;
-
   const runRows = (await db
     .select({
       id: runs.id,
@@ -465,15 +408,10 @@ export async function getTaskDetail(
       startedAt: runs.startedAt,
       endedAt: runs.endedAt,
       currentStepId: runs.currentStepId,
-      inputTokens: runCostRollups.inputTokens,
-      outputTokens: runCostRollups.outputTokens,
-      cacheReadTokens: runCostRollups.cacheReadTokens,
-      cacheCreationTokens: runCostRollups.cacheCreationTokens,
     })
     .from(runs)
     .leftJoin(flows, eq(flows.id, runs.flowId))
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-    .leftJoin(runCostRollups, eq(runCostRollups.runId, runs.id))
     .where(and(eq(runs.taskId, taskId), eq(runs.runKind, "flow")))
     .orderBy(desc(runs.startedAt))
     .limit(10)) as Array<{
@@ -495,18 +433,13 @@ export async function getTaskDetail(
     startedAt: Date | null;
     endedAt: Date | null;
     currentStepId: string | null;
-    inputTokens: number | null;
-    outputTokens: number | null;
-    cacheReadTokens: number | null;
-    cacheCreationTokens: number | null;
   }>;
 
-  const [timings, sources] = await Promise.all([
-    loadRunTimings(
-      db,
-      runRows.map((row) => row.id),
-    ),
+  const visibleRunIds = runRows.map((row) => row.id);
+  const [timings, sources, { totals, visibleTokens }] = await Promise.all([
+    loadRunTimings(db, visibleRunIds),
     loadTaskSources(db, [taskId]),
+    readTaskFlowCosts(taskId, visibleRunIds),
   ]);
   const resolvingRunId =
     latestPayloadRunId(activityRows, "task_completed")?.runId ?? null;
@@ -515,20 +448,6 @@ export async function getTaskDetail(
     "delivery_completion_not_applied",
   );
   const latest = runRows[0] ?? null;
-  // Totals over ALL runs (SQL aggregate), not just the 10 display rows. pg
-  // returns count/sum as strings — coerce to JS numbers (safe to 2^53).
-  const aggInput = Number(tokenAgg?.inputTokens ?? 0);
-  const aggOutput = Number(tokenAgg?.outputTokens ?? 0);
-  const aggCacheRead = Number(tokenAgg?.cacheReadTokens ?? 0);
-  const aggCacheCreation = Number(tokenAgg?.cacheCreationTokens ?? 0);
-  const totals: TaskRunTotals = {
-    runCount: Number(tokenAgg?.runCount ?? 0),
-    inputTokens: aggInput,
-    outputTokens: aggOutput,
-    cacheReadTokens: aggCacheRead,
-    cacheCreationTokens: aggCacheCreation,
-    tokenTotal: aggInput + aggOutput + aggCacheRead + aggCacheCreation,
-  };
 
   return {
     project: {
@@ -570,7 +489,7 @@ export async function getTaskDetail(
       startedAt: row.startedAt,
       endedAt: row.endedAt,
       timing: timings.get(row.id) ?? null,
-      tokenTotal: tokenTotal(row),
+      tokenTotal: visibleTokens.get(row.id) ?? null,
     })),
     latestFlowRun: latest
       ? {

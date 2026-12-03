@@ -24,11 +24,7 @@ export default async function StudioOverviewPage(): Promise<ReactElement> {
     <div className="w-full">
       <PageHeader
         className="mb-7"
-        eyebrow={
-          <div className="mb-2.5 inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:bg-amber before:content-['']">
-            {t("eyebrow")}
-          </div>
-        }
+        eyebrow={t("eyebrow")}
         subtitle={t("subtitle")}
         title={t("title")}
       />

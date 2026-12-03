@@ -24,8 +24,15 @@ import {
 } from "@/lib/execution-host/events/projector";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 
-const { nodeAttemptCostRollups, nodeAttempts, runCostRollups, runs } = schema;
+const {
+  nodeAttemptCostRollups,
+  nodeAttempts,
+  runCostRollups,
+  runs,
+  scratchRuns,
+} = schema;
 
 type DbClient = NodePgDatabase<typeof schema>;
 
@@ -649,17 +656,6 @@ export const canonicalCostProjector: ExecutionEventProjector = {
     projectCostBatch(tx as unknown as DbClient, events, onProgress),
 };
 
-export async function reconcileManyRunCostRollups(
-  runIds: readonly string[],
-  opts: { client?: DbClient } = {},
-): Promise<void> {
-  const uniqueRunIds = [...new Set(runIds)];
-
-  await Promise.all(
-    uniqueRunIds.map((runId) => reconcileRunCostRollups(runId, opts)),
-  );
-}
-
 // Cost-budget governance: the budget token total is the SUM of the four BASE
 // token columns (the resume* columns are a subset already folded into the base
 // by addRecord, so they are NOT added here — adding them would double-count the
@@ -773,18 +769,29 @@ export async function queryTokensByTaskIds(
 export async function queryTokensSpentSince(
   projectIds: readonly string[],
   since: Date,
-  opts: { client?: DbClient } = {},
+  opts: { client?: DbClient; viewerUserId?: string | null } = {},
 ): Promise<number> {
   if (projectIds.length === 0) return 0;
 
   const client = opts.client ?? db();
-  const [row] = (await client
+  const conditions = [
+    inArray(runs.projectId, [...projectIds]),
+    gte(runs.startedAt, since),
+  ];
+  const base = client
     .select({ total: baseTokenSumExpr })
     .from(runCostRollups)
-    .innerJoin(runs, eq(runs.id, runCostRollups.runId))
-    .where(
-      and(inArray(runs.projectId, [...projectIds]), gte(runs.startedAt, since)),
-    )) as Array<{ total: number | string | null }>;
+    .innerJoin(runs, eq(runs.id, runCostRollups.runId));
+
+  if (opts.viewerUserId !== undefined) {
+    conditions.push(scratchRunVisibleSql(opts.viewerUserId));
+  }
+
+  const [row] = (await (
+    opts.viewerUserId !== undefined
+      ? base.leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+      : base
+  ).where(and(...conditions))) as Array<{ total: number | string | null }>;
   const total = asTokenNumber(row?.total ?? 0);
 
   log.debug(

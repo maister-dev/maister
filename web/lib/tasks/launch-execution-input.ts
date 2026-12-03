@@ -118,7 +118,10 @@ export async function taskLaunchClarificationsForRun(
   return {
     effectivePrompt: taskLaunchEffectivePrompt(snapshot),
     clarifications: snapshot.clarifications.map(
-      ({ id, seq, question, answer }) => ({ id, seq, question, answer }),
+      ({ id, seq, question, answer, additionalNote }) => ({
+        id, seq, question, answer,
+        ...(additionalNote ? { additionalNote } : {}),
+      }),
     ),
   };
 }

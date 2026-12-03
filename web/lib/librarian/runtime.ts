@@ -739,7 +739,7 @@ export async function startLibrarianTurn(
     turnId,
   ).catch((err) => {
     log.warn(
-      { turnId, err: err instanceof Error ? err.message : String(err) },
+      { turnId, code: isMaisterError(err) ? err.code : "UNKNOWN" },
       "[LibrarianRetrieval.ambient] workspace Brain prefetch failed open",
     );
 

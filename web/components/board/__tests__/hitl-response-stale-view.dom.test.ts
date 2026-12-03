@@ -93,6 +93,25 @@ function renderRunHitlResponse(): void {
   );
 }
 
+it("retries the stored legacy form with its original note", async () => {
+  const fetch = vi.fn(async (_url: string, _request: RequestInit) =>
+    Response.json({ ok: true }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  act(() => root.render(createElement(RunHitlResponse, {
+    runId: "run-1", hitlRequestId: "form-1", kind: "form",
+    answerState: "answer_stored", storedResponse: { response: { page: "checkout" } },
+    additionalNote: "Ship the pilot first.",
+    options: [], schema: { schemaVersion: 1, fields: [] }, canAct: true,
+  })));
+
+  await clickOption("run.retryDelivery");
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1].body))).toEqual({
+    response: { page: "checkout" },
+    additionalNote: "Ship the pilot first.",
+  });
+});
+
 describe("RunHitlResponse — stale-view re-sync on a refused response", () => {
   it.each([false, true])(
     "keeps a closed enum selection clearable only when required=%s permits it",

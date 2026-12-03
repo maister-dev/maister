@@ -264,10 +264,7 @@ export async function runDigestTrigger(
       const window = await getNowTileCounts(
         { id: candidate.id, role: candidate.role },
         now,
-        // The UNCACHED queue: a React-`cache`d read in a long-lived process has
-        // no request to scope it and could hand every reader in one sweep the
-        // first reader's count.
-        { decisionsQueue: computeDecisionsQueue },
+        { decisionsQueue: computeDecisionsQueue, client },
       );
 
       // Nothing happened: no notification. A digest that says "nothing happened"

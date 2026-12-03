@@ -77,7 +77,7 @@ import {
 } from "@/lib/runs/execution-policy";
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
-import { listBranches } from "@/lib/worktree";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 import {
   taskLaunchPreview,
   taskLaunchPreviewState,
@@ -953,7 +953,12 @@ async function finalizeLaunchOptions(
           branches: page.refs.map((ref) => ref.slice("refs/heads/".length)),
           branchesNextCursor: page.nextCursor,
         }))
-      : listBranches(repoPath, { includeRemotes: true }).then((branches) => ({ branches })),
+      : listVisibleProjectBranches({
+          db,
+          projectId,
+          repoPath,
+          viewerUserId: null,
+        }).then((branches) => ({ branches })),
     detectAvailablePackageVersions({ projectId, db: db as never }),
     previewFence?.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)

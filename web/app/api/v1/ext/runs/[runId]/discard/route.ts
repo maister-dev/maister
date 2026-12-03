@@ -3,10 +3,17 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+} from "../ext-run-visibility";
+
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 import { discardWorkbenchForToken } from "@/lib/workbench-lifecycle/service";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -49,19 +56,24 @@ export async function POST(
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (rows.length === 0) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
-        );
+        return extResourceNotFoundResponse();
       }
 
       try {
+        const ownerUserId = actorUserIdForToken(ctx.actor);
+
+        await assertScratchRunVisibleForActor(db, runId, ownerUserId);
+
         const result = await discardWorkbenchForToken(runId, {
           projectId: ctx.projectId,
+          ...(ownerUserId !== null ? { ownerUserId } : {}),
         });
 
         return NextResponse.json(result, { status: 200 });
       } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
         if (isMaisterError(err)) {
           return NextResponse.json(
             { code: err.code, message: err.message },

@@ -7,6 +7,7 @@ import {
 } from "@/lib/brain/knowledge-types";
 import { knowledgeRestrictionsSchema } from "@/lib/company/types";
 import { humanAskBodySchema } from "@/lib/services/agent-question-contract";
+import { structuredAskNoteSchema } from "@/lib/structured-ask";
 import { postgresTextSchema } from "@/lib/text-schema";
 
 /** Assignment clarification uses the existing human-question form grammar and no caller attribution. */
@@ -73,6 +74,7 @@ export const assignmentQuestionResponseSchema = z
     response: z
       .record(z.string(), z.unknown())
       .refine((value) => Object.keys(value).length <= 64),
+    additionalNote: structuredAskNoteSchema,
     idempotencyKey: knowledgeDeliveryKeySchema,
   })
   .strict();

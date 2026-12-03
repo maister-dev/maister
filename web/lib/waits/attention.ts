@@ -34,6 +34,41 @@ export async function getOpenWaitLabels(
   return new Map(rows.map(({ runId, ...label }) => [runId, label]));
 }
 
+const withoutPendingHitl = sql`NOT EXISTS (SELECT 1 FROM ${hitlRequests} h WHERE h.run_id=${runs.id}
+  AND h.responded_at IS NULL AND h.superseded_at IS NULL
+  AND h.activation_state IS DISTINCT FROM 'failed')`;
+
+/** Translate the database deadline to a local timer using the database clock for eligibility. */
+export async function getNextWaitDecisionDeadline(
+  db: Db,
+  projectIds: readonly string[],
+  observedAt: Date = new Date(),
+): Promise<Date | null> {
+  if (!projectIds.length) return null;
+  const [next] = await db
+    .select({
+      delayMs:
+        sql<number>`ceil(extract(epoch FROM (${runWaits.deadlineAt} - statement_timestamp())) * 1000)`.mapWith(
+          Number,
+        ),
+    })
+    .from(runWaits)
+    .innerJoin(runs, eq(runs.id, runWaits.runId))
+    .where(
+      and(
+        inArray(runWaits.projectId, projectIds),
+        eq(runWaits.state, "open"),
+        eq(runs.status, "Waiting"),
+        sql`${runWaits.deadlineAt} > statement_timestamp()`,
+        withoutPendingHitl,
+      ),
+    )
+    .orderBy(runWaits.deadlineAt)
+    .limit(1);
+
+  return next ? new Date(observedAt.getTime() + next.delayMs) : null;
+}
+
 export async function listWaitDecisions(db: Db, projectIds: readonly string[]) {
   if (!projectIds.length) return [];
   const nodes = sql`coalesce(${flowRevisions.manifest}, ${flows.manifest})->'nodes'`;
@@ -57,9 +92,7 @@ export async function listWaitDecisions(db: Db, projectIds: readonly string[]) {
     .where(
       and(
         inArray(runWaits.projectId, projectIds),
-        sql`NOT EXISTS (SELECT 1 FROM ${hitlRequests} h WHERE h.run_id=${runs.id}
-        AND h.responded_at IS NULL AND h.superseded_at IS NULL
-        AND h.activation_state IS DISTINCT FROM 'failed')`,
+        withoutPendingHitl,
         sql`(
         (${runWaits.state}='open' AND ${runs.status}='Waiting' AND ${runWaits.deadlineAt} <= statement_timestamp())
         OR (${runWaits.state}='resolved' AND ${runWaits.result}->>'outcome'='timeout'

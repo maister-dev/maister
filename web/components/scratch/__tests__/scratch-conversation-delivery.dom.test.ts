@@ -48,6 +48,7 @@ vi.mock("@/lib/use-run-stream", () => ({
 }));
 vi.mock("@/components/scratch/scratch-composer", () => ({
   ScratchComposer: (props: {
+    quickReplies: { label: string; value: string }[];
     deliveryNotice: string | null;
     onRecover: (prompt: string) => Promise<boolean>;
     onSend: (payload: {
@@ -63,6 +64,11 @@ vi.mock("@/components/scratch/scratch-composer", () => ({
         "output",
         { "data-testid": "notice" },
         props.deliveryNotice ?? "",
+      ),
+      createElement(
+        "output",
+        { "data-testid": "replies" },
+        props.quickReplies.map((reply) => reply.label).join(", "),
       ),
       createElement(
         "button",
@@ -95,6 +101,7 @@ let runStatus: string;
 let recoverRefusal: string | null;
 let terminalCause: TerminalCause | null;
 let errorMetadata: ScratchDetail["scratch"]["errorMetadata"] = null;
+const headerInfo = vi.fn();
 
 function detail(): ScratchDetail {
   return {
@@ -132,7 +139,11 @@ async function render(): Promise<void> {
       createElement(
         TestIntlProvider,
         { locale: "en", messages: en },
-        createElement(ScratchConversation, { runId: "run-1", canAct: true }),
+        createElement(ScratchConversation, {
+          runId: "run-1",
+          canAct: true,
+          onHeaderInfo: headerInfo,
+        }),
       ),
     );
   });
@@ -167,6 +178,7 @@ function notice(): string {
 }
 
 beforeEach(() => {
+  headerInfo.mockClear();
   router.refresh.mockReset();
   stream.eventCount = 0;
   stream.liveness = "live";
@@ -389,6 +401,140 @@ describe("scratch delivery feedback (ADR-182)", () => {
 });
 
 describe("scratch live refresh and recovery", () => {
+  it("refreshes the selected history page, ignores a late tail, and keeps current replies", async () => {
+    const base = detail();
+    const message = base.messages[0];
+    let currentText = "Older reply";
+    let holdTail = false;
+    let settleTail: ((response: Response) => void) | undefined;
+    let rejectOlder = false;
+    let revoke = false;
+    let tailText = "Newest reply";
+
+    function pageResponse(
+      content: string,
+      sequence: number,
+      earlier: number | null,
+      later: number | null,
+    ): Response {
+      return Response.json({
+        ...base,
+        scratch: { ...base.scratch, dialogStatus: "WaitingForUser" },
+        run: { ...base.run, projectSlug: null },
+        messages: [{ ...message, content, sequence }],
+        messagePage: {
+          nextBeforeSequence: earlier,
+          nextAfterSequence: later,
+          latestClearSequence: later === null ? null : 190,
+          quickReplies: [{ label: "Answer the current turn", value: "yes" }],
+          activeAsk: null,
+        },
+      });
+    }
+    const fetchPage = vi.fn(async (url: string, init?: RequestInit) => {
+      if (revoke) return new Response(null, { status: 403 });
+      if (init?.method === "POST" && url.endsWith("/messages")) {
+        tailText = "Accepted user message";
+
+        return Response.json({ delivery: "queued" }, { status: 202 });
+      }
+      if (url.endsWith("&beforeSequence=200")) {
+        return rejectOlder
+          ? new Response(null, { status: 503 })
+          : pageResponse(currentText, 190, null, 190);
+      }
+      if (url.endsWith("&afterSequence=190"))
+        return pageResponse("Adjacent later page", 210, 200, 210);
+      expect(url).toBe("/api/scratch-runs/run-1?messageLimit=100");
+      if (holdTail)
+        return new Promise<Response>((resolve) => {
+          settleTail = resolve;
+        });
+
+      return pageResponse(tailText, 299, 200, null);
+    });
+
+    vi.stubGlobal("fetch", fetchPage);
+    const click = async (id: string): Promise<void> => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `[data-testid="${id}"]`,
+      );
+
+      expect(button).not.toBeNull();
+      await act(async () => {
+        button?.click();
+      });
+    };
+
+    await render();
+    await act(async () => {});
+    expect(container.textContent).toContain("Newest reply");
+    expect(
+      headerInfo.mock.calls.every(
+        ([info]) => info?.status === "WaitingForUser",
+      ),
+    ).toBe(true);
+    rejectOlder = true;
+    await click("scratch-history-earlier");
+    expect(container.textContent).toContain("Newest reply");
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(headerInfo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: "WaitingForUser" }),
+    );
+
+    rejectOlder = false;
+    holdTail = true;
+    await refresh("Running");
+    expect(settleTail).toBeDefined();
+    await click("scratch-history-earlier");
+    await act(async () => {
+      settleTail?.(pageResponse("Obsolete tail", 299, 200, null));
+    });
+    expect(container.textContent).not.toContain("Obsolete tail");
+    expect(container.textContent).not.toContain(currentText);
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="scratch-cleared-history"] button',
+    );
+
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle?.click();
+    });
+    expect(container.textContent).toContain(currentText);
+    expect(
+      container.querySelector('[data-testid="replies"]')?.textContent,
+    ).toBe("Answer the current turn");
+    currentText = "Edited in place";
+    await refresh("Running");
+    expect(
+      container.querySelector('[data-testid="scratch-cleared-history"] button'),
+    ).toBe(toggle);
+    expect(container.textContent).toContain(currentText);
+    expect(fetchPage.mock.lastCall?.[0]).toContain("beforeSequence=200");
+    await click("scratch-history-later");
+    expect(container.textContent).toContain("Adjacent later page");
+    holdTail = false;
+    await click("scratch-history-latest");
+    expect(container.textContent).toContain("Newest reply");
+    await click("scratch-history-earlier");
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "send")
+        ?.click();
+    });
+    expect(container.textContent).toContain("Accepted user message");
+    expect(
+      container.querySelector('[data-testid="scratch-history-latest"]'),
+    ).toBeNull();
+    revoke = true;
+    await refresh("Running");
+    expect(container.textContent).not.toContain(tailText);
+    expect(headerInfo).toHaveBeenLastCalledWith(null);
+    expect(
+      container.querySelector('[data-testid="scratch-conversation"]'),
+    ).toBeNull();
+  });
+
   it("refreshes periodically under continuous 20 Hz eventCount ticks instead of starving", async () => {
     await render();
     await act(async () => {});
@@ -407,7 +553,7 @@ describe("scratch live refresh and recovery", () => {
 
     const detailRefreshes = fetchMock.mock.calls.filter(
       ([url, init]) =>
-        url === "/api/scratch-runs/run-1" &&
+        url === "/api/scratch-runs/run-1?messageLimit=100" &&
         (init?.method === undefined || init.method === "GET"),
     );
 
@@ -463,7 +609,7 @@ describe("scratch live refresh and recovery", () => {
 
     const detailRefreshes = fetchMock.mock.calls.filter(
       ([url, init]) =>
-        url === "/api/scratch-runs/run-1" &&
+        url === "/api/scratch-runs/run-1?messageLimit=100" &&
         (init?.method === undefined || init.method === "GET"),
     );
     const catalogFetches = fetchMock.mock.calls.filter(([url]) =>

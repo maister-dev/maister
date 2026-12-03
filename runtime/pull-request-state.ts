@@ -47,7 +47,7 @@ export type PrStateReadResult =
       headSha: string | null;
       baseRef: string | null;
     }
-  | { kind: "skip"; transient: boolean; reason: string }
+  | { kind: "skip"; transient: boolean; reason: string; rateLimited?: true }
   | { kind: "unsupported" };
 
 type GetPrStateArgs = {
@@ -117,6 +117,20 @@ function skip(transient: boolean, reason: string): PrStateReadResult {
   return { kind: "skip", transient, reason };
 }
 
+/** A permission denial alone does not establish that the shared quota is exhausted. */
+export function isProviderThrottleResponse(response: Response): boolean {
+  return (
+    response.status === 429 ||
+    (response.status === 403 &&
+      (response.headers.has("retry-after") ||
+        response.headers.get("x-ratelimit-remaining") === "0"))
+  );
+}
+
+function rateLimited(reason: string): PrStateReadResult {
+  return { kind: "skip", transient: true, reason, rateLimited: true };
+}
+
 // A success payload that parses but does not carry a resolvable state is a
 // transient parse hiccup, not a terminal condition — retry next tick.
 function malformedPayload(): PrStateReadResult {
@@ -157,6 +171,14 @@ function classifyCliFailure(
   ) {
     return skip(true, `${bin} CLI not available`);
   }
+
+  // A PR numbered 429 in a URL or command is not an HTTP status.
+  if (
+    /\b(?:http(?:\/[12](?:\.\d)?)?(?: error)?[:\s]+429|too many requests|secondary rate limit|rate[- ]limit(?:ed| (?:exceeded|reached))|rate_limited)\b/i.test(
+      reason,
+    )
+  )
+    return rateLimited(reason);
 
   if (
     lower.includes("could not resolve") ||
@@ -397,6 +419,8 @@ async function giteaPrState(
   }
 
   if (!res.ok) {
+    if (isProviderThrottleResponse(res))
+      return rateLimited(`Gitea PR-state quota exhausted (HTTP ${res.status})`);
     if (res.status === 404) {
       return skip(true, "Gitea PR-state HTTP 404 (deleted, or no access)");
     }

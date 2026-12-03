@@ -77,3 +77,5 @@ Deletion policies include CASCADE, SET NULL and RESTRICT. Company identity/grant
 - [Stand operation persistence](stand-operations-domain.md) — Designed durable intents, target receipts, exclusion, permits and health verification.
 
 - [Multi-project Spaces persistence](spaces-domain.md) — Implemented (`0420`–`0429`, ADR-229/230): Spaces, membership, discussions, isolated `space_librarian` turns, proposals/confirmations, review evidence, release qualification, claims and observations.
+
+- [Identity, access, and OIDC federation persistence](identity-access-domain.md) — Implemented (`0430`–`0431`, ADR-231). Users, external accounts, provider-managed project memberships, logout revocations, replay tracking, and encrypted session hints.

@@ -247,6 +247,7 @@ describe("app attention refresh", () => {
 
     const first = new URL(AttentionEventSource.sources[0].url).searchParams;
 
+    expect(first.has("resync")).toBe(false);
     expect(first.get("lastEventId")).toBe("1789387100000");
     expect(first.get("decisions")).toBe("2");
     expect(first.get("updates")).toBe("5");
@@ -260,6 +261,7 @@ describe("app attention refresh", () => {
 
     const again = new URL(AttentionEventSource.sources[1].url).searchParams;
 
+    expect(again.get("resync")).toBe("1");
     expect(again.get("lastEventId")).toBe("1789387200000");
     expect(again.get("decisions")).toBe("1");
     expect(again.get("updates")).toBe("0");
@@ -378,6 +380,7 @@ describe("app attention refresh", () => {
     const resumed = AttentionEventSource.sources.at(-1)!;
     const resumedParams = new URL(resumed.url).searchParams;
 
+    expect(resumedParams.get("resync")).toBe("1");
     expect(resumedParams.get("lastEventId")).toBe("1789387250000");
     expect(resumedParams.get("decisions")).toBe("3");
     expect(resumedParams.get("updates")).toBe("7");

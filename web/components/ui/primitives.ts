@@ -22,7 +22,7 @@ export const buttonRecipe = tv({
   variants: {
     variant: {
       primary:
-        "border-amber bg-amber text-on-amber hover:border-amber-2 hover:bg-amber-2",
+        "border-primary-bg bg-primary-bg text-on-primary hover:border-primary-bg-hover hover:bg-primary-bg-hover",
       secondary:
         "border-line bg-paper text-ink hover:border-mute hover:bg-ivory",
       ghost:

@@ -4,7 +4,10 @@
 - **Route:** `/admin/execution-host`.
 - **Status:** Implemented (P0-7, 2026-09-22).
 - **Source:** `web/app/(app)/admin/execution-host/page.tsx`,
-  `web/components/admin/execution-host-status.tsx`.
+  `web/components/admin/execution-host-status.tsx`, *(Implemented — ADR-233)*
+  `web/components/admin/execution-host-active-slots.tsx`.
+- **Behavior:** [`../../system-analytics/execution-hosts.md`](../../system-analytics/execution-hosts.md),
+  [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs).
 
 ## Poison diagnostics navigation
 
@@ -31,8 +34,13 @@ the existing login boundary. The admin left rail and the admin form of the
 platform-status pill link here; non-admins receive only the coarse health-only
 lag decoration.
 
-The scheduler panel links to `/admin/scheduler`; run rows link to authorized run
-details. There is no API or mutation route for this screen.
+The scheduler panel links to `/admin/scheduler`; non-private run rows link to
+authorized run details (`title: null`, `href: null`, `canOpen: false` for
+another user's `private` scratch). Diagnostic panels are read-only; the
+**Active Slots** panel *(Implemented — ADR-233)* exposes one scoped mutation route
+for global admins (`POST /api/admin/execution-host/slots/{runId}/stop`).
+Successful stops return `{ ok, runId, runStatus, supervisorStopped }` with
+only operational fields.
 
 ## Layout
 
@@ -103,6 +111,17 @@ details. There is no API or mutation route for this screen.
    carries the count as `strandedAgentTurns` on its summary — `null` when the
    read failed.
 7. Scheduler clock summary and link.
+8. **Active Slots** *(Implemented — ADR-233)* — active runs occupying concurrency
+   slots (`activeSlots` projected by `getAdminExecutionHostStatus` reusing
+   `loadRunTimings` and `run_cost_rollups`): shows author, project, type
+   (`Flow`, `Agent`, `Project scratch`, or anonymized `Private scratch`),
+   status, elapsed wall-clock time, execution time, token/cost usage, and an
+   operational **Stop** action backed by `ConfirmDialog` calling
+   `POST /api/admin/execution-host/slots/{runId}/stop` (honoring
+   `promoteNextPending`). For `private_scratch` rows belonging to another user,
+   the row renders the anonymized `Private scratch` badge with `title: null`,
+   `href: null`, and `canOpen: false` — never exposing conversation title,
+   prompt, branch, diff, or clickable detail links.
 
 ## States and data
 
@@ -140,6 +159,13 @@ issues any query, so an unauthorized caller cannot distinguish a malformed
 cursor from a well-formed one, and a demotion between the proxy read and the
 render is still refused.
 
+*(Implemented — ADR-233)* For active `private` scratch runs belonging to another
+user, `getAdminExecutionHostStatus` omits `title`, prompt, branch, error text,
+and detail URLs from the serialized `activeSlots` DTO, and
+`POST /api/admin/execution-host/slots/{runId}/stop` returns strictly
+`{ ok, runId, runStatus, supervisorStopped }`; direct content routes continue
+returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
+
 ## Acceptance
 
 - Admin direct and client navigation render all panels in EN and RU.
@@ -157,3 +183,11 @@ render is still refused.
   additionally qualified against a PRODUCTION build in
   `clock-boot.integration.test.ts`, since `authInterrupts` behaves differently
   under `next dev`.
+- *(Implemented — ADR-233)* Active Slots renders anonymized `Private scratch`
+  rows (`title: null`, `href: null`, `canOpen: false`, zero prompt/title/diff
+  leakage) and operational **Stop** (`ConfirmDialog` →
+  `POST /api/admin/execution-host/slots/{runId}/stop` returning strictly
+  `{ ok, runId, runStatus, supervisorStopped }`) while keeping direct content
+  routes at `404`. If the Run settles before the stop applies, the panel
+  refreshes Active Slots and announces the observed state from
+  `409 slot_already_settled`.

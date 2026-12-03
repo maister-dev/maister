@@ -7,7 +7,6 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { loadWorkbenchGitFacts } from "@/lib/workbench-git/facts";
@@ -19,6 +18,7 @@ import { resolvePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import { resolveSyncRef, type SyncOnto } from "@/lib/runs/sync-ref";
 import {
   aheadBehindCounts,
@@ -150,9 +150,7 @@ async function loadRows(db: Db, runId: string) {
   const run = runRows[0];
 
   if (!run || !run.projectId) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`, {
-      details: { reason: "run_not_found" },
-    });
+    throw unavailableScratchRun();
   }
 
   const [projectRows, workspaceRows, taskRows, scratchRows] = await Promise.all(
@@ -578,9 +576,7 @@ export async function gitStateProjectId(
     .where(eq(runs.id, runId));
 
   if (!rows[0]?.projectId) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`, {
-      details: { reason: "run_not_found" },
-    });
+    throw unavailableScratchRun();
   }
 
   return rows[0].projectId as string;

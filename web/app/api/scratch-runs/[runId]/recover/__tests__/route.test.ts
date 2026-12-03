@@ -7,11 +7,13 @@ import {
   localPackages as localPackagesTable,
   hitlRequests as hitlRequestsTable,
   flowAssistantActions as flowAssistantActionsTable,
+  projectMembers as projectMembersTable,
   projects as projectsTable,
   runMessages as runMessagesTable,
   runs as runsTable,
   scratchCapabilityProfiles as scratchCapabilityProfilesTable,
   scratchRuns as scratchRunsTable,
+  users as usersTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -63,6 +65,8 @@ type Tables = {
   scratch_runs: Row[];
   workspaces: Row[];
   projects: Row[];
+  project_members: Row[];
+  users: Row[];
   scratch_capability_profiles: Row[];
   local_packages: Row[];
   // ADR-182: Recover asks whether messages are still queued from before the
@@ -84,6 +88,8 @@ const dbState: { tables: Tables } = {
     scratch_runs: [],
     workspaces: [],
     projects: [],
+    project_members: [],
+    users: [],
     scratch_capability_profiles: [],
     local_packages: [],
     run_messages: [],
@@ -97,6 +103,8 @@ function tableOf(t: unknown): keyof Tables {
   if (t === scratchRunsTable) return "scratch_runs";
   if (t === workspacesTable) return "workspaces";
   if (t === projectsTable) return "projects";
+  if (t === projectMembersTable) return "project_members";
+  if (t === usersTable) return "users";
   if (t === scratchCapabilityProfilesTable) {
     return "scratch_capability_profiles";
   }
@@ -337,6 +345,10 @@ vi.mock("@/lib/execution-host", async () => {
 
 // The transcript allocator locks and inserts, which this predicate-blind fake
 // cannot model; record the rows instead. Recover persists its own text (A4).
+vi.mock("@/lib/scratch-runs/question-facade", () => ({
+  scratchQuestionFacade: async () => null,
+}));
+
 vi.mock("@/lib/scratch-runs/messages", () => ({
   appendScratchMessage: vi.fn(
     async (
@@ -383,6 +395,8 @@ function emptyTables(): Tables {
     scratch_runs: [],
     workspaces: [],
     projects: [],
+    project_members: [],
+    users: [],
     scratch_capability_profiles: [],
     local_packages: [],
     run_messages: [],
@@ -403,10 +417,22 @@ function seedScratchRun(
 ): string {
   const runId = "run-recover";
 
+  dbState.tables.users.push({
+    id: "user-1",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+  dbState.tables.project_members.push({
+    projectId: "project-1",
+    userId: "user-1",
+    role: "member",
+  });
   dbState.tables.runs.push({
     id: runId,
     runKind: overrides.runKind ?? "scratch",
     projectId: "project-1",
+    createdByUserId: "user-1",
     runnerId: "claude-runner",
     capabilityAgent: "claude",
     runnerSnapshot: {
@@ -431,6 +457,8 @@ function seedScratchRun(
     dbState.tables.scratch_runs.push({
       runId,
       projectId: "project-1",
+      createdByUserId: "user-1",
+      visibility: "private",
       dialogStatus: overrides.dialogStatus ?? "Crashed",
       supervisorSessionId: Object.hasOwn(overrides, "supervisorSessionId")
         ? overrides.supervisorSessionId
@@ -496,6 +524,7 @@ function seedAssistantRun(
     projectId: null,
     localPackageId: "lp1",
     createdByUserId: overrides.createdByUserId ?? "user-1",
+    visibility: "private",
     dialogStatus: "Crashed",
     supervisorSessionId: "sup-old",
     updatedAt: null,
@@ -875,12 +904,16 @@ describe("POST /api/scratch-runs/[runId]/recover", () => {
     expect(createSession).not.toHaveBeenCalled();
   });
 
-  it("rejects non-scratch runs", async () => {
+  it("rejects non-scratch runs with 404 run_unavailable", async () => {
     const runId = seedScratchRun({ runKind: "flow" });
 
     const res = await invokePost(runId, { prompt: "continue" });
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
     expect(createSession).not.toHaveBeenCalled();
   });
 

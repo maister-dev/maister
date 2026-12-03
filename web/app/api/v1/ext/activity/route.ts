@@ -12,6 +12,7 @@ import {
   serializePulseResponse,
 } from "@/lib/ext-activity/service";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT = "GET /api/v1/ext/activity";
 const log = pino({
@@ -47,10 +48,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         const salience = parseActivitySalience(
           req.nextUrl.searchParams.get("salience"),
         );
+        const viewerUserId = actorUserIdForToken(ctx.actor);
         const response = await getActivityPulse(ctx.projectId, {
           since,
           salience,
           client: db,
+          ...(viewerUserId !== null ? { viewerUserId } : {}),
         });
 
         log.debug(

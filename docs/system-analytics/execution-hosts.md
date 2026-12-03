@@ -145,9 +145,10 @@ released_at IS NULL`; a released row stays as history) with `kind ∈
 
 ## State machine — host registration
 
-The data-plane activator (`ensureLocalExecutionDataPlane()` at web startup,
-lazy resolution, and every system sweep) runs the registrar and idempotently
-starts canonical event ingestion after a successful registration. The
+Web startup and each system sweep register all configured hosts. Fresh host
+resolution before a launch probes only the selected endpoint. Successful
+registration outside a reservation transaction starts that endpoint's canonical
+event consumer when the host supports streaming. The
 registrar reads `GET /health` and applies this policy under a
 `SELECT … FOR UPDATE` of the single non-retired local row. Transitions carry
 the log marker they emit.
@@ -1101,6 +1102,7 @@ Web/host restarts, and use the existing retirement fence after reconciliation.
 | `POST /v1/workspaces/{id}/commands` | Assignment owner and workspace generation. Payload discriminant `setup`, `cli`, `check` or `requirementProbe` selects a strict operation declaration from the frozen input. | 202. Completion contains exit code/signal, cancellation state, structured check validity and output references. An undeclared operation refuses before spawn. |
 | `POST /v1/workspaces/{id}/commands/{commandId}/cancel` | New command ID, owner, generation and target command from URL. | 202. Terminal cancellation records stopped or uncertain ownership and sealed partial output where available. A replay returns the original receipt. |
 | `GET /v1/workspaces/{id}`, `GET /v1/workspaces/{id}/status`, `GET /v1/workspaces/{id}/diff`, `GET /v1/workspaces/{id}/log` | Verified host and bound generation plus any bounded revision/range. The status projection includes observed HEAD. | 200 with metadata or sealed object reference. Refuse missing/wrong owner without supplying its content. Keep the existing `POST /workspaces/{id}/head` for the fenced ADR-216 wait witness. |
+| `GET /v1/workspaces/{id}/change-summary` | Retained owner and generation, with a reachable base, an owned checkpoint, or the observed HEAD. | Returns bounded file statistics directly. Review scope includes the SHA-256 of the canonical Review snapshot. Inspector reads create zero runtime objects or catalogue events. |
 | `GET /v1/workspaces/{id}/review-fingerprint` | Exact generation and reviewed base. | 200 with the Git review fingerprint and bounded checkout witness. |
 | `GET /v1/workspaces/{id}/publication-target` | Exact generation, approved remote ID and target ref. | 200 with the current target commit or null for an absent ref. |
 | `GET /v1/workspaces/{id}/pull-request` | Exact generation, recorded provider PR identity and base ref. | 200 with the provider state and observed head. A changed base or unverifiable provider state refuses. |
@@ -1483,6 +1485,31 @@ poison index and snapshot. The scheduler head read omits the reverse seek.
 the boundary and snapshot. [C18 PostgreSQL coverage](../../web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts)
 exercises reverse navigation from a third page and an empty continuation.
 
+## Anonymized Active Slots telemetry and operational stop (Implemented — ADR-233)
+
+To preserve global concurrency governance and stuck-slot recovery without
+exposing private scratch contents to global administrators:
+
+- **Active Slots read model (`getAdminExecutionHostStatus`):** `activeSlots`
+  queries active runs (`Pending`, `Running`, `NeedsInput`, `NeedsInputIdle`,
+  `HumanWorking`), reusing `loadRunTimings` (`web/lib/queries/run-timing.ts`)
+  and `run_cost_rollups` directly without selecting prompt, title, branch, or
+  error-message content columns for foreign private scratches.
+- **Anonymized projection for non-author `private` scratches:** Slots whose
+  `run_kind = 'scratch'` and `visibility = 'private'` (where the admin is not
+  the author) emit `type: "private_scratch"`, `author`, `project`, `status`,
+  `elapsedMs`, `executionMs`, `usage` (recorded input, output, and cache token counts), `title: null`, `href: null`,
+  `canOpen: false`, and `canOperationalStop: true`. Zero private titles,
+  prompts, diffs, or branch names reach the admin DTO or logs.
+- **Operational stop route (`POST /api/admin/execution-host/slots/{runId}/stop`):**
+  Requires a same-origin session with `requireGlobalRole("admin")` and uses `stopOperationalSlotAsAdmin`.
+  The service applies scope-specific stop rules, passing the internal-only
+  `allowAdminPrivateScratchOperationalStop: true` flag after validating the
+  stoppable status allow-list `{Pending, Running, NeedsInput, NeedsInputIdle, HumanWorking}`. Company Run controls require current read, source and cancellation authority. Company stop records its native cancellation intent before draining host sessions.
+  Stop invokes `promoteNextPending` for the appropriate pool, logs
+  `admin.operational_stop`, and returns
+  `{ ok, runId, runStatus, supervisorStopped }`. If Scratch settles before the stop owns its transition, the response is `409 CONFLICT` with `details.reason: slot_already_settled` and the winning `details.runStatus`. The confirmation identifies the slot by its opaque Run ID. Scratch content routes still enforce their unavailable-resource contract.
+
 ## Expectations
 
 - **HST-01:** A session requiring evidence may dispatch only when its exact assigned host passes the applicable checks in `assertEnforcementEvidence` or `assertReadOnlySessionCreateEvidence`.
@@ -1531,7 +1558,8 @@ See [the governing contract](waits.md).
 ## Linked artifacts
 
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
-  amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres).
+  amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
+  anonymized private-scratch Active Slots & stop (Implemented): [ADR-233](../decisions/adr-233.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)

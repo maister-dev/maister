@@ -75,3 +75,17 @@ export function knowledgeContinuationHref(
 
   return next.size ? `${path}?${next.toString()}` : path;
 }
+
+export function knowledgeNumberedHref(
+  path: string,
+  params: URLSearchParams,
+  page: number,
+): string {
+  const next = new URLSearchParams(params);
+
+  next.delete("cursor");
+  if (page > 1) next.set("page", String(page));
+  else next.delete("page");
+
+  return next.size ? `${path}?${next.toString()}` : path;
+}

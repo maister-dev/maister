@@ -2,7 +2,7 @@
 
 import type { ReactElement } from "react";
 
-import { useActionState } from "react";
+import { useActionState, useId } from "react";
 import { useTranslations } from "next-intl";
 
 import { updateAccountPassword } from "@/app/(app)/account/actions";
@@ -11,6 +11,7 @@ import { TextField } from "@/components/ui/text-field";
 
 export function AccountPasswordForm(): ReactElement {
   const t = useTranslations("account");
+  const hintId = useId();
   const [state, formAction, pending] = useActionState(
     updateAccountPassword,
     undefined,
@@ -21,9 +22,13 @@ export function AccountPasswordForm(): ReactElement {
       ? "passwordMismatch"
       : state?.status === "error" && state.error === "weak"
         ? "passwordWeak"
-        : state?.status === "error"
-          ? "passwordError"
-          : null;
+        : state?.status === "error" && state.error === "local_disabled"
+          ? "passwordLocalDisabled"
+          : state?.status === "error" && state.error === "provider_managed"
+            ? "passwordProviderManaged"
+            : state?.status === "error"
+              ? "passwordError"
+              : null;
 
   return (
     <form
@@ -33,6 +38,7 @@ export function AccountPasswordForm(): ReactElement {
     >
       <TextField
         required
+        aria-describedby={hintId}
         autoComplete="new-password"
         font="sans"
         label={t("newPassword")}
@@ -43,6 +49,7 @@ export function AccountPasswordForm(): ReactElement {
 
       <TextField
         required
+        aria-describedby={hintId}
         autoComplete="new-password"
         font="sans"
         label={t("confirmPassword")}
@@ -51,7 +58,7 @@ export function AccountPasswordForm(): ReactElement {
         type="password"
       />
 
-      <p className="text-[11.5px] leading-[1.5] text-mute">
+      <p className="text-[11.5px] leading-[1.5] text-mute" id={hintId}>
         {t("passwordHint")}
       </p>
 

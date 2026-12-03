@@ -13,6 +13,9 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
+import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+
 import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspace";
 import { getAssignmentById } from "@/lib/execution-host/assignments";
 import { getCommand, insertCommand } from "@/lib/execution-host/commands";
@@ -30,8 +33,10 @@ import {
   WorkspacePublishedPullRequestSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
 import { readAddressedReviewFingerprint } from "@/lib/runs/review-source";
-import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
-import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+import {
+  assertScratchRunVisibleForActor,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
 import {
@@ -304,7 +309,7 @@ async function loadRun(db: Db, runId: string): Promise<any> {
   const run = rows[0];
 
   if (!run) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+    throw unavailableScratchRun();
   }
 
   assertCodeDeliveryAllowed(run, "promote");
@@ -320,7 +325,7 @@ async function loadRunForUpdate(db: Db, runId: string): Promise<any> {
     .for("update");
 
   if (!rows[0]) {
-    throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
+    throw unavailableScratchRun();
   }
 
   assertCodeDeliveryAllowed(rows[0], "promote");
@@ -807,6 +812,7 @@ async function promoteWorkspaceRun(
       tx,
       run,
     );
+
     if (retainedWorkspace.ownershipKind === "host_owned")
       return reserveAddressedPromotion(tx, run, retainedWorkspace, input, ctx);
     const workspace = requireLegacyWorkspacePaths(retainedWorkspace);
@@ -1149,12 +1155,23 @@ async function promoteWorkspaceRun(
   }
 
   if (claim.addressedCommand && claim.resolvedMode === "pull_request") {
-    const delivery = await publishAddressedDelivery(db, claim, claim.addressedCommand);
+    const delivery = await publishAddressedDelivery(
+      db,
+      claim,
+      claim.addressedCommand,
+    );
+
     if (!delivery.pullRequest || !delivery.publication)
-      throw new MaisterError("ACP_PROTOCOL", "The addressed PR has no verified delivery");
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "The addressed PR has no verified delivery",
+      );
 
     return finalizePullRequest({
-      runId, ctx, db, claim,
+      runId,
+      ctx,
+      db,
+      claim,
       pr: delivery.pullRequest,
       sourceHead: delivery.commit,
       attribution: input.attribution ?? null,
@@ -1207,28 +1224,49 @@ async function promoteWorkspaceRun(
 
   if (claim.addressedCommand || claim.resolvedMode === "publish_branch") {
     let delivery: WorkspaceDelivery;
+
     try {
       delivery = claim.addressedCommand
         ? await publishAddressedDelivery(db, claim, claim.addressedCommand)
         : await publishWorkspaceDelivery({ runId, db, claim });
     } catch (error) {
-      if (!claim.addressedCommand || claim.resolvedMode !== "ai_rebase_merge" ||
-        !isMaisterError(error) || error.details?.reason !== "sync_conflict")
+      if (
+        !claim.addressedCommand ||
+        claim.resolvedMode !== "ai_rebase_merge" ||
+        !isMaisterError(error) ||
+        error.details?.reason !== "sync_conflict"
+      )
         throw error;
       const command = await getCommand(db, claim.addressedCommand);
-      const pinned = RetainedWorkspacePublishSchema.parse(command?.payload).expected;
+      const pinned = RetainedWorkspacePublishSchema.parse(
+        command?.payload,
+      ).expected;
+
       if (!pinned.priorTarget) throw error;
       const { syncRunTarget } = await import("@/lib/runs/sync-target");
       const result = await syncRunTarget({
-        db, runId, strategy: "rebase", agent: true, push: false,
+        db,
+        runId,
+        strategy: "rebase",
+        agent: true,
+        push: false,
         actor: syncActorForPromotion(ctx, input),
         autoFinalize: input.autoFinalize,
         approvedPromotion: {
-          head: pinned.head, targetBranch: claim.resolvedTarget, targetSha: pinned.priorTarget,
+          head: pinned.head,
+          targetBranch: claim.resolvedTarget,
+          targetSha: pinned.priorTarget,
         },
       });
+
       if (result.outcome !== "agent_launched") throw error;
-      return { ok: true, mode: "ai_rebase_merge", pullRequestUrl: null, resolverLaunched: true };
+
+      return {
+        ok: true,
+        mode: "ai_rebase_merge",
+        pullRequestUrl: null,
+        resolverLaunched: true,
+      };
     }
 
     return finalizeWorkspaceDelivery({
@@ -1488,6 +1526,7 @@ async function finalizeWorkspaceDelivery(args: {
       ? await loadRunForUpdate(tx, runId)
       : null;
     const ws = await loadPromotionWorkspaceForUpdate(tx, claim.run);
+
     if (
       current &&
       current.status === "Done" &&
@@ -1890,6 +1929,7 @@ async function reserveAddressedPromotion(
         );
       throw cause;
     });
+
   if (
     !run?.projectId ||
     !run.taskId ||
@@ -1911,9 +1951,14 @@ async function reserveAddressedPromotion(
   const branchDelivery = policy.strategy === "publish_branch";
   const pullRequest = policy.strategy === "pull_request";
   const publishesSource = branchDelivery || pullRequest;
-  const integration = policy.strategy === "merge"
-    ? "merge"
-    : policy.strategy === "rebase_merge" || policy.strategy === "ai_rebase_merge" ? "rebase" : undefined;
+  const integration =
+    policy.strategy === "merge"
+      ? "merge"
+      : policy.strategy === "rebase_merge" ||
+          policy.strategy === "ai_rebase_merge"
+        ? "rebase"
+        : undefined;
+
   if (
     (branchDelivery
       ? run.deliveryPolicySnapshot?.strategy !== "publish_branch"
@@ -1933,12 +1978,14 @@ async function reserveAddressedPromotion(
     executionWorkspaceId: handle,
     workspaceGeneration: generation,
   } = workspace;
+
   if (!executionHostId || !handle || !generation || !run.executionAssignmentId)
     throw new MaisterError(
       "PRECONDITION",
       "The Run has no retained addressed checkout",
     );
   const reviewed = input.reviewedSource;
+
   if (!reviewed)
     throw new MaisterError(
       "PRECONDITION",
@@ -1946,9 +1993,13 @@ async function reserveAddressedPromotion(
       { details: { reason: "review_source_required" } },
     );
   if (!branchDelivery && !input.reviewedTargetCommit)
-    throw new MaisterError("PRECONDITION", "Confirm the target commit from Review", {
-      details: { reason: "reviewed_target_required" },
-    });
+    throw new MaisterError(
+      "PRECONDITION",
+      "Confirm the target commit from Review",
+      {
+        details: { reason: "reviewed_target_required" },
+      },
+    );
 
   const commands = schemaModule.executionCommands;
   const [previous] = await tx
@@ -1969,11 +2020,14 @@ async function reserveAddressedPromotion(
     workspace,
     resolvedMode: policy.strategy,
     responseMode: input.mode ?? policy.strategy,
-    promotionMode: branchDelivery ? "publish_branch" : legacyPromotionModeFromStrategy(policy.strategy),
+    promotionMode: branchDelivery
+      ? "publish_branch"
+      : legacyPromotionModeFromStrategy(policy.strategy),
     policy,
     resolvedTarget: policy.targetBranch,
     baseCommit: workspace.baseCommit,
   } as const;
+
   if (
     workspace.promotionState === "claiming" ||
     workspace.promotionState === "done"
@@ -1983,7 +2037,13 @@ async function reserveAddressedPromotion(
       previous.payload.claimId !== workspace.promotionAttemptId ||
       !workspace.promotionAttemptId ||
       workspace.promotionOwnerUserId !== ctx.sessionUser.id ||
-      !previousPayloadMatches(previous.payload, reviewed, integration, pullRequest, input) ||
+      !previousPayloadMatches(
+        previous.payload,
+        reviewed,
+        integration,
+        pullRequest,
+        input,
+      ) ||
       workspace.targetBranch !== policy.targetBranch ||
       (branchDelivery && !workspace.branchDelivery?.target)
     )
@@ -2005,6 +2065,7 @@ async function reserveAddressedPromotion(
     );
 
   const readiness = await assertEvidenceReady(run.id, "review", tx);
+
   if (!readiness.ready)
     throw new MaisterError(
       "PRECONDITION",
@@ -2015,7 +2076,10 @@ async function reserveAddressedPromotion(
     );
   const attemptId = randomUUID();
   const pinned = branchDelivery ? workspace.branchDelivery?.target : null;
-  const remote = publishesSource ? (pinned?.remote ?? workspace.publishedRemote ?? "origin") : "origin";
+  const remote = publishesSource
+    ? (pinned?.remote ?? workspace.publishedRemote ?? "origin")
+    : "origin";
+
   if (remote !== "origin")
     throw new MaisterError(
       "PRECONDITION",
@@ -2023,20 +2087,28 @@ async function reserveAddressedPromotion(
     );
   const remoteBranch = publishesSource
     ? (pinned?.remoteBranch ??
-      await publicBranchForPromotion(tx, { ...base, attemptId }, project, remote))
+      (await publicBranchForPromotion(
+        tx,
+        { ...base, attemptId },
+        project,
+        remote,
+      )))
     : policy.targetBranch;
   const targetRef = `refs/heads/${remoteBranch}`;
+
   if (
     !isWorkspaceSourceRef(targetRef) ||
-    (publishesSource && [project?.mainBranch, workspace.baseBranch, policy.targetBranch].includes(
-      remoteBranch,
-    ))
+    (publishesSource &&
+      [project?.mainBranch, workspace.baseBranch, policy.targetBranch].includes(
+        remoteBranch,
+      ))
   )
     throw new MaisterError(
       "PRECONDITION",
       "Select a dedicated public branch for this Run",
     );
   const assignment = await getAssignmentById(tx, run.executionAssignmentId);
+
   if (
     !assignment ||
     assignment.executionHostId !== executionHostId ||
@@ -2050,6 +2122,7 @@ async function reserveAddressedPromotion(
     );
   const status = await readAddressedWorkspaceStatus(tx, workspace);
   const head = status.workspace.observedCommit;
+
   if (
     status.workspace.mode !== "ownWorktree" ||
     status.workingTree !== "clean" ||
@@ -2063,6 +2136,7 @@ async function reserveAddressedPromotion(
       },
     );
   const { fingerprint } = await readAddressedReviewFingerprint(tx, workspace);
+
   if (reviewed.head !== head || reviewed.fingerprint !== fingerprint)
     throw new MaisterError(
       "CONFLICT",
@@ -2076,22 +2150,42 @@ async function reserveAddressedPromotion(
   );
   const baseRef = `refs/heads/${policy.targetBranch}`;
   const canonicalTarget = pullRequest
-    ? (await readAddressedWorkspacePublicationTarget(
-        tx, workspace, { remoteId: run.projectId, targetRef: baseRef },
-      )).priorTarget
+    ? (
+        await readAddressedWorkspacePublicationTarget(tx, workspace, {
+          remoteId: run.projectId,
+          targetRef: baseRef,
+        })
+      ).priorTarget
     : priorTarget;
-  if (!branchDelivery && (!canonicalTarget || (!input.allowTargetDrift && canonicalTarget !== input.reviewedTargetCommit)))
-    throw new MaisterError("PRECONDITION", "The target branch advanced after Review", {
-      details: { reason: "target_drift" },
-    });
-  const pr = pullRequest && canonicalTarget ? {
-    baseRef,
-    baseCommit: canonicalTarget,
-    title: prTitle({ ...base, attemptId }),
-    body: prBody({ ...base, attemptId }, await closingReferenceForRun(tx, run, project)),
-    draft: false,
-  } : undefined;
+
+  if (
+    !branchDelivery &&
+    (!canonicalTarget ||
+      (!input.allowTargetDrift &&
+        canonicalTarget !== input.reviewedTargetCommit))
+  )
+    throw new MaisterError(
+      "PRECONDITION",
+      "The target branch advanced after Review",
+      {
+        details: { reason: "target_drift" },
+      },
+    );
+  const pr =
+    pullRequest && canonicalTarget
+      ? {
+          baseRef,
+          baseCommit: canonicalTarget,
+          title: prTitle({ ...base, attemptId }),
+          body: prBody(
+            { ...base, attemptId },
+            await closingReferenceForRun(tx, run, project),
+          ),
+          draft: false,
+        }
+      : undefined;
   const target = { remote, remoteBranch };
+
   await tx
     .update(schemaModule.workspaces)
     .set({
@@ -2127,7 +2221,9 @@ async function reserveAddressedPromotion(
 
   return {
     ...base,
-    workspace: branchDelivery ? { ...workspace, branchDelivery: { target, error: null } } : workspace,
+    workspace: branchDelivery
+      ? { ...workspace, branchDelivery: { target, error: null } }
+      : workspace,
     attemptId,
     addressedCommand: command.id,
   };
@@ -2141,13 +2237,23 @@ function previousPayloadMatches(
   input: PromoteRunInput,
 ): boolean {
   const parsed = RetainedWorkspacePublishSchema.safeParse(payload);
+
   if (!parsed.success) return false;
-  const { expected, publication, integration: observedIntegration, pullRequest: pr } = parsed.data;
-  return expected.head === reviewed.head &&
+  const {
+    expected,
+    publication,
+    integration: observedIntegration,
+    pullRequest: pr,
+  } = parsed.data;
+
+  return (
+    expected.head === reviewed.head &&
     publication === (pullRequest ? "openPullRequest" : "promote") &&
     observedIntegration === integration &&
-    ((!integration && !pullRequest) || input.allowTargetDrift === true ||
-      (pr?.baseCommit ?? expected.priorTarget) === input.reviewedTargetCommit);
+    ((!integration && !pullRequest) ||
+      input.allowTargetDrift === true ||
+      (pr?.baseCommit ?? expected.priorTarget) === input.reviewedTargetCommit)
+  );
 }
 
 async function publishAddressedDelivery(
@@ -2159,16 +2265,20 @@ async function publishAddressedDelivery(
     claim.workspace.branchDelivery?.target;
   const command = await getCommand(db, commandId);
   const request = RetainedWorkspacePublishSchema.safeParse(command?.payload);
+
   if (
     !command ||
     command.runId !== claim.run.id ||
     command.kind !== "workspace.publish" ||
     command.payload.claimId !== claim.attemptId ||
     !request.success ||
-    (request.data.publication === "openPullRequest") !== (claim.resolvedMode === "pull_request") ||
+    (request.data.publication === "openPullRequest") !==
+      (claim.resolvedMode === "pull_request") ||
     (request.data.pullRequest
-      ? request.data.pullRequest.baseRef !== `refs/heads/${claim.resolvedTarget}`
-      : request.data.expected.targetRef !== `refs/heads/${request.data.integration ? claim.resolvedTarget : target?.remoteBranch}`) ||
+      ? request.data.pullRequest.baseRef !==
+        `refs/heads/${claim.resolvedTarget}`
+      : request.data.expected.targetRef !==
+        `refs/heads/${request.data.integration ? claim.resolvedTarget : target?.remoteBranch}`) ||
     request.data.expected.remoteId !== claim.run.projectId ||
     request.data.generation !== claim.workspace.workspaceGeneration ||
     command.executionHostId !== claim.workspace.executionHostId ||
@@ -2179,23 +2289,43 @@ async function publishAddressedDelivery(
       "The retained publication claim is inconsistent",
     );
   const applied = await settleRetainedWorkspaceCommand(db, command);
+
   if (applied.state === "succeeded") {
     const git = applied.result?.git;
-    const observed = typeof git === "object" && git !== null && "observedTarget" in git
-      ? git.observedTarget : null;
+    const observed =
+      typeof git === "object" && git !== null && "observedTarget" in git
+        ? git.observedTarget
+        : null;
+
     if (typeof observed !== "string" || !GIT_OBJECT_ID.test(observed))
-      throw new MaisterError("ACP_PROTOCOL", "The retained publication receipt has no verified target");
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "The retained publication receipt has no verified target",
+      );
     if (request.data.publication === "openPullRequest") {
-      const pr = WorkspacePublishedPullRequestSchema.safeParse(applied.result?.pullRequest);
+      const pr = WorkspacePublishedPullRequestSchema.safeParse(
+        applied.result?.pullRequest,
+      );
+
       if (!pr.success || observed !== request.data.expected.head)
-        throw new MaisterError("ACP_PROTOCOL", "The retained publication receipt has no verified PR");
+        throw new MaisterError(
+          "ACP_PROTOCOL",
+          "The retained publication receipt has no verified PR",
+        );
+
       return {
         commit: observed,
         diffStat: null,
-        publication: { remote: "origin", remoteBranch: request.data.expected.targetRef.slice("refs/heads/".length) },
+        publication: {
+          remote: "origin",
+          remoteBranch: request.data.expected.targetRef.slice(
+            "refs/heads/".length,
+          ),
+        },
         pullRequest: pr.data,
       };
     }
+
     return {
       commit: observed,
       diffStat: claim.run.diffStat ?? null,
@@ -2203,14 +2333,17 @@ async function publishAddressedDelivery(
     };
   }
   const reason = applied.lastError?.details;
+
   await markPromotionFailed(
     db,
     claim.workspace.id,
     claim.attemptId,
-    claim.resolvedMode !== "publish_branch" ? undefined : {
-      target: target ?? null,
-      error: "The supervisor refused Git publication",
-    },
+    claim.resolvedMode !== "publish_branch"
+      ? undefined
+      : {
+          target: target ?? null,
+          error: "The supervisor refused Git publication",
+        },
   );
   throw new MaisterError("CONFLICT", "The supervisor refused Git publication", {
     details:
@@ -2684,6 +2817,7 @@ async function finalizePullRequest(args: {
 
     if (ws.ownershipKind === "host_owned") {
       const current = await loadRunForUpdate(tx, runId);
+
       if (
         ws.executionHostId !== claim.workspace.executionHostId ||
         ws.executionWorkspaceId !== claim.workspace.executionWorkspaceId ||
@@ -2693,12 +2827,23 @@ async function finalizePullRequest(args: {
         ws.removedAt !== null
       )
         throw new MaisterError("CONFLICT", "The retained PR ownership changed");
-      if (ws.promotionState === "done" && current.status === "Done" &&
-        ws.prUrl === pr.url && ws.prNumber === pr.number)
+      if (
+        ws.promotionState === "done" &&
+        current.status === "Done" &&
+        ws.prUrl === pr.url &&
+        ws.prNumber === pr.number
+      )
         return { replayed: true as const };
-      if (current.status !== claim.run.status || ws.prUrl !== claim.workspace.prUrl ||
-        ws.prNumber !== claim.workspace.prNumber || ws.prState === "closed")
-        throw new MaisterError("CONFLICT", "The Run or its recorded PR changed during finalization");
+      if (
+        current.status !== claim.run.status ||
+        ws.prUrl !== claim.workspace.prUrl ||
+        ws.prNumber !== claim.workspace.prNumber ||
+        ws.prState === "closed"
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "The Run or its recorded PR changed during finalization",
+        );
       if (args.addressedPublication)
         await recordPublished({
           database: tx,
@@ -3050,109 +3195,135 @@ export async function finalizeParkedPullRequest(args: {
   const { runId, ctx, sourceHead } = args;
   const db = (args.db ?? getDb()) as Db;
 
-  const claim: FlowClaim & { verifiedHead: string } = await db.transaction(async (tx: Db) => {
-    const run = await loadRun(tx, runId);
-    const workspace: Workspace = await loadPromotionWorkspaceForUpdate(tx, run);
-    if (workspace.ownershipKind !== "host_owned") requireLegacyWorkspacePaths(workspace);
+  const claim: FlowClaim & { verifiedHead: string } = await db.transaction(
+    async (tx: Db) => {
+      const run = await loadRun(tx, runId);
 
-    await ctx.authorize(run.projectId);
-    await assertNativeProjectPublication(() => tx, run);
-    assertNoLiveWorkbenchClaim(workspace);
-
-    if (!canReclaim(workspace)) {
-      throw new MaisterError(
-        "CONFLICT",
-        "promotion already in progress for this run",
-      );
-    }
-
-    // The status the caller admitted may have moved: read it under the run's
-    // own lock, the one a recover holds while it flips `Crashed -> Running`.
-    // Workspace then run, as the lifecycle and sync claims take them, and only
-    // once the tree is known free.
-    const liveRun = await loadRunForUpdate(tx, runId);
-
-    if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `${run.runKind} run ${runId} is ${liveRun.status}; a parked finalize needs Crashed, Failed or Abandoned`,
-        { details: { reason: "unsupported_status" } },
-      );
-    }
-    if (!workspace.prUrl) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `no pull request is recorded for run ${runId}`,
-        { details: { reason: "pr_missing" } },
-      );
-    }
-    if (workspace.prState === "closed") {
-      throw new MaisterError(
-        "PRECONDITION",
-        `the pull request of run ${runId} is closed`,
-        { details: { reason: "pr_closed" } },
-      );
-    }
-    if (run.workspaceMode === "shared" && run.agentWorkspace === "worktree") {
-      const unsettled = await countUnsettledSharedSiblings(tx, run.rootRunId);
-
-      if (unsettled > 0) {
-        throw new MaisterError(
-          "CONFLICT",
-          `shared-tree finalize blocked — ${unsettled} shared sibling(s) of the tree still writable`,
-          { details: { reason: "busy" } },
+      if (run.runKind === "scratch") {
+        await assertScratchRunVisibleForActor(
+          tx,
+          runId,
+          isHumanPromotion(ctx) ? ctx.sessionUser.id : null,
         );
       }
-    }
 
-    const project = await loadProject(tx, run.projectId);
-    const resolvedTarget: string =
-      workspace.targetBranch ?? project?.mainBranch ?? "main";
-    const verifiedHead = workspace.ownershipKind === "host_owned"
-      ? await readRetainedParkedPullRequestHead(tx, liveRun, workspace, resolvedTarget)
-      : sourceHead;
-    if (!verifiedHead)
-      throw new MaisterError("PRECONDITION", "The parked PR has no verified source commit");
-    const attemptId = randomUUID();
+      const workspace: Workspace = await loadPromotionWorkspaceForUpdate(
+        tx,
+        run,
+      );
 
-    await tx
-      .update(workspaces)
-      .set({
-        promotionState: "claiming",
-        promotionAttemptId: attemptId,
-        promotionClaimedAt: new Date(),
-        promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
-        promotionMode: "pull_request",
-        targetBranch: resolvedTarget,
-      })
-      .where(eq(workspaces.id, workspace.id));
+      if (workspace.ownershipKind !== "host_owned")
+        requireLegacyWorkspacePaths(workspace);
 
-    log.info(
-      {
-        runId,
+      await ctx.authorize(run.projectId);
+      await assertNativeProjectPublication(() => tx, run);
+      assertNoLiveWorkbenchClaim(workspace);
+
+      if (!canReclaim(workspace)) {
+        throw new MaisterError(
+          "CONFLICT",
+          "promotion already in progress for this run",
+        );
+      }
+
+      // The status the caller admitted may have moved: read it under the run's
+      // own lock, the one a recover holds while it flips `Crashed -> Running`.
+      // Workspace then run, as the lifecycle and sync claims take them, and only
+      // once the tree is known free.
+      const liveRun = await loadRunForUpdate(tx, runId);
+
+      if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `${run.runKind} run ${runId} is ${liveRun.status}; a parked finalize needs Crashed, Failed or Abandoned`,
+          { details: { reason: "unsupported_status" } },
+        );
+      }
+      if (!workspace.prUrl) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `no pull request is recorded for run ${runId}`,
+          { details: { reason: "pr_missing" } },
+        );
+      }
+      if (workspace.prState === "closed") {
+        throw new MaisterError(
+          "PRECONDITION",
+          `the pull request of run ${runId} is closed`,
+          { details: { reason: "pr_closed" } },
+        );
+      }
+      if (run.workspaceMode === "shared" && run.agentWorkspace === "worktree") {
+        const unsettled = await countUnsettledSharedSiblings(tx, run.rootRunId);
+
+        if (unsettled > 0) {
+          throw new MaisterError(
+            "CONFLICT",
+            `shared-tree finalize blocked — ${unsettled} shared sibling(s) of the tree still writable`,
+            { details: { reason: "busy" } },
+          );
+        }
+      }
+
+      const project = await loadProject(tx, run.projectId);
+      const resolvedTarget: string =
+        workspace.targetBranch ?? project?.mainBranch ?? "main";
+      const verifiedHead =
+        workspace.ownershipKind === "host_owned"
+          ? await readRetainedParkedPullRequestHead(
+              tx,
+              liveRun,
+              workspace,
+              resolvedTarget,
+            )
+          : sourceHead;
+
+      if (!verifiedHead)
+        throw new MaisterError(
+          "PRECONDITION",
+          "The parked PR has no verified source commit",
+        );
+      const attemptId = randomUUID();
+
+      await tx
+        .update(workspaces)
+        .set({
+          promotionState: "claiming",
+          promotionAttemptId: attemptId,
+          promotionClaimedAt: new Date(),
+          promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
+          promotionMode: "pull_request",
+          targetBranch: resolvedTarget,
+        })
+        .where(eq(workspaces.id, workspace.id));
+
+      log.info(
+        {
+          runId,
+          attemptId,
+          runStatus: liveRun.status,
+          targetBranch: resolvedTarget,
+        },
+        "parked PR finalize claim minted",
+      );
+
+      return {
         attemptId,
-        runStatus: liveRun.status,
-        targetBranch: resolvedTarget,
-      },
-      "parked PR finalize claim minted",
-    );
-
-    return {
-      attemptId,
-      run: liveRun,
-      workspace,
-      resolvedMode: "pull_request",
-      responseMode: "pull_request",
-      promotionMode: "pull_request",
-      resolvedTarget,
-      policy: deliveryPolicyFromLegacyPromotionMode({
-        projectPromotionMode: "pull_request",
-        projectMainBranch: resolvedTarget,
-      }),
-      baseCommit: workspace.baseCommit ?? null,
-      verifiedHead,
-    };
-  });
+        run: liveRun,
+        workspace,
+        resolvedMode: "pull_request",
+        responseMode: "pull_request",
+        promotionMode: "pull_request",
+        resolvedTarget,
+        policy: deliveryPolicyFromLegacyPromotionMode({
+          projectPromotionMode: "pull_request",
+          projectMainBranch: resolvedTarget,
+        }),
+        baseCommit: workspace.baseCommit ?? null,
+        verifiedHead,
+      };
+    },
+  );
 
   const result = await finalizePullRequest({
     runId,
@@ -3179,6 +3350,7 @@ async function readRetainedParkedPullRequestHead(
   targetBranch: string,
 ): Promise<string> {
   const { prNumber, prUrl } = workspace;
+
   if (!prNumber || !prUrl || !run.projectId)
     throw new MaisterError("PRECONDITION", "An exact recorded PR is required", {
       details: { reason: "pr_missing" },
@@ -3186,23 +3358,48 @@ async function readRetainedParkedPullRequestHead(
   const assignment = run.executionAssignmentId
     ? await getAssignmentById(db, run.executionAssignmentId)
     : null;
-  if (assignment?.state !== "released" || assignment.runId !== run.id ||
+
+  if (
+    assignment?.state !== "released" ||
+    assignment.runId !== run.id ||
     assignment.executionHostId !== workspace.executionHostId ||
-    assignment.executionWorkspaceId !== workspace.executionWorkspaceId)
-    throw new MaisterError("CONFLICT", "The retained workspace's original execution has not retired");
-  const { state, prHead, workspaceHead } = await readAddressedWorkspacePullRequest(db, workspace, {
-    remoteId: run.projectId, number: prNumber, url: prUrl, baseRef: `refs/heads/${targetBranch}`,
-  });
-  if (state === "closed")
-    throw new MaisterError("PRECONDITION", "The recorded pull request is closed", {
-      details: { reason: "pr_closed" },
+    assignment.executionWorkspaceId !== workspace.executionWorkspaceId
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The retained workspace's original execution has not retired",
+    );
+  const { state, prHead, workspaceHead } =
+    await readAddressedWorkspacePullRequest(db, workspace, {
+      remoteId: run.projectId,
+      number: prNumber,
+      url: prUrl,
+      baseRef: `refs/heads/${targetBranch}`,
     });
+
+  if (state === "closed")
+    throw new MaisterError(
+      "PRECONDITION",
+      "The recorded pull request is closed",
+      {
+        details: { reason: "pr_closed" },
+      },
+    );
   if (prHead !== workspaceHead)
     throw state === "merged"
-      ? mergedPullRequestBehind({ runId: run.id, prNumber, prHead, head: workspaceHead })
-      : new MaisterError("PRECONDITION", "The recorded PR does not carry the retained workspace HEAD", {
-        details: { reason: "publish_stale" },
-      });
+      ? mergedPullRequestBehind({
+          runId: run.id,
+          prNumber,
+          prHead,
+          head: workspaceHead,
+        })
+      : new MaisterError(
+          "PRECONDITION",
+          "The recorded PR does not carry the retained workspace HEAD",
+          {
+            details: { reason: "publish_stale" },
+          },
+        );
 
   return workspaceHead;
 }
@@ -3283,24 +3480,32 @@ async function promoteScratchRun(
   ctx: PromoteRunContext,
   db: Db,
 ): Promise<PromoteRunResult> {
-  // ADR-181 D13: a scratch run promotes in the three modes a promotion knows —
-  // still target-locked (below). Anything else is refused before a claim.
-  const mode = input.mode;
-
-  if (
-    mode !== "local_merge" &&
-    mode !== "rebase_merge" &&
-    mode !== "pull_request"
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `${input.mode} promotion is not supported for scratch runs`,
-    );
-  }
-
   const claim = await db.transaction(async (tx: Db) => {
-    const workspace = await loadWorkspaceForUpdate(tx, runId);
     const run = await loadRun(tx, runId);
+
+    await assertScratchRunVisibleForActor(
+      tx,
+      runId,
+      isHumanPromotion(ctx) ? ctx.sessionUser.id : null,
+    );
+    await ctx.authorize(run.projectId);
+
+    // ADR-181 D13: a scratch run promotes in the three modes a promotion knows —
+    // still target-locked (below). Anything else is refused before a claim.
+    const mode = input.mode;
+
+    if (
+      mode !== "local_merge" &&
+      mode !== "rebase_merge" &&
+      mode !== "pull_request"
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `${input.mode} promotion is not supported for scratch runs`,
+      );
+    }
+
+    const workspace = await loadWorkspaceForUpdate(tx, runId);
 
     const scratchRows = await tx
       .select()
@@ -3309,11 +3514,9 @@ async function promoteScratchRun(
     const scratch = scratchRows[0];
 
     if (!scratch) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `scratch metadata not found: ${runId}`,
-      );
+      throw unavailableScratchRun();
     }
+
     if (scratch.dialogStatus !== "Review") {
       throw new MaisterError(
         "PRECONDITION",
@@ -3321,7 +3524,6 @@ async function promoteScratchRun(
       );
     }
 
-    await ctx.authorize(run.projectId);
     await assertNativeProjectPublication(() => tx, run);
 
     const targetBranch = scratchPromotionTarget(scratch, input.targetBranch);
@@ -3362,12 +3564,12 @@ async function promoteScratchRun(
       })
       .where(eq(workspaces.id, workspace.id));
 
-    return { attemptId, run, workspace, scratch, targetBranch };
+    return { attemptId, mode, run, workspace, scratch, targetBranch };
   });
 
   // D13: a scratch PR is the workspace run's — the same publish and open cores
   // and the ONE PR finalize (its scratch arm settles the dialog).
-  if (mode === "pull_request") {
+  if (claim.mode === "pull_request") {
     const prClaim: FlowClaim = {
       attemptId: claim.attemptId,
       run: claim.run,
@@ -3427,10 +3629,11 @@ async function promoteScratchRun(
       worktreePath: claim.workspace.worktreePath,
     });
 
+    const mergeMode = claim.mode;
     // A merge commit carries the run's trailer; a rebase fast-forwards and
     // leaves none to recover by.
     const recoveredCommit =
-      mode === "local_merge" && provenance !== null
+      mergeMode === "local_merge" && provenance !== null
         ? await findTargetMergeByRunId({
             projectRepoPath: claim.workspace.parentRepoPath,
             targetBranch: claim.targetBranch,
@@ -3442,7 +3645,7 @@ async function promoteScratchRun(
     commit =
       recoveredCommit ??
       (await promoteMergeSideEffect({
-        mode,
+        mode: mergeMode,
         projectRepoPath: claim.workspace.parentRepoPath,
         sourceBranch: claim.workspace.branch,
         sourceWorktreePath: claim.workspace.worktreePath,
@@ -3535,7 +3738,7 @@ async function promoteScratchRun(
         endedAt: now,
         promotedHeadSha: commit,
         // A rebase fast-forwards the target: no merge commit (as a flow run's).
-        mergeCommitSha: mode === "local_merge" ? commit : null,
+        mergeCommitSha: claim.mode === "local_merge" ? commit : null,
         diffStat,
       })
       .where(eq(runs.id, runId));
@@ -3563,7 +3766,7 @@ async function promoteScratchRun(
       projectId: claim.run.projectId,
       runId,
       data: {
-        mode,
+        mode: claim.mode,
         target: claim.targetBranch,
         pullRequestUrl: null,
       },
@@ -3593,7 +3796,7 @@ async function promoteScratchRun(
 
     return {
       ok: true as const,
-      mode,
+      mode: claim.mode,
       commit,
       pullRequestUrl: null,
       prNumber: null,

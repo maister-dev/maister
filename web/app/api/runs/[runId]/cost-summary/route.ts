@@ -3,10 +3,12 @@ import "server-only";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { getRunCostSummary, getRunTreeCostSummary } from "@/lib/queries/run";
 import { loadRunChangeSummaryAccess } from "@/lib/runs/change-summary";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 
 const log = pino({
   name: "api-run-cost-summary",
@@ -34,6 +36,9 @@ function httpStatusForCode(code: string): number {
 }
 
 function errorResponse(err: unknown, runId: string): NextResponse {
+  const unavailable = runUnavailableTo404(err);
+
+  if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
@@ -51,32 +56,32 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   );
 }
 
-// The live token-cost poll for the run inspector (mirrors change-summary): the
-// LiveRunInspector re-fetches this on each SSE tick so the inspector's token /
-// wall-clock facts grow during a live run instead of being frozen at the
-// server-rendered snapshot. getRunCostSummary reconciles canonical usage events → rollup.
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
-    const access = await loadRunChangeSummaryAccess(runId);
+    const access = await loadRunChangeSummaryAccess(runId, user.id);
 
     // A project-less local-package assistant run (ADR-097) is not addressable
     // through this project-scoped route — the Studio assistant surfaces its own
     // live token-budget meter in the docked panel header.
     if (!access || !access.projectId) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
     await requireProjectAction(
       access.projectId,
       access.runKind === "scratch" ? "readScratchRun" : "readBoard",
     );
+
+    if (new URL(req.url).searchParams.get("scope") === "run") {
+      return NextResponse.json(await getRunCostSummary(runId));
+    }
 
     // ADR-165 (T8.3): the tree roll-up rides the SAME response, and is present
     // ONLY for a tree root that has children — a non-root run yields no tree

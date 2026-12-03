@@ -91,7 +91,7 @@ describe("runRepoDeliveryScanJob", () => {
     expect(rollups).toHaveLength(REPO_DELIVERY_WINDOW_DAYS);
   });
 
-  it("fetches the newer origin target, cleans excluded paths, and atomically replaces all daily buckets", async () => {
+  it("fetches the newer origin target and inserts all UTC daily buckets in one statement", async () => {
     const fixture = await createProjectFixture();
     const now = new Date();
 
@@ -103,7 +103,15 @@ describe("runRepoDeliveryScanJob", () => {
     const rows = await db
       .select()
       .from(schema.repoDeliveryRollups)
-      .where(eq(schema.repoDeliveryRollups.projectId, fixture.projectId));
+      .where(eq(schema.repoDeliveryRollups.projectId, fixture.projectId))
+      .orderBy(schema.repoDeliveryRollups.bucketStart);
+
+    // Each tuple records its inserting transaction and command ID in PostgreSQL.
+    const commands = await testDatabase.pool.query<{ inserts: number }>(
+      `SELECT count(DISTINCT (xmin::text, cmin::text))::int AS inserts
+       FROM repo_delivery_rollups WHERE project_id = $1`,
+      [fixture.projectId],
+    );
 
     expect(summary).toMatchObject({
       projectId: fixture.projectId,
@@ -111,11 +119,38 @@ describe("runRepoDeliveryScanJob", () => {
       headSha: fixture.remoteHead,
       bucketCount: REPO_DELIVERY_WINDOW_DAYS,
     });
+    expect(commands.rows[0]?.inserts).toBe(1);
     expect(rows).toHaveLength(REPO_DELIVERY_WINDOW_DAYS);
-    expect(rows.every((row) => row.headSha === fixture.remoteHead)).toBe(true);
+    const dayMs = 86_400_000;
+    const todayUtc = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+    );
+    const firstDay = todayUtc - (REPO_DELIVERY_WINDOW_DAYS - 1) * dayMs;
+
+    for (const [index, row] of rows.entries()) {
+      expect(row).toMatchObject({
+        bucketStart: new Date(firstDay + index * dayMs),
+        bucketEnd: new Date(firstDay + (index + 1) * dayMs),
+        branch: "main",
+        providerComplete: true,
+        headSha: fixture.remoteHead,
+        fetchedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(row.deliveryRefs).toHaveLength(row.commits);
+    }
     expect(sum(rows.map((row) => row.additions))).toBe(2);
     expect(sum(rows.map((row) => row.deletions))).toBe(0);
     expect(sum(rows.map((row) => row.commits))).toBe(2);
+    expect(rows.flatMap((row) => row.deliveryRefs)).toContainEqual({
+      sha: fixture.remoteHead,
+      parentCount: 1,
+      runIds: [],
+      diffStat: { files: 1, additions: 1, deletions: 0 },
+    });
   });
 
   it("records a provider-backed PR target only after it is found in fetched target history", async () => {
@@ -285,6 +320,59 @@ describe("runRepoDeliveryScanJob", () => {
       .where(eq(schema.repoDeliveryRollups.projectId, fixture.projectId));
 
     expect(after).toEqual(before);
+  });
+
+  it("rolls back the old cache deletion and PR evidence update if the final bucket fails", async () => {
+    const fixture = await createProjectFixture();
+    const now = new Date();
+    const readBuckets = () =>
+      db
+        .select()
+        .from(schema.repoDeliveryRollups)
+        .where(eq(schema.repoDeliveryRollups.projectId, fixture.projectId))
+        .orderBy(schema.repoDeliveryRollups.bucketStart);
+
+    await runRepoDeliveryScanJob({ projectId: fixture.projectId, now, db });
+    const before = await readBuckets();
+    const runId = await seedPullRequestRun({ fixture, now, prNumber: 81 });
+
+    // NOT VALID skips the old cache. Only the final new bucket ends after fetched_at.
+    await testDatabase.pool.query(`
+      ALTER TABLE repo_delivery_rollups ADD CONSTRAINT test_finished_days_only
+      CHECK (bucket_end <= fetched_at) NOT VALID
+    `);
+    try {
+      await expect(
+        runRepoDeliveryScanJob({
+          projectId: fixture.projectId,
+          now,
+          db,
+          prHistoryLookup: async () => ({
+            state: "resolved",
+            targetSha: fixture.remoteHead,
+          }),
+        }),
+      ).rejects.toMatchObject({
+        cause: { code: "23514", constraint: "test_finished_days_only" },
+      });
+    } finally {
+      await testDatabase.pool.query(
+        "ALTER TABLE repo_delivery_rollups DROP CONSTRAINT test_finished_days_only",
+      );
+    }
+
+    expect(before).toHaveLength(REPO_DELIVERY_WINDOW_DAYS);
+    expect(await readBuckets()).toEqual(before);
+    const [run] = await db
+      .select()
+      .from(schema.runs)
+      .where(eq(schema.runs.id, runId));
+
+    expect(run).toMatchObject({
+      promotedHeadSha: "source-branch-sha",
+      mergeCommitSha: null,
+      diffStat: null,
+    });
   });
 
   it("records a missing origin as this project's bounded scheduler failure", async () => {

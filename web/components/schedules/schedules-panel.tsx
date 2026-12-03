@@ -3,6 +3,7 @@
 import type { ScheduleDTO } from "@/lib/run-schedules/queries";
 import type { ReactElement } from "react";
 
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -124,6 +125,7 @@ export function SchedulesPanel({
             variant="primary"
             onClick={() => setCreating(true)}
           >
+            <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             {t("create")}
           </Button>
         ) : null}

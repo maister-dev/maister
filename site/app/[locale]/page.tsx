@@ -118,6 +118,10 @@ export default async function LandingPage({
           href: localizedDocsUrl(locale, "operations/costs-and-budgets"),
           label: content.footer.docs.costs,
         },
+        {
+          href: localizedDocsUrl(locale, "administration/oidc-and-sso"),
+          label: content.footer.docs.oidcSso,
+        },
       ],
       title: content.footer.docs.title,
     },

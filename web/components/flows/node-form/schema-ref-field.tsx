@@ -40,6 +40,7 @@ export type SchemaRefFieldProps = {
   testid: string;
   labels: SchemaRefFieldLabels;
   readOnly: boolean;
+  purpose: "hitl" | "output";
   schemaFiles?: readonly SchemaRefFile[];
   error?: string;
   onChange: (value: string) => void;
@@ -52,6 +53,7 @@ export function SchemaRefField({
   testid,
   labels,
   readOnly,
+  purpose,
   schemaFiles,
   error,
   onChange,
@@ -83,6 +85,7 @@ export function SchemaRefField({
       titleDraft,
       schemaFiles.map((file) => file.path),
       jsonDraft,
+      purpose,
     );
 
     if (!result.ok) {
@@ -99,7 +102,7 @@ export function SchemaRefField({
   function writeEdit(): void {
     if (!onWriteSchemaFile) return;
 
-    const result = buildSchemaWriteFromRef(value, jsonDraft);
+    const result = buildSchemaWriteFromRef(value, jsonDraft, purpose);
 
     if (!result.ok) {
       setInlineError(result.error);

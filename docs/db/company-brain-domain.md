@@ -241,9 +241,9 @@ previously restricted note into an unrestricted note. The [specialist runtime
 contract](../system-analytics/specialist-runtime.md#installation-agent-authority-implemented--adr-211)
 owns live admission and capture bounds.
 
-## Direct authoring, freshness overrides, and dual-owner indexing (Designed — ADR-231, ADR-233)
+## Direct authoring, freshness overrides, and dual-owner indexing (Implemented — ADR-236, ADR-235)
 
-Brain migrations `0013_multilingual_hybrid_search` and `0014_ambient_snapshots_and_direct_authoring` extend Company Brain persistence with dual-owner `brain_index_jobs`, `human_direct` provenance, idempotent direct writes, and non-destructive freshness overrides (Designed).
+Brain migrations `0014_multilingual_hybrid_search` and `0015_ambient_snapshots_and_direct_authoring` extend Company Brain persistence with dual-owner `brain_index_jobs`, `human_direct` provenance, idempotent direct writes, and non-destructive freshness overrides (Implemented).
 
 ```mermaid
 erDiagram
@@ -287,7 +287,7 @@ erDiagram
 
 | Migration & Table | Keys, defaults and checks | Index / immutability contract |
 | --- | --- | --- |
-| `0013` `brain_index_jobs` | `project_id DROP NOT NULL`; `company_id REFERENCES companies(id) ON DELETE RESTRICT`; `CHECK ((project_id IS NULL) <> (company_id IS NULL))`; `CHECK (company_id IS NULL OR source_id IS NULL)`; `attempts int NOT NULL DEFAULT 0`, `next_attempt_at timestamptz`, `last_error jsonb` | Preserves `brain_check_source_owner()` rejecting company `source_id`; company `native_submission` sources remain immutable via `brain_native_capture_immutable` |
-| `0014` `brain_record_revisions` | Widens `brain_record_revisions_provenance_check` to admit `'human_direct'`, widens `brain_record_revisions_content_bounds`, and updates `brain_legacy_revision_write()` (`old_provenance IN ('submitted', 'human_direct')`) | `human_direct` writes require live session edit authority and `source_restrictions = '[]'::jsonb`; `brain_confirmations.idempotency_key` stays within 128 chars via `confirm:${sha256(proposalId:idempotencyKey).slice(0, 56)}` |
-| `0014` `brain_direct_write_deliveries` | Exclusive owner (`project_id` XOR `company_id`), `principal_key`, `delivery_key`, `request_digest`, `record_id`, `revision`, `received_at` | `UNIQUE` per owner + `principal_key` + `delivery_key`; immutable receipt; same-key mismatched digest returns `409 idempotency_payload_mismatch` |
-| `0014` `brain_freshness_overrides` | `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, composite FK `(record_id, record_revision) -> brain_record_revisions`, `state IN ('stale', 'current')`, `reason`, `actor jsonb`, `idempotency_key`, `request_digest` | Immutability trigger rejects `UPDATE`/`DELETE` (allowing owning project delete cascade); latest row ordered by `override_sequence DESC` overlays `freshnessState` without bumping `current_revision` |
+| `0014` `brain_index_jobs` | `project_id DROP NOT NULL`; `company_id REFERENCES companies(id) ON DELETE RESTRICT`; `CHECK ((project_id IS NULL) <> (company_id IS NULL))`; `CHECK (company_id IS NULL OR source_id IS NULL)`; `attempts int NOT NULL DEFAULT 0`, `next_attempt_at timestamptz`, `last_error jsonb` | Preserves `brain_check_source_owner()` rejecting company `source_id`; company `native_submission` sources remain immutable via `brain_native_capture_immutable` |
+| `0015` `brain_record_revisions` | Widens `brain_record_revisions_provenance_check` to admit `'human_direct'`, widens `brain_record_revisions_content_bounds`, and updates `brain_legacy_revision_write()` (`old_provenance IN ('submitted', 'human_direct')`) | `human_direct` writes require live session edit authority; new notes start with an empty source restriction set and edits preserve the record's dependencies; `brain_confirmations.idempotency_key` stays within 128 chars via `confirm:${sha256(proposalId:idempotencyKey).slice(0, 56)}` |
+| `0015` `brain_direct_write_deliveries` | Exclusive owner (`project_id` XOR `company_id`), `principal_key`, `delivery_key`, `request_digest`, `record_id`, `revision`, `received_at` | `UNIQUE` per owner + `principal_key` + `delivery_key`; immutable receipt; same-key mismatched digest returns `409 idempotency_payload_mismatch` |
+| `0015` `brain_freshness_overrides` | `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, composite FK `(record_id, record_revision) -> brain_record_revisions`, `state IN ('stale', 'current')`, `reason`, `actor jsonb`, `idempotency_key`, `request_digest` | Immutability trigger rejects `UPDATE`/`DELETE` (allowing owning project delete cascade); latest row ordered by `override_sequence DESC` overlays `freshnessState` without bumping `current_revision` |

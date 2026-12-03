@@ -22,6 +22,7 @@ import { recordNativeRunSourcesInTransaction } from "@/lib/brain/knowledge-execu
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 
 export const installationResourceScope = {
   projects: "projects:read",
@@ -104,7 +105,14 @@ async function resolveCollectionProject(
     resource === "tasks" && target.id === undefined
       ? sql`p.slug=${target.slug}`
       : resource === "activity"
-        ? sql`EXISTS (SELECT 1 FROM runs r WHERE r.id=${target.runId} AND r.project_id=p.id FOR SHARE)`
+        ? sql`EXISTS (
+            SELECT 1 FROM runs r
+            LEFT JOIN scratch_runs sr ON sr.run_id=r.id
+            WHERE r.id=${target.runId}
+              AND r.project_id=p.id
+              AND ${scratchRunVisibleSql(null, { runs: "r", scratchRuns: "sr" })}
+            FOR SHARE OF r
+          )`
         : null;
 
   if (restriction === null) return null;
@@ -129,17 +137,27 @@ function relatedRows(resource: InstallationResource, query: Query) {
         FROM tasks t JOIN allowed_projects p ON p.id=t.project_id`;
     case "runs":
       return sql`SELECT r.id,p.id AS "projectId",p.slug,r.status,r.run_kind AS "runKind",r.task_id AS "taskId",
-        r.started_at AS "startedAt",r.ended_at AS "endedAt" FROM runs r JOIN allowed_projects p ON p.id=r.project_id`;
+        r.started_at AS "startedAt",r.ended_at AS "endedAt"
+        FROM runs r
+        JOIN allowed_projects p ON p.id=r.project_id
+        LEFT JOIN scratch_runs sr ON sr.run_id=r.id
+        WHERE ${scratchRunVisibleSql(null, { runs: "r", scratchRuns: "sr" })}`;
     case "activity":
       return sql`SELECT event.id,p.id AS "projectId",p.slug,r.id AS "runId",event.event_type AS "type",event.occurred_at AS "occurredAt"
-        FROM execution_events event JOIN runs r ON r.id=event.run_id JOIN allowed_projects p ON p.id=r.project_id
-        ${query.runId ? sql`WHERE r.id=${query.runId}` : sql``}`;
+        FROM execution_events event
+        JOIN runs r ON r.id=event.run_id
+        JOIN allowed_projects p ON p.id=r.project_id
+        LEFT JOIN scratch_runs sr ON sr.run_id=r.id
+        WHERE ${scratchRunVisibleSql(null, { runs: "r", scratchRuns: "sr" })}
+          ${query.runId ? sql`AND r.id=${query.runId}` : sql``}`;
     case "observatory":
       return sql`SELECT p.id,p.id AS "projectId",p.slug,count(r.id)::int AS "runCount",
         count(r.id) FILTER (WHERE r.status='Done')::int AS "successCount",
         coalesce(sum(greatest(extract(epoch from (r.ended_at-r.started_at)) * 1000,0)),0)::float8 AS "durationMs"
         FROM allowed_projects p JOIN runs r ON p.id=r.project_id
           AND r.started_at >= transaction_timestamp()-${intervals[query.period]}::interval
+        LEFT JOIN scratch_runs sr ON sr.run_id=r.id
+        WHERE ${scratchRunVisibleSql(null, { runs: "r", scratchRuns: "sr" })}
         GROUP BY p.id,p.slug`;
   }
 }

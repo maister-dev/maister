@@ -196,9 +196,11 @@ describe("NodeInterruptControls — the default option is the primary button", (
   it("paints resume primary for a host-paused node", () => {
     const html = render({ cause: "host_pressure", defaultOptionId: "resume" });
 
-    expect(buttonClass(html, "nodeInterrupt.resume")).toContain("bg-amber");
+    expect(buttonClass(html, "nodeInterrupt.resume")).toContain(
+      "bg-primary-bg",
+    );
     expect(buttonClass(html, "nodeInterrupt.restartNode")).not.toContain(
-      "bg-amber",
+      "bg-primary-bg",
     );
   });
 
@@ -206,8 +208,10 @@ describe("NodeInterruptControls — the default option is the primary button", (
     const html = render();
 
     expect(buttonClass(html, "nodeInterrupt.restartNode")).toContain(
-      "bg-amber",
+      "bg-primary-bg",
     );
-    expect(buttonClass(html, "nodeInterrupt.resume")).not.toContain("bg-amber");
+    expect(buttonClass(html, "nodeInterrupt.resume")).not.toContain(
+      "bg-primary-bg",
+    );
   });
 });

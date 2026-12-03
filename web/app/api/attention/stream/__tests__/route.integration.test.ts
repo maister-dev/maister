@@ -20,7 +20,7 @@ import { getEventListeners } from "node:events";
 import { eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
-import { Pool } from "pg";
+import { Client, Pool } from "pg";
 import {
   afterAll,
   afterEach,
@@ -39,6 +39,7 @@ import { platformAcpRunners, runSessions, runs } from "@/lib/db/schema";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { seedScratchRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -66,7 +67,15 @@ let session: { id: string; role: "member" | "admin" } | null = {
   role: "member",
 };
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/db/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/db/client")>()),
+  getDb: () => db,
+  createDbNotificationClient: (applicationName: string) =>
+    new Client({
+      connectionString: testDatabase.databaseUrl,
+      application_name: applicationName,
+    }),
+}));
 vi.mock("@/lib/authz", async (importActual) => ({
   // Everything else stays REAL — notably `projectRolesForActions`, which the
   // visible-projects reader derives the decision-queue role floor from. A
@@ -78,8 +87,7 @@ vi.mock("@/lib/authz", async (importActual) => ({
 
     return session;
   }),
-  // DB-BACKED on purpose. The route re-reads the reader's authority on every
-  // poll, and the whole point of that re-read is that the row can change while
+  // The route re-reads authority on every refresh. The row can change while
   // the socket is open — so a mock returning the connect-time session would
   // assert nothing. This mirrors the real helper: role from the row, refusal
   // when the account is not active.
@@ -461,7 +469,13 @@ describe("IT-EDGE-ATN-04 lastEventId replays the tail once", () => {
   }, 30_000);
 
   it("clamps an unusable id to a snapshot rather than erroring", async () => {
-    for (const raw of ["not-a-number", "-7", "0", "9".repeat(25)]) {
+    for (const raw of [
+      "not-a-number",
+      "-7",
+      "0",
+      "9".repeat(18),
+      "9".repeat(25),
+    ]) {
       const controller = new AbortController();
       const response = await GET(streamRequest(controller, raw));
 
@@ -524,8 +538,44 @@ describe("IT-ATN-17 a render that is current gets no tick", () => {
       }),
     );
 
-    expect(ticks(await collect(response, controller, 3000))).toEqual([]);
+    const frames = await collect(response, controller, 1200);
+
+    expect(ticks(frames)).toEqual([]);
+    expect(frames.map((frame) => frame.event)).toEqual(["attention.heartbeat"]);
   }, 30_000);
+
+  it("refreshes every authorized region once after losing a previously connected stream", async () => {
+    const render = await rendered();
+    const controller = new AbortController();
+    const request = streamRequest(controller, render.cursor, {
+      decisions: String(render.decisions),
+      updates: String(render.updates),
+      reviews: String(render.reviews),
+      reviewVersion: render.reviewVersion,
+    });
+    const url = new URL(request.url);
+
+    url.searchParams.set("resync", "1");
+    const response = await GET(
+      new NextRequest(url, { signal: controller.signal }),
+    );
+
+    expect(ticks(await collect(response, controller, 1500))).toMatchObject([
+      {
+        id: render.cursor,
+        data: {
+          changed: [
+            "decisions",
+            "work",
+            "activity",
+            "reviews",
+            "conversations",
+          ],
+          projectIds: [],
+        },
+      },
+    ]);
+  });
 
   it("still ticks, naming the counter, when the render's count is stale", async () => {
     const render = await rendered();
@@ -1025,3 +1075,266 @@ it("IT-UX-09 agent episode content refreshes the existing group without changing
     ]);
   }
 }, 30_000);
+
+describe("attention updates without a database write at the 24-hour boundary", () => {
+  it.each([
+    { cursor: "rolling", expectedChanges: 1 },
+    { cursor: "saved", expectedChanges: 0 },
+  ])(
+    "honors the $cursor cutoff on an open connection",
+    async ({ cursor, expectedChanges }) => {
+      const controller = new AbortController();
+
+      // Freeze only the application's Date. PostgreSQL I/O and wake timers use real time.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.now();
+
+      vi.setSystemTime(start);
+      try {
+        const activityTime = new Date(start - 86_400_000 + 500);
+
+        await pool.query(
+          `INSERT INTO task_activity (id,task_id,project_id,actor_type,actor_id,event_kind,payload,created_at)
+         VALUES ($1,$2,$3,'user',$4,'comment_added','{}',$5)`,
+          [randomUUID(), fx.task, fx.project, fx.other, activityTime],
+        );
+        if (cursor === "saved") {
+          await pool.query(
+            "INSERT INTO user_activity_cursors(user_id,seen_through) VALUES ($1,$2)",
+            [fx.member, new Date(activityTime.getTime() - 1000)],
+          );
+        }
+        const response = await GET(streamRequest(controller));
+        const reader = response.body!.getReader();
+        const first = await reader.read();
+        const initial = parseFrame(
+          new TextDecoder().decode(first.value).trim(),
+        );
+
+        reader.releaseLock();
+        expect(initial.data?.updates).toBe(1);
+
+        vi.setSystemTime(start + 501);
+        const changes = (await collect(response, controller, 1700)).filter(
+          (frame) => frame.event === "attention.tick",
+        );
+
+        expect(changes).toHaveLength(expectedChanges);
+        if (cursor === "rolling") {
+          expect(changes[0]).toMatchObject({
+            id: initial.id,
+            data: { updates: 0, changed: ["activity"], projectIds: [] },
+          });
+        }
+      } finally {
+        controller.abort();
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+it("delivers committed activity older than the stream cursor and ignores a rolled-back project hint", async () => {
+  const controller = new AbortController();
+  const membership = randomUUID();
+
+  await pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+    [membership, fx.foreignProject, fx.member],
+  );
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+
+    try {
+      const initial = parseFrame(
+        new TextDecoder().decode((await reader.read()).value).trim(),
+      );
+      const client = await pool.connect();
+
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          `INSERT INTO task_activity (id,task_id,project_id,actor_type,actor_id,event_kind,payload,created_at)
+           VALUES ($1,$2,$3,'user',$4,'comment_added','{}',now()-interval '1 hour')`,
+          [randomUUID(), fx.foreignTask, fx.foreignProject, fx.other],
+        );
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+      await addActivity(fx.project, fx.task, -3600);
+      const next = parseFrame(
+        new TextDecoder().decode((await reader.read()).value).trim(),
+      );
+
+      expect(next).toMatchObject({
+        event: "attention.tick",
+        id: initial.id,
+        data: { updates: 1, projectIds: [fx.project] },
+      });
+      expect(next.data?.changed).toContain("activity");
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    controller.abort();
+    await pool.query("DELETE FROM project_members WHERE id=$1", [membership]);
+  }
+}, 10000);
+
+it("checks live run activity against scratch visibility even for older commits", async () => {
+  const controller = new AbortController();
+  const membership = randomUUID();
+  const privateEventId = randomUUID();
+  const visibleEventId = randomUUID();
+  const { runId } = await seedScratchRun(db, {
+    projectId: fx.foreignProject,
+    createdByUserId: fx.other,
+    visibility: "private",
+  });
+
+  await pool.query(
+    "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+    [membership, fx.foreignProject, fx.member],
+  );
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    try {
+      const initial = parseFrame(
+        decoder.decode((await reader.read()).value).trim(),
+      );
+
+      await pool.query(
+        `INSERT INTO webhook_events (id, project_id, run_id, type, data, occurred_at)
+         VALUES ($1, $2, $3, 'run.needs_input', '{}', now()-interval '1 hour'),
+                ($4, $5, $6, 'run.needs_input', '{}', now()-interval '1 hour')`,
+        [
+          privateEventId,
+          fx.foreignProject,
+          runId,
+          visibleEventId,
+          fx.project,
+          fx.run,
+        ],
+      );
+      const next = parseFrame(
+        decoder.decode((await reader.read()).value).trim(),
+      );
+
+      expect(next).toMatchObject({
+        event: "attention.tick",
+        id: initial.id,
+        data: { projectIds: [fx.project] },
+      });
+      expect(next.data?.changed).toContain("activity");
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    controller.abort();
+    await pool.query("DELETE FROM webhook_events WHERE id IN ($1, $2)", [
+      privateEventId,
+      visibleEventId,
+    ]);
+    await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+    await pool.query("DELETE FROM project_members WHERE id=$1", [membership]);
+  }
+}, 10000);
+
+it("invalidates a teammate's conversation lists on hide and re-share", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 5000);
+  const { runId } = await seedScratchRun(db, {
+    projectId: fx.project,
+    createdByUserId: fx.other,
+    visibility: "project",
+  });
+
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    try {
+      expect((await reader.read()).done).toBe(false);
+      for (const visibility of ["private", "project"]) {
+        await pool.query(
+          "UPDATE scratch_runs SET visibility=$1 WHERE run_id=$2",
+          [visibility, runId],
+        );
+        const frame = parseFrame(
+          decoder.decode((await reader.read()).value).trim(),
+        );
+
+        expect(frame).toMatchObject({
+          event: "attention.tick",
+          data: {
+            projectIds: [fx.project],
+            changed: expect.arrayContaining(["conversations"]),
+          },
+        });
+        expect(JSON.stringify(frame)).not.toContain(runId);
+      }
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+  }
+}, 10000);
+
+it("refreshes region permissions after losing a project role with the same counts and visible project IDs", async () => {
+  const controller = new AbortController();
+  const membership = randomUUID();
+
+  await pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+    [membership, fx.foreignProject, fx.member],
+  );
+  try {
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+
+    try {
+      const initial = parseFrame(
+        new TextDecoder().decode((await reader.read()).value).trim(),
+      );
+
+      await pool.query("UPDATE project_members SET role='viewer' WHERE id=$1", [
+        membership,
+      ]);
+      const changed = parseFrame(
+        new TextDecoder().decode((await reader.read()).value).trim(),
+      );
+
+      expect(changed).toMatchObject({
+        event: "attention.tick",
+        id: initial.id,
+        data: {
+          decisions: initial.data?.decisions,
+          updates: initial.data?.updates,
+          reviews: initial.data?.reviews,
+          changed: [
+            "decisions",
+            "work",
+            "activity",
+            "reviews",
+            "conversations",
+          ],
+          projectIds: [],
+        },
+      });
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    controller.abort();
+    await pool.query("DELETE FROM project_members WHERE id=$1", [membership]);
+  }
+}, 10000);

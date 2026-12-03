@@ -9,7 +9,7 @@ import type {
 
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
-import { projects, taskClarifications, tasks } from "@/lib/db/schema";
+import { hitlRequests, projects, taskClarifications, tasks } from "@/lib/db/schema";
 import {
   composeEffectivePrompt,
   orderedAnsweredClarifications,
@@ -118,10 +118,12 @@ export async function loadTaskSemanticInput(
       question: taskClarifications.question,
       status: taskClarifications.status,
       answer: taskClarifications.answer,
+      additionalNote: sql<string | null>`coalesce(${hitlRequests.additionalNote}, ${taskClarifications.additionalNote})`,
       answeredAt: taskClarifications.answeredAt,
       supersededAt: taskClarifications.supersededAt,
     })
     .from(taskClarifications)
+    .leftJoin(hitlRequests, eq(hitlRequests.id, taskClarifications.sourceHitlRequestId))
     .where(
       and(
         eq(taskClarifications.taskId, taskId),
@@ -146,8 +148,10 @@ export async function loadTaskSemanticInput(
         },
       );
 
+    const { additionalNote, ...row } = original;
     return {
-      ...original,
+      ...row,
+      ...(additionalNote ? { additionalNote } : {}),
       question: item.question,
       answeredAt: original.answeredAt?.toISOString() ?? null,
       supersededAt: original.supersededAt?.toISOString() ?? null,
@@ -192,6 +196,7 @@ export function taskLaunchEffectivePrompt(
       seq: item.seq,
       question: item.question,
       answer: item.answer,
+      ...(item.additionalNote ? { additionalNote: item.additionalNote } : {}),
     })),
   );
 }

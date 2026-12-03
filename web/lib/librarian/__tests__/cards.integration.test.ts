@@ -480,6 +480,7 @@ describe("IT-LOP-09: a refused human effect", () => {
     const owner = await fixture();
     const runId = await seedRun(db as unknown as NodePgDatabase, {
       projectId: owner.projectId,
+      runKind: "flow",
       status: "Pending",
     });
     const hitlRequestId = randomUUID();
@@ -533,5 +534,93 @@ describe("IT-LOP-09: a refused human effect", () => {
         db,
       ),
     ).toMatchObject({ body: { status: "rejected" } });
+  });
+
+  it("Spec 5: hiding a scratch project -> private after card proposal fails decideLibrarianCard with 409 target_changed", async () => {
+    const projectId = await seedProject(db as unknown as NodePgDatabase);
+    const authorId = await seedActiveUser(db as unknown as NodePgDatabase);
+    const teammateId = await seedActiveUser(db as unknown as NodePgDatabase);
+
+    await addProjectMember(db as unknown as NodePgDatabase, {
+      projectId,
+      userId: authorId,
+      role: "member",
+    });
+    await addProjectMember(db as unknown as NodePgDatabase, {
+      projectId,
+      userId: teammateId,
+      role: "member",
+    });
+
+    const teammateTurnId = await seedLibrarianTurn(
+      db as unknown as NodePgDatabase,
+      teammateId,
+    );
+    const teammateToken = await issueLibrarianTurnToken(
+      {
+        ownerUserId: teammateId,
+        turnId: teammateTurnId,
+        scopes: ["librarian:cards"],
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+      db,
+    );
+
+    const runId = await seedRun(db as unknown as NodePgDatabase, {
+      projectId,
+      runKind: "scratch",
+      status: "NeedsInput",
+      createdByUserId: authorId,
+    });
+
+    await db.execute(sql`
+      INSERT INTO scratch_runs (run_id, project_id, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id, visibility)
+      VALUES (${runId}, ${projectId}, 'prompt', 'main', 'abc123', 'NeedsInput', ${authorId}, 'project')
+    `);
+
+    const hitlRequestId = randomUUID();
+
+    await db.execute(sql`
+      INSERT INTO hitl_requests (id, run_id, step_id, kind, prompt)
+      VALUES (${hitlRequestId}, ${runId}, 'scratch', 'human', 'Continue?')
+    `);
+
+    const proposed = await proposePost(
+      new NextRequest("http://localhost/api/v1/ext/librarian/cards", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${teammateToken.secret}`,
+          "content-type": "application/json",
+          "idempotency-key": randomUUID(),
+        },
+        body: JSON.stringify({
+          action: "hitl_respond",
+          runId,
+          hitlRequestId,
+          response: { answer: "yes" },
+        }),
+      }),
+    );
+
+    expect(proposed.status).toBe(201);
+    const { cardId } = (await proposed.json()) as { cardId: string };
+
+    await db.execute(sql`
+      UPDATE scratch_runs SET visibility = 'private' WHERE run_id = ${runId}
+    `);
+
+    await expect(
+      decideLibrarianCard(
+        {
+          cardId,
+          user: { id: teammateId, role: "member" },
+          decision: "accept",
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "target_changed" },
+    });
   });
 });

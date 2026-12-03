@@ -18,6 +18,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { cache } from "react";
+import pino from "pino";
 
 import {
   getActiveAgentExecutions,
@@ -53,6 +54,15 @@ import {
 } from "@/lib/queries/portfolio";
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import { operationalActiveWorkspacePredicate } from "@/lib/run-results/operational-visibility";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility";
+
+const log = pino({
+  name: "queries-project",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const {
   flowRevisions,
@@ -328,6 +338,7 @@ export async function listEnabledRunnerSummaries(
 
 export async function getProjectPageData(
   project: Project,
+  viewerUserId: string | null = null,
 ): Promise<ProjectPageData> {
   const client = db();
 
@@ -447,13 +458,20 @@ export async function getProjectPageData(
           ),
           operationalActiveWorkspacePredicate(),
           isNull(workspaces.removedAt),
+          scratchRunVisibleSql(viewerUserId),
         ),
       )
       .orderBy(desc(runs.startedAt), desc(runs.id)),
     client
       .select({ count: countDistinct(runs.id) })
       .from(runs)
-      .where(and(eq(runs.projectId, project.id), eq(runs.status, "Running"))),
+      .where(
+        and(
+          eq(runs.projectId, project.id),
+          eq(runs.status, "Running"),
+          runIdVisibleToViewerSql(runs.id, viewerUserId),
+        ),
+      ),
   ]);
 
   const enabledRevisionIds = flowRows.flatMap((flow) =>
@@ -644,6 +662,15 @@ export async function getProjectPageData(
     : platformDefaultRunnerId
       ? "platform"
       : null;
+
+  log.debug(
+    {
+      surface: "project_page",
+      viewerId: viewerUserId,
+      returnedCount: activeWorkspaces.length,
+    },
+    "project page read model filtered",
+  );
 
   return {
     project,

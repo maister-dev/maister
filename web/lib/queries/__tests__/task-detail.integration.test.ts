@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
+import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
+import { reconcileRunCostRollups } from "@/lib/runs/cost-rollups";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -143,7 +146,37 @@ afterAll(async () => {
 
 describe("getTaskDetail — runs-history cap + true totals (ADR-119, integration)", () => {
   it("returns the 10 newest run rows while totals reflect all runs", async () => {
-    const detail = await getTaskDetail("proj-cap", 42, "u-1");
+    const read = async () => {
+      const trace = vi.spyOn(Client.prototype, "query");
+
+      try {
+        const detail = await getTaskDetail("proj-cap", 42, "u-1");
+        const statements = trace.mock.calls.map(
+          ([command]: [string | { text: string }, ...unknown[]]) =>
+            typeof command === "string" ? command : command.text,
+        );
+        const costs = statements.filter((query) =>
+          /run_cost_rollups|execution_event_consumers/i.test(query),
+        );
+
+        return { detail, costs };
+      } finally {
+        trace.mockRestore();
+      }
+    };
+    const cold = await read();
+    const warm = await read();
+
+    expect({ cold: cold.costs.length, warm: warm.costs.length }).toEqual({
+      cold: 1,
+      warm: 1,
+    });
+    expect(cold.costs.concat(warm.costs).join("\n")).not.toMatch(
+      /\b(?:insert\s+into|update|delete\s+from|for\s+update)\b/i,
+    );
+    const detail = cold.detail;
+
+    expect(warm.detail?.totals).toEqual(detail?.totals);
 
     expect(detail).not.toBeNull();
     if (!detail) return;
@@ -181,6 +214,172 @@ describe("getTaskDetail — runs-history cap + true totals (ADR-119, integration
         answer: { environment: "production" },
       }),
     ]);
+  });
+  it("reads a leased projection and its full tail while preserving legacy, zero and missing costs", async () => {
+    const { pool } = testDatabase;
+    const tasks = ["task-cost-scope", "task-cost-foreign"];
+
+    await db.insert(schema.tasks).values(
+      tasks.map((id, index) => ({
+        id,
+        projectId: "proj-cap",
+        number: 43 + index,
+        title: id,
+        prompt: "cost",
+      })),
+    );
+    const flowRuns = [
+      "partial",
+      "legacy",
+      "replaced",
+      "empty",
+      "nocharge",
+      "zero",
+    ];
+
+    await db.insert(schema.runs).values(
+      [
+        ...flowRuns.map((id) => ({ id, taskId: tasks[0], runKind: "flow" })),
+        { id: "foreign-task", taskId: tasks[1], runKind: "flow" },
+        { id: "foreign-kind", taskId: tasks[0], runKind: "scratch" },
+      ].map((run) => ({
+        ...run,
+        projectId: "proj-cap",
+        status: "Done",
+        flowVersion: "v1",
+      })),
+    );
+    await pool.query(`
+      INSERT INTO run_cost_rollups (run_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, source_cursor)
+      VALUES ('legacy', 50, 4, 3, 2, 'legacy-source'),
+             ('replaced', 90, 90, 90, 90, 'legacy-source'),
+             ('zero', 0, 0, 0, 0, NULL), ('foreign-task', 900, 0, 0, 0, NULL),
+             ('foreign-kind', 800, 0, 0, 0, NULL)
+    `);
+    await pool.query(`
+      INSERT INTO execution_events (id, source, source_key, run_id, run_sequence, event_type, payload_schema,
+                                    payload, occurred_at, received_at, ingest_disposition)
+      SELECT gen_random_uuid()::text, 'manager', run_id, run_id, 0, 'usage.recorded', 'maister.usage.recorded.v1',
+             payload::jsonb, now(), now(), 'accepted'
+      FROM (VALUES
+        ('partial', '{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":30,"cacheCreationInputTokens":40}'),
+        ('legacy', '{"inputTokens":1e400,"outputTokens":1e-400}'),
+        ('replaced', '{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}'),
+        ('nocharge', '{"inputTokens":"999","outputTokens":-13,"cacheReadInputTokens":0.75,"cacheCreationInputTokens":true}')
+      ) AS initial(run_id, payload)
+    `);
+    await reconcileRunCostRollups("partial");
+    await pool.query(`
+      INSERT INTO execution_events (id, source, source_key, run_id, run_sequence, event_type, payload_schema,
+                                    payload, occurred_at, received_at, ingest_disposition)
+      SELECT gen_random_uuid()::text, 'manager', 'partial:' || n, 'partial', n, 'usage.recorded', 'maister.usage.recorded.v1',
+             CASE WHEN n = 102 THEN
+               '{"inputTokens":4.9999999999999999999,"outputTokens":6.9,"cacheReadInputTokens":8,"cacheCreationInputTokens":9,"resumed":true}'::jsonb
+             ELSE '{"inputTokens":1}'::jsonb END, now(), now(), 'accepted'
+      FROM generate_series(1, 102) n
+    `);
+    const consumer = CANONICAL_PROJECTION_CONSUMERS.cost;
+
+    await pool.query(
+      `UPDATE execution_event_consumers SET max_available_sequence = 102,
+      claim_owner = 'live-worker', claim_expires_at = now() + interval '1 hour'
+      WHERE run_id = 'partial' AND consumer_name = $1`,
+      [consumer],
+    );
+    // Unrelated poison must not block the caller's task or its displayed Flow runs.
+    await pool.query(
+      `INSERT INTO execution_event_consumers (run_id, consumer_name, state)
+      VALUES ('foreign-task', $1, 'poisoned'), ('foreign-kind', $1, 'poisoned')`,
+      [consumer],
+    );
+
+    const detail = (await getTaskDetail("proj-cap", 43, "u-1"))!;
+    const expected = {
+      runCount: 6,
+      inputTokens: 167,
+      outputTokens: 32,
+      cacheReadTokens: 44,
+      cacheCreationTokens: 55,
+      tokenTotal: 298,
+    };
+
+    expect(detail.totals).toEqual(expected);
+    expect(
+      Object.fromEntries(detail.runs.map((run) => [run.id, run.tokenTotal])),
+    ).toEqual({
+      partial: 229,
+      legacy: 59,
+      replaced: 10,
+      empty: null,
+      nocharge: null,
+      zero: 0,
+    });
+    expect(
+      (
+        await pool.query(
+          `SELECT c.claim_owner, c.last_run_sequence::text, r.input_tokens
+      FROM execution_event_consumers c JOIN run_cost_rollups r ON r.run_id = c.run_id
+      WHERE c.run_id='partial' AND c.consumer_name=$1`,
+          [consumer],
+        )
+      ).rows,
+    ).toEqual([
+      { claim_owner: "live-worker", last_run_sequence: "0", input_tokens: 10 },
+    ]);
+
+    await pool.query(
+      `UPDATE execution_event_consumers SET claim_owner = NULL, claim_expires_at = NULL
+      WHERE run_id = 'partial' AND consumer_name = $1`,
+      [consumer],
+    );
+    // Drain the projector in its configured batches before comparing its persisted result.
+    let billed = 1;
+
+    while (billed < 103) {
+      const { sourceEventCount } = await reconcileRunCostRollups("partial");
+
+      expect(sourceEventCount).toBeGreaterThan(billed);
+      billed = sourceEventCount;
+    }
+    expect(billed).toBe(103);
+    await reconcileRunCostRollups("replaced");
+    expect((await getTaskDetail("proj-cap", 43, "u-1"))!.totals).toEqual(
+      expected,
+    );
+    // Older/reseeded installations can retain the canonical rollup without its consumer.
+    await pool.query(
+      "DELETE FROM execution_event_consumers WHERE run_id = 'partial' AND consumer_name = $1",
+      [consumer],
+    );
+    expect((await getTaskDetail("proj-cap", 43, "u-1"))!.totals).toEqual(
+      expected,
+    );
+    await pool.query(
+      "UPDATE run_cost_rollups SET source_cursor = 'canonical-worker:v1:bad' WHERE run_id = 'partial'",
+    );
+    await expect(getTaskDetail("proj-cap", 43, "u-1")).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "cost_projection_invalid_cursor", runId: "partial" },
+    });
+  });
+
+  it("preserves the cost repair conflict for a poisoned run outside the ten shown", async () => {
+    await db.insert(schema.executionEventConsumers).values({
+      runId: "run-00",
+      consumerName: CANONICAL_PROJECTION_CONSUMERS.cost,
+      state: "poisoned",
+    });
+    try {
+      await expect(getTaskDetail("proj-cap", 42, "u-1")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "cost_projection_poisoned", runId: "run-00" },
+      });
+    } finally {
+      await testDatabase.pool.query(
+        "DELETE FROM execution_event_consumers WHERE run_id = 'run-00' AND consumer_name = $1",
+        [CANONICAL_PROJECTION_CONSUMERS.cost],
+      );
+    }
   });
 });
 

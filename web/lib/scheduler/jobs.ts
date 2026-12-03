@@ -44,7 +44,13 @@ export type ClaimDueJobsInput = {
   leaseSeconds?: number;
   limit?: number;
   jobKind?: SchedulerJobKind;
-  db?: SchedulerDb;
+  /** Frozen tick eligibility cutoff. Lease and cadence use the actual claim time. */
+  dueThrough?: Date;
+  /** Absolute performance.now() deadline, checked after waiting for claim capacity. */
+  dispatchDeadline?: number;
+  excludedJobKinds?: readonly SchedulerJobKind[];
+  servedByKind?: Readonly<Partial<Record<SchedulerJobKind, number>>>;
+  db?: SchedulerClaimDb;
 };
 
 export type RecordJobAttemptResultInput = {
@@ -103,6 +109,13 @@ type ComputeNextRunAtInput = {
 
 type SchedulerDb = {
   execute(query: SQL): Promise<QueryResult>;
+};
+
+type SchedulerClaimDb = SchedulerDb & {
+  transaction<T>(
+    operation: (tx: SchedulerDb) => Promise<T>,
+    config: { isolationLevel: "read committed" },
+  ): Promise<T>;
 };
 
 type QueryResult = {
@@ -631,7 +644,6 @@ export async function disableArchivedPrStateScanJobs(
 export async function claimDueJobs(
   input: ClaimDueJobsInput = {},
 ): Promise<ClaimedSchedulerJob[]> {
-  const now = input.now ?? new Date();
   const leaseSeconds = input.leaseSeconds ?? schedulerAttemptTimeoutSeconds();
   const limit = input.limit ?? 25;
   const budgets = schedulerBudgetLimits();
@@ -646,186 +658,170 @@ export async function claimDueJobs(
     );
   }
 
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
-  const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1_000);
-  const kindFilter = input.jobKind ?? null;
-  const result = await db.execute(sql`
-    WITH budget_limits (budget_key, max_concurrent) AS (
-      VALUES
-        ('system_sweep'::text, ${budgets.systemSweep}::int),
-        ('command'::text, ${budgets.command}::int),
-        ('agent'::text, ${budgets.agent}::int),
-        ('flow'::text, ${budgets.flow}::int),
-        ('run_schedule'::text, ${budgets.runSchedule}::int),
-        ('webhook_delivery'::text, ${budgets.webhookDelivery}::int),
-        ('domain_event_dispatch'::text, ${budgets.domainEventDispatch}::int),
-        ('auto_launch_triaged'::text, ${budgets.autoLaunchTriaged}::int),
-        ('auto_promote'::text, ${budgets.autoPromote}::int),
-        ('repo_delivery_scan'::text, ${budgets.repoDeliveryScan}::int),
-        ('pr_state_scan'::text, ${budgets.prStateScan}::int),
-        ('evaluation_dispatch'::text, ${budgets.evaluationDispatch}::int),
-        ('evaluation_suite_scan'::text, ${budgets.evaluationSuiteScan}::int)
-    ),
-    active_budget AS (
-      SELECT
-        CASE r.job_kind
-          WHEN 'system_sweep' THEN 'system_sweep'
-          WHEN 'command' THEN 'command'
-          WHEN 'agent_tick' THEN 'agent'
-          WHEN 'flow_run' THEN 'flow'
-          WHEN 'run_schedule' THEN 'run_schedule'
-          WHEN 'webhook_delivery' THEN 'webhook_delivery'
-          WHEN 'domain_event_dispatch' THEN 'domain_event_dispatch'
-          WHEN 'auto_launch_triaged' THEN 'auto_launch_triaged'
-          WHEN 'auto_promote' THEN 'auto_promote'
-          WHEN 'repo_delivery_scan' THEN 'repo_delivery_scan'
-          WHEN 'pr_state_scan' THEN 'pr_state_scan'
-          WHEN 'evaluation_dispatch' THEN 'evaluation_dispatch'
-          WHEN 'evaluation_suite_scan' THEN 'evaluation_suite_scan'
-        END AS budget_key,
-        count(*)::int AS active_count
-      FROM scheduler_job_runs r
-      WHERE r.status IN ('Claimed', 'Running')
-        AND r.lease_expires_at > ${now}
-      GROUP BY 1
-    ),
-    due AS (
-      SELECT
-        j.*,
-        CASE j.job_kind
-          WHEN 'system_sweep' THEN 'system_sweep'
-          WHEN 'command' THEN 'command'
-          WHEN 'agent_tick' THEN 'agent'
-          WHEN 'flow_run' THEN 'flow'
-          WHEN 'run_schedule' THEN 'run_schedule'
-          WHEN 'webhook_delivery' THEN 'webhook_delivery'
-          WHEN 'domain_event_dispatch' THEN 'domain_event_dispatch'
-          WHEN 'auto_launch_triaged' THEN 'auto_launch_triaged'
-          WHEN 'auto_promote' THEN 'auto_promote'
-          WHEN 'repo_delivery_scan' THEN 'repo_delivery_scan'
-          WHEN 'pr_state_scan' THEN 'pr_state_scan'
-          WHEN 'evaluation_dispatch' THEN 'evaluation_dispatch'
-          WHEN 'evaluation_suite_scan' THEN 'evaluation_suite_scan'
-        END AS budget_key,
-        bl.max_concurrent,
-        coalesce(ab.active_count, 0) AS active_count
-      FROM scheduler_jobs j
-      JOIN budget_limits bl ON bl.budget_key = CASE j.job_kind
-        WHEN 'system_sweep' THEN 'system_sweep'
-        WHEN 'command' THEN 'command'
-        WHEN 'agent_tick' THEN 'agent'
-        WHEN 'flow_run' THEN 'flow'
-        WHEN 'run_schedule' THEN 'run_schedule'
-        WHEN 'webhook_delivery' THEN 'webhook_delivery'
-        WHEN 'domain_event_dispatch' THEN 'domain_event_dispatch'
-        WHEN 'auto_launch_triaged' THEN 'auto_launch_triaged'
-        WHEN 'auto_promote' THEN 'auto_promote'
-        WHEN 'repo_delivery_scan' THEN 'repo_delivery_scan'
-        WHEN 'pr_state_scan' THEN 'pr_state_scan'
-        WHEN 'evaluation_dispatch' THEN 'evaluation_dispatch'
-        WHEN 'evaluation_suite_scan' THEN 'evaluation_suite_scan'
-      END
-      LEFT JOIN active_budget ab ON ab.budget_key = bl.budget_key
-      WHERE j.disabled_at IS NULL
-        AND j.next_run_at <= ${now}
-        AND (${kindFilter}::text IS NULL OR j.job_kind = ${kindFilter})
-        AND NOT EXISTS (
-          SELECT 1
-          FROM scheduler_job_runs r
-          WHERE r.job_id = j.id
-            AND r.status IN ('Claimed', 'Running')
-            AND r.lease_expires_at > ${now}
+  const capacities = {
+    system_sweep: budgets.systemSweep,
+    command: budgets.command,
+    agent_tick: budgets.agent,
+    flow_run: budgets.flow,
+    run_schedule: budgets.runSchedule,
+    webhook_delivery: budgets.webhookDelivery,
+    domain_event_dispatch: budgets.domainEventDispatch,
+    auto_launch_triaged: budgets.autoLaunchTriaged,
+    auto_promote: budgets.autoPromote,
+    repo_delivery_scan: budgets.repoDeliveryScan,
+    pr_state_scan: budgets.prStateScan,
+    evaluation_dispatch: budgets.evaluationDispatch,
+    evaluation_suite_scan: budgets.evaluationSuiteScan,
+  } satisfies Record<SchedulerJobKind, number>;
+  const kinds = (input.jobKind ? [input.jobKind] : SCHEDULER_JOB_KINDS).filter(
+    (kind) => !input.excludedJobKinds?.includes(kind),
+  );
+
+  if (kinds.length === 0) return [];
+  const budgetRows = kinds.map(
+    (kind) =>
+      sql`(${kind}::text, ${capacities[kind]}::int, ${input.servedByKind?.[kind] ?? 0}::int)`,
+  );
+  const kindRecency =
+    input.servedByKind === undefined
+      ? sql`NULL::timestamptz`
+      : sql`history.last_dispatch_at`;
+  const db = input.db ?? getDb();
+
+  const claimed = await db.transaction(
+    async (tx) => {
+      // Take the lock in its own statement so capacity is read from a snapshot
+      // that includes every preceding claimant's commit. Handlers run after commit.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended('maister:scheduler-job-claim', 0))`,
+      );
+      if (
+        input.dispatchDeadline !== undefined &&
+        performance.now() >= input.dispatchDeadline
       )
-      ORDER BY j.next_run_at ASC, j.id ASC
-      FOR UPDATE SKIP LOCKED
-    ),
-    candidate AS (
-      SELECT ranked.*
-      FROM (
-        SELECT
-          due.*,
-          row_number() OVER (
-            PARTITION BY due.budget_key
-            ORDER BY due.next_run_at ASC, due.id ASC
-          ) AS budget_rank
-        FROM due
-      ) ranked
-      WHERE ranked.budget_rank <= greatest(
-        ranked.max_concurrent - ranked.active_count,
-        0
-      )
-      ORDER BY ranked.next_run_at ASC, ranked.id ASC
-      LIMIT ${limit}
-    ),
-    updated AS (
-      UPDATE scheduler_jobs j
-      SET
-        last_fired_at = ${now},
-        lease_expires_at = ${leaseExpiresAt},
-        next_run_at = (
-          candidate.next_run_at
-          + (
-            (
-              floor(
-                greatest(
-                  extract(epoch from (${now}::timestamptz - candidate.next_run_at)),
-                  0
-                ) / candidate.cadence_interval_seconds
-              )::int + 1
-            )
-            * candidate.cadence_interval_seconds
-          ) * interval '1 second'
+        return [];
+      const now = input.now ?? new Date();
+      const dueThrough = input.dueThrough ?? now;
+      const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1_000);
+
+      const result = await tx.execute(sql`
+        WITH budget_limits (job_kind, capacity, served) AS (
+          VALUES ${sql.join(budgetRows, sql`, `)}
         ),
-        updated_at = ${now}
-      FROM candidate
-      WHERE j.id = candidate.id
-      RETURNING
-        j.id,
-        gen_random_uuid()::text AS attempt_id,
-        j.job_kind,
-        j.project_id,
-        j.target,
-        candidate.next_run_at AS previous_next_run_at,
-        j.next_run_at,
-        j.cadence_interval_seconds,
-        j.lease_expires_at
-    ),
-    inserted AS (
-      INSERT INTO scheduler_job_runs (
-        id,
-        job_id,
-        job_kind,
-        status,
-        claimed_at,
-        lease_expires_at,
-        created_at,
-        updated_at
-      )
-      SELECT
-        updated.attempt_id,
-        updated.id,
-        updated.job_kind,
-        'Claimed',
-        ${now},
-        ${leaseExpiresAt},
-        ${now},
-        ${now}
-      FROM updated
-      RETURNING id
-    )
-    SELECT updated.*
-    FROM updated
-  `);
+        unfinished AS MATERIALIZED (
+          SELECT job_id, job_kind, lease_expires_at FROM scheduler_job_runs
+          WHERE status IN ('Claimed', 'Running')
+        ),
+        active_budget AS (
+          SELECT job_kind, count(*)::int AS active_count
+          FROM unfinished WHERE lease_expires_at > ${now}
+          GROUP BY job_kind
+        ),
+        kind_history AS (
+          SELECT job_kind, max(last_fired_at) AS last_dispatch_at
+          FROM scheduler_jobs GROUP BY job_kind
+        ),
+        candidate AS (
+          SELECT due.*, budget.served, ${kindRecency} AS kind_last_dispatch_at
+          FROM budget_limits budget
+          LEFT JOIN active_budget active USING (job_kind)
+          LEFT JOIN kind_history history USING (job_kind)
+          CROSS JOIN LATERAL (
+            SELECT j.id, j.next_run_at, j.cadence_interval_seconds
+            FROM scheduler_jobs j
+            WHERE j.job_kind = budget.job_kind AND j.disabled_at IS NULL
+              AND j.next_run_at <= ${dueThrough}
+              AND NOT EXISTS (
+                SELECT 1 FROM unfinished r WHERE r.job_id = j.id
+              )
+            ORDER BY j.next_run_at, j.id
+            LIMIT least(${limit}::int, greatest(budget.capacity - coalesce(active.active_count, 0), 0))
+            FOR UPDATE OF j SKIP LOCKED
+          ) due
+          ORDER BY budget.served, kind_last_dispatch_at NULLS FIRST, due.next_run_at, due.id
+          LIMIT ${limit}
+        ),
+        updated AS (
+          UPDATE scheduler_jobs j
+          SET
+            last_fired_at = ${now},
+            lease_expires_at = ${leaseExpiresAt},
+            next_run_at = (
+              candidate.next_run_at
+              + (
+                (
+                  floor(
+                    greatest(
+                      extract(epoch from (${now}::timestamptz - candidate.next_run_at)),
+                      0
+                    ) / candidate.cadence_interval_seconds
+                  )::int + 1
+                )
+                * candidate.cadence_interval_seconds
+              ) * interval '1 second'
+            ),
+            updated_at = ${now}
+          FROM candidate
+          WHERE j.id = candidate.id
+          RETURNING
+            j.id,
+            candidate.served,
+            candidate.kind_last_dispatch_at,
+            gen_random_uuid()::text AS attempt_id,
+            j.job_kind,
+            j.project_id,
+            j.target,
+            candidate.next_run_at AS previous_next_run_at,
+            j.next_run_at,
+            j.cadence_interval_seconds,
+            j.lease_expires_at
+        ),
+        inserted AS (
+          INSERT INTO scheduler_job_runs (
+            id,
+            job_id,
+            job_kind,
+            status,
+            claimed_at,
+            lease_expires_at,
+            created_at,
+            updated_at
+          )
+          SELECT
+            updated.attempt_id,
+            updated.id,
+            updated.job_kind,
+            'Claimed',
+            ${now},
+            ${leaseExpiresAt},
+            ${now},
+            ${now}
+          FROM updated
+          RETURNING id
+        )
+        SELECT updated.*
+        FROM updated
+        ORDER BY updated.served, updated.kind_last_dispatch_at NULLS FIRST,
+                 updated.previous_next_run_at, updated.id
+      `);
 
-  const claimed = rowsOf<SchedulerRow>(result).map(toClaimedSchedulerJob);
+      return rowsOf<SchedulerRow>(result).map(toClaimedSchedulerJob);
+    },
+    { isolationLevel: "read committed" },
+  );
 
-  log.info(
-    { claimedCount: claimed.length, jobKind: input.jobKind, now },
+  log.debug(
+    { claimedCount: claimed.length, jobKind: input.jobKind },
     "scheduler jobs claimed",
   );
 
   return claimed;
 }
+
+// Both rows carry these witnesses from the same atomic claim. Renewals
+// advance their lease deadlines together; the original claim time stays fixed.
+const currentJobLease = sql`j.id = r.job_id AND j.last_fired_at = r.claimed_at
+  AND j.lease_expires_at = r.lease_expires_at`;
 
 export async function recordJobAttemptStarted(input: {
   attemptId: string;
@@ -836,12 +832,12 @@ export async function recordJobAttemptStarted(input: {
   const db = input.db ?? (getDb() as unknown as SchedulerDb);
 
   const result = await db.execute(sql`
-    UPDATE scheduler_job_runs
+    UPDATE scheduler_job_runs r
     SET status = 'Running', started_at = ${now}, updated_at = ${now}
-    WHERE id = ${input.attemptId}
-      AND status = 'Claimed'
-      AND lease_expires_at > ${now}
-    RETURNING id
+    FROM scheduler_jobs j
+    WHERE r.id = ${input.attemptId} AND r.status = 'Claimed'
+      AND r.lease_expires_at > ${now} AND ${currentJobLease}
+    RETURNING r.id
   `);
 
   return rowsOf<UpdatedAttemptRow>(result).length > 0;
@@ -913,19 +909,20 @@ export async function renewSchedulerJobAttemptLease(
 
   const result = await db.execute(sql`
     WITH renewed_attempt AS (
-      UPDATE scheduler_job_runs
+      UPDATE scheduler_job_runs r
       SET lease_expires_at = ${leaseExpiresAt}, updated_at = ${now}
-      WHERE id = ${input.attemptId}
-        AND job_id = ${input.jobId}
-        AND status IN ('Claimed', 'Running')
-        AND lease_expires_at > ${now}
-      RETURNING id
+      FROM scheduler_jobs j
+      WHERE r.id = ${input.attemptId} AND r.job_id = ${input.jobId}
+        AND r.status IN ('Claimed', 'Running')
+        AND r.lease_expires_at > ${now} AND ${currentJobLease}
+      RETURNING r.job_id, r.claimed_at, j.lease_expires_at AS previous_expiry
     )
-    UPDATE scheduler_jobs
+    UPDATE scheduler_jobs j
     SET lease_expires_at = ${leaseExpiresAt}, updated_at = ${now}
-    WHERE id = ${input.jobId}
-      AND EXISTS (SELECT 1 FROM renewed_attempt)
-    RETURNING id
+    FROM renewed_attempt r
+    WHERE j.id = r.job_id AND j.last_fired_at = r.claimed_at
+      AND j.lease_expires_at = r.previous_expiry
+    RETURNING j.id
   `);
 
   return rowsOf<UpdatedAttemptRow>(result).length > 0;
@@ -941,7 +938,7 @@ export async function recordJobAttemptResult(
 
   const updated = await db.execute(sql`
     WITH completed_attempt AS (
-      UPDATE scheduler_job_runs
+      UPDATE scheduler_job_runs r
       SET
         status = ${input.status},
         finished_at = ${now},
@@ -949,13 +946,13 @@ export async function recordJobAttemptResult(
         error_code = ${input.errorCode ?? null},
         error_message = ${input.errorMessage ?? null},
         updated_at = ${now}
-      WHERE id = ${input.attemptId}
-        AND job_id = ${input.jobId}
-        AND status IN ('Claimed', 'Running')
-        AND lease_expires_at > ${now}
-      RETURNING id
+      FROM scheduler_jobs j
+      WHERE r.id = ${input.attemptId} AND r.job_id = ${input.jobId}
+        AND r.status IN ('Claimed', 'Running')
+        AND r.lease_expires_at > ${now} AND ${currentJobLease}
+      RETURNING r.job_id, r.claimed_at, r.lease_expires_at
     )
-    UPDATE scheduler_jobs
+    UPDATE scheduler_jobs j
     SET
       consecutive_failures = CASE
         WHEN ${input.status} = 'Succeeded' THEN 0
@@ -971,9 +968,9 @@ export async function recordJobAttemptResult(
         ELSE disabled_at
       END,
       updated_at = ${now}
-    WHERE id = ${input.jobId}
-      AND EXISTS (SELECT 1 FROM completed_attempt)
-    RETURNING id
+    FROM completed_attempt r
+    WHERE ${currentJobLease}
+    RETURNING j.id
   `);
 
   if (rowsOf<UpdatedAttemptRow>(updated).length === 0) {
@@ -995,39 +992,34 @@ export async function reapStuckSchedulerAttempts(
   const db = input.db ?? (getDb() as unknown as SchedulerDb);
   const agentTickMaxFailures = schedulerAgentTickMaxFailures();
   const result = await db.execute(sql`
-    UPDATE scheduler_job_runs
-    SET
-      status = 'Failed',
-      finished_at = ${now},
-      error_code = 'LEASE_EXPIRED',
-      error_message = 'scheduler attempt lease expired',
-      updated_at = ${now}
-    WHERE status IN ('Claimed', 'Running')
-      AND lease_expires_at <= ${now}
-    RETURNING id, job_id
+    WITH expired AS (
+      UPDATE scheduler_job_runs
+      SET status = 'Failed', finished_at = ${now},
+          error_code = 'LEASE_EXPIRED', error_message = 'scheduler attempt lease expired',
+          updated_at = ${now}
+      WHERE status IN ('Claimed', 'Running') AND lease_expires_at <= ${now}
+      RETURNING id, job_id, claimed_at, lease_expires_at
+    ), released AS (
+      UPDATE scheduler_jobs j
+      SET consecutive_failures = j.consecutive_failures + 1,
+          lease_expires_at = NULL,
+          disabled_at = CASE
+            WHEN j.consecutive_failures + 1 >= CASE
+              WHEN j.job_kind = 'agent_tick' THEN ${agentTickMaxFailures} ELSE j.max_failures
+            END THEN ${now}
+            ELSE j.disabled_at
+          END,
+          updated_at = ${now}
+      FROM expired e
+      WHERE j.id = e.job_id AND j.last_fired_at = e.claimed_at
+        AND j.lease_expires_at = e.lease_expires_at
+    )
+    SELECT id, job_id FROM expired
   `);
   const reaped = rowsOf<ReapedRow>(result).map((row) => ({
     attemptId: row.id,
     jobId: row.job_id,
   }));
-
-  for (const attempt of reaped) {
-    await db.execute(sql`
-      UPDATE scheduler_jobs
-      SET
-        consecutive_failures = consecutive_failures + 1,
-        lease_expires_at = NULL,
-        disabled_at = CASE
-          WHEN consecutive_failures + 1 >= CASE
-            WHEN job_kind = 'agent_tick' THEN ${agentTickMaxFailures}
-            ELSE max_failures
-          END THEN ${now}
-          ELSE disabled_at
-        END,
-        updated_at = ${now}
-      WHERE id = ${attempt.jobId}
-    `);
-  }
 
   if (reaped.length > 0) {
     log.warn({ reapedCount: reaped.length }, "scheduler attempts reaped");

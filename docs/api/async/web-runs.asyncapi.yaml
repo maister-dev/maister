@@ -25,6 +25,13 @@ info:
     current Run authority. Question and answer content stay in the authorized
     read model.
 
+
+    Structured Ask (ADR-232) uses Run change wakes to refetch the authorized transcript
+    and question after persistence, acceptance or delivery. On first acceptance, the
+    owner transaction appends a `hitl.responded` event with the HITL ID and
+    `state: accepted`. A Flow owner includes the node ID. Reconnecting clients read
+    the authoritative owner to distinguish acceptance from delivery.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster
@@ -56,6 +63,13 @@ channels:
         role on the project derived from the run row. Projectless local-package
         assistant and librarian runs are restricted to their server-derived
         creator, with active-user rechecks on the stream loop cadence.
+        *(Implemented — ADR-233)* Project-scoped scratch runs with
+        `visibility = "private"` are strictly creator-only (`created_by_user_id === viewer.id`
+        retaining active `readScratchRun`); all non-authors including global
+        administrators fail closed with HTTP `404` (`PRECONDITION { reason: "run_unavailable" }`).
+        During the stream's 2,500 ms / batch re-verification loop, a mid-stream
+        `project -> private` transition closes non-author streams immediately
+        without emitting further frames.
 
         Enrolled native evidence runs and company runs additionally require
         current access to their complete server-recorded source union.
@@ -69,9 +83,9 @@ channels:
         2,500 ms after the previous check) and before terminal batch
         emission/close without re-invoking NextAuth `auth()` inside the stream
         loop (Implemented).
-        Event reads project only scalar metadata booleans (`payloadIsNull` and,
-        when `?context=1`, safe JSONB `contextUsageOnly`) without selecting or
-        transferring `execution_events.payload` JSONB to Node (Implemented).
+        Event reads project scalar metadata. A context subscription includes the usage-only flag.
+        With `?inspector=1`, a qualifying frame carries a workspace or usage invalidation.
+        The payload stays in PostgreSQL.
         Consumer cancellation releases wake waiters. No database locks span a
         network wait.
 
@@ -119,12 +133,20 @@ channels:
         including mid-stream vault enrollment. Relevant `summary` hints and governed/company scopes
         re-verify immediately before emitting, while ordinary non-governed `transcript`/`execution`
         bursts coalesce auth rechecks to 2,500 ms (Implemented).
+        With `?inspector=1` the anchor also receives `inspector.changed` for its workspace
+        or billed usage. Shared workspace updates use the anchor identity.
+        *(Implemented — ADR-233)* Project-scoped `private` scratch runs restrict
+        peek subscription and `authorizePeekRun` to `created_by_user_id` (even vs
+        global admins, failing closed with `404 run_unavailable`), and close /
+        deny non-author streams on re-verification after a `project -> private`
+        visibility transition.
         HTTP heartbeats are transport-only and perform no data polling.
       message:
         oneOf:
           - $ref: "#/components/messages/RunPeekReady"
           - $ref: "#/components/messages/RunPeekChanged"
           - $ref: "#/components/messages/RunPeekRunChanged"
+          - $ref: "#/components/messages/RunInspectorChanged"
           - $ref: "#/components/messages/RunPeekResync"
           - $ref: "#/components/messages/RunPeekSelectionUnavailable"
 
@@ -147,6 +169,10 @@ components:
       name: RunPeekRunChanged
       payload:
         $ref: "#/components/schemas/RunPeekRunChanged"
+    RunInspectorChanged:
+      name: RunInspectorChanged
+      payload:
+        $ref: "#/components/schemas/RunInspectorChanged"
     RunPeekResync:
       name: RunPeekResync
       payload:
@@ -292,6 +318,17 @@ components:
             - execution
             - summary
             - transcript
+    RunInspectorChanged:
+      type: object
+      additionalProperties: false
+      required: [type, runId, kind]
+      properties:
+        type:
+          const: inspector.changed
+        runId:
+          type: string
+        kind:
+          enum: [workspace, usage]
     RunPeekResync:
       type: object
       additionalProperties: false
@@ -341,6 +378,9 @@ components:
         hostSessionId:
           type: string
           nullable: true
+        inspector:
+          enum: [workspace, usage]
+          description: Present on matching events when the client requests inspector invalidations.
         contextUsageOnly:
           type: boolean
           enum: [true]

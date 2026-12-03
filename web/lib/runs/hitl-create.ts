@@ -11,7 +11,7 @@ import "server-only";
  * event are one function, and `UT-NTF-13` fails the build if a sixteenth writer
  * appears.
  *
- * It is deliberately a THIN wrapper. `values` is passed through untouched,
+ * It is deliberately a THIN wrapper. The Structured Ask source witness is server-owned,
  * because `hitl_requests` carries four shape CHECK constraints that differ per
  * `kind` (agent-question supersession, activation state, retrigger mode,
  * decision-request shape) — redesigning the call sites' value objects would put
@@ -24,7 +24,7 @@ import "server-only";
  * an event without its decision would notify about nothing.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import {
   emitDomainEvent,
@@ -33,6 +33,16 @@ import {
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
+import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
+import {
+  assertRunRepositoryCatalogSource,
+  captureRunWorktreeReference,
+} from "@/lib/runs/external-worktree";
+import {
+  structuredAskDeclaration,
+  structuredAskPublicationSchema,
+  structuredAskUsesRepositoryFiles,
+} from "@/lib/structured-ask";
 
 // FIXME(any): dual drizzle-orm peer-dep variants, as elsewhere in lib/runs.
 type Db = any;
@@ -46,6 +56,7 @@ export interface CreateHitlRequestOptions {
    * is to emit, so a caller has to think to opt out rather than to opt in.
    */
   silent?: boolean;
+  transcriptNodeAttemptId?: string | null;
 }
 
 export async function createHitlRequest(
@@ -54,7 +65,8 @@ export async function createHitlRequest(
   options: CreateHitlRequestOptions = {},
 ): Promise<void> {
   await assertHitlBudgetAdmission(tx, values.runId);
-  await tx.insert(hitlRequests).values(values);
+  await tx.insert(hitlRequests).values(await bindQuestionWorktree(tx, values));
+  await anchorStructuredAsk(tx, values, options);
   await emitHitlDecisionOpened(tx, values, options);
 }
 
@@ -75,13 +87,68 @@ export async function createHitlRequestIfAbsent<
   await assertHitlBudgetAdmission(tx, values.runId);
   const [inserted] = (await tx
     .insert(hitlRequests)
-    .values(values)
+    .values(await bindQuestionWorktree(tx, values))
     .onConflictDoNothing()
     .returning(returning)) as Array<Record<string, unknown>>;
 
-  if (inserted) await emitHitlDecisionOpened(tx, values, options);
+  if (inserted) {
+    await anchorStructuredAsk(tx, values, options);
+    await emitHitlDecisionOpened(tx, values, options);
+  }
 
   return inserted;
+}
+
+async function bindQuestionWorktree(tx: Db, values: HitlInsertValues): Promise<HitlInsertValues> {
+  const input = structuredAskDeclaration(values.schema);
+
+  if (input === undefined) return values;
+  const parsed = structuredAskPublicationSchema.safeParse(input);
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", parsed.error.issues[0]?.message ?? "Invalid Structured Ask declaration");
+  const form = parsed.data;
+
+  if (structuredAskUsesRepositoryFiles(form))
+    await assertRunRepositoryCatalogSource(tx, values.runId);
+
+  if (!form.contextRefs?.some(({ kind }) => kind === "file" || kind === "hunk"))
+    return values;
+  const referenceWorktree = await captureRunWorktreeReference(tx, values.runId);
+  const envelope = values.schema === input ? { structuredAsk: form } : values.schema as object;
+
+  return { ...values, schema: { ...envelope, referenceWorktree } };
+}
+
+async function anchorStructuredAsk(
+  tx: Db,
+  values: HitlInsertValues,
+  options: CreateHitlRequestOptions,
+): Promise<void> {
+  if (
+    structuredAskDeclaration(values.schema) === undefined ||
+    values.scratchQuestionSource
+  )
+    return;
+  const nodeAttemptId =
+    options.transcriptNodeAttemptId ?? values.flowNodeAttemptId ?? null;
+  const horizon =
+    nodeAttemptId === null
+      ? null
+      : (
+          await tx.execute(sql`
+    SELECT MAX((COALESCE(first_supervisor_event_id, supervisor_event_id, '0'))::bigint)::text AS sequence
+    FROM run_messages WHERE run_id=${values.runId} AND node_attempt_id=${nodeAttemptId}
+  `)
+        ).rows[0]?.sequence;
+
+  await appendRunMessage(tx, {
+    runId: values.runId,
+    nodeAttemptId,
+    role: "system",
+    content: "{}",
+    projectionToolKey: `structured-ask:${values.id}`,
+    supervisorEventId: typeof horizon === "string" ? horizon : null,
+  });
 }
 
 /** Caller transactions retain this Run lock through their pause/question writes. */

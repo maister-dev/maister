@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
+import { PencilSquareIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
@@ -21,6 +22,7 @@ import {
   KnowledgeConfirmation,
   KnowledgeRecordActions,
 } from "@/components/brain/knowledge-decision-controls";
+import { buttonRecipe, FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { requireActiveSession } from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
@@ -141,7 +143,14 @@ export default async function KnowledgeRecordPage({
           record={record}
         />
         {actions.propose && !record.assertionTruncated && !isHistorical ? (
-          <Link href={`/knowledge/${encodeURIComponent(recordId)}/correct`}>
+          <Link
+            className={buttonRecipe({ size: "sm", variant: "primary" })}
+            href={`/knowledge/${encodeURIComponent(recordId)}/correct`}
+          >
+            <PencilSquareIcon
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0"
+            />
             {t("correct")}
           </Link>
         ) : null}
@@ -155,20 +164,23 @@ export default async function KnowledgeRecordPage({
           undefined
         }
       >
-        <summary className="cursor-pointer font-semibold">
+        <summary className="cursor-pointer text-[13px] font-semibold text-ink">
           {t("recordRevisions")}
         </summary>
-        <ul className="mt-3 space-y-1 text-sm">
+        <ul className="mt-3 space-y-1 text-[12.5px]">
           {history?.items.map((entry) => (
             <li key={entry.revision}>
               <Link
                 aria-current={
                   entry.revision === record.revision ? "page" : undefined
                 }
-                className="underline"
+                className="underline-offset-2 hover:underline"
                 href={entry.href}
               >
-                r{entry.revision} · {entry.title}
+                <span className="font-mono text-[11.5px] text-mute">
+                  r{entry.revision}
+                </span>{" "}
+                · {entry.title}
               </Link>
             </li>
           ))}
@@ -195,10 +207,10 @@ export default async function KnowledgeRecordPage({
         />
       </details>
       {query.has("revision") ? (
-        <p className={`${knowledgePanelClass} mb-5 text-sm`}>
+        <p className={`${knowledgePanelClass} mb-5 text-[12.5px]`}>
           {t("historical")}{" "}
           <Link
-            className="underline"
+            className="font-medium text-amber underline-offset-2 hover:underline"
             href={`/knowledge/${encodeURIComponent(recordId)}`}
           >
             {t("currentRecord")}
@@ -215,13 +227,15 @@ export default async function KnowledgeRecordPage({
                 status={statusBadge}
               />
             </div>
-            <p className="whitespace-pre-wrap break-words text-[14px] leading-7 text-ink">
+            <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-ink">
               {record.assertion}
             </p>
             {record.assertionTruncated ? (
-              <p className="mt-2 text-sm text-mute">{t("previewTruncated")}</p>
+              <p className="mt-2 text-[12px] text-mute">
+                {t("previewTruncated")}
+              </p>
             ) : null}
-            <dl className="mt-5 grid gap-4 border-t border-line pt-4 text-sm sm:grid-cols-2">
+            <dl className="mt-5 grid gap-4 border-t border-line pt-4 text-[12.5px] sm:grid-cols-2">
               {[
                 ["kind", t(`kindValue.${record.kind}`)],
                 ["basis", t(`state.${record.basis}`)],
@@ -237,21 +251,23 @@ export default async function KnowledgeRecordPage({
                 ["lifecycle", t(`state.${record.lifecycle}`)],
               ].map(([label, value]) => (
                 <div key={label}>
-                  <dt className="text-mute">{t(label)}</dt>
-                  <dd className="mt-1 font-medium">{value}</dd>
+                  <dt className={FIELD_LABEL_CLASS}>{t(label)}</dt>
+                  <dd className="mt-1 font-medium text-ink">{value}</dd>
                 </div>
               ))}
             </dl>
           </section>
           <KnowledgeEvidence evidence={record.evidence} />
           <section className={knowledgePanelClass}>
-            <h2 className="mb-3 font-semibold text-ink">{t("limitations")}</h2>
+            <h2 className="mb-3 text-[14px] font-semibold text-ink">
+              {t("limitations")}
+            </h2>
             {record.limitations.length === 0 &&
             record.diagnostics.length === 0 &&
             record.missingEvidence.length === 0 ? (
-              <p className="text-sm text-mute">{t("noLimitations")}</p>
+              <p className="text-[12.5px] text-mute">{t("noLimitations")}</p>
             ) : (
-              <ul className="list-inside list-disc space-y-2 text-sm text-mute">
+              <ul className="list-inside list-disc space-y-2 text-[12.5px] text-mute">
                 {record.limitations.map((item, index) => (
                   <li key={`limitation:${index}`}>{item}</li>
                 ))}
@@ -267,15 +283,17 @@ export default async function KnowledgeRecordPage({
             )}
           </section>
           <section className={knowledgePanelClass} id="conflicts">
-            <h2 className="mb-3 font-semibold text-ink">{t("conflicts")}</h2>
+            <h2 className="mb-3 text-[14px] font-semibold text-ink">
+              {t("conflicts")}
+            </h2>
             {conflicts === null ? null : conflicts.items.length === 0 ? (
-              <p className="text-sm text-mute">{t("noConflicts")}</p>
+              <p className="text-[12.5px] text-mute">{t("noConflicts")}</p>
             ) : (
-              <ul className="space-y-2 text-sm">
+              <ul className="space-y-2 text-[12.5px]">
                 {conflicts.items.map((conflict) => (
                   <li key={conflict.edgeId}>
                     <Link
-                      className="break-all underline"
+                      className="break-all font-medium text-amber underline-offset-2 hover:underline"
                       href={`/knowledge/${encodeURIComponent(conflict.reference.id)}?revision=${conflict.reference.revision}`}
                     >
                       {conflict.reference.id} · {t("revision")}{" "}
@@ -285,7 +303,9 @@ export default async function KnowledgeRecordPage({
                 ))}
               </ul>
             )}
-            <p className="mt-3 text-xs text-mute">{t("conflictLimited")}</p>
+            <p className="mt-3 text-[11.5px] text-mute">
+              {t("conflictLimited")}
+            </p>
             <CursorPager
               className="mt-3"
               firstHref={
@@ -309,7 +329,7 @@ export default async function KnowledgeRecordPage({
           </section>
           {actions.confirm && !query.has("revision") ? (
             <section className={knowledgePanelClass}>
-              <h2 className="mb-3 font-semibold text-ink">
+              <h2 className="mb-3 text-[14px] font-semibold text-ink">
                 {t("confirmation")}
               </h2>
               <KnowledgeConfirmation
@@ -321,29 +341,31 @@ export default async function KnowledgeRecordPage({
         </div>
         <aside className="min-w-0 space-y-5">
           <section className={knowledgePanelClass}>
-            <h2 className="mb-3 font-semibold text-ink">{t("attribution")}</h2>
-            <dl className="space-y-4 text-sm">
+            <h2 className="mb-3 text-[14px] font-semibold text-ink">
+              {t("attribution")}
+            </h2>
+            <dl className="space-y-4 text-[12.5px]">
               <div>
-                <dt className="text-mute">{t("owner")}</dt>
+                <dt className={FIELD_LABEL_CLASS}>{t("owner")}</dt>
                 <dd className="mt-1">
                   <KnowledgeOwner owner={record.owner} />
                 </dd>
               </div>
               <div>
-                <dt className="text-mute">{t("capturedAt")}</dt>
-                <dd>
+                <dt className={FIELD_LABEL_CLASS}>{t("capturedAt")}</dt>
+                <dd className="mt-1">
                   <KnowledgeDate value={record.freshness.capturedAt} />
                 </dd>
               </div>
               <div>
-                <dt className="text-mute">{t("observedAt")}</dt>
-                <dd>
+                <dt className={FIELD_LABEL_CLASS}>{t("observedAt")}</dt>
+                <dd className="mt-1">
                   <KnowledgeDate value={record.freshness.observedAt} />
                 </dd>
               </div>
               <div>
-                <dt className="text-mute">{t("sourceAt")}</dt>
-                <dd>
+                <dt className={FIELD_LABEL_CLASS}>{t("sourceAt")}</dt>
+                <dd className="mt-1">
                   <KnowledgeDate value={record.freshness.sourceAt} />
                 </dd>
               </div>

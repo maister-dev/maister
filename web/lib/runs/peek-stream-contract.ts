@@ -2,6 +2,9 @@ import { z } from "zod";
 
 const id = z.string().min(1).max(256);
 
+export const inspectorProjectionSchema = z.enum(["workspace", "usage"]);
+export type InspectorProjection = z.infer<typeof inspectorProjectionSchema>;
+
 export const peekFrameSchema = z.discriminatedUnion("type", [
   z
     .object({
@@ -16,6 +19,13 @@ export const peekFrameSchema = z.discriminatedUnion("type", [
       type: z.literal("run.changed"),
       runId: id,
       kind: z.enum(["execution", "summary", "transcript"]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("inspector.changed"),
+      runId: id,
+      kind: inspectorProjectionSchema,
     })
     .strict(),
   z.object({ type: z.literal("peek.changed") }).strict(),

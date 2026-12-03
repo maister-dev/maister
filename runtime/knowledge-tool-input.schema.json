@@ -45,25 +45,1740 @@
         ]
       },
       "schema": {
-        "type": "object",
-        "properties": {
-          "schemaVersion": {
-            "type": "number",
-            "const": 1
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "structured_ask"
+              },
+              "version": {
+                "type": "number",
+                "const": 1
+              },
+              "sections": {
+                "minItems": 1,
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      ],
+                      "maxLength": 256
+                    },
+                    "description": {
+                      "type": "string",
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      ],
+                      "maxLength": 1000
+                    },
+                    "questions": {
+                      "minItems": 1,
+                      "maxItems": 32,
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "single_select"
+                              },
+                              "defaultValue": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "value": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 256
+                                      }
+                                    },
+                                    "required": [
+                                      "value"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "custom": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 256
+                                      }
+                                    },
+                                    "required": [
+                                      "custom"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              "recommended": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "value": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 256
+                                      }
+                                    },
+                                    "required": [
+                                      "value"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "custom": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 256
+                                      }
+                                    },
+                                    "required": [
+                                      "custom"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              "options": {
+                                "minItems": 1,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    },
+                                    "label": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 1000
+                                    },
+                                    "recommended": {
+                                      "type": "boolean"
+                                    },
+                                    "pros": {
+                                      "maxItems": 8,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 1000
+                                      }
+                                    },
+                                    "cons": {
+                                      "maxItems": 8,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 1000
+                                      }
+                                    },
+                                    "consequence": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 1000
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "label"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "allowCustom": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type",
+                              "options"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "multi_select"
+                              },
+                              "defaultValue": {
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "value": {
+                                          "type": "string",
+                                          "allOf": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "pattern": "\\S"
+                                            }
+                                          ],
+                                          "maxLength": 256
+                                        }
+                                      },
+                                      "required": [
+                                        "value"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "custom": {
+                                          "type": "string",
+                                          "allOf": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "pattern": "\\S"
+                                            }
+                                          ],
+                                          "maxLength": 256
+                                        }
+                                      },
+                                      "required": [
+                                        "custom"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "recommended": {
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "value": {
+                                          "type": "string",
+                                          "allOf": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "pattern": "\\S"
+                                            }
+                                          ],
+                                          "maxLength": 256
+                                        }
+                                      },
+                                      "required": [
+                                        "value"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "custom": {
+                                          "type": "string",
+                                          "allOf": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "pattern": "\\S"
+                                            }
+                                          ],
+                                          "maxLength": 256
+                                        }
+                                      },
+                                      "required": [
+                                        "custom"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "options": {
+                                "minItems": 1,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    },
+                                    "label": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 1000
+                                    },
+                                    "recommended": {
+                                      "type": "boolean"
+                                    },
+                                    "pros": {
+                                      "maxItems": 8,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 1000
+                                      }
+                                    },
+                                    "cons": {
+                                      "maxItems": 8,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "allOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                          },
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          }
+                                        ],
+                                        "maxLength": 1000
+                                      }
+                                    },
+                                    "consequence": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 1000
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "label"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "allowCustom": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type",
+                              "options"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "text"
+                              },
+                              "defaultValue": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 4096
+                              },
+                              "recommended": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 4096
+                              },
+                              "minLength": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 4096
+                              },
+                              "maxLength": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 4096
+                              },
+                              "placeholder": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 256
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "textarea"
+                              },
+                              "defaultValue": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 4096
+                              },
+                              "recommended": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 4096
+                              },
+                              "minLength": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 4096
+                              },
+                              "maxLength": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 4096
+                              },
+                              "placeholder": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 256
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "number"
+                              },
+                              "defaultValue": {
+                                "type": "number"
+                              },
+                              "recommended": {
+                                "type": "number"
+                              },
+                              "step": {
+                                "type": "number",
+                                "exclusiveMinimum": 0
+                              },
+                              "unit": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 32
+                              },
+                              "min": {
+                                "type": "number"
+                              },
+                              "max": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "range"
+                              },
+                              "defaultValue": {
+                                "type": "number"
+                              },
+                              "recommended": {
+                                "type": "number"
+                              },
+                              "step": {
+                                "type": "number",
+                                "exclusiveMinimum": 0
+                              },
+                              "unit": {
+                                "type": "string",
+                                "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+                                "maxLength": 32
+                              },
+                              "min": {
+                                "type": "number"
+                              },
+                              "max": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type",
+                              "min",
+                              "max"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "date"
+                              },
+                              "defaultValue": {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              "recommended": {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              "min": {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              "max": {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "time"
+                              },
+                              "defaultValue": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                              },
+                              "recommended": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                              },
+                              "min": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                              },
+                              "max": {
+                                "type": "string",
+                                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "datetime"
+                              },
+                              "defaultValue": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                              },
+                              "recommended": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                              },
+                              "min": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                              },
+                              "max": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "boolean"
+                              },
+                              "defaultValue": {
+                                "type": "boolean"
+                              },
+                              "recommended": {
+                                "type": "boolean"
+                              },
+                              "trueLabel": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "falseLabel": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "ranking"
+                              },
+                              "defaultValue": {
+                                "minItems": 2,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "allOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                    },
+                                    {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    }
+                                  ],
+                                  "maxLength": 256
+                                }
+                              },
+                              "recommended": {
+                                "minItems": 2,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "allOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                    },
+                                    {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    }
+                                  ],
+                                  "maxLength": 256
+                                }
+                              },
+                              "items": {
+                                "minItems": 2,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    },
+                                    "label": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "label"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type",
+                              "items"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "label": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 256
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "type": "string",
+                                "allOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "\\S"
+                                  }
+                                ],
+                                "maxLength": 1000
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "lookup"
+                              },
+                              "defaultValue": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "allOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "pattern": "\\S"
+                                      }
+                                    ],
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    }
+                                  }
+                                ]
+                              },
+                              "recommended": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "allOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "pattern": "\\S"
+                                      }
+                                    ],
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "allOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "\\S"
+                                        }
+                                      ],
+                                      "maxLength": 256
+                                    }
+                                  }
+                                ]
+                              },
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "single",
+                                  "multiple"
+                                ]
+                              },
+                              "source": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "server"
+                                      },
+                                      "catalog": {
+                                        "type": "string",
+                                        "enum": [
+                                          "projects",
+                                          "tasks",
+                                          "branches",
+                                          "repo_files",
+                                          "users",
+                                          "runners",
+                                          "flows",
+                                          "brain_records"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "catalog"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "static"
+                                      },
+                                      "options": {
+                                        "minItems": 1,
+                                        "maxItems": 256,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "id": {
+                                              "type": "string",
+                                              "allOf": [
+                                                {
+                                                  "type": "string",
+                                                  "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "pattern": "\\S"
+                                                }
+                                              ],
+                                              "maxLength": 256
+                                            },
+                                            "label": {
+                                              "type": "string",
+                                              "allOf": [
+                                                {
+                                                  "type": "string",
+                                                  "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                                                },
+                                                {
+                                                  "type": "string",
+                                                  "pattern": "\\S"
+                                                }
+                                              ],
+                                              "maxLength": 256
+                                            }
+                                          },
+                                          "required": [
+                                            "id",
+                                            "label"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "options"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "required",
+                              "type",
+                              "mode",
+                              "source"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "questions"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "contextRefs": {
+                "maxItems": 16,
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "file"
+                        },
+                        "path": {
+                          "type": "string",
+                          "allOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "\\S"
+                            }
+                          ],
+                          "maxLength": 4096
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "path"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "hunk"
+                        },
+                        "path": {
+                          "type": "string",
+                          "allOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "\\S"
+                            }
+                          ],
+                          "maxLength": 4096
+                        },
+                        "startLine": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "endLine": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "path",
+                        "startLine",
+                        "endLine"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "task"
+                        },
+                        "key": {
+                          "type": "string",
+                          "allOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Z][A-Z0-9_-]*-[1-9][0-9]*$"
+                            }
+                          ],
+                          "maxLength": 128
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "key"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "brain_record"
+                        },
+                        "recordId": {
+                          "type": "string",
+                          "allOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "\\S"
+                            }
+                          ],
+                          "maxLength": 256
+                        },
+                        "revisionId": {
+                          "type": "string",
+                          "allOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "\\S"
+                            }
+                          ],
+                          "maxLength": 256
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "recordId",
+                        "revisionId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "version",
+              "sections"
+            ],
+            "additionalProperties": false
           },
-          "fields": {
-            "type": "array",
-            "items": {
-              "$ref": "#/definitions/__schema0"
-            }
+          {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/__schema0"
+                }
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "fields"
+            ],
+            "additionalProperties": {}
           }
-        },
-        "required": [
-          "schemaVersion",
-          "fields"
         ],
-        "additionalProperties": {},
-        "description": "MAIster form schema: {schemaVersion:1,fields:[{name,type,required?,label?,options?}]}. This is not JSON Schema. For open questions use string fields with optional suggested options. Nested object fields use fields; arrays use items."
+        "description": "Use Structured Ask v1 with kind, version, and ordered sections for a flat round. Existing schemaVersion:1 forms are supported. Ask dependent questions in separate rounds."
       },
       "reTriggerMode": {
         "default": "agent",
@@ -208,6 +1923,11 @@
           "type": "string"
         },
         "additionalProperties": {}
+      },
+      "additionalNote": {
+        "type": "string",
+        "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+        "maxLength": 2000
       },
       "idempotencyKey": {
         "type": "string",

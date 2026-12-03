@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { isRunTerminalEventKind } from "@/lib/domain-events/taxonomy";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { isGraphOnlyCutoverFailure } from "@/lib/domain-events/cutover";
+import { projectAutomationSourceUnavailableSql } from "@/lib/domain-events/project-automation";
 
 const log = pino({
   name: "brain:index-triggers",
@@ -60,6 +61,7 @@ export async function enqueueSourceReindexForEvents(
       FROM brain_sources s
       JOIN projects p ON p.id = s.project_id AND p.brain_enabled = true
       WHERE s.project_id = ${event.projectId}
+        AND NOT ${projectAutomationSourceUnavailableSql(event.projectId, event.id)}
         AND s.enabled = true AND s.chunker_id <> 'native_submission' AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
         AND NOT EXISTS (
           SELECT 1 FROM brain_index_jobs j

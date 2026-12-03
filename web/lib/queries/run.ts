@@ -47,14 +47,17 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { cache } from "react";
 import pino from "pino";
-
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { publicCapabilitySet } from "@/lib/capabilities/package-delivery";
 import {
   flowPermissionEnvelopeSchema,
   gatePermissionSourceSchema,
 } from "@/lib/execution-host/flow-permission-source";
 import { loadRunTerminalCause } from "@/lib/runs/terminal-cause";
-import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import {
+  projectHitlAnswer,
+  projectStoredStructuredAskDisplay,
+} from "@/lib/hitl-answer-view";
 import { isMaisterErrorCode } from "@/lib/errors-core";
 import { getDb } from "@/lib/db/client";
 import {
@@ -175,7 +178,11 @@ export interface RunPendingHitl {
   hitlRequestId: string;
   kind: HitlRequest["kind"];
   answerState: HitlAnswerState;
+  canRetryDelivery?: boolean;
+  displayedAskResponse?: { answers: Record<string, unknown> };
   storedResponse: HitlStoredResponse | null;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string;
   assignmentId: string | null;
   assignmentStatus: Assignment["status"] | null;
   assignmentActionKind: Assignment["actionKind"] | null;
@@ -262,6 +269,7 @@ async function pendingGateLinks(
         (source.variant === "gate_ai" ? "ai_judgment" : "skill_check")
     );
   });
+
   for (const [evaluationId, requests] of Map.groupBy(
     matching,
     ({ source }) => source.evaluationId,
@@ -269,6 +277,7 @@ async function pendingGateLinks(
     if (requests.length === 1)
       verifiedGateRows.set(requests[0].hitlId, evaluationId);
   }
+
   return verifiedGateRows;
 }
 
@@ -994,6 +1003,10 @@ export const getRunDetail = cache(async function getRunDetail(
       stepId: hitlRequests.stepId,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
+      answerAttribution: hitlRequests.answerAttribution,
+      additionalNote: hitlRequests.additionalNote,
       response: hitlRequests.response,
       responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
       humanConfidence: hitlRequests.humanConfidence,
@@ -1082,6 +1095,11 @@ export const getRunDetail = cache(async function getRunDetail(
       hitlRequestId: pending.id,
       verificationGateRowId: verifiedGateRows.get(pending.id),
       kind: pending.kind,
+      canRetryDelivery: ownsStructuredAskFileDelivery(pending),
+      displayedAskResponse: projectStoredStructuredAskDisplay(
+        pending.rawSchema,
+        pending.response,
+      ),
       ...projectHitlAnswer({
         kind: pending.kind,
         schema: pending.rawSchema,
@@ -1089,6 +1107,8 @@ export const getRunDetail = cache(async function getRunDetail(
         responseIsNotNull: pending.responseIsNotNull,
         respondedAt: null,
         confidence: pending.humanConfidence,
+        answerAttribution: pending.answerAttribution,
+        additionalNote: pending.additionalNote,
       }),
       assignmentId: assignment?.id ?? null,
       assignmentStatus: assignment?.status ?? null,
@@ -1193,37 +1213,45 @@ export const getRunDetail = cache(async function getRunDetail(
       rootRunId: row.rootRunId,
       parentRunId: row.parentRunId,
     },
-    workspace: row.workspaceId && !addressedWorkspace
-      ? {
-          branch: row.branch!,
-          worktreePath: row.worktreePath!,
-          parentRepoPath: row.parentRepoPath!,
-          removedAt: row.removedAt,
-          archivedBranch: row.archivedBranch,
-          lifecycleOperationState: row.lifecycleOperationState,
-          lifecycleOperationName: row.lifecycleOperationName,
-          lifecycleOperationClaimedAt: row.lifecycleOperationClaimedAt,
-          lifecycleOperationLeaseExpiresAt:
-            row.lifecycleOperationLeaseExpiresAt,
-          promotionState: row.promotionState,
-          promotionClaimedAt: row.promotionClaimedAt,
-          prUrl: row.prUrl,
-          prState: row.prState,
-          publishedBranch: row.publishedBranch,
-          publishedRemote: row.publishedRemote,
-        }
-      : null,
+    workspace:
+      row.workspaceId && !addressedWorkspace
+        ? {
+            branch: row.branch!,
+            worktreePath: row.worktreePath!,
+            parentRepoPath: row.parentRepoPath!,
+            removedAt: row.removedAt,
+            archivedBranch: row.archivedBranch,
+            lifecycleOperationState: row.lifecycleOperationState,
+            lifecycleOperationName: row.lifecycleOperationName,
+            lifecycleOperationClaimedAt: row.lifecycleOperationClaimedAt,
+            lifecycleOperationLeaseExpiresAt:
+              row.lifecycleOperationLeaseExpiresAt,
+            promotionState: row.promotionState,
+            promotionClaimedAt: row.promotionClaimedAt,
+            prUrl: row.prUrl,
+            prState: row.prState,
+            publishedBranch: row.publishedBranch,
+            publishedRemote: row.publishedRemote,
+          }
+        : null,
   });
-  const lifecycleFacts: Omit<WorkbenchGitPolicyInput, "viewerUserId"> = addressedWorkspace ? {
-    ...gitFacts.policy,
-    addressedWorkspace: true,
-    hasWorkspace: true,
-    promotionState: row.promotionState,
-    updateSupported: gitFacts.policy.updateSupported && !gitFacts.hasActiveAssignment,
-    worktreePresent: Boolean(row.workspaceHandle),
-    workspaceRemoved: row.removedAt !== null,
-    busy: gitFacts.hasLiveSharedSibling || (row.lifecycleOperationName !== "archive" && workbenchClaimHoldsTree(row)),
-  } : gitFacts.policy;
+  const lifecycleFacts: Omit<WorkbenchGitPolicyInput, "viewerUserId"> =
+    addressedWorkspace
+      ? {
+          ...gitFacts.policy,
+          addressedWorkspace: true,
+          hasWorkspace: true,
+          promotionState: row.promotionState,
+          updateSupported:
+            gitFacts.policy.updateSupported && !gitFacts.hasActiveAssignment,
+          worktreePresent: Boolean(row.workspaceHandle),
+          workspaceRemoved: row.removedAt !== null,
+          busy:
+            gitFacts.hasLiveSharedSibling ||
+            (row.lifecycleOperationName !== "archive" &&
+              workbenchClaimHoldsTree(row)),
+        }
+      : gitFacts.policy;
 
   // ADR-160 / ADR-228: server-owned continuation availability for Review,
   // Failed, Crashed (claimable) and HumanWorking (claimed) flow runs — other
@@ -1267,8 +1295,15 @@ export const getRunDetail = cache(async function getRunDetail(
     agentKind: row.agentKind,
     branch,
     worktreePath,
-    ...(row.workspaceOwnership === "host_owned" && row.workspaceHandle && row.workspaceHostName
-      ? { addressedCheckout: { hostName: row.workspaceHostName, handle: row.workspaceHandle } }
+    ...(row.workspaceOwnership === "host_owned" &&
+    row.workspaceHandle &&
+    row.workspaceHostName
+      ? {
+          addressedCheckout: {
+            hostName: row.workspaceHostName,
+            handle: row.workspaceHandle,
+          },
+        }
       : {}),
     parentRepoPath,
     projectMainBranch: row.projectMainBranch,
@@ -1316,10 +1351,7 @@ export const getRunDetail = cache(async function getRunDetail(
     archived: ttl.archived,
     pruned: ttl.pruned,
     continuation,
-    lifecycleActions: lifecycleActionsForViewer(
-      { lifecycleFacts },
-      null,
-    ),
+    lifecycleActions: lifecycleActionsForViewer({ lifecycleFacts }, null),
     claimOwnerUserId: gitFacts.claimOwnerUserId,
     lifecycleFacts,
     runnerResolutionWarnings: runnerResolutionWarningRows.map((warningRow) => ({
@@ -1709,6 +1741,10 @@ export async function getRunCostSummary(
 ): Promise<RunCostSummary> {
   await reconcileRunCostRollups(runId);
 
+  return readRunCostSummary(runId);
+}
+
+async function readRunCostSummary(runId: string): Promise<RunCostSummary> {
   const rows = await db()
     .select({
       inputTokens: runCostRollups.inputTokens,
@@ -1748,6 +1784,18 @@ export async function getRunCostSummary(
   };
 }
 
+export async function getRunTimelineAndCostSummary(
+  runId: string,
+): Promise<{ timeline: RunTimeline; costSummary: RunCostSummary }> {
+  await reconcileRunCostRollups(runId);
+  const [timeline, costSummary] = await Promise.all([
+    readRunTimeline(runId),
+    readRunCostSummary(runId),
+  ]);
+
+  return { timeline, costSummary };
+}
+
 function durationMs(row: {
   startedAt: Date;
   endedAt: Date | null;
@@ -1766,6 +1814,10 @@ function durationMs(row: {
 export async function getRunTimeline(runId: string): Promise<RunTimeline> {
   await reconcileRunCostRollups(runId);
 
+  return readRunTimeline(runId);
+}
+
+async function readRunTimeline(runId: string): Promise<RunTimeline> {
   const client = db();
 
   const attemptRows = await client

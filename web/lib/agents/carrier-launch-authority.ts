@@ -19,6 +19,10 @@ import {
   taskLaunchIntents,
 } from "@/lib/db/schema";
 import { createTask } from "@/lib/services/tasks";
+import {
+  lockProjectAutomationSource,
+  scratchAutomationTriggerRunId,
+} from "@/lib/domain-events/project-automation";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { loadTaskSemanticInput } from "@/lib/tasks/launch-input";
 import { agentTargetMetadataToken } from "@/lib/tasks/launch-agent-resolution";
@@ -172,6 +176,14 @@ async function createTasklessAgentFlowCarrierInTransaction(
       },
       nativeInput.sourceRestrictions,
     );
+  if (input.trigger.source === "domain_event" && input.trigger.eventId != null)
+    await lockProjectAutomationSource(
+      db,
+      input.projectId,
+      input.trigger.eventId,
+      scratchAutomationTriggerRunId(input.trigger.payload),
+    );
+
   const created = await createTask(
     {
       title: nativeInput

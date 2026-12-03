@@ -2,6 +2,11 @@
 
 Wait resolution and signal delivery require an available outcome. The first available outcome is selected when the form opens. An unavailable outcome shows an error beside the selector before the request is sent.
 
+Structured Ask appears at the originating point in the Flow node or agent
+transcript. The active decision surface uses the same request and draft. An
+accepted answer stays in the transcript with its note and recorded response
+channel. [Structured Ask lifecycle](../../system-analytics/structured-ask.md)
+
 ## ADR-140 target state (Designed)
 
 An explicitly removed workspace preserves flow-run history but disables
@@ -289,12 +294,16 @@ The live session view and selected node transcript show context for their own se
 - `getRunNodeStatuses(runId)` plus `GET /api/runs/{runId}/graph-status` keep
   node colors current via SSE-triggered refetch; consensus nodes use the same
   visual language and type tooltip as the Studio editor.
-- `getRunTimeline(runId)` (each `TimelineEntry` now carries the per-attempt
-  `resolvedPrompt`), `buildEvidenceGraph(runId)`,
-  `getFlowRunVerification(runId, projectId)`, `getRunCostSummary(runId)`,
+- The layout reconciles costs once and loads the timeline and cost summary
+  together. Initial graph statuses reuse that timeline, including gates and
+  retries. Each `TimelineEntry` carries the per-attempt `resolvedPrompt`.
+- `buildEvidenceGraph(runId)`, `getFlowRunVerification(runId, projectId)`,
   `getRunSettings(runId)`, and capability profile queries feed the selected
   node result and inspector summaries.
-- `GET /api/runs/{runId}/stream` supplies the SSE change trigger.
+- The header uses the shared `GET /api/runs/{runId}/peek/stream` connection.
+  It refreshes on connection or reconnection, a main Run summary change, or
+  a new execution change after the Run settles. Ordinary output updates the
+  transcript without a header request for graph status.
 - Workbench routes are listed in [`workbench.md`](workbench.md).
 - Branch sync + PR lifecycle (Implemented, ADR-140/141): `POST /api/runs/{runId}/sync`
   and `POST /api/runs/{runId}/reopen` back the Sync branch and Reopen actions;
@@ -608,7 +617,7 @@ Long USER disclosure presentation: [workbench contract](../../system-analytics/w
 
 See the [Product workspace screen](../projects/product-workspace.md) for view switching and the presentation of this surface.
 
-## Inline injected memory disclosure (Designed — ADR-232)
+## Inline injected memory disclosure (Implemented — ADR-234)
 
 - `GET /api/runs/{runId}/transcript?node=` (and standalone run transcript scope) exposes `attemptId` on `RunNodeTranscript` / `TranscriptPageMessage` and attaches live-RBAC `injectedMemory` (`loadInjectedMemoryForViewer`) bound to `(run_id, node_attempt_id)` for Flow runs or `(run_id)` with `node_attempt_id IS NULL` for standalone project/company runs (`authorizePeekRun` handles `projectId === null` company runs cleanly).
-- `NodeTranscriptPanel`, `AgentRunTranscript`, and `RunTranscriptPanel` render the shared collapsed-by-default `<InjectedMemoryDisclosure>` inline with `--memory-*` semantic tokens, live revocation masking, and snapshot feedback (`POST /api/brain/snapshots/{snapshotId}/feedback`) ([ADR-232](../../decisions.md#adr-232-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Designed).
+- `NodeTranscriptPanel`, `AgentRunTranscript`, and `RunTranscriptPanel` render the shared collapsed-by-default `<InjectedMemoryDisclosure>` inline with `--memory-*` semantic tokens, live revocation masking, and snapshot feedback (`POST /api/brain/snapshots/{snapshotId}/feedback`) ([ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure), Implemented).

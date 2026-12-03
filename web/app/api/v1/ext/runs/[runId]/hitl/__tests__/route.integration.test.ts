@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import Ajv, { type AnySchemaObject } from "ajv";
 import { parse } from "yaml";
@@ -30,11 +32,15 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
+import { rolloutAnswers, rolloutAsk } from "@/test-support/structured-ask-fixture";
 
 const schema = schemaModule as unknown as Record<string, any>;
+const browserResponder = vi.hoisted(() => ({ id: "" }));
 const auditMockState = vi.hoisted(() => ({
   failSuccessScopes: new Set<string>(),
 }));
+const sourceCheck = vi.hoisted(() => ({ unavailableRun: "" }));
 const supervisorMocks = vi.hoisted(() => ({
   checkSupervisorHealth: vi.fn(async () => ({ kind: "available" })),
   createSession: vi.fn(async (..._args: unknown[]) => ({
@@ -52,6 +58,23 @@ let pool: Pool;
 let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/brain/knowledge-run-disclosure")>();
+
+  return {
+    ...actual,
+    authorizeRunKnowledgeDisclosure: async (
+      ...args: Parameters<typeof actual.authorizeRunKnowledgeDisclosure>
+    ) => {
+      if (args[1].kind === "token" && args[2] === sourceCheck.unavailableRun)
+        throw new MaisterError("PRECONDITION", "Current source is unavailable", {
+          details: { reason: "knowledge_reference_unavailable" },
+        });
+
+      return actual.authorizeRunKnowledgeDisclosure(...args);
+    },
+  };
+});
 vi.mock("@/lib/tokens/audit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/tokens/audit")>();
 
@@ -139,14 +162,17 @@ vi.mock("@/lib/execution-host", async (importOriginal) => {
     }),
   };
 });
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
+  requireActiveSession: vi.fn(async () => ({ id: browserResponder.id })),
   requireProjectAction: vi.fn(async () => {}),
   requireProjectActionForUser: vi.fn(async () => {}),
 }));
 vi.mock("@/auth", () => ({
   auth: vi.fn(async () => null),
 }));
-vi.mock("@/lib/worktree", () => ({
+vi.mock(import("@/lib/worktree"), async (importOriginal) => ({
+  ...(await importOriginal()),
   addWorktree: vi.fn(async () => {}),
   removeWorktree: vi.fn(async () => {}),
   listBranches: vi.fn(async () => ["main"]),
@@ -171,6 +197,7 @@ vi.mock("@/lib/flows/runner", () => ({
   runFlow: vi.fn(async () => {}),
 }));
 
+let sessionRespond: typeof import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/respond/route").POST;
 let GET: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/route").GET;
 let POST: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route").POST;
 
@@ -194,6 +221,9 @@ beforeAll(async () => {
   const respondModule =
     await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route");
 
+  sessionRespond = (
+    await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/respond/route")
+  ).POST;
   GET = hitlModule.GET;
   POST = respondModule.POST;
 });
@@ -1375,7 +1405,292 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(body.code).toBe("UNAUTHORIZED");
   });
 
-  it("refuses a review gate before the shared response service can claim it", async () => {
+  it("R1-01 persists and delivers the same canonical answer through an actual Human form", async () => {
+    const { projectId, flowId } = await seedProject("r1-rollout-" + randomUUID().slice(0, 8));
+    const ownerUserId = await seedUser("rollout-owner");
+    await seedProjectMember(projectId, ownerUserId);
+    const { runId, taskId } = await seedRun(projectId, flowId, "NeedsInput");
+    const hitlRequestId = await seedHitlRequest(runId, "form");
+    await db.update(schema.hitlRequests).set({ schema: { structuredAsk: rolloutAsk } })
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
+    const token = await issueGlobalUserToken(ownerUserId, ["hitl:respond:human", "tasks:read"]);
+    const additionalNote = "Keep the readback within the selected rollout.";
+    const response = { answers: { ...rolloutAnswers, tasks: [taskId] } };
+    const expected = {
+      answers: {
+        ...rolloutAnswers,
+        tasks: [taskId],
+        deadline: "2028-02-29T12:00:00Z",
+        checks: [{ value: "full" }, { value: "smoke" }],
+      },
+    };
+    const root = await mkdtemp(join(tmpdir(), "r1-composite-answer-"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", root);
+    try {
+      const result = await POST(makePostRequest(runId, hitlRequestId, token.secret, { response, additionalNote }), {
+        params: Promise.resolve({ runId, hitlRequestId }),
+      });
+      expect(result.status, await result.clone().text()).toBe(200);
+      const [row] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(row).toMatchObject({ response: expected, respondedAt: expect.any(Date), additionalNote });
+      const [project] = await db.select({ slug: schema.projects.slug }).from(schema.projects).where(eq(schema.projects.id, projectId));
+      const delivered = await readFile(join(root, ".maister", project.slug, "runs", runId, "input-step-1.json"), "utf8");
+      expect(JSON.parse(delivered)).toEqual({ ...expected, additionalNote });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("applies the same UTF-8 budget to both R1 transports and preserves legacy bodies", async () => {
+    const { projectId, flowId } = await seedProject("r1-body-budget");
+    const owner = await seedUser("budget-owner");
+
+    await seedProjectMember(projectId, owner);
+    browserResponder.id = owner;
+    const token = await issueGlobalUserToken(owner, [
+      "hitl:respond:human",
+      "hitl:respond",
+    ]);
+    const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+    const hitlRequestId = await seedHitlRequest(runId, "form");
+    const taggedId = await seedHitlRequest(runId, "form");
+
+    await db
+      .update(schema.hitlRequests)
+      .set({
+        schema: {
+          structuredAsk: {
+            kind: "structured_ask",
+            version: 1,
+            sections: [
+              {
+                title: "Budget",
+                questions: [
+                  { id: "value", type: "text", label: "Value", required: true },
+                ],
+              },
+            ],
+          },
+        },
+      })
+      .where(eq(schema.hitlRequests.id, taggedId));
+    const form = { response: { answers: { value: "é" } } };
+    const atLimit = JSON.stringify(form).padEnd(32768 - 1, " ");
+
+    expect(Buffer.byteLength(atLimit, "utf8")).toBe(32768);
+    const post = (id: string, body: string, viaToken: boolean) => {
+      const request = new NextRequest("http://localhost/respond", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token.secret}`,
+        },
+        body,
+      });
+
+      return (viaToken ? POST : sessionRespond)(request, {
+        params: Promise.resolve({ runId, hitlRequestId: id }),
+      });
+    };
+
+    for (const viaToken of [false, true]) {
+      const oversized = await post(taggedId, atLimit + " ", viaToken);
+
+      expect(oversized.status).toBe(413);
+      expect(await oversized.json()).toMatchObject({
+        code: "CONFIG",
+        details: { reason: "json_body_too_large" },
+      });
+      expect(
+        (
+          await post(
+            taggedId,
+            JSON.stringify({ ...form, unknown: true }),
+            viaToken,
+          )
+        ).status,
+      ).toBe(400);
+      expect((await post(taggedId, atLimit, viaToken)).status).toBe(200);
+    }
+    expect(
+      (
+        await post(
+          hitlRequestId,
+          JSON.stringify({ response: { field: "é".repeat(17000) } }),
+          true,
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it("serializes a competing session and personal answer, then retries the stored lookup after a delivery failure", async () => {
+    const { projectId, flowId } = await seedProject("r1-lookup-delivery");
+    const owner = await seedUser("lookup-owner");
+
+    await seedProjectMember(projectId, owner);
+    browserResponder.id = owner;
+    const { runId, taskId } = await seedRun(projectId, flowId, "NeedsInput");
+    const hitlRequestId = await seedHitlRequest(runId, "form");
+
+    await db
+      .update(schema.hitlRequests)
+      .set({ schema: { structuredAsk: rolloutAsk } })
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
+    const token = await issueGlobalUserToken(owner, [
+      "hitl:respond:human",
+      "tasks:read",
+    ]);
+    const params = { params: Promise.resolve({ runId, hitlRequestId }) };
+    const response = { answers: { ...rolloutAnswers, tasks: [taskId] } };
+    const root = await mkdtemp(join(tmpdir(), "r1-delivery-retry-"));
+    const unavailableRoot = join(root, "blocked");
+
+    await writeFile(unavailableRoot, "");
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", unavailableRoot);
+    const sendSession = (body: object) =>
+      sessionRespond(
+        new NextRequest("http://localhost/respond", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        params,
+      );
+
+    try {
+      expect((await sendSession({ retryDelivery: true })).status).toBe(409);
+      const [personal, browser] = await Promise.all([
+        POST(
+          makePostRequest(runId, hitlRequestId, token.secret, {
+            response,
+            additionalNote: "Personal",
+          }),
+          params,
+        ),
+        sendSession({ response, additionalNote: "Browser" }),
+      ]);
+
+      expect([personal.status, browser.status].sort()).toEqual([409, 503]);
+      const [stored] = await db
+        .select()
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+
+      expect(stored.respondedAt).toBeNull();
+      expect(stored.additionalNote).toBe(
+        personal.status === 503 ? "Personal" : "Browser",
+      );
+      const audits = (
+        await pool.query(
+          "select result,status_code,human_answer_target_id from token_audit_log where token_id=$1",
+          [token.tokenId],
+        )
+      ).rows;
+
+      expect(audits).toEqual([
+        personal.status === 503
+          ? {
+              result: "ok",
+              status_code: 202,
+              human_answer_target_id: hitlRequestId,
+            }
+          : { result: "error", status_code: 409, human_answer_target_id: null },
+      ]);
+      const tokenOnlyId = await seedHitlRequest(runId, "form");
+
+      await db
+        .update(schema.hitlRequests)
+        .set({ schema: { structuredAsk: rolloutAsk } })
+        .where(eq(schema.hitlRequests.id, tokenOnlyId));
+      const auditToken = await issueGlobalUserToken(owner, [
+        "hitl:respond:human",
+        "tasks:read",
+      ]);
+      const tokenOnly = () =>
+        POST(
+          makePostRequest(runId, tokenOnlyId, auditToken.secret, { response }),
+          {
+            params: Promise.resolve({ runId, hitlRequestId: tokenOnlyId }),
+          },
+        );
+
+      auditMockState.failSuccessScopes.add("hitl:respond:human");
+      await expect(tokenOnly()).rejects.toThrow("forced audit failure");
+      expect(
+        (
+          await db
+            .select()
+            .from(schema.hitlRequests)
+            .where(eq(schema.hitlRequests.id, tokenOnlyId))
+        )[0],
+      ).toMatchObject({
+        response: null,
+        additionalNote: null,
+        answerAttribution: null,
+      });
+      auditMockState.failSuccessScopes.delete("hitl:respond:human");
+      expect((await tokenOnly()).status).toBe(503);
+      expect((await tokenOnly()).status).toBe(503);
+      expect(
+        (
+          await pool.query(
+            "select status_code,human_answer_target_id from token_audit_log where token_id=$1 order by status_code",
+            [auditToken.tokenId],
+          )
+        ).rows,
+      ).toEqual([
+        { status_code: 202, human_answer_target_id: tokenOnlyId },
+        { status_code: 503, human_answer_target_id: null },
+      ]);
+      const readTokenAnswer = async () => (
+        await db.select().from(schema.hitlRequests)
+          .where(eq(schema.hitlRequests.id, tokenOnlyId))
+      )[0];
+      const accepted = await readTokenAnswer();
+
+      sourceCheck.unavailableRun = runId;
+      const unavailableSource = await tokenOnly();
+      expect(unavailableSource.status).toBe(409);
+      expect(await unavailableSource.json()).toMatchObject({ code: "PRECONDITION" });
+      expect(accepted.respondedAt).toBeNull();
+      expect(await readTokenAnswer()).toEqual(accepted);
+      sourceCheck.unavailableRun = "";
+      vi.stubEnv("MAISTER_RUNTIME_ROOT", root);
+      expect((await sendSession({ retryDelivery: true })).status).toBe(200);
+      const delivered = await readFile(
+        join(
+          root,
+          ".maister",
+          "r1-lookup-delivery",
+          "runs",
+          runId,
+          "input-step-1.json",
+        ),
+        "utf8",
+      );
+
+      expect(JSON.parse(delivered)).toEqual({
+        ...stored.response,
+        additionalNote: stored.additionalNote,
+      });
+      const [settled] = await db
+        .select()
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+
+      expect(settled).toMatchObject({
+        respondedAt: expect.any(Date),
+        answerAttribution: stored.answerAttribution,
+      });
+    } finally {
+      sourceCheck.unavailableRun = "";
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R1-07 requires both fresh preview witnesses before a personal rework claim", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-review-refusal-${randomUUID().slice(0, 8)}`,
     );
@@ -1395,6 +1710,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
           transitions: { approve: "done", rework: "implement" },
           reworkTargets: ["implement"],
           workspacePolicies: ["keep"],
+          commentsVar: "comments",
         },
       })
       .where(eq(schema.hitlRequests.id, hitlId));
@@ -1412,7 +1728,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toMatchObject({
       code: "PRECONDITION",
-      message: expect.stringContaining("Review Workspace"),
+      message: expect.stringContaining("preview fingerprints"),
     });
 
     const rows = await (db as any)
@@ -1424,9 +1740,47 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       .where(eq(schema.hitlRequests.id, hitlId));
 
     expect(rows[0]).toEqual({ response: null, respondedAt: null });
+
+    const root = await mkdtemp(join(tmpdir(), "r1-personal-review-"));
+    try {
+      const { repoPath, worktreePath, branch } = await initRepoWithWorktree(root);
+      const baseCommit = await git(repoPath, "rev-parse", "HEAD");
+      await db.update(schema.workspaces).set({ parentRepoPath: repoPath, worktreePath, branch, baseCommit })
+        .where(eq(schema.workspaces.runId, runId));
+      // The browser already elected to proceed with the retained workspace.
+      await db.update(schema.hitlRequests).set({ dirtyResolution: "proceed" })
+        .where(eq(schema.hitlRequests.id, hitlId));
+      const { POST: preview } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route");
+      const response = { decision: "rework", comments: "Fix the parser." };
+      const params = { params: Promise.resolve({ runId, hitlRequestId: hitlId }) };
+      const load = () => preview(makePostRequest(runId, hitlId, token.secret, { response }), params);
+      const first = await load();
+      expect(first.status).toBe(200);
+      const stale = await first.json();
+      expect(stale).toEqual({
+        reviewSourceFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+        reviewFeedbackFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+      });
+      await writeFile(join(worktreePath, "parser.txt"), "Changed review source\n");
+      await git(worktreePath, "add", "parser.txt");
+      expect((await POST(makePostRequest(runId, hitlId, token.secret, { response, ...stale }), params)).status).toBe(409);
+      const current = await load();
+      expect(current.status).toBe(200);
+      const witnesses = await current.json();
+      expect(witnesses.reviewSourceFingerprint).not.toBe(stale.reviewSourceFingerprint);
+      const submitted = await POST(makePostRequest(runId, hitlId, token.secret, { response, ...witnesses }), params);
+      expect(submitted.status, await submitted.clone().text()).toBe(200);
+      const [accepted] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlId));
+      expect(accepted).toMatchObject({
+        decision: "rework", respondedAt: expect.any(Date),
+        answerAttribution: { answeredVia: "personal_token", ownerUserId },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
-  it("global user token with exact hitl:respond:human answers a non-review human HITL", async () => {
+  it("R1-05/R1-06 exact personal token answer retains first channel, owner and note", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-human-global-${randomUUID().slice(0, 8)}`,
     );
@@ -1443,6 +1797,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     const req = makePostRequest(runId, hitlId, token.secret, {
       response: { decision: "approved" },
       confidence: 0.9,
+      additionalNote: "Proceed with the canary.",
     });
     const res = await POST(req, {
       params: Promise.resolve({ runId, hitlRequestId: hitlId }),
@@ -1461,6 +1816,14 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       confidence: 0.9,
     });
     expect(hitlRows[0].humanConfidence).toBe(0.9);
+    expect(hitlRows[0].additionalNote).toBe("Proceed with the canary.");
+    expect(hitlRows[0].answerAttribution).toEqual({
+      version: 1,
+      answeredVia: "personal_token",
+      ownerUserId,
+      tokenId: token.tokenId,
+      tokenLabel: "Global HITL Token",
+    });
 
     const auditRows = await db
       .select()
@@ -1471,10 +1834,29 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     expect(auditRows[0]).toMatchObject({
       token_id: token.tokenId,
       project_id: projectId,
+      human_answer_target_kind: "hitl",
+      human_answer_target_id: hitlId,
+      human_answer_owner_user_id: ownerUserId,
       result: "ok",
-      status_code: 200,
+      status_code: 202,
       scope_used: "hitl:respond:human",
     });
+
+    const waiting = await seedHitlRequest(runId, "human");
+    vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "true");
+    try {
+      const refused = await POST(makePostRequest(runId, waiting, token.secret, {
+        response: { decision: "approved" },
+      }), { params: Promise.resolve({ runId, hitlRequestId: waiting }) });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ details: { reason: "human_hitl_session_only" } });
+      const retry = await POST(makePostRequest(runId, hitlId, token.secret, {
+        response: { decision: "approved" }, confidence: 0.9, additionalNote: "Proceed with the canary.",
+      }), { params: Promise.resolve({ runId, hitlRequestId: hitlId }) });
+      expect(retry.status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("global user token with exact hitl:respond:human answers an agent-question HITL", async () => {

@@ -20,7 +20,7 @@ x-security: &default-security
 # overlay.
 # Librarian retention is configured in the host-run web EnvironmentFile, not
 # this Postgres-only overlay (see deploy/maister.env.example).
-# Ambient memory injection & vault vectors (ADR-231/232) use
+# Ambient memory injection & vault vectors (ADR-234/236) use
 # MAISTER_AMBIENT_MEMORY_MAX_CHARS, MAISTER_AMBIENT_MEMORY_TIMEOUT_MS, and
 # MAISTER_AGENT_MEMORY_VECTOR_ENABLED=auto in the host-run web EnvironmentFile.
 services:

@@ -13,6 +13,8 @@ type RunStreamContextValue = {
   stream: UseRunStreamResult;
 };
 
+export const InspectorVisibilityContext = createContext(true);
+
 const RunStreamContext = createContext<RunStreamContextValue | null>(null);
 
 export function RunStreamProvider({
@@ -26,6 +28,7 @@ export function RunStreamProvider({
 }): ReactNode {
   const stream = useRunStream(isLiveRunStatus(runStatus) ? runId : null, {
     retain: false,
+    inspector: true,
   });
 
   return (
@@ -56,12 +59,14 @@ export function RunStreamValueProvider({
 export function useRunPageStream(
   runId: string,
   live: boolean,
+  options?: { inspector?: boolean },
 ): UseRunStreamResult {
   const context = useContext(RunStreamContext);
   const fallback = useRunStream(
     context?.runId === runId ? null : live ? runId : null,
     {
       retain: false,
+      inspector: options?.inspector,
     },
   );
 

@@ -3,17 +3,24 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
+import {
+  extResourceNotFoundResponse,
+  extRunUnavailableTo404,
+  visibleRunProjectResolver,
+} from "../ext-run-visibility";
+
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { resumeCrashedRun } from "@/lib/runs/recover";
 import { recoverHttpResponse } from "@/lib/runs/recover-http";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
   recordRequiredTokenAudit,
   unknownLibrarianEffectResponse,
 } from "@/lib/tokens/ext-handler";
-import { runProjectResolver } from "@/lib/tokens/run-project";
+import { actorUserIdForToken } from "@/lib/tokens/verify";
 import { externalTaskLaunchPrincipal } from "@/lib/tasks/launch-external";
 import { tokenTaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
@@ -47,7 +54,7 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       successAuditInWork: true,
-      resolveLibrarianProjectId: runProjectResolver(runId),
+      resolveLibrarianProjectId: visibleRunProjectResolver(runId),
       idempotency: {
         kind: "run_recover",
         target: { runId },
@@ -58,14 +65,7 @@ export async function POST(
       // scope check, even though `runs:recover` already maps to `recoverRun`.
       // Resolving the project from the run reaches that ladder; a project-bound
       // token pointed at a foreign run is still existence-hidden as 404.
-      resolveProjectId: async ({ db: handlerDb }) => {
-        const rows = await handlerDb
-          .select({ projectId: runs.projectId })
-          .from(runs)
-          .where(eq(runs.id, runId));
-
-        return rows[0]?.projectId ?? null;
-      },
+      resolveProjectId: visibleRunProjectResolver(runId),
       db,
     },
     async (ctx) => {
@@ -80,11 +80,23 @@ export async function POST(
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (rows.length === 0) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "run not found" },
-          { status: 404 },
-        );
+        return extResourceNotFoundResponse();
       }
+
+      try {
+        await assertScratchRunVisibleForActor(
+          db,
+          runId,
+          actorUserIdForToken(ctx.actor),
+        );
+      } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
+
+        throw err;
+      }
+
       if (rows[0].status !== "Crashed") {
         const refusal = recoverHttpResponse({ state: "conflict" });
 
@@ -139,6 +151,9 @@ export async function POST(
 
         return NextResponse.json(body, { status: httpStatus });
       } catch (err) {
+        const unavailable = extRunUnavailableTo404(err);
+
+        if (unavailable) return unavailable;
         if (!ctx.operationId) throw err;
 
         return unknownLibrarianEffectResponse(

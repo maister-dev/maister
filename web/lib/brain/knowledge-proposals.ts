@@ -57,7 +57,7 @@ import { postgresTextSchema } from "@/lib/text-schema";
 import { ownerSchema } from "@/lib/company/types";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { redactQueryError } from "@/lib/db/pg-error";
+import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { emitKnowledgeRecordChange } from "@/lib/domain-events/outbox";
 
 const log = pino({
@@ -1353,7 +1353,7 @@ export async function reviewKnowledgeProposal(
       log.warn(
         {
           proposalId: input.proposalId,
-          err: error instanceof Error ? error.message : String(error),
+          ...queryErrorDiagnostics(error),
         },
         "[KnowledgeProposals.review] failed to enqueue post-commit knowledge embed job",
       );

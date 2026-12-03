@@ -15,21 +15,13 @@ async function migrateE2eDatabase(
     NODE_ENV: "test",
   };
 
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "tsx",
-      "--import",
-      "./scripts/_register-shim.mjs",
-      "lib/db/migrate.ts",
-    ],
-    { stdio: "inherit", env },
-  );
-  execFileSync("pnpm", ["exec", "tsx", "--import", "./scripts/_register-shim.mjs", "lib/db/migrate-brain.ts"], {
-    stdio: "inherit",
-    env,
-  });
+  for (const script of ["lib/db/migrate.ts", "lib/db/migrate-brain.ts"]) {
+    execFileSync(
+      "pnpm",
+      ["exec", "tsx", "--import", "./scripts/_register-shim.mjs", script],
+      { stdio: "inherit", env },
+    );
+  }
 }
 
 export async function prepareE2eDatabase(

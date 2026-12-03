@@ -51,6 +51,7 @@ import * as schema from "@/lib/db/schema";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import { MaisterError, isMaisterError } from "@/lib/errors";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
 
 const {
   domainEvents,
@@ -436,6 +437,7 @@ async function readActivityFeed(
                 : []),
               // A run event with no task cannot be "mine" by subscription.
               ...(options.mine ? [subscribed(domainEvents.taskId)] : []),
+              runIdVisibleToViewerSql(domainEvents.runId, user.id),
             ),
           )
           .orderBy(desc(domainEvents.occurredAt), desc(domainEvents.id))
@@ -483,6 +485,7 @@ async function readActivityFeed(
                     ? ["dead"]
                     : ["delivered", "dead"],
               ),
+              runIdVisibleToViewerSql(webhookEvents.runId, user.id),
             ),
           )
           .orderBy(desc(webhookDeliveries.updatedAt), desc(deliverySortId))
@@ -635,11 +638,14 @@ async function readActivityFeed(
 
   log.debug(
     {
+      surface: "activity_feed",
+      viewerId: user.id,
       userId: user.id,
       projectCount: projectIds.length,
       task: taskRows.length,
       events: eventRows.length,
       webhooks: webhookRows.length,
+      returnedCount: rows.length,
       returned: rows.length,
     },
     "cross-project activity feed",

@@ -31,6 +31,7 @@ import {
   releaseAssignmentForRun,
 } from "@/lib/execution-host/assignments";
 import { listCommandsForRun } from "@/lib/execution-host/commands";
+import { ensureLocalExecutionDataPlane } from "@/lib/execution-host/event-plane";
 import {
   ensureAdditionalExecutionHost,
   ensureLocalExecutionHost,
@@ -44,7 +45,10 @@ import {
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
-import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import {
+  defaultTransport,
+  transportForExecutionHost,
+} from "@/lib/execution-host/default-transport";
 import { resetRuntimeEventConsumersForTests } from "@/lib/execution-host/events/consumer";
 import { runReconcileSweep } from "@/lib/reconcile";
 import { assertCapabilityGuardEvidence } from "@/lib/flows/enforcement-evidence";
@@ -201,6 +205,81 @@ describe("registrar (real supervisor)", () => {
     expect(rows[0].readiness).toBe("ready");
     expect(rows[0].capabilities.protocolVersion).toBe(1);
     expect(rows[0].lastBootId).toBe(identity.bootId);
+  });
+
+  it("attests only the primary on placement and probes the configured peer on fleet registration", async () => {
+    const identity = await healthIdentity(sup.url);
+    const requests: string[] = [];
+    const peer = createServer((request, reply) => {
+      requests.push(request.url ?? "/");
+      reply.writeHead(503).end("unavailable");
+    });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        peer.once("error", reject);
+        peer.listen(0, "127.0.0.1", resolve);
+      });
+      const address = peer.address();
+
+      if (!address || typeof address === "string")
+        throw new Error("Peer did not start");
+
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", sup.url);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", identity.hostKey);
+      vi.stubEnv(
+        "MAISTER_ADDITIONAL_EXECUTION_HOSTS",
+        JSON.stringify([
+          {
+            hostKey: "registrar-unavailable-peer",
+            displayName: "Unavailable peer",
+            url: `http://127.0.0.1:${address.port}`,
+          },
+        ]),
+      );
+      const transport = defaultTransport();
+      const health = vi.spyOn(transport, "health");
+      const primary = await localHost({ db, transport, force: true });
+
+      expect(primary.hostKey).toBe(identity.hostKey);
+      expect(health).toHaveBeenCalledTimes(1);
+      expect(requests).toEqual([]);
+      await expect(
+        hostForSelection(db, primary.id, { transport }),
+      ).resolves.toMatchObject({ id: primary.id });
+      expect(health).toHaveBeenCalledTimes(2);
+      expect(requests).toEqual([]);
+
+      await expect(
+        ensureLocalExecutionDataPlane({ db, transport }),
+      ).resolves.toMatchObject({ status: "registered" });
+      expect(requests.map((path) => path.split("?")[0])).toEqual(["/health"]);
+
+      vi.stubEnv(
+        "MAISTER_ADDITIONAL_EXECUTION_HOSTS",
+        JSON.stringify([
+          {
+            hostKey: identity.hostKey,
+            displayName: "Duplicate primary",
+            url: sup.url,
+          },
+        ]),
+      );
+      await expect(
+        localHost({ db, transport, force: true }),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+      });
+      expect(health).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+      peer.closeAllConnections();
+      if (peer.listening)
+        await new Promise<void>((resolve, reject) =>
+          peer.close((error) => (error ? reject(error) : resolve())),
+        );
+    }
   });
 
   it("C-04: addressed admission refuses an incompatible or replaced peer and recovers its receipt after a same-key boot", async () => {

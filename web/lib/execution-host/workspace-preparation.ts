@@ -3,6 +3,8 @@ import "server-only";
 import type {
   WorkspacePrepareInput,
   WorkspaceStatus,
+  WorkspaceChangeSummary,
+  WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
   WorkspaceEvidenceObject,
@@ -11,6 +13,7 @@ import type {
   WorkspacePullRequestQuery,
   WorkspacePullRequestStatus,
 } from "../../../runtime/workspace-prepare";
+import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
 import type { Db } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
@@ -215,6 +218,39 @@ export async function readAddressedWorkspaceDiff(
   return transport.getWorkspaceDiff(handle, { ...range, generation });
 }
 
+export async function readAddressedWorkspaceChangeSummary(
+  db: Db,
+  workspace: RetainedWorkspaceRead & { runId: string },
+  range: Omit<WorkspaceChangeSummaryQuery, "generation">,
+  signal: AbortSignal,
+): Promise<WorkspaceChangeSummary> {
+  signal.throwIfAborted();
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultTransport(),
+  );
+  if (!transport.getWorkspaceChangeSummary)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot inspect workspace changes",
+      {
+        details: { reason: "workspace_protocol_unsupported" },
+      },
+    );
+  const summary = await transport.getWorkspaceChangeSummary(
+    handle,
+    { ...range, generation },
+    signal,
+  );
+  if (summary.runId !== workspace.runId)
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned a different workspace owner",
+    );
+  return summary;
+}
+
 export async function readAddressedWorkspaceReviewFingerprint(
   db: Db,
   workspace: RetainedWorkspaceRead,
@@ -228,6 +264,47 @@ export async function readAddressedWorkspaceReviewFingerprint(
     });
 
   return transport.getWorkspaceReviewFingerprint(handle, { generation, base });
+}
+
+export async function readAddressedWorkspaceRepositoryFiles(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  base: string,
+): Promise<readonly string[]> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultTransport(),
+  );
+
+  if (!transport.getWorkspaceRepositoryFiles)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot read the workspace repository catalog",
+    );
+
+  return transport.getWorkspaceRepositoryFiles(handle, { generation, base });
+}
+
+export async function readAddressedWorkspaceChangePreview(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  query: Omit<WorkspaceChangeQuery, "generation">,
+  defaultHostTransport = defaultTransport(),
+): Promise<WorkspaceChangePreview> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultHostTransport,
+  );
+
+  if (!transport.getWorkspaceChangePreview)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot read a bounded workspace preview",
+    );
+
+  return transport.getWorkspaceChangePreview(handle, { ...query, generation });
 }
 
 export async function readAddressedWorkspacePublicationTarget(

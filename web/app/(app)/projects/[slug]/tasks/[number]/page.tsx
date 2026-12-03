@@ -250,6 +250,7 @@ export default async function TaskDetailPage({
     tTiming,
     tRun,
     tRunStatus,
+    tStructuredAsk,
     locale,
     platformStatus,
     launchConfig,
@@ -261,6 +262,7 @@ export default async function TaskDetailPage({
     getTranslations("runTiming"),
     getTranslations("run"),
     getTranslations("run.runStatus"),
+    getTranslations("structuredAsk"),
     getLocale(),
     getPlatformStatus(),
     resolveTaskLaunchConfig(detail.task.id),
@@ -921,6 +923,7 @@ export default async function TaskDetailPage({
             answer: t("clarificationAnswer"),
             awaiting: t("awaitingClarification"),
             question: t("clarificationQuestion"),
+            viaToken: tStructuredAsk("viaToken"),
             title: t("clarificationsTitle"),
           }}
         />
@@ -944,6 +947,8 @@ export default async function TaskDetailPage({
             recipientUnavailable: t("clarificationRecipientUnavailable"),
             chooseBoolean: t("clarificationChooseBoolean"),
             yes: t("clarificationYes"),
+            note: tStructuredAsk("note"),
+            viaToken: tStructuredAsk("viaToken"),
             no: t("clarificationNo"),
           }}
           nameById={nameById}

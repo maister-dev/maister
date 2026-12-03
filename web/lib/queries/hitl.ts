@@ -20,6 +20,14 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
+import {
+  projectUnresolvedStructuredAsk,
+  structuredAskDeclaration,
+  structuredAskSchema,
+} from "@/lib/structured-ask";
+import pino from "pino";
 
 import {
   readableKnowledgeRunIds,
@@ -27,7 +35,10 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
-import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import {
+  projectHitlAnswer,
+  projectStoredStructuredAskDisplay,
+} from "@/lib/hitl-answer-view";
 import {
   activeSessionCapabilityAgent,
   activeSessionRunnerSnapshot,
@@ -49,6 +60,12 @@ import {
   type BudgetBreachClaimStage,
   type BudgetBreachRunStatus,
 } from "@/lib/runs/budget-breach-fork";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+
+const log = pino({
+  name: "queries-hitl",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const {
   actorIdentities,
@@ -82,8 +99,8 @@ function db(): NodePgDatabase<typeof schema> {
  */
 export async function getHitlRequestsForRun(
   runId: string,
-  projectId: string,
-  deps?: { db?: NodePgDatabase<typeof schema> },
+  projectId: string | null,
+  deps?: { db?: NodePgDatabase<typeof schema>; hitlRequestId?: string; viewerUserId?: string | null },
 ): Promise<(HitlRequest & { responseIsNotNull: boolean })[]> {
   const client = deps?.db ?? db();
 
@@ -94,7 +111,15 @@ export async function getHitlRequestsForRun(
   const runRows = await client
     .select({ id: runs.id, status: runs.status })
     .from(runs)
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+    .where(
+      and(
+        eq(runs.id, runId),
+        projectId === null
+          ? and(isNull(runs.projectId), isNotNull(runs.companyId))
+          : eq(runs.projectId, projectId),
+        runIdVisibleToViewerSql(runs.id, deps?.viewerUserId ?? null),
+      ),
+    );
 
   const run = runRows[0];
 
@@ -112,6 +137,7 @@ export async function getHitlRequestsForRun(
       .where(
         and(
           eq(hitlRequests.runId, runId),
+          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
           isNull(hitlRequests.respondedAt),
           visibleFlowNodeQuestion(),
         ),
@@ -128,6 +154,7 @@ export async function getHitlRequestsForRun(
     .where(
       and(
         eq(hitlRequests.runId, runId),
+          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         or(
@@ -162,7 +189,12 @@ export interface HitlItem {
   runKind: BudgetBreachAvailabilityContext["runKind"];
   kind: HitlRequest["kind"];
   answerState: HitlAnswerState;
+  canRetryDelivery?: boolean;
+  displayedAskResponse?: { answers: Record<string, unknown> };
+  lookupLabels?: Record<string, Record<string, string>>;
   storedResponse: HitlStoredResponse | null;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string;
   assignmentId: string | null;
   assignmentStatus: Assignment["status"] | null;
   assignmentActionKind: Assignment["actionKind"] | null;
@@ -279,6 +311,10 @@ export type HitlRowBase = {
   kind: HitlRequest["kind"];
   prompt: string;
   rawSchema: unknown;
+  flowNodeAttemptId?: string | null;
+  scratchQuestionSource?: unknown;
+  answerAttribution?: HitlRequest["answerAttribution"];
+  additionalNote?: string | null;
   storedResponse: unknown;
   responseIsNotNull: boolean;
   humanConfidence?: number | null;
@@ -347,6 +383,8 @@ export function mapRowsToHitlItems(
       responseIsNotNull: row.responseIsNotNull,
       respondedAt: null,
       confidence: row.humanConfidence,
+      answerAttribution: row.answerAttribution,
+      additionalNote: row.additionalNote,
     });
     const budgetAvailableOptions =
       row.kind === "budget_breach"
@@ -372,6 +410,15 @@ export function mapRowsToHitlItems(
       runId: row.runId,
       kind: row.kind,
       ...answer,
+      displayedAskResponse: projectStoredStructuredAskDisplay(
+        row.rawSchema,
+        row.storedResponse,
+      ),
+      canRetryDelivery: ownsStructuredAskFileDelivery({
+        kind: row.kind,
+        flowNodeAttemptId: row.flowNodeAttemptId,
+        scratchQuestionSource: row.scratchQuestionSource,
+      }),
       assignmentId: assignment?.id ?? null,
       assignmentStatus: assignment?.status ?? null,
       assignmentActionKind: assignment?.actionKind ?? null,
@@ -427,6 +474,14 @@ export function mapRowsToHitlItems(
 
 /** Browser form data excludes the native question's server-owned execution witnesses. */
 export function projectQuestionForm(kind: string, schema: unknown): unknown {
+  const declaration = structuredAskDeclaration(schema);
+
+  if (declaration !== undefined) {
+    const parsed = structuredAskSchema.safeParse(declaration);
+
+    return parsed.success ? projectUnresolvedStructuredAsk(parsed.data) : null;
+  }
+
   if (
     kind !== "agent_question" ||
     schema === null ||
@@ -470,10 +525,20 @@ export function isInboxVisibleHitlRow(
 
 export async function getHitlInbox(
   projectId: string,
-  deps?: { db?: NodePgDatabase<typeof schema>; recipient?: KnowledgeRecipient },
+  deps?: {
+    db?: NodePgDatabase<typeof schema>;
+    recipient?: KnowledgeRecipient;
+    viewerUserId?: string | null;
+  },
 ): Promise<HitlInbox> {
   const now = new Date();
   const client = deps?.db ?? db();
+  const viewerUserId =
+    deps?.viewerUserId !== undefined
+      ? deps.viewerUserId
+      : deps?.recipient?.kind === "user"
+        ? deps.recipient.userId
+        : null;
 
   const rows = await client
     .select({
@@ -483,6 +548,10 @@ export async function getHitlInbox(
       kind: hitlRequests.kind,
       prompt: hitlRequests.prompt,
       rawSchema: hitlRequests.schema,
+      flowNodeAttemptId: hitlRequests.flowNodeAttemptId,
+      scratchQuestionSource: hitlRequests.scratchQuestionSource,
+      answerAttribution: hitlRequests.answerAttribution,
+      additionalNote: hitlRequests.additionalNote,
       storedResponse: hitlRequests.response,
       responseIsNotNull: sql<boolean>`${hitlRequests.response} is not null`,
       humanConfidence: hitlRequests.humanConfidence,
@@ -519,6 +588,7 @@ export async function getHitlInbox(
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         eq(runs.projectId, projectId),
+        runIdVisibleToViewerSql(runs.id, viewerUserId),
         or(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
           and(
@@ -580,7 +650,7 @@ export async function getHitlInbox(
     client,
     visibleRows,
   );
-  const items = mapRowsToHitlItems(
+  const baseItems = mapRowsToHitlItems(
     visibleRows,
     assignmentsByHitlId,
     actorsById,
@@ -589,12 +659,29 @@ export async function getHitlInbox(
     nodeInterruptByHitlId,
   );
 
+  const userId = deps?.recipient?.kind === "user" ? deps.recipient.userId : undefined;
+  const items = userId ? await Promise.all(baseItems.map(async (item, index) => {
+    const row = visibleRows[index];
+    const projection = await projectSessionRunStructuredAsk(client, userId, { runId: row.runId, projectId }, row.rawSchema, row.storedResponse);
+
+    return { ...item, ...projection };
+  })) : baseItems;
+
   if (deps?.recipient)
     await assertRunsKnowledgeDisclosure(
       client,
       deps.recipient,
       visibleRows.filter((row) => row.nativeKnowledge).map((row) => row.runId),
     );
+
+  log.debug(
+    {
+      surface: "hitl_inbox",
+      viewerId: viewerUserId,
+      returnedCount: items.length,
+    },
+    "hitl inbox filtered",
+  );
 
   return {
     items,

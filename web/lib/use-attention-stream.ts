@@ -38,7 +38,9 @@ export interface AttentionTickFrame {
   updates: number;
   reviews?: number;
   reviewVersion?: string;
-  changed: Array<"decisions" | "work" | "activity" | "reviews">;
+  changed: Array<
+    "decisions" | "work" | "activity" | "reviews" | "conversations"
+  >;
   projectIds: string[];
 }
 
@@ -56,6 +58,8 @@ export interface UseAttentionStreamResult {
   tick: number;
   /** Frames that invalidate a server-rendered region, excluding detail-only changes. */
   shellTick: number;
+  /** Count independently so a later frame cannot mask a conversation change. */
+  conversationTick: number;
   /**
    * Regions the latest frame says moved. EMPTY on the connect-time snapshot;
    * consumers still refetch on that tick to catch changes since server render
@@ -89,6 +93,7 @@ function streamUrl(
   origin: string,
   lastEventId: string | null,
   counters: Counters | null,
+  recoverSubscription: boolean,
   reviewKind: ReviewSelector["kind"] | undefined,
   reviewId: string | undefined,
 ): string {
@@ -102,6 +107,7 @@ function streamUrl(
 
   if (lastEventId !== null) {
     url.searchParams.set("lastEventId", lastEventId);
+    if (recoverSubscription) url.searchParams.set("resync", "1");
     // A baseline means something only beside the cursor it was read at.
     if (counters !== null) {
       url.searchParams.set("decisions", String(counters.decisions));
@@ -126,6 +132,7 @@ export function useAttentionStream(
 ): UseAttentionStreamResult {
   const [tick, setTick] = useState(0);
   const [shellTick, setShellTick] = useState(0);
+  const [conversationTick, setConversationTick] = useState(0);
   const [changed, setChanged] = useState<AttentionTickFrame["changed"]>([]);
   const [liveness, setLiveness] =
     useState<RunStreamLifecycleKind>("connecting");
@@ -136,6 +143,9 @@ export function useAttentionStream(
   const renderedReviewVersion = since?.reviewVersion;
   const reviewRender = useRef<Pick<Counters, "reviews" | "reviewVersion">>({});
   const sourceRef = useRef<EventSource | null>(null);
+  // A disconnected tab may miss a scope change or an older concurrent commit
+  // even when its rendered counters and timestamp cursor still match.
+  const previouslyOpened = useRef(false);
   // Read once, at mount: later renders move the page, not this subscription —
   // a reconnect resumes from the last tick instead.
   const lastEventIdRef = useRef<string | null>(
@@ -226,6 +236,7 @@ export function useAttentionStream(
           origin,
           lastEventIdRef.current,
           countersRef.current,
+          previouslyOpened.current,
           reviewKind,
           reviewId,
         ),
@@ -234,6 +245,7 @@ export function useAttentionStream(
       sourceRef.current = source;
       source.onopen = () => {
         if (sourceRef.current !== source) return;
+        previouslyOpened.current = true;
         lifecycleRef.current = advanceRunStreamLifecycle(
           lifecycleRef.current,
           "opened",
@@ -250,6 +262,8 @@ export function useAttentionStream(
 
           setChanged(frame.changed);
           setTick((current) => current + 1);
+          if (frame.changed.includes("conversations"))
+            setConversationTick((current) => current + 1);
           const matchesRenderedReviewQueue =
             frame.changed.length === 1 &&
             frame.changed[0] === "reviews" &&
@@ -356,5 +370,13 @@ export function useAttentionStream(
     };
   }, [enabled, reconnectKey, reviewKind, reviewId]);
 
-  return { tick, shellTick, changed, liveness, reviewResync, reconnect };
+  return {
+    tick,
+    shellTick,
+    conversationTick,
+    changed,
+    liveness,
+    reviewResync,
+    reconnect,
+  };
 }

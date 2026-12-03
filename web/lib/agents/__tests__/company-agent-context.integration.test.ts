@@ -158,6 +158,7 @@ import {
   platformRuntimeSettings,
 } from "@/lib/db/schema";
 import { createExecutionHosts, localHost } from "@/lib/execution-host";
+import { getAdminExecutionHostStatus } from "@/lib/execution-host/admin-status";
 import * as executionHostServices from "@/lib/execution-host";
 import { POST as delegateExternalRun } from "@/app/api/v1/ext/runs/delegate/route";
 import { POST as collectExternalRun } from "@/app/api/v1/ext/runs/collect/route";
@@ -258,6 +259,7 @@ import { reserveCompanyManualAssignment } from "@/lib/specialist-assignments/com
 import { wakePendingSpecialistAssignment } from "@/lib/specialist-assignments/admission-wake";
 import { specialistAssignmentSchema } from "@/lib/specialist-assignments/types";
 import { POST as stopRunPost } from "@/app/api/runs/[runId]/stop/route";
+import { POST as stopAdminSlot } from "@/app/api/admin/execution-host/slots/[runId]/stop/route";
 import { POST as respondHitlPost } from "@/app/api/runs/[runId]/hitl/[hitlRequestId]/respond/route";
 import { POST as claimHumanAssignmentPost } from "@/app/api/assignments/[assignmentId]/claim/route";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
@@ -362,7 +364,33 @@ const inspectExternal = (
     { params: Promise.resolve({ assignmentId }) },
   );
 
+function stopAdminRun(runId: string): Promise<Response> {
+  return stopAdminSlot(
+    new Request(
+      `http://localhost/api/admin/execution-host/slots/${runId}/stop`,
+      { method: "POST", headers: { origin: "http://localhost" } },
+    ),
+    { params: Promise.resolve({ runId }) },
+  );
+}
+
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
+vi.mock("@/lib/execution-host/platform-status", async (original) => ({
+  ...(await original<typeof import("@/lib/execution-host/platform-status")>()),
+  getPlatformStatus: async () => ({
+    kind: "unavailable",
+    reason: "supervisor_down",
+    message: "No platform host required for slot authority qualification",
+    sessions: [],
+  }),
+}));
+vi.mock("@/auth", () => ({
+  auth: async () => {
+    const user = browserSession.user;
+
+    return user ? { user: { id: user.id } } : null;
+  },
+}));
 vi.mock("next/server", async (original) => ({
   ...(await original<typeof import("next/server")>()),
   after: vi.fn(),
@@ -3694,15 +3722,23 @@ describe("company and project intake through the real supervisor and ACP", () =>
           ]);
           const { POST: respondExternal } =
             await import("@/app/api/v1/ext/specialist-assignments/[assignmentId]/questions/[questionId]/respond/route");
+          const answerOnlyToken = await issueUserAccessToken(
+            {
+              ownerUserId: userId,
+              name: "human-answer-without-source-read",
+              scopes: ["assignments:answer", "hitl:respond:human"],
+            },
+            db,
+          );
           const answerToken = await issueUserAccessToken(
             {
               ownerUserId: userId,
               name: "native-human-answer",
-              scopes: ["assignments:answer"],
+              scopes: ["assignments:answer", "hitl:respond:human", "knowledge:read"],
             },
             db,
           );
-          const externalAnswer = (value: unknown) =>
+          const externalAnswer = (value: unknown, secret = answerToken.secret) =>
             respondExternal(
               new NextRequest(
                 `http://localhost/api/v1/ext/specialist-assignments/${assignment.id}/questions/${first.hitlRequestId}/respond`,
@@ -3710,7 +3746,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
                   method: "POST",
                   headers: {
                     "content-type": "application/json",
-                    authorization: `Bearer ${answerToken.secret}`,
+                    authorization: `Bearer ${secret}`,
                   },
                   body: JSON.stringify(value),
                 },
@@ -3723,6 +3759,9 @@ describe("company and project intake through the real supervisor and ACP", () =>
               },
             );
 
+          expect(
+            (await externalAnswer(answerInput, answerOnlyToken.secret)).status,
+          ).toBe(403);
           expect((await externalAnswer(answerInput)).status).toBe(200);
           expect(
             (
@@ -9711,6 +9750,33 @@ describe("company admission, reservation and preflight guards", () => {
       ).toBe("Pending");
       browserSession.user = await requireActiveUserById(administratorId);
       expect((await stop()).status).toBe(404);
+      const deniedAdminStop = await stopAdminRun(receipt.runId);
+
+      expect(deniedAdminStop.status).toBe(404);
+      const { activeSlots } = await getAdminExecutionHostStatus({
+        db,
+        viewerUserId: administratorId,
+      });
+
+      expect(activeSlots).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            runId: receipt.runId,
+            title: null,
+            href: null,
+            canOpen: false,
+            canOperationalStop: false,
+          }),
+        ]),
+      );
+      expect(
+        (
+          await database.pool.query(
+            "SELECT status, company_cancellation_intent FROM runs WHERE id=$1",
+            [receipt.runId],
+          )
+        ).rows,
+      ).toEqual([{ status: "Pending", company_cancellation_intent: null }]);
       const cancellation = await createCompanyGrants(db, administratorId, {
         principalKind: "user",
         principalId: responderId,
@@ -9718,11 +9784,30 @@ describe("company admission, reservation and preflight guards", () => {
         idempotencyKey: randomUUID(),
       });
 
+      await database.pool.query("UPDATE users SET role='admin' WHERE id=$1", [
+        responderId,
+      ]);
       browserSession.user = await requireActiveUserById(responderId);
-      const [accepted, concurrent] = await Promise.all([stop(), stop()]);
+      const { activeSlots: authorizedSlots } =
+        await getAdminExecutionHostStatus({
+          db,
+          viewerUserId: responderId,
+        });
 
-      expect(concurrent.status).toBe(200);
-      expect(await concurrent.json()).toEqual({
+      expect(authorizedSlots).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            runId: receipt.runId,
+            canOpen: true,
+            canOperationalStop: true,
+          }),
+        ]),
+      );
+      const accepted = await stopAdminRun(receipt.runId);
+      const replayed = await stop();
+
+      expect(replayed.status).toBe(200);
+      expect(await replayed.json()).toEqual({
         ok: true,
         runId: receipt.runId,
         runStatus: "Abandoned",
@@ -9732,20 +9817,11 @@ describe("company admission, reservation and preflight guards", () => {
       const acceptedBody = await accepted.json();
 
       await assertWebPostResponseContract(
-        "/api/runs/{runId}/stop",
+        "/api/admin/execution-host/slots/{runId}/stop",
         200,
         acceptedBody,
       );
       expect(acceptedBody).toEqual({
-        ok: true,
-        runId: receipt.runId,
-        runStatus: "Abandoned",
-        supervisorStopped: false,
-      });
-      const repeated = await stop();
-
-      expect(repeated.status).toBe(200);
-      expect(await repeated.json()).toEqual({
         ok: true,
         runId: receipt.runId,
         runStatus: "Abandoned",

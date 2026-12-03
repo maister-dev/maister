@@ -2,11 +2,13 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
+import { ArrowLeftIcon, PlusIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { PageHeader } from "@/components/ui/page-header";
+import { buttonRecipe } from "@/components/ui/primitives";
 import {
   KnowledgeDate,
   knowledgePanelClass,
@@ -63,29 +65,40 @@ export default async function CompanyGrantsPage({
     <>
       <PageHeader
         actions={
-          <nav className="flex gap-4 text-sm">
-            <Link className="underline" href="/knowledge">
+          <>
+            <Link
+              className={buttonRecipe({ size: "sm", variant: "secondary" })}
+              href="/knowledge"
+            >
+              <ArrowLeftIcon
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              />
               {t("records")}
             </Link>
-            <Link className="underline" href="/settings/company-grants/new">
+            <Link
+              className={buttonRecipe({ size: "sm", variant: "primary" })}
+              href="/settings/company-grants/new"
+            >
+              <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               {t("grantAccess")}
             </Link>
-          </nav>
+          </>
         }
         className="mb-6"
         subtitle={t("grantSubtitle")}
         title={t("grantTitle")}
       />
       {page === null ? null : page.items.length === 0 ? (
-        <p className={`${knowledgePanelClass} text-sm text-mute`}>
+        <p className={`${knowledgePanelClass} text-[12.5px] text-mute`}>
           {t("noGrants")}
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-line bg-paper">
-          <table className="w-full text-left text-sm">
+        <div className="overflow-x-auto rounded-xl border border-line bg-paper shadow-[var(--shadow-sm)]">
+          <table className="w-full border-collapse text-left text-[12.5px]">
             <caption className="sr-only">{t("grantHistory")}</caption>
-            <thead className="border-b border-line bg-ivory text-xs text-mute">
-              <tr>
+            <thead className="border-b border-line bg-ivory">
+              <tr className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute">
                 {[
                   "principal",
                   "permission",
@@ -94,7 +107,7 @@ export default async function CompanyGrantsPage({
                   "revokedAt",
                   "actions",
                 ].map((key) => (
-                  <th key={key} className="p-3" scope="col">
+                  <th key={key} className="px-4 py-3" scope="col">
                     {t(key)}
                   </th>
                 ))}

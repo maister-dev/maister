@@ -46,7 +46,11 @@ import { getBrainSettings, isEmbeddingConfigured } from "./settings";
 
 import { installationCompany } from "@/lib/company/grants";
 import { ownerSchema } from "@/lib/company/types";
-import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
+import {
+  isUniqueViolation,
+  redactQueryError,
+  queryErrorDiagnostics,
+} from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { postgresTextSchema } from "@/lib/text-schema";
@@ -193,7 +197,7 @@ async function enqueuePostCommitEmbed(
     log.warn(
       {
         ownerKind: owner.kind,
-        err: error instanceof Error ? error.message : String(error),
+        ...queryErrorDiagnostics(error),
       },
       `[KnowledgeDirect.${operation}] failed to enqueue post-commit knowledge embed job`,
     );

@@ -49,6 +49,7 @@ export async function seedRun(
     id?: string;
     status?: string;
     runKind?: "flow" | "scratch" | "agent";
+    createdByUserId?: string;
     agentWorkspace?: "none" | "repo_read" | "worktree";
     localPackageId?: string;
     contextMounts?: ContextMountSnapshot[];
@@ -70,28 +71,111 @@ export async function seedRun(
   // migration 0171 is what surfaced it; the next column on `runs` would do the
   // same. Naming the columns makes this helper depend on the columns it uses
   // rather than on every column the schema happens to declare.
-  await db.execute(sql`
-    INSERT INTO runs (
-      id, project_id, run_kind, status, flow_version, flow_revision,
-      agent_workspace, local_package_id, context_mounts, root_run_id,
-      workspace_mode, execution_data_plane_mode
-    ) VALUES (
-      ${runId},
-      ${input.projectId || null},
-      ${input.runKind ?? "scratch"},
-      ${input.status ?? "Running"},
-      'scratch',
-      'manual',
-      ${input.agentWorkspace ?? null},
-      ${input.localPackageId ?? null},
-      ${input.contextMounts ? JSON.stringify(input.contextMounts) : null}::jsonb,
-      ${input.rootRunId ?? null},
-      ${input.workspaceMode ?? null},
-      ${input.executionDataPlaneMode ?? "canonical_events_v1"}
-    )
-  `);
+  if (input.createdByUserId !== undefined) {
+    await db.execute(sql`
+      INSERT INTO runs (
+        id, project_id, run_kind, status, flow_version, flow_revision,
+        created_by_user_id, agent_workspace, local_package_id, context_mounts,
+        root_run_id, workspace_mode, execution_data_plane_mode
+      ) VALUES (
+        ${runId},
+        ${input.projectId || null},
+        ${input.runKind ?? "scratch"},
+        ${input.status ?? "Running"},
+        'scratch',
+        'manual',
+        ${input.createdByUserId},
+        ${input.agentWorkspace ?? null},
+        ${input.localPackageId ?? null},
+        ${input.contextMounts ? JSON.stringify(input.contextMounts) : null}::jsonb,
+        ${input.rootRunId ?? null},
+        ${input.workspaceMode ?? null},
+        ${input.executionDataPlaneMode ?? "canonical_events_v1"}
+      )
+    `);
+  } else {
+    await db.execute(sql`
+      INSERT INTO runs (
+        id, project_id, run_kind, status, flow_version, flow_revision,
+        agent_workspace, local_package_id, context_mounts, root_run_id,
+        workspace_mode, execution_data_plane_mode
+      ) VALUES (
+        ${runId},
+        ${input.projectId || null},
+        ${input.runKind ?? "scratch"},
+        ${input.status ?? "Running"},
+        'scratch',
+        'manual',
+        ${input.agentWorkspace ?? null},
+        ${input.localPackageId ?? null},
+        ${input.contextMounts ? JSON.stringify(input.contextMounts) : null}::jsonb,
+        ${input.rootRunId ?? null},
+        ${input.workspaceMode ?? null},
+        ${input.executionDataPlaneMode ?? "canonical_events_v1"}
+      )
+    `);
+  }
 
   return runId;
+}
+
+export async function seedScratchRun(
+  db: NodePgDatabase,
+  input: {
+    projectId: string;
+    createdByUserId: string;
+    runId?: string;
+    visibility?: "private" | "project";
+    linkedTaskId?: string | null;
+    status?: string;
+    dialogStatus?:
+      | "Starting"
+      | "WaitingForUser"
+      | "Running"
+      | "NeedsInput"
+      | "Review"
+      | "Crashed"
+      | "Done"
+      | "Abandoned";
+    name?: string | null;
+    initialPrompt?: string;
+    repoPath?: string;
+    worktreePath?: string;
+  },
+): Promise<{ runId: string; workspaceId: string | null }> {
+  const runId = await seedRun(db, {
+    id: input.runId,
+    projectId: input.projectId,
+    runKind: "scratch",
+    status: input.status ?? "Running",
+    createdByUserId: input.createdByUserId,
+  });
+
+  await db.insert(schema.scratchRuns).values({
+    runId,
+    projectId: input.projectId,
+    name: input.name ?? null,
+    initialPrompt: input.initialPrompt ?? "seed scratch prompt",
+    baseBranch: "main",
+    baseCommit: "abc1234",
+    dialogStatus: input.dialogStatus ?? "WaitingForUser",
+    createdByUserId: input.createdByUserId,
+    visibility: input.visibility ?? "private",
+    linkedTaskId: input.linkedTaskId ?? null,
+  });
+
+  let workspaceId: string | null = null;
+
+  if (input.repoPath || input.worktreePath) {
+    workspaceId = await seedWorkspace(db, {
+      runId,
+      projectId: input.projectId,
+      parentRepoPath: input.repoPath ?? `/tmp/repo-${runId.slice(0, 8)}`,
+      worktreePath: input.worktreePath ?? `/tmp/wt-${runId.slice(0, 8)}`,
+    });
+  }
+
+  return { runId, workspaceId };
 }
 
 export async function seedWorkspace(

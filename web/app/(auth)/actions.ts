@@ -4,6 +4,15 @@ import pino from "pino";
 import { z } from "zod";
 
 import { signIn } from "@/auth";
+import {
+  getConfiguredProvider,
+  isLocalLoginEnabled,
+  isLocalRegistrationEnabled,
+} from "@/lib/auth/config";
+import {
+  POST_LOGIN_PATH,
+  sanitizeRelativeRedirect,
+} from "@/lib/auth/safe-redirect";
 import { isMaisterError } from "@/lib/errors";
 import { resolveLandingRoute } from "@/lib/navigation/landing";
 import { registerPendingUser, verifyCredentialAccount } from "@/lib/users";
@@ -19,7 +28,8 @@ const registerSchema = z.object({
   password: z.string().min(12),
 });
 
-export type RegisterError = "duplicate" | "weak" | "invalid" | "generic";
+export type RegisterError =
+  "duplicate" | "weak" | "invalid" | "registration_disabled" | "generic";
 export type RegisterResult =
   { ok: true; status: "pending" } | { ok: false; error: RegisterError };
 
@@ -28,6 +38,12 @@ export async function register(input: {
   email: string;
   password: string;
 }): Promise<RegisterResult> {
+  if (!isLocalLoginEnabled() || !isLocalRegistrationEnabled()) {
+    log.warn("register rejected: local registration disabled");
+
+    return { ok: false, error: "registration_disabled" };
+  }
+
   const parsed = registerSchema.safeParse(input);
 
   if (!parsed.success) {
@@ -79,7 +95,9 @@ export async function authenticate(
   _prev: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
-  const requestedRedirect = (formData.get("redirectTo") as string) || "/";
+  const requestedRedirect = sanitizeRelativeRedirect(
+    formData.get("redirectTo"),
+  );
   const email = String(formData.get("email") ?? "");
   const password = String(formData.get("password") ?? "");
 
@@ -118,4 +136,31 @@ export async function authenticate(
 
     throw error;
   }
+}
+
+export async function authenticateWithProvider(
+  providerId: string,
+  redirectTo = "/",
+): Promise<void> {
+  const provider = getConfiguredProvider(providerId);
+
+  if (!provider) {
+    log.warn(
+      { providerId },
+      "[action-auth.authenticateWithProvider] unknown provider requested",
+    );
+
+    return;
+  }
+
+  const safeNext = sanitizeRelativeRedirect(redirectTo);
+
+  log.info(
+    { providerId: provider.id, hasDeepLink: safeNext !== "/" },
+    "[action-auth.authenticateWithProvider] starting external provider sign-in",
+  );
+
+  await signIn(provider.id, {
+    redirectTo: `${POST_LOGIN_PATH}?next=${encodeURIComponent(safeNext)}`,
+  });
 }

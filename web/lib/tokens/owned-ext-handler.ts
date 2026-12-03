@@ -21,6 +21,7 @@ export type OwnedExtOptions = Readonly<{
   resolveScopeLabel?: (context: OwnedExtCtx) => Promise<string>;
   endpoint: string;
   method: string;
+  successAuditInWork?: true;
   admitInstallation?: true;
   admitLibrarian?: true;
   admitSpaceLibrarian?: true;
@@ -81,18 +82,19 @@ export async function handleOwnedExt(
   } catch (error) {
     response = onError(error);
   }
-  await recordRequiredTokenAudit(
-    {
-      ...tokenAuditIdentity(actor),
-      projectId: actor.projectId,
-      scopeUsed: scopeLabel,
-      endpoint: options.endpoint,
-      method: options.method,
-      result: response.status < 400 ? "ok" : "error",
-      statusCode: response.status,
-    },
-    db,
-  );
+  if (!options.successAuditInWork || response.status >= 400)
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId: actor.projectId,
+        scopeUsed: scopeLabel,
+        endpoint: options.endpoint,
+        method: options.method,
+        result: response.status < 400 ? "ok" : "error",
+        statusCode: response.status,
+      },
+      db,
+    );
   await bumpTokenLastUsed(actor.tokenId, db);
 
   return response;

@@ -45,6 +45,7 @@ import {
 } from "@/lib/brain/injected-memory-read";
 import {
   createDirectKnowledgeRecord,
+  updateDirectKnowledgeRecord,
   updateKnowledgeFreshness,
 } from "@/lib/brain/knowledge-direct";
 import { captureKnowledgeSource } from "@/lib/brain/knowledge-source-capture";
@@ -573,6 +574,37 @@ describe("Task 16: Live-RBAC loadInjectedMemoryForViewer, Run Memory Context API
     );
 
     expect(staleItem.statusBadge).toBe("stale");
+    expect(staleItem.excerpt).toBe("Old statement timeout was 30s.");
+
+    await updateDirectKnowledgeRecord(
+      database.db,
+      { kind: "user", userId: memberId },
+      noteRec.record.id,
+      {
+        expectedRevision: 1,
+        title: "Revised pool sizing rule",
+        content: "Updated after the run completed.",
+        reason: "Account for the new database",
+        idempotencyKey: `edit_${randomUUID()}`,
+      },
+    );
+    const history = await loadRunInjectedMemoryForViewer(
+      database.db,
+      memberId,
+      runId,
+    );
+    const injectedNote = history.blocks
+      .find((block) => block.snapshotId === ambientSnapId)
+      ?.items.find(
+        (item) => !item.masked && item.recordId === noteRec.record.id,
+      );
+
+    expect(injectedNote).toMatchObject({
+      title: "Pool sizing rule",
+      excerpt: "Keep PgBouncer pool size below Postgres max_connections.",
+      recordRevision: 1,
+      canMarkStale: false,
+    });
 
     // Member (non-admin) can Mark stale on procedure, CANNOT direct-edit procedure
     const procItem = ambientBlock.items.find(
@@ -1243,6 +1275,17 @@ Inspect the target stand carefully.
     // Ensure ZERO secret strings appear anywhere in serialized output
     const serialized = JSON.stringify({ afterRun, afterLib });
 
+    for (const privateId of [
+      companyRec.record.id,
+      projectRec.record.id,
+      chunkId,
+      personalId,
+      vaultInfo.vaultId,
+      vaultInfo.noteId,
+      vaultInfo.revisionId,
+    ]) {
+      expect(serialized).not.toContain(privateId);
+    }
     expect(serialized).not.toContain("SECRET_COMPANY_TITLE");
     expect(serialized).not.toContain("SECRET_COMPANY_EXCERPT");
     expect(serialized).not.toContain("SECRET_PROJECT_TITLE");
@@ -1712,9 +1755,7 @@ Inspect the target stand carefully.
 
     expect(snapBlock).toBeDefined();
     assertMaskedZeroLeak(
-      snapBlock.items.find(
-        (i: { itemKey: string }) => i.itemKey === companyKey,
-      ),
+      snapBlock.items.find((i: { scope: string }) => i.scope === "company"),
       "company",
       "company_access_revoked",
     );
@@ -1736,6 +1777,7 @@ Inspect the target stand carefully.
 
     const serialized = JSON.stringify(body);
 
+    expect(serialized).not.toContain(companyKey);
     expect(serialized).not.toContain("SECRET_GOVERNED_COMPANY");
     expect(serialized).not.toContain("SECRET_GOVERNED_VAULT_BODY");
 

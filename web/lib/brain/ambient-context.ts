@@ -872,7 +872,10 @@ export async function assembleAmbientMemoryContext(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    const work = (async (): Promise<AmbientMemoryBundle> => {
+    const work = (async (): Promise<{
+      bundle: AmbientMemoryBundle;
+      persist: boolean;
+    }> => {
       const schemaApplied = await isBrainSchemaApplied(input.db);
       const maxFacts = Math.max(
         1,
@@ -904,7 +907,7 @@ export async function assembleAmbientMemoryContext(
           } catch (err) {
             if (!isMaisterError(err) || err.code !== "CONFIG") {
               log.warn(
-                { err: err instanceof Error ? err.message : String(err) },
+                { code: isMaisterError(err) ? err.code : "UNKNOWN" },
                 "[AmbientContext.assemble] failed loading embedding client; degrading to lexical-only",
               );
             }
@@ -1299,14 +1302,17 @@ export async function assembleAmbientMemoryContext(
           "[AmbientContext.assemble] no qualifying ambient facts",
         );
 
-        return emptyBundle({
-          surface,
-          retrievalMode,
-          embeddingModel,
-          query: boundedQuery,
-          skippedReason:
-            candidates.length > 0 ? "below_floor_or_budget" : "no_matches",
-        });
+        return {
+          persist: false,
+          bundle: emptyBundle({
+            surface,
+            retrievalMode,
+            embeddingModel,
+            query: boundedQuery,
+            skippedReason:
+              candidates.length > 0 ? "below_floor_or_budget" : "no_matches",
+          }),
+        };
       }
 
       const scopeCounts = scopeCountsOf(formatted.includedFacts);
@@ -1333,54 +1339,22 @@ export async function assembleAmbientMemoryContext(
       const effectiveRetrievalMode: RetrievalMode =
         effectiveEmbeddingModel !== null ? "hybrid" : "lexical-only";
 
-      const shouldPersist = input.persistSnapshot !== false;
-      const snapshotId =
-        shouldPersist && schemaApplied
-          ? await persistAmbientSnapshot(input.db, {
-              anchor: input.anchor,
-              actor: input.actor,
-              query: boundedQuery,
-              qHash,
-              retrievalMode: effectiveRetrievalMode,
-              embeddingModel: effectiveEmbeddingModel,
-              returnedItems,
-              renderedChars: formatted.renderedChars,
-              scopeCounts,
-            })
-          : null;
-
-      log.info(
-        {
-          surface,
-          runId: "runId" in input.anchor ? input.anchor.runId : null,
-          turnId:
-            input.anchor.surface === "librarian"
-              ? input.anchor.librarianTurnId
-              : input.anchor.surface === "space_discussion"
-                ? input.anchor.spaceDiscussionTurnId
-                : null,
-          factCount: formatted.includedFacts.length,
-          renderedChars: formatted.renderedChars,
-          retrievalMode: effectiveRetrievalMode,
-          snapshotId,
-          durationMs: Date.now() - startedAt,
-        },
-        "[AmbientContext.assemble] ambient memory bundle assembled",
-      );
-
       return {
-        surface,
-        retrievalMode: effectiveRetrievalMode,
-        embeddingModel: effectiveEmbeddingModel,
-        query: boundedQuery,
-        queryHash: qHash,
-        facts: formatted.includedFacts,
-        promptBlock: formatted.promptBlock,
-        renderedChars: formatted.renderedChars,
-        scopeCounts,
-        restrictions,
-        returnedItems,
-        snapshotId,
+        persist: input.persistSnapshot !== false && schemaApplied,
+        bundle: {
+          surface,
+          retrievalMode: effectiveRetrievalMode,
+          embeddingModel: effectiveEmbeddingModel,
+          query: boundedQuery,
+          queryHash: qHash,
+          facts: formatted.includedFacts,
+          promptBlock: formatted.promptBlock,
+          renderedChars: formatted.renderedChars,
+          scopeCounts,
+          restrictions,
+          returnedItems,
+          snapshotId: null,
+        },
       };
     })();
 
@@ -1390,16 +1364,59 @@ export async function assembleAmbientMemoryContext(
       }, limits.timeoutMs);
     });
 
-    work.catch(() => {});
+    const { bundle, persist } = await Promise.race([work, timeoutPromise]);
 
-    return await Promise.race([work, timeoutPromise]);
+    // Once persistence starts, report its actual outcome even if the retrieval deadline elapses.
+    if (timer) clearTimeout(timer);
+    if (bundle.facts.length === 0) return bundle;
+
+    const snapshotId = persist
+      ? await persistAmbientSnapshot(input.db, {
+          anchor: input.anchor,
+          actor: input.actor,
+          query: bundle.query,
+          qHash: bundle.queryHash,
+          retrievalMode: bundle.retrievalMode,
+          embeddingModel: bundle.embeddingModel,
+          returnedItems: bundle.returnedItems,
+          renderedChars: bundle.renderedChars,
+          scopeCounts: bundle.scopeCounts,
+        })
+      : null;
+
+    log.info(
+      {
+        surface,
+        runId: "runId" in input.anchor ? input.anchor.runId : null,
+        turnId:
+          input.anchor.surface === "librarian"
+            ? input.anchor.librarianTurnId
+            : input.anchor.surface === "space_discussion"
+              ? input.anchor.spaceDiscussionTurnId
+              : null,
+        factCount: bundle.facts.length,
+        renderedChars: bundle.renderedChars,
+        retrievalMode: bundle.retrievalMode,
+        snapshotId,
+        durationMs: Date.now() - startedAt,
+      },
+      "[AmbientContext.assemble] ambient memory bundle assembled",
+    );
+
+    return { ...bundle, snapshotId };
   } catch (err) {
     lastFailureAtMs = nowMs;
+    const reason =
+      err instanceof Error && err.message === "AMBIENT_CONTEXT_TIMEOUT"
+        ? "timeout"
+        : "error";
+
     log.warn(
       {
         surface,
         runId: "runId" in input.anchor ? input.anchor.runId : null,
-        reason: err instanceof Error ? err.message : String(err),
+        reason,
+        code: isMaisterError(err) ? err.code : undefined,
         durationMs: Date.now() - startedAt,
       },
       "[AmbientContext.assemble] fail-open on ambient memory error",
@@ -1410,10 +1427,7 @@ export async function assembleAmbientMemoryContext(
       retrievalMode: "lexical-only",
       embeddingModel: null,
       query: boundedQuery,
-      skippedReason:
-        err instanceof Error && err.message === "AMBIENT_CONTEXT_TIMEOUT"
-          ? "timeout"
-          : "error",
+      skippedReason: reason,
     });
   } finally {
     if (timer) clearTimeout(timer);

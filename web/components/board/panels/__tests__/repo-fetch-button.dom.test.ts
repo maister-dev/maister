@@ -8,20 +8,27 @@ import { RepoFetchButton } from "@/components/board/panels/repo-fetch-button";
 import { RepoFilesPanel } from "@/components/board/panels/repo-files-panel";
 import en from "@/messages/en.json";
 
-const { refresh, success, error, localBranchHead } = vi.hoisted(() => ({
-  refresh: vi.fn(),
-  success: vi.fn(),
-  error: vi.fn(),
-  localBranchHead: vi.fn(),
-}));
+const { refresh, success, error, resolveVisibleProjectBase } = vi.hoisted(
+  () => ({
+    refresh: vi.fn(),
+    success: vi.fn(),
+    error: vi.fn(),
+    resolveVisibleProjectBase: vi.fn(),
+  }),
+);
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh }),
   usePathname: () => "/projects/course",
   useSearchParams: () => new URLSearchParams(),
 }));
-vi.mock("@/lib/authz", () => ({ requireProjectAction: vi.fn() }));
-vi.mock("@/lib/worktree", () => ({ localBranchHead }));
+vi.mock("@/lib/authz", () => ({
+  requireProjectAction: vi.fn(async () => ({ user: { id: "user-1" } })),
+}));
+vi.mock("@/lib/db/client", () => ({ getDb: vi.fn() }));
+vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
+  resolveVisibleProjectBase,
+}));
 vi.mock("@/components/feedback/feedback-provider", () => ({
   useFeedback: () => ({ success, error }),
 }));
@@ -89,7 +96,7 @@ describe("repository update feedback", () => {
 
     vi.stubGlobal("fetch", fetchMock);
     const renderPanel = async (revision: string): Promise<void> => {
-      localBranchHead.mockResolvedValue(revision);
+      resolveVisibleProjectBase.mockResolvedValue(revision);
       const panel = await RepoFilesPanel({
         slug: "course",
         projectId: "project-1",

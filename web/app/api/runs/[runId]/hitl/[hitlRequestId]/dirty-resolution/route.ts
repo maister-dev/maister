@@ -1,11 +1,19 @@
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
+
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -57,17 +65,27 @@ export async function POST(
   const { runId, hitlRequestId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
     const db = getDb() as unknown as { select: any };
     const runRows = await db.select().from(runs).where(eq(runs.id, runId));
     const run = runRows[0];
 
     if (!run) {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      throw unavailableScratchRun();
     }
 
-    await requireProjectAction(run.projectId, "answerHitl");
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(
+        db as unknown as ExecutionDb,
+        runId,
+        user.id,
+        "answerHitl",
+        { authMode: "session" },
+      );
+    } else {
+      await requireProjectAction(run.projectId, "answerHitl");
+    }
 
     const parsed = bodySchema.safeParse(await req.json().catch(() => null));
 
@@ -94,6 +112,9 @@ export async function POST(
       committed: result.committed,
     });
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
     if (isMaisterError(err)) {
       log.warn(
         { runId, hitlRequestId, code: err.code, message: err.message },

@@ -4,8 +4,10 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getProjectBySlug } from "@/lib/queries/project";
+import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 import { listTree, repoRelPathSchema } from "@/lib/worktree";
 
 const log = pino({
@@ -35,6 +37,10 @@ function httpStatusForCode(code: string): number {
 
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
+    if (err.details?.reason === "project_git_source_unavailable") {
+      return NextResponse.json({ message: "not found" }, { status: 404 });
+    }
+
     return NextResponse.json(
       { code: err.code, message: err.message },
       { status: httpStatusForCode(err.code) },
@@ -57,7 +63,7 @@ export async function GET(
   const { slug } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
     const project = await getProjectBySlug(slug);
 
@@ -79,7 +85,15 @@ export async function GET(
 
     const tree = await listTree({
       repo: project.repoPath,
-      ref,
+      ref: await resolveVisibleProjectBase(
+        {
+          db: getDb(),
+          projectId: project.id,
+          repoPath: project.repoPath,
+          viewerUserId: user.id,
+        },
+        ref,
+      ),
       dir: path,
     });
 

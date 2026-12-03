@@ -27,8 +27,11 @@ export async function registerNodeRuntime(): Promise<void> {
   const { assertSupportedNode } = await import("../runtime/node-version");
 
   assertSupportedNode(process.versions.node);
-  const { eventIngestBatchRows, initializeEventStreamLagConfig } =
-    await import("@/lib/instance-config");
+  const {
+    eventIngestBatchRows,
+    humanHitlSessionOnly,
+    initializeEventStreamLagConfig,
+  } = await import("@/lib/instance-config");
 
   const { readSchedulerClockStatus } =
     await import("@/lib/scheduler/timer-config");
@@ -39,6 +42,7 @@ export async function registerNodeRuntime(): Promise<void> {
   // would throw from `startSchedulerTimer()` far below — after the durable
   // workers are already running.
   initializeEventStreamLagConfig();
+  humanHitlSessionOnly();
   eventIngestBatchRows();
   readSchedulerClockStatus();
   const { maximumWaitSeconds } = await import("@/lib/waits/config");
@@ -53,6 +57,19 @@ export async function registerNodeRuntime(): Promise<void> {
   // ADR-185 D17: a garbage librarian budget refuses boot with CONFIG, and the
   // resolved numbers are logged once.
   librarianConfig();
+
+  // ADR-231: validate external auth provider configuration and token encryption
+  // key at boot so conflicting or malformed OIDC/OAuth2 env fails closed before
+  // serving traffic.
+  const { loadAuthConfig } = await import("@/lib/auth/config");
+  const authConfig = loadAuthConfig();
+
+  if (authConfig.providers.length > 0) {
+    const { validateTokenEncryptionKey } =
+      await import("@/lib/auth/token-crypto");
+
+    validateTokenEncryptionKey();
+  }
 
   // Migration-drift guard (2026-06-25 Studio crash): a journal migration that
   // never reached this DB — silently skipped by db:migrate on an out-of-order

@@ -506,7 +506,7 @@ describe("scratch HITL operator feedback", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) =>
-        url.endsWith("/run-1")
+        url.endsWith("/run-1?messageLimit=100")
           ? new Promise<Response>((resolve) => {
               settleOld = resolve;
             })

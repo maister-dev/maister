@@ -470,13 +470,14 @@ describe("createAdminUser (integration)", () => {
       status: "pending",
     });
 
-    expect(res.tempPassword.length).toBeGreaterThanOrEqual(12);
+    expect(res.tempPassword).not.toBeNull();
+    expect(res.tempPassword!.length).toBeGreaterThanOrEqual(12);
 
     const row = await userByEmail("gen.create@example.com");
 
     expect(row.accountStatus).toBe("pending");
     await expect(
-      verifyPassword(res.tempPassword, row.passwordHash),
+      verifyPassword(res.tempPassword!, row.passwordHash),
     ).resolves.toBe(true);
   });
 
@@ -809,5 +810,400 @@ describe("listAdminUsers + countAdminUsers pagination (integration)", () => {
 
     expect(ids.size).toBe(5);
     expect(page1.every((u) => !("passwordHash" in u))).toBe(true);
+  });
+});
+
+describe("getUserAuthSummary & OIDC-only password guard (T17)", () => {
+  it("distinguishes local-only, OIDC-only, and hybrid accounts without leaking secrets", async () => {
+    const localUser = await usersApi.createAdminUser({
+      adminUserId: "usr_bootstrap_admin",
+      name: "Local Only",
+      email: `local-${randomUUID().slice(0, 8)}@example.com`,
+      role: "member",
+      status: "active",
+      password: "LocalPassword1234!",
+    });
+
+    const oidcOnlyId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: oidcOnlyId,
+      name: "OIDC Only",
+      email: `oidc-only-${oidcOnlyId.slice(0, 8)}@example.com`,
+      passwordHash: null,
+      role: "member",
+      accountStatus: "active",
+      roleManagedByProvider: "keycloak",
+      lastAuthProvider: "keycloak",
+    });
+    await db.insert(schema.accounts).values({
+      userId: oidcOnlyId,
+      type: "oidc",
+      provider: "keycloak",
+      providerAccountId: `sub-${oidcOnlyId}`,
+      access_token: "enc:v1:secret-cipher",
+      id_token: "enc:v1:id-cipher",
+      providerEmail: "oidc-only@example.com",
+      lastSyncedAt: new Date(),
+    });
+
+    const hybridId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: hybridId,
+      name: "Hybrid User",
+      email: `hybrid-${hybridId.slice(0, 8)}@example.com`,
+      passwordHash: "hashed-pw",
+      role: "member",
+      accountStatus: "active",
+      lastAuthProvider: "keycloak",
+    });
+    await db.insert(schema.accounts).values({
+      userId: hybridId,
+      type: "oidc",
+      provider: "keycloak",
+      providerAccountId: `sub-${hybridId}`,
+      providerEmail: "hybrid@example.com",
+      lastSyncedAt: new Date(),
+    });
+
+    const localSummary = await usersApi.getUserAuthSummary(localUser.id);
+    const oidcSummary = await usersApi.getUserAuthSummary(oidcOnlyId);
+    const hybridSummary = await usersApi.getUserAuthSummary(hybridId);
+
+    expect(localSummary).toMatchObject({
+      hasLocalPassword: true,
+      linkedProviders: [],
+      roleManagedByProvider: null,
+    });
+    expect(JSON.stringify(localSummary)).not.toContain("passwordHash");
+
+    expect(oidcSummary).toMatchObject({
+      hasLocalPassword: false,
+      roleManagedByProvider: "keycloak",
+      linkedProviders: [
+        expect.objectContaining({
+          providerId: "keycloak",
+          providerEmail: "oidc-only@example.com",
+        }),
+      ],
+    });
+    expect(JSON.stringify(oidcSummary)).not.toContain("enc:v1:");
+
+    expect(hybridSummary).toMatchObject({
+      hasLocalPassword: true,
+      linkedProviders: [
+        expect.objectContaining({
+          providerId: "keycloak",
+          providerEmail: "hybrid@example.com",
+        }),
+      ],
+    });
+  });
+
+  it("refuses self-service password change for OIDC-only accounts and when local login is disabled", async () => {
+    const oidcOnlyId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: oidcOnlyId,
+      name: "OIDC No Password",
+      email: `oidc-nopw-${oidcOnlyId.slice(0, 8)}@example.com`,
+      passwordHash: null,
+      role: "member",
+      accountStatus: "active",
+    });
+
+    await expect(
+      usersApi.changeOwnLocalPassword(oidcOnlyId, "NewSecurePassword123!"),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "oidc_only_account" },
+    });
+
+    const [unchanged] = await db
+      .select({ passwordHash: schema.users.passwordHash })
+      .from(schema.users)
+      .where(eq(schema.users.id, oidcOnlyId));
+
+    expect(unchanged.passwordHash).toBeNull();
+
+    // Local user blocked when MAISTER_AUTH_LOCAL_ENABLED=false
+    const localUser = await usersApi.createAdminUser({
+      adminUserId: "usr_bootstrap_admin",
+      name: "Local Blocked",
+      email: `local-blk-${randomUUID().slice(0, 8)}@example.com`,
+      role: "member",
+      status: "active",
+      password: "OldSecurePassword123!",
+    });
+
+    const { resetAuthConfigCache } = await import("@/lib/auth/config");
+    const prevLocal = process.env.MAISTER_AUTH_LOCAL_ENABLED;
+    const prevProviders = process.env.MAISTER_AUTH_PROVIDERS;
+
+    process.env.MAISTER_AUTH_LOCAL_ENABLED = "false";
+    process.env.MAISTER_AUTH_PROVIDERS = JSON.stringify([
+      {
+        id: "keycloak",
+        kind: "oidc",
+        name: "Keycloak",
+        issuer: "https://idp.example.com/realms/maister",
+        clientId: "maister-web",
+        clientSecret: "kc-secret",
+      },
+    ]);
+    resetAuthConfigCache();
+
+    try {
+      await expect(
+        usersApi.changeOwnLocalPassword(localUser.id, "NewSecurePassword123!"),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "local_auth_disabled" },
+      });
+    } finally {
+      if (prevLocal === undefined) {
+        delete process.env.MAISTER_AUTH_LOCAL_ENABLED;
+      } else {
+        process.env.MAISTER_AUTH_LOCAL_ENABLED = prevLocal;
+      }
+      if (prevProviders === undefined) {
+        delete process.env.MAISTER_AUTH_PROVIDERS;
+      } else {
+        process.env.MAISTER_AUTH_PROVIDERS = prevProviders;
+      }
+      resetAuthConfigCache();
+    }
+  });
+});
+
+describe("admin IdP-managed user guards & listAdminUsers providers (T18)", () => {
+  it("blocks role edit while provider is active sync_on_login and blocks password reset for OIDC-only user, while allowing Disable/Activate", async () => {
+    const { resetAuthConfigCache } = await import("@/lib/auth/config");
+    const userId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: userId,
+      name: "Synced OIDC Member",
+      email: `synced-admin-${userId.slice(0, 8)}@example.com`,
+      passwordHash: null,
+      role: "member",
+      accountStatus: "active",
+      roleManagedByProvider: "keycloak",
+      lastAuthProvider: "keycloak",
+    });
+    await db.insert(schema.accounts).values({
+      userId,
+      type: "oidc",
+      provider: "keycloak",
+      providerAccountId: `sub-${userId}`,
+    });
+
+    const prevProviders = process.env.MAISTER_AUTH_PROVIDERS;
+
+    process.env.MAISTER_AUTH_PROVIDERS = JSON.stringify([
+      {
+        id: "keycloak",
+        kind: "oidc",
+        name: "Keycloak",
+        issuer: "https://idp.example.com/realms/maister",
+        clientId: "maister-web",
+        clientSecret: "kc-secret",
+        roleSyncMode: "sync_on_login",
+        roleMap: { member: ["maister-member"] },
+      },
+    ]);
+    resetAuthConfigCache();
+
+    try {
+      const listed = await usersApi.listAdminUsers({
+        q: `synced-admin-${userId.slice(0, 8)}`,
+      });
+
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({
+        id: userId,
+        hasLocalPassword: false,
+        providers: ["keycloak"],
+        roleManagedByProvider: "keycloak",
+        isRoleIdpManaged: true,
+      });
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          role: "admin",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_role_idp_managed" },
+      });
+
+      // Two-request lock-bypass regression: sending the unchanged current role
+      // MUST NOT clear roleManagedByProvider; a subsequent role edit must still fail.
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          role: "member",
+          name: "Keycloak User Renamed",
+        }),
+      ).resolves.toBeUndefined();
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          role: "admin",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_role_idp_managed" },
+      });
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          password: "ResetPassword1234!",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_password_idp_managed" },
+      });
+
+      const summary = await usersApi.getUserAuthSummary(userId);
+
+      expect(summary.roleManagedByProvider).toBe("keycloak");
+      expect(summary.roleManagedByProviderName).toBe("Keycloak");
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          mustChangePassword: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_password_idp_managed" },
+      });
+
+      // Clearing stale mustChangePassword: false on an OIDC-only user MUST succeed
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          mustChangePassword: false,
+        }),
+      ).resolves.toBeUndefined();
+
+      // In SSO-only mode, createAdminUser omits passwordHash and mustChangePassword
+      const prevLocal = process.env.MAISTER_AUTH_LOCAL_ENABLED;
+
+      try {
+        process.env.MAISTER_AUTH_LOCAL_ENABLED = "false";
+        resetAuthConfigCache();
+
+        const localAdmin = await userByEmail("admin@maister.local");
+
+        for (const passwordEdit of [
+          { password: "ResetPassword1234!" },
+          { mustChangePassword: true },
+          { mustChangePassword: false },
+        ]) {
+          await expect(
+            usersApi.updateAdminUser({
+              adminUserId: "usr_bootstrap_admin",
+              targetUserId: "usr_bootstrap_admin",
+              ...passwordEdit,
+            }),
+          ).rejects.toMatchObject({
+            code: "PRECONDITION",
+            details: { reason: "local_auth_disabled" },
+          });
+        }
+
+        expect(await userByEmail("admin@maister.local")).toMatchObject({
+          passwordHash: localAdmin.passwordHash,
+          mustChangePassword: localAdmin.mustChangePassword,
+        });
+
+        const preProvisioned = await usersApi.createAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          name: "Pre-provisioned SSO User",
+          email: "pre-sso@example.com",
+          role: "member",
+          status: "active",
+        });
+
+        expect(preProvisioned.tempPassword).toBeNull();
+        const [preRow] = await db
+          .select({
+            passwordHash: schema.users.passwordHash,
+            mustChangePassword: schema.users.mustChangePassword,
+          })
+          .from(schema.users)
+          .where(eq(schema.users.id, preProvisioned.id));
+
+        expect(preRow).toEqual({
+          passwordHash: null,
+          mustChangePassword: false,
+        });
+      } finally {
+        if (prevLocal === undefined) {
+          delete process.env.MAISTER_AUTH_LOCAL_ENABLED;
+        } else {
+          process.env.MAISTER_AUTH_LOCAL_ENABLED = prevLocal;
+        }
+        resetAuthConfigCache();
+      }
+
+      // Local Disable and Activate MUST still work!
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          status: "disabled",
+        }),
+      ).resolves.toBeUndefined();
+
+      await expect(
+        usersApi.updateAdminUser({
+          adminUserId: "usr_bootstrap_admin",
+          targetUserId: userId,
+          status: "active",
+        }),
+      ).resolves.toBeUndefined();
+    } finally {
+      if (prevProviders === undefined) {
+        delete process.env.MAISTER_AUTH_PROVIDERS;
+      } else {
+        process.env.MAISTER_AUTH_PROVIDERS = prevProviders;
+      }
+      resetAuthConfigCache();
+    }
+
+    // Once provider removed from config, role edit succeeds and clears stale roleManagedByProvider
+    await expect(
+      usersApi.updateAdminUser({
+        adminUserId: "usr_bootstrap_admin",
+        targetUserId: userId,
+        role: "viewer",
+      }),
+    ).resolves.toBeUndefined();
+
+    const [updatedRow] = await db
+      .select({
+        role: schema.users.role,
+        roleManagedByProvider: schema.users.roleManagedByProvider,
+      })
+      .from(schema.users)
+      .where(eq(schema.users.id, userId));
+
+    expect(updatedRow).toEqual({
+      role: "viewer",
+      roleManagedByProvider: null,
+    });
   });
 });

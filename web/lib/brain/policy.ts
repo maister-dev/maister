@@ -14,7 +14,7 @@ export const BRAIN_POLICY = {
   // Sub-project B: indexed chunks fill only leftover ambient slots.
   ambientIndexedMax: 2,
   ambientIndexedMinScore: 0.25,
-  // ADR-232 bounded ambient prompt-plane defaults and RRF floor.
+  // ADR-234 bounded ambient prompt-plane defaults and RRF floor.
   ambientDefaultMaxChars: 6000,
   ambientDefaultTimeoutMs: 1500,
   ambientMaxFacts: 8,

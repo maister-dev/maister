@@ -1,8 +1,9 @@
 import "server-only";
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import pino from "pino";
 
+import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import {
@@ -19,43 +20,6 @@ const log = pino({
   name: "api-scratch-runs",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-    case "ACCOUNT_INACTIVE":
-      return 403;
-    case "CONFIG":
-      return 400;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "EXECUTOR_UNAVAILABLE":
-      return 503;
-    default:
-      return 500;
-  }
-}
-
-function errorResponse(err: unknown): NextResponse {
-  if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
-    );
-  }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ err: message }, "POST /api/scratch-runs unhandled error");
-
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
 
 function frameErrorFor(err: unknown): { code: string; message: string } {
   if (isMaisterError(err)) return { code: err.code, message: err.message };
@@ -92,14 +56,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       "POST /api/scratch-runs parsed request",
     );
   } catch (err) {
-    if (isMaisterError(err) && err.code === "PRECONDITION") {
-      log.warn(
-        { code: err.code, message: err.message },
-        "POST /api/scratch-runs rejected",
-      );
-    }
-
-    return errorResponse(err);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "POST /api/scratch-runs",
+    });
   }
 
   const gen = launchScratchRunStaged(
@@ -114,14 +74,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   try {
     first = await gen.next();
   } catch (err) {
-    if (isMaisterError(err) && err.code === "PRECONDITION") {
-      log.warn(
-        { code: err.code, message: err.message },
-        "POST /api/scratch-runs rejected",
-      );
-    }
-
-    return errorResponse(err);
+    return scratchRouteErrorResponse(err, {
+      log,
+      route: "POST /api/scratch-runs",
+    });
   }
 
   const encoder = new TextEncoder();

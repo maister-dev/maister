@@ -26,8 +26,14 @@ the shared filter bar applies selections immediately and debounces name or
 email searches by 300 ms. Changes preserve the page size and start at the first
 page. Clear filters appears when a filter is active, resets all filters, and
 keeps the page size. An out-of-range page shows the last matching page. Account
-creation displays the temporary password once and offers a copy action. Edit
+creation displays the temporary password once and offers a copy action in
+local and hybrid mode. SSO-only mode creates the user without a password. Edit
 shows identity, role, status, optional password reset, and project membership.
+For externally federated accounts (Implemented — [ADR-231](../decisions/adr-231.md)),
+rows display linked provider chips and a "Synced by `<Provider>`" indicator;
+the global role selector is locked while managed by an active `sync_on_login`
+provider, and password reset controls are hidden for OIDC-only accounts
+(`password_hash IS NULL`), while Activate/Disable controls remain available.
 
 ## States
 

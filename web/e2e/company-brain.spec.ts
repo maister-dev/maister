@@ -940,7 +940,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(surface.getByText("Confirmed", { exact: true })).toBeVisible();
   const recordUrl = page.url();
 
-  await page.goto("/knowledge?limit=1");
+  await page.goto("/knowledge?cursor=invalid&page=invalid&limit=1");
   const search = surface.getByRole("searchbox", {
     name: "Search knowledge",
     exact: true,
@@ -950,7 +950,9 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(page).toHaveURL(
     (url) =>
       url.searchParams.get("q") === title &&
-      url.searchParams.get("limit") === "1",
+      url.searchParams.get("limit") === "1" &&
+      !url.searchParams.has("page") &&
+      !url.searchParams.has("cursor"),
   );
   await expect(
     surface.getByRole("link", { name: title, exact: true }),
@@ -981,13 +983,14 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .click();
   await expect(page).toHaveURL(
     (url) =>
-      !url.searchParams.has("q") && url.searchParams.get("limit") === "1",
+      !url.searchParams.has("q") &&
+      !url.searchParams.has("confirmation") &&
+      url.searchParams.get("limit") === "1",
   );
-  await page.goto("/knowledge?cursor=invalid&limit=1");
+  await page.goto("/knowledge/reviews?kind=knowledge&cursor=invalid");
   await surface.getByRole("link", { name: "First page", exact: true }).click();
   await expect(page).toHaveURL(
-    (url) =>
-      !url.searchParams.has("cursor") && url.searchParams.get("limit") === "1",
+    "/knowledge/reviews?kind=knowledge#knowledge-memory",
   );
   await page.goto("/knowledge/proposals?status=accepted");
   await expect(page).toHaveURL(
@@ -1154,7 +1157,6 @@ test("C5-C7 browser cursor recovery preserves Knowledge and Inbox selection", as
   ]);
 
   const cases = [
-    ["/knowledge?q=retained&limit=1", "cursor=one&cursor=two"],
     ["/knowledge/reviews?kind=knowledge", `cursor=${"a".repeat(2049)}`],
     ["/knowledge/reviews?view=history&kind=knowledge", "cursor=one&cursor=two"],
     ["/inbox?view=history&kind=brain", `cursor=${"a".repeat(2049)}`],
