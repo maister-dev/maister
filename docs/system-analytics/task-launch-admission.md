@@ -539,6 +539,8 @@ recovery repeats durable ownership without restoring retired authority.
 
 ## Linked artifacts
 
+- [Stage D placement](execution-host-placement.md) defines the versioned request envelope. The original operation receipt remains replayable after promotion or cancellation. The authorized status resource reads the current state, and the predecessor protocol retains its existing frozen selection fields and digest.
+
 - [ADR-200](../decisions/adr-200.md), [persistence](../db/task-launch-domain.md), [preparation](agent-preparation.md).
 - [Web API](../api/web.openapi.yaml), [external API](../api/external/operations.openapi.yaml), [attention](../api/async/attention-stream.asyncapi.yaml).
 - Execution plan: `.ai-factory/plans/codex-manual-launch-triager-reliability.md`; primary tests and RED/GREEN evidence are recorded there.

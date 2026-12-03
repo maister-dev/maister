@@ -323,6 +323,8 @@ authorized and revoked read paths against the selected host.
 
 ## Linked artifacts
 
+- [Stage D channel transfers](execution-host-channel.md) use scoped bounded data delivery on either transport. Object identity, ranges and digest verification stay with the Run and its original owner. Transfer activity uses independent connections from the delivery of control operations.
+
 - [ADR-167](../decisions/adr-167.md) records object ownership and retained Stage C repository boundary.
 - [Artifacts](artifacts.md) owns artifact validity and manager-owned locator metadata.
 - [Supervisor OpenAPI](../api/supervisor.openapi.yaml) defines reserve/upload/metadata/range/delete operations.

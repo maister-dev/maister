@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 
 import { PageHeader } from "@/components/ui/page-header";
+import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
+import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
@@ -40,6 +42,7 @@ export default async function SettingsPage(): Promise<ReactElement> {
   const t = await getTranslations("settings");
   const user = await getSessionUser();
   const isAdmin = user !== null && hasActiveGlobalRole(user, "admin");
+  const personalHosts = user?.accountStatus === "active" ? await readPersonalHostInventory(getDb(), user) : null;
 
   const tools = isAdmin ? await hostToolStatus() : [];
   const diagnostics = isAdmin ? await getFreshPlatformDiagnostics() : null;
@@ -54,6 +57,7 @@ export default async function SettingsPage(): Promise<ReactElement> {
   return (
     <div className="w-full">
       <PageHeader className="mb-7" subtitle={t("sub")} title={t("title")} />
+      {personalHosts ? <PersonalExecutionHosts inventory={personalHosts} /> : null}
 
       {isAdmin ? (
         <>

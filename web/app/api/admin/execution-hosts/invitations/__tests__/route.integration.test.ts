@@ -118,6 +118,71 @@ afterAll(async () => {
   await database?.stop();
 });
 
+it("pages a scoped execution host inventory and closes its live projection on administrator demotion", async () => {
+  const { GET: list } = await import("../../route");
+  const { GET: stream } = await import("../../stream/route");
+  const { POST: drain } = await import("../../[id]/drain/route");
+  const { POST: resume } = await import("../../[id]/resume/route");
+  const origin = "https://maister.example.test";
+  vi.stubEnv("AUTH_URL", origin);
+  vi.stubEnv("AUTH_SECRET", "stage-d-inventory-fixture-secret");
+  const originalActor = randomUUID();
+  const otherAdmin = randomUUID();
+  actorId = originalActor;
+  await database.pool.query(`INSERT INTO users (id,email,role,account_status,must_change_password)
+    VALUES ($1,$1||'@test.local','admin','active',false),($2,$2||'@test.local','admin','active',false)`, [originalActor, otherAdmin]);
+  const ids = Array.from({ length: 23 }, () => randomUUID());
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    for (const [index, id] of ids.entries()) {
+      await tx.execute(sql`INSERT INTO execution_hosts (id, host_key, display_name, kind, transport, capabilities)
+        VALUES (${id}, ${`inventory-${id}`}, ${`Inventory host ${index}`}, 'outbound', '{"kind":"outbound"}',
+          '{"supervisorVersion":"old","unknownSecret":"secret fixture"}')`);
+      await tx.execute(sql`INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
+        VALUES (${id},'fixture-instance',${randomUUID()})`);
+    }
+  });
+  const root = origin + "/api/admin/execution-hosts";
+  const response = await list(new Request(root));
+  expect(response.status).toBe(200);
+  const first = await response.json();
+  expect(first.total).toBe(23);
+  expect(first.hosts).toHaveLength(20);
+  expect(JSON.stringify(first)).not.toContain("secret fixture");
+  const secondPage = `${root}?cursor=${encodeURIComponent(first.nextCursor)}`;
+  const second = await (await list(new Request(secondPage))).json();
+  expect(new Set([...first.hosts, ...second.hosts].map((host) => host.id))).toEqual(new Set(ids));
+  actorId = otherAdmin;
+  expect((await list(new Request(secondPage))).status).toBe(400);
+  actorId = originalActor;
+
+  const live = await stream(new Request(`${root}/stream`));
+  expect(live.status).toBe(200);
+  const reader = live.body?.getReader();
+  if (!reader) throw new Error("Missing inventory event stream");
+  const decoder = new TextDecoder();
+  try {
+    expect(decoder.decode((await reader.read()).value)).toContain("executionHostInventoryChanged");
+    const id = ids[0];
+    const params = { params: Promise.resolve({ id }) };
+    const change = (decision: string, revision: string) => new Request(`${root}/${id}/${decision}`, {
+      method: "POST", headers: { origin, "If-Match": `"${revision}"` },
+    });
+    expect(await (await drain(change("drain", "1"), params)).json()).toEqual({ revision: "2", draining: true });
+    expect(await (await drain(change("drain", "1"), params)).json()).toEqual({ revision: "2", draining: true });
+    expect((await resume(change("resume", "1"), params)).status).toBe(409);
+    const frame = decoder.decode((await reader.read()).value);
+    expect(frame).toContain("executionHostInventoryChanged");
+    expect(frame).not.toContain(id);
+    await database.pool.query("UPDATE users SET role='viewer' WHERE id=$1", [originalActor]);
+    expect(decoder.decode((await reader.read()).value)).toContain("scope_changed");
+    expect((await list(new Request(root))).status).toBe(403);
+  } finally {
+    await reader.cancel();
+    actorId = otherAdmin;
+  }
+}, 15_000);
+
 it("recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
   const connector = await connectorFixtureEntry();
   const { POST: issue } = await import("../route");

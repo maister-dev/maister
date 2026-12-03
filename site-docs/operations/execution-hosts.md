@@ -26,6 +26,23 @@ The host contract provides:
 - durable event replay across reconnects and restarts;
 - runtime content addressed through opaque object references.
 
+## Enrolled supervisors
+
+In an installation with enrollment enabled, open **Settings → Execution hosts**
+and give the operator the headless enrollment command and its short-lived
+invitation. Use a verified supervisor release and preserve its state across
+upgrades. The host connects outbound over port 443, preferring WSS. A proxy
+that blocks Upgrade can still carry authenticated HTTPS long polling.
+
+The inventory shows the active transport and its limitations, software build,
+execution backend, environments, and occupied and total slots. An offline host
+retains its last observed metadata. Approve repository access in the project’s
+execution host settings. A personal host also needs an offer from its owner.
+Git and runner credentials stay with the workload account. Choose **Any
+eligible supervisor** for new project Runs or choose a particular supervisor.
+Work can wait for repository verification or a free slot. After placement,
+the Run and its workspace retain the same owner.
+
 ## Event delivery and lag
 
 The supervisor writes events to durable storage before delivering them. The web
@@ -119,8 +136,8 @@ draining state on the web service with
 `MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS` and
 `MAISTER_SELECTED_EXECUTION_HOST_DRAIN=true`.
 
-One deployment supports one primary supervisor plus at most one additional
-supervisor. Give each supervisor its own `MAISTER_WORKSPACE_REPOSITORIES` map
+The static direct transport supports one primary supervisor plus one additional
+supervisor. Give each direct supervisor its own `MAISTER_WORKSPACE_REPOSITORIES` map
 (on the supervisor host) and register the additional host via
 `MAISTER_ADDITIONAL_EXECUTION_HOSTS` (on the web service):
 

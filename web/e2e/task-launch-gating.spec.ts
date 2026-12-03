@@ -74,6 +74,31 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
   });
 
+  test("saves Auto in project settings and shows a cancellable source-pending launch from the board", async ({ page }) => {
+    const selected = await createTask(page, "Wait for a supervisor", "Verify the repository before placing this Run");
+    await page.goto(`/projects/${fixture.slug}?tab=settings`);
+    await page.getByRole("button", { name: "Default placement" }).click();
+    await page.getByRole("option", { name: "Any eligible supervisor" }).click();
+    const committed = page.waitForResponse((response) => response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname.endsWith("/settings/execution-host/v2"));
+    await page.getByRole("button", { name: "Save placement" }).click();
+    expect((await committed).status()).toBe(200);
+
+    await page.goto(`/projects/${fixture.slug}`);
+    const dialog = await openLaunch(page, selected.title);
+    const accepted = page.waitForResponse((response) => response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/task-launch-intents");
+    await dialog.getByRole("button", { name: "Launch", exact: true }).click();
+    const response = await accepted;
+    expect(response.status(), await response.text()).toBe(202);
+    const receipt = await response.json();
+    expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "anyEligible" }, stateVersion: 1 });
+    await expect(dialog.getByText("Queued · waiting for repository verification")).toBeVisible();
+    expect(await launchRows(selected.taskId)).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel launch" }).click();
+    await expect(dialog.getByText("Launch cancelled", { exact: true })).toBeVisible();
+  });
+
   test("C21 replaces qualification evidence in place and guards a pending Older request", async ({
     page,
   }) => {

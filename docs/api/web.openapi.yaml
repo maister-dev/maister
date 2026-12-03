@@ -22944,7 +22944,7 @@ paths:
             text/event-stream:
               schema:
                 type: string
-              description: SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
+                description: SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
           headers:
             Location:
               description: Authorized intent status resource.
@@ -29347,7 +29347,7 @@ paths:
     get:
       operationId: stageDInventory
       summary: Read paged, admin-scoped execution-host inventory
-      description: Designed for Stage D. Requires current resource authority.
+      description: Requires an active administrator session. Cursors are scoped to that administrator.
       responses:
         "200":
           description: A snapshot of authorized host inventory
@@ -29360,6 +29360,7 @@ paths:
                   - hosts
                   - nextCursor
                   - revision
+                  - total
                 properties:
                   hosts:
                     type: array
@@ -29370,8 +29371,11 @@ paths:
                   nextCursor:
                     type: string
                     minLength: 1
-                    maxLength: 128
+                    maxLength: 512
                     nullable: true
+                  total:
+                    type: integer
+                    minimum: 0
                   revision:
                     type: string
                     pattern: ^(0|[1-9][0-9]{0,18})$
@@ -29394,7 +29398,8 @@ paths:
     get:
       operationId: stageDInventorySse
       summary: Read revision pointers or scoped reset
-      description: Designed for Stage D. Requires current resource authority.
+      description: Requires an active administrator session. Streams the current durable revision and later
+        changes. Sends a scoped reset before closing if the reader loses administrator access.
       responses:
         "200":
           description: Authorized inventory events
@@ -29561,7 +29566,7 @@ paths:
     post:
       operationId: stageDDrainHost
       summary: Drain host without reassigning accepted work
-      description: Designed for Stage D. Requires current resource authority.
+      description: Requires a same-origin administrator session and the shown inventory revision.
       responses:
         "200":
           description: Committed or original idempotent operation result
@@ -29572,10 +29577,13 @@ paths:
                 additionalProperties: false
                 required:
                   - revision
+                  - draining
                 properties:
                   revision:
                     type: string
                     pattern: ^(0|[1-9][0-9]{0,18})$
+                  draining:
+                    type: boolean
         "403":
           description: Current authority required
         "409":
@@ -29600,7 +29608,7 @@ paths:
     post:
       operationId: stageDResumeHost
       summary: Resume placement for host
-      description: Designed for Stage D. Requires current resource authority.
+      description: Requires a same-origin administrator session and the shown inventory revision.
       responses:
         "200":
           description: Committed or original idempotent operation result
@@ -29611,10 +29619,13 @@ paths:
                 additionalProperties: false
                 required:
                   - revision
+                  - draining
                 properties:
                   revision:
                     type: string
                     pattern: ^(0|[1-9][0-9]{0,18})$
+                  draining:
+                    type: boolean
         "403":
           description: Current authority required
         "409":

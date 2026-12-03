@@ -1959,6 +1959,8 @@ See [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest
 
 ### Assigned supervisor MCPs
 
+The settings below apply to trusted direct endpoints. An enrolled supervisor uses the instance's public HTTPS origin on port 443, the connector's persistent identity, and its approved project bindings. Supply the local slot limit during enrollment and use the connector's capacity and pause controls for later changes. See [supervisor installation and enrollment](supervisor.md#enroll-and-prepare-the-first-project-run).
+
 Configure the primary trusted endpoint with `MAISTER_SUPERVISOR_URL` and
 pin its stable `host.hostKey` from `GET /health` in
 `MAISTER_SELECTED_EXECUTION_HOST_KEY`. Register an additional trusted endpoint

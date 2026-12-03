@@ -49,6 +49,8 @@ headless enrollment command that reads that token from standard input and
 starts the installed service. Cancellation sends the original invitation
 revision in `If-Match`.
 
+The host inventory shows 20 rows by default with first/next navigation. The page cursor is tied to the active administrator. The inventory stream sends revision pointers. The browser refreshes the authorized page on change and removes the inventory when it receives a scope reset. Drain and resume compare the displayed enrollment revision. Revocation confirmation names the host label and host key before sending the revision-checked request.
+
 ## Layout
 
 1. The host row shows its readiness, key, boot, last contact and version.

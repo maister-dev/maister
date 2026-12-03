@@ -12,6 +12,7 @@ import type { ProjectRunOperation } from "../../../runtime/execution-host-contro
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
 
 import {
@@ -40,6 +41,7 @@ import {
 } from "@/lib/scheduler/jobs";
 import { durableWorkersHealth } from "@/lib/workers/health";
 import { occupiesExecutionHostSlot } from "./host-capacity";
+import { InvalidKeysetCursorError, parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 
 const defaultLogger = pino({
   name: "admin-execution-host-status",
@@ -56,6 +58,12 @@ const ACTIVE_SLOT_STATUSES = [
   "HumanWorking",
 ] as const;
 const ACTIVE_SLOT_RUN_KINDS = ["flow", "agent", "scratch"] as const;
+const hostPageNamespace = "admin-execution-hosts";
+const hostPageCursor = z.strictObject({
+  userId: z.string().min(1).max(256), active: z.boolean(), registeredAt: z.string().min(1).max(48), id: z.string().min(1).max(128),
+});
+type HostPageCursor = z.infer<typeof hostPageCursor>;
+type InventoryPage = Readonly<{ hosts: readonly AdminExecutionHostRow[]; nextCursor: string | null; total: number; revision: string }>;
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CURSOR = /^(0|[1-9][0-9]{0,18})$/;
@@ -81,6 +89,9 @@ type OutboundStatus = Readonly<{
   descriptor: ExecutionHostDescriptor | null;
   occupiedSlots: number;
   totalSlots: number | null;
+  revision: string;
+  ownerLabel: string | null;
+  readyProjects: number;
 }>;
 
 type HostRow = {
@@ -107,6 +118,10 @@ type HostRow = {
   observed_at: Date | string | null;
   occupied_slots: number;
   total_slots: number | null;
+  owner_label: string | null;
+  revision: string | null;
+  ready_projects: number;
+  cursor_registered_at: string;
 };
 
 type LatestObservationRow = {
@@ -206,6 +221,10 @@ export type AdminExecutionHostStatus = Readonly<{
   workers: Readonly<Record<string, DurableWorkerState>>;
   schedulerClock: SchedulerClockStatus;
   poisonCursor: Readonly<{ runId: string; consumerName: string }> | null;
+  hostNextCursor?: string | null;
+  hostPageCursor?: string | null;
+  hostTotal?: number;
+  hostInventoryRevision?: string;
 }>;
 
 export function isPanelUnavailable(value: unknown): value is AdminPanelFailure {
@@ -226,13 +245,22 @@ function rowsOf<T>(result: { rows?: unknown[] }): T[] {
   return (result.rows ?? []) as T[];
 }
 
-async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
-  const result = await db.execute(sql`
+const legacyHostCapabilities = z.object({
+  supervisorVersion: z.string().max(128).optional(), protocolVersion: z.number().int().optional(),
+  workspaceProtocol: z.array(z.number().int()).max(16).optional(),
+  adapters: z.array(z.string().max(128)).max(64).optional().catch(undefined),
+  dataPlane: z.object({ version: z.string().max(128), eventStream: z.boolean(), asyncPrompt: z.boolean(), runtimeObjects: z.boolean() }).optional(),
+});
+
+async function listHosts(db: AdminStatusDb, limit: number, after?: HostPageCursor): Promise<{ rows: HostRow[]; total: number; revision: string }> {
+  const { rows: [page] } = await db.execute<{ rows: HostRow[]; total: number; revision: string }>(sql`
+    WITH hosts AS (
     SELECT
       h.id, h.host_key, h.display_name, h.kind, h.readiness, h.readiness_reason,
       coalesce(o.boot_id, h.last_boot_id) AS last_boot_id,
       greatest(h.last_seen_at, o.observed_at, d.last_contact_at) AS last_seen_at,
-      h.capabilities, h.registered_at, h.retired_at,
+      h.capabilities, h.registered_at, h.retired_at, h.registered_at::text AS cursor_registered_at,
+      e.revision::text AS revision, owner.email AS owner_label,
       (d.closed_at IS NULL AND d.expires_at > statement_timestamp()
         AND c.state = 'active' AND e.credential_revoked_at IS NULL AND h.retired_at IS NULL
         AND (e.owner_user_id IS NULL OR owner.account_status = 'active')) IS TRUE AS connected,
@@ -242,6 +270,14 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
       d.effective_operations,
       d.mode, d.session_id, e.store_id, o.descriptor, o.observed_at,
       CASE WHEN o.owner_slots IS NOT NULL THEN least(o.owner_slots, e.slot_ceiling) END AS total_slots,
+      (SELECT count(DISTINCT readiness.project_id) FROM execution_host_project_readiness readiness
+        JOIN execution_host_project_grants grant_row ON grant_row.host_id = h.id
+          AND grant_row.project_id = readiness.project_id AND grant_row.revision = readiness.grant_revision
+          AND grant_row.revoked_at IS NULL AND grant_row.binding_ack_generation = d.generation
+        JOIN projects project ON project.id = readiness.project_id AND project.archived_at IS NULL
+          AND grant_row.source_revision = project.execution_host_source_revision::text
+        WHERE readiness.host_id = h.id AND readiness.reason IS NULL
+          AND readiness.observation_id = o.observation_id AND readiness.expires_at > statement_timestamp())::int AS ready_projects,
       CASE WHEN e.host_id IS NOT NULL THEN (
         (SELECT count(*) FROM execution_host_slot_reservations s
           JOIN execution_assignments ON execution_assignments.id = s.assignment_id
@@ -254,14 +290,23 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
     LEFT JOIN execution_host_delivery d ON d.host_id = h.id
     LEFT JOIN execution_host_credentials c ON c.host_id = d.host_id AND c.generation = d.credential_generation
     LEFT JOIN users owner ON owner.id = e.owner_user_id
+    ${after ? sql`WHERE ((h.retired_at IS NULL), h.registered_at, h.id) < (${after.active}, ${after.registeredAt}::timestamptz, ${after.id})` : sql``}
     ORDER BY (h.retired_at IS NULL) DESC, h.registered_at DESC, h.id DESC
-    LIMIT ${HOST_LIMIT}
+    LIMIT ${limit + 1})
+    SELECT coalesce(jsonb_agg(to_jsonb(hosts) ORDER BY (retired_at IS NULL) DESC, registered_at DESC, id DESC), '[]'::jsonb) AS rows,
+      (SELECT count(*)::int FROM execution_hosts) AS total,
+      (SELECT revision::text FROM execution_host_inventory_revision WHERE id='singleton') AS revision
+    FROM hosts
   `);
+  if (!page.revision) throw new MaisterError("PRECONDITION", "Execution host inventory has no revision");
+  return page;
+}
 
-  return rowsOf<HostRow>(result).map((row) => {
+function hostInventoryRow(row: HostRow): AdminExecutionHostRow {
     const missing = row.connected
       ? missingProjectRunOperations(row.effective_operations ?? [])
       : [];
+    const capabilities = legacyHostCapabilities.safeParse(row.capabilities);
     return {
       id: row.id,
       hostKey: row.host_key,
@@ -271,11 +316,8 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
       readinessReason: row.readiness_reason,
       bootId: row.last_boot_id,
       lastSeenAt: iso(row.last_seen_at),
-      version: row.descriptor?.supervisor?.release ?? (
-        typeof row.capabilities.supervisorVersion === "string"
-          ? row.capabilities.supervisorVersion
-          : null),
-      capabilities: row.capabilities,
+      version: row.descriptor?.supervisor?.release ?? capabilities.data?.supervisorVersion ?? null,
+      capabilities: capabilities.data ?? {},
       registeredAt: iso(row.registered_at)!,
       retiredAt: iso(row.retired_at),
       ...(row.kind === "outbound" ? { outbound: {
@@ -292,13 +334,46 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
         descriptor: row.descriptor,
         occupiedSlots: row.occupied_slots,
         totalSlots: row.total_slots,
+        revision: row.revision ?? "1",
+        ownerLabel: row.owner_label,
+        readyProjects: row.connected ? row.ready_projects : 0,
       } } : {}),
     };
-  });
 }
 
+export function readHostInventoryCursor(raw: string | string[] | undefined, userId: string): HostPageCursor | undefined {
+  if (raw === undefined) return undefined;
+  const cursor = typeof raw === "string" ? hostPageCursor.safeParse(parseCursorPayload(hostPageNamespace, raw)) : null;
+  if (!cursor?.success || cursor.data.userId !== userId)
+    throw new InvalidKeysetCursorError("Execution host cursor does not match this administrator");
+  return cursor.data;
+}
+
+export async function readInventoryRevision(db: AdminStatusDb): Promise<string> {
+  const { rows: [value] } = await db.execute<{ revision: string }>(sql`
+    SELECT revision::text AS revision FROM execution_host_inventory_revision WHERE id='singleton'
+  `);
+  if (!value) throw new MaisterError("PRECONDITION", "Execution host inventory has no revision");
+  return value.revision;
+}
+
+export async function readAdminHostInventory(db: AdminStatusDb, userId: string | undefined, after?: HostPageCursor, limit = HOST_LIMIT): Promise<InventoryPage> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new MaisterError("CONFIG", "Execution host page size must be 1–100");
+  const { rows, total, revision } = await listHosts(db, limit, after);
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    hosts: page.map(hostInventoryRow), total, revision,
+    nextCursor: last && userId && rows.length > limit ? signCursorPayload(hostPageNamespace, {
+      userId, active: last.retired_at === null, registeredAt: last.cursor_registered_at, id: last.id,
+    }) : null,
+  };
+}
+
+type ConfiguredHostLookup = readonly Pick<AdminExecutionHostRow, "id" | "hostKey" | "retiredAt">[] | AdminPanelFailure;
+
 function observedConfiguredHost(
-  hosts: AdminExecutionHostStatus["hosts"],
+  hosts: ConfiguredHostLookup,
   { hostKey, draining, maxConcurrentRuns }: SelectedExecutionEndpoint,
 ): AdminSelectedHost {
   if (isPanelUnavailable(hosts))
@@ -318,9 +393,7 @@ function observedConfiguredHost(
     : { kind: "unregistered", hostKey };
 }
 
-function readSelectedHost(
-  hosts: AdminExecutionHostStatus["hosts"],
-): AdminSelectedHost | null {
+function readSelectedHost(hosts: ConfiguredHostLookup): AdminSelectedHost | null {
   try {
     const configured = configuredSelectedExecutionEndpoint();
 
@@ -332,9 +405,7 @@ function readSelectedHost(
   }
 }
 
-function readAdditionalHosts(
-  hosts: AdminExecutionHostStatus["hosts"],
-): readonly AdminSelectedHost[] {
+function readAdditionalHosts(hosts: ConfiguredHostLookup): readonly AdminSelectedHost[] {
   try {
     return configuredAdditionalExecutionEndpoints().map((host) =>
       observedConfiguredHost(hosts, host),
@@ -634,6 +705,7 @@ export async function getAdminExecutionHostStatus(
     db?: AdminStatusDb;
     now?: Date;
     poisonAfter?: { runId: string; consumerName: string };
+    inventory?: { userId: string; raw?: string; after?: HostPageCursor };
     logger?: Logger;
     viewerUserId?: string | null;
   } = {},
@@ -646,8 +718,12 @@ export async function getAdminExecutionHostStatus(
   // panel's failure — typically the collector hitting its 2 s statement
   // timeout, exactly the condition an operator came here to see — must not
   // take the stored sweep evidence and host list down with it.
-  const [hosts, lag, latestSweep, activeSlots] = await Promise.all([
-    settlePanel(() => listHosts(db), "hosts", logger),
+  const [inventory, configuredHosts, lag, latestSweep, activeSlots] = await Promise.all([
+    settlePanel(() => readAdminHostInventory(db, input.inventory?.userId, input.inventory?.after), "hosts", logger),
+    settlePanel(async () => (await db.execute<{ id: string; hostKey: string; retiredAt: null }>(sql`
+      SELECT id, host_key AS "hostKey", retired_at AS "retiredAt"
+      FROM execution_hosts WHERE kind = 'local_direct' AND retired_at IS NULL
+    `)).rows, "configured-hosts", logger),
     settlePanel(
       () =>
         collectExecutionEventLag({
@@ -667,12 +743,15 @@ export async function getAdminExecutionHostStatus(
     ),
   ]);
 
-  const additionalHosts = readAdditionalHosts(hosts);
-
+  const additionalHosts = readAdditionalHosts(configuredHosts);
   return {
     sampledAt: now.toISOString(),
-    hosts,
-    selectedHost: readSelectedHost(hosts),
+    hosts: isPanelUnavailable(inventory) ? inventory : inventory.hosts,
+    selectedHost: readSelectedHost(configuredHosts),
+    ...(isPanelUnavailable(inventory) ? {} : {
+      hostNextCursor: inventory.nextCursor, hostTotal: inventory.total, hostInventoryRevision: inventory.revision,
+    }),
+    hostPageCursor: input.inventory?.raw ?? null,
     ...(additionalHosts.length ? { additionalHosts } : {}),
     lag,
     latestSweep,
@@ -698,11 +777,14 @@ export async function requireAdminExecutionHostStatus(
 
   const { searchParams, ...rest } = input;
   const poisonAfter = parsePoisonCursorSearchParams(searchParams ?? {});
+  const raw = searchParams?.hostsAfter;
+  const after = readHostInventoryCursor(raw, admin.id);
 
   return getAdminExecutionHostStatus({
     ...rest,
     viewerUserId: admin?.id ?? null,
     ...(poisonAfter ? { poisonAfter } : {}),
+    inventory: { userId: admin.id, raw: typeof raw === "string" ? raw : undefined, after },
   });
 }
 

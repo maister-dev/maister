@@ -18,6 +18,7 @@ type Copy = Readonly<
   Record<
     | "title"
     | "hostLabel"
+    | "ownerId"
     | "generate"
     | "cancel"
     | "expiresAt"
@@ -45,6 +46,7 @@ export function ExecutionHostInvitation({
   copy: Copy;
 }): ReactElement {
   const [label, setLabel] = useState("");
+  const [ownerId, setOwnerId] = useState("");
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<keyof Copy | null>(null);
@@ -71,7 +73,8 @@ export function ExecutionHostInvitation({
       const response = await fetch(invitationPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label, owner: { kind: "instance" } }),
+        body: JSON.stringify({ label, owner: ownerId.trim()
+          ? { kind: "personal", userId: ownerId.trim() } : { kind: "instance" } }),
         cache: "no-store",
       });
       if (!response.ok) {
@@ -163,6 +166,11 @@ export function ExecutionHostInvitation({
               onChange={(event) => setLabel(event.target.value)}
               className="mt-1 block rounded border border-line px-3 py-2"
             />
+          </label>
+          <label>
+            {copy.ownerId}
+            <input maxLength={128} value={ownerId} onChange={(event) => setOwnerId(event.target.value)}
+              className="mt-1 block rounded border border-line px-3 py-2" />
           </label>
           <button
             type="submit"

@@ -2,7 +2,7 @@ asyncapi: 2.6.0
 info:
   title: MAIster execution-host inventory replay
   version: 1.0.0
-  description: Designed under ADR-233.
+  description: Durable revision pointers under ADR-233. Refetch the authorized inventory snapshot on a change.
 servers:
   production:
     url: https://maister.example

@@ -14,6 +14,8 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
+import { takeSchedulerLock } from "@/lib/scheduler";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 
 import { databaseNow, lockInvitationPrincipals } from "./invitations";
 
@@ -89,6 +91,7 @@ export async function revokeHostCredential(
   expectedRevision: bigint,
 ): Promise<string> {
   const result = await db.transaction(async (tx) => {
+    await takeSchedulerLock(tx);
     await lockInvitationPrincipals(tx, actorId, null);
     const [host] = await tx
       .select({
@@ -126,9 +129,9 @@ export async function revokeHostCredential(
     return { changed: true, revision: revisionText };
   });
   if (result.changed)
-    log.info(
-      { actorId, hostId, revision: result.revision },
-      "execution host revoked",
-    );
+    {
+      log.info({ actorId, hostId, revision: result.revision }, "execution host revoked");
+      runEventWakeBus.wakeProjection();
+    }
   return result.revision;
 }

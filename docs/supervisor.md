@@ -90,6 +90,16 @@ On a systemd host, configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_
 
 To upgrade a systemd installation, pause admission and confirm that the workload has finished or been safely parked. Stop the services with `maister-supervisor service stop`, then run the existing install command with `--upgrade` and the new signed candidate. The installer refuses to replace a build while any of its units are active and switches the `current` link atomically. Start the services, verify the observed build and resume admission. The workload store and connector state directories stay in place.
 
+### Enroll and prepare the first project Run
+
+1. In **Settings → Execution hosts**, issue an invitation for this instance. Copy the enrollment command and transfer the short-lived invitation to the operator through a restricted credential file.
+2. Run the command against the installed service. It reads the invitation from stdin and establishes a durable credential. The runtime service and connector have separate identities and storage. The connector opens outbound TLS on port 443. Let the proxy pass WebSocket Upgrade and ordinary authenticated HTTPS.
+3. Check the host's software build, execution backend, daemon environment, active transport and slots in the inventory. A certificate, credential or protocol refusal requires correction. If the proxy returns an observed Upgrade refusal while authenticated HTTPS works, the connector uses HTTPS polling and later probes for WSS after its cooldown.
+4. For a personal host, offer the project from **Settings → Personal execution hosts**. A project administrator approves the repository binding in the project’s **Settings → Execution hosts**. Configure Git credentials and the runner's sign-in under the workload account. The approval identifies the source and its revision. The workload service resolves it with its own Git configuration.
+5. Choose **Any eligible supervisor** as the project default or pin a granted supervisor. A queued request can wait for source verification and then for a slot. The displayed assigned host owns the Run and its retained workspace across reconnects.
+
+Use drain before planned maintenance. Revoke when the host should lose access. Retained commands and artifacts still carry their original ownership evidence. See [enrollment](system-analytics/execution-host-enrollment.md), [placement](system-analytics/execution-host-placement.md) and the [Stage D qualification record](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
+
 ### Enrolled supervisor in Compose
 
 Set `MAISTER_SUPERVISOR_IMAGE` to the verified supervisor image reference pinned by digest. Run these commands from the MAIster release tools directory with the [enrolled Compose file](../deploy/compose.enrolled-supervisor.yml).

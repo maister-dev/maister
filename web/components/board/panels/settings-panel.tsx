@@ -19,6 +19,7 @@ import {
   type BrainAutonomyPolicy,
 } from "@/lib/brain/autonomy";
 import { ProjectRunnerSettingsControl } from "@/components/board/panels/project-runner-settings-control";
+import { ProjectExecutionHostSettings } from "@/components/board/panels/project-execution-host-settings";
 import { QueueSettingsControl } from "@/components/board/panels/queue-settings-control";
 import { AutoPromotionSettingsControl } from "@/components/board/panels/auto-promotion-settings-control";
 import { AutonomousCompletionSettings } from "@/components/board/panels/autonomous-completion-settings";
@@ -145,6 +146,9 @@ export async function SettingsPanel({
           projectMainBranch={project.mainBranch}
           projectSlug={project.slug}
         />
+      ) : null}
+      {isAdmin ? (
+        <ProjectExecutionHostSettings slug={project.slug} />
       ) : null}
       {isAdmin ? (
         <ProjectRunnerSettingsControl

@@ -2015,6 +2015,11 @@ table execution_host_instances {
   origin text [not null]
 }
 
+table execution_host_inventory_revision {
+  id text [pk, not null]
+  revision bigint [not null, default: `0`]
+}
+
 table execution_host_invitations {
   id text [pk, not null]
   instance_id text [not null]

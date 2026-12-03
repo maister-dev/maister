@@ -1559,6 +1559,8 @@ See [the governing contract](waits.md).
 
 ## Linked artifacts
 
+- Enrolled supervisor authority and version evidence are governed by [enrollment](execution-host-enrollment.md) and [inventory](execution-host-inventory.md). [Placement](execution-host-placement.md) governs the transition from an unresolved policy to the intent's concrete owner. [Delivery](execution-host-channel.md) governs WSS and authenticated HTTPS polling.
+
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
   amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
   anonymized private-scratch Active Slots & stop (Implemented): [ADR-238](../decisions/adr-238.md).

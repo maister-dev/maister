@@ -261,6 +261,7 @@ test("host inventory shows an offline supervisor's last build and fallback trans
   context,
 }) => {
   const hostId = randomUUID();
+  const olderHosts = Array.from({ length: 22 }, () => randomUUID());
   const build = `e2e-${randomUUID()}`;
   const descriptor = {
     source: "enrolled",
@@ -287,6 +288,11 @@ test("host inventory shows an offline supervisor's last build and fallback trans
   };
 
   await withStageDHostFixtureTransaction(async (client) => {
+    for (const [index, id] of olderHosts.entries()) {
+      await client.query(`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport,registered_at)
+        VALUES ($1,$2,$3,'outbound','{"kind":"outbound"}',now()-make_interval(days=>$4))`,
+        [id, `eh_${id}`, `Inventory history ${id}`, index + 1]);
+    }
     await client.query(
       `INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
         VALUES ($1,$2,'NAT supervisor','outbound','{"kind":"outbound"}')`,
@@ -348,6 +354,16 @@ test("host inventory shows an offline supervisor's last build and fallback trans
     ).toBeVisible();
     await expect(row.getByText("Слоты: 0 / 2")).toBeVisible();
     await expect(row.getByText("Среда выполнения задач")).toBeVisible();
+    const upgradedBuild = `${build}-updated`;
+    await withStageDHostFixtureTransaction(async (client) => {
+      await client.query("UPDATE execution_host_observations SET descriptor=$2,observed_at=now() WHERE host_id=$1", [
+        hostId, { ...descriptor, supervisor: { ...descriptor.supervisor, buildId: upgradedBuild } },
+      ]);
+    });
+    const upgraded = page.getByRole("row").filter({ hasText: upgradedBuild });
+    await expect(upgraded).toContainText(hostId);
+    await page.getByRole("link", { name: "Следующая страница" }).click();
+    await expect(page.getByText(`Inventory history ${olderHosts.at(-1)}`, { exact: true })).toBeVisible();
   } finally {
     await withStageDHostFixtureTransaction(async (client) => {
       for (const table of [
@@ -358,6 +374,7 @@ test("host inventory shows an offline supervisor's last build and fallback trans
       ])
         await client.query(`DELETE FROM ${table} WHERE host_id=$1`, [hostId]);
       await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
+      await client.query("DELETE FROM execution_hosts WHERE id=ANY($1)", [olderHosts]);
     });
   }
 });

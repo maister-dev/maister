@@ -35,6 +35,7 @@ import {
   HOST_SPAN_SETTLED_WINDOW_HOURS,
 } from "@/types/execution-host-observability";
 import { RUNTIME_EVENT_CLOSE_REASONS } from "@/types/platform-status";
+import { ExecutionHostActions } from "./execution-host-actions";
 
 type Tone = "good" | "warn" | "danger" | "neutral";
 type Translate = Awaited<ReturnType<typeof getTranslations>>;
@@ -168,6 +169,7 @@ function HostConnection({ host, format }: { host: AdminExecutionHostRow; format:
       <div className="mt-1 text-xs text-mute">
         {t("hosts.slots", { occupied: outbound.occupiedSlots, total: outbound.totalSlots ?? missing })}
       </div>
+      <div className="mt-1 text-xs text-mute">{t("hosts.readyProjects", { count: outbound.readyProjects })}</div>
       {fallback && (
         <div className="mt-1 text-xs text-mute">
           {fallback.observedStatus === undefined
@@ -233,11 +235,17 @@ function HostsPanel({
   hosts,
   selectedHost,
   additionalHosts = [],
+  nextCursor,
+  currentCursor,
+  total,
   format,
 }: {
   hosts: AdminExecutionHostStatus["hosts"];
   selectedHost: AdminExecutionHostStatus["selectedHost"];
   additionalHosts?: AdminExecutionHostStatus["additionalHosts"];
+  nextCursor?: string | null;
+  currentCursor?: string | null;
+  total?: number;
   format: Format;
 }): ReactElement {
   const { t, time } = format;
@@ -313,6 +321,11 @@ function HostsPanel({
                     <div className="mt-1 font-mono text-[11px] text-mute">
                       {host.hostKey} · {host.id}
                     </div>
+                    {host.outbound?.ownerLabel ? <div className="mt-1 text-xs text-mute">{host.outbound.ownerLabel}</div> : null}
+                    {host.outbound && host.outbound.connectionReason !== "revoked" ? (
+                      <ExecutionHostActions id={host.id} hostKey={host.hostKey} label={host.displayName}
+                        revision={host.outbound.revision} draining={host.outbound.connectionReason === "draining"} />
+                    ) : null}
                     <details className="mt-2 max-w-[320px] text-[11px] text-mute">
                       <summary className="cursor-pointer font-sans font-semibold">
                         {t("fields.capabilities")}
@@ -369,6 +382,11 @@ function HostsPanel({
           </table>
         </div>
       )}
+      {total !== undefined ? <p className="border-t border-line px-5 py-3 text-xs text-mute">{t("hosts.count", { total })}</p> : null}
+      <CursorPager labels={{ ariaLabel: t("hosts.title"), first: t("hosts.first"), next: t("hosts.next") }}
+        firstHref={currentCursor ? "/admin/execution-host" : undefined}
+        nextHref={nextCursor ? `/admin/execution-host?hostsAfter=${encodeURIComponent(nextCursor)}` : undefined}
+        surface="panel" />
     </Panel>
   );
 }
@@ -950,6 +968,9 @@ export async function ExecutionHostStatus({
         format={format}
         hosts={status.hosts}
         selectedHost={status.selectedHost}
+        currentCursor={status.hostPageCursor}
+        nextCursor={status.hostNextCursor}
+        total={status.hostTotal}
       />
 
       {status.activeSlots ? (

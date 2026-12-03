@@ -1088,6 +1088,8 @@ the matching receipt is applied once without a new host event.
 
 ## Linked artifacts
 
+- The [Stage D outbound channel](execution-host-channel.md) carries the same host outbox and absolute ACK across connection generations. A reconnect revalidates store continuity and lease ownership before a reply can advance acknowledged delivery.
+
 - [ADR-167](../decisions/adr-167.md) records ownership, transport, and deferred trust boundaries.
 - [`web/lib/execution-host/__tests__/event-plane-load.qualification.test.ts`](../../web/lib/execution-host/__tests__/event-plane-load.qualification.test.ts) is the opt-in R20 load control for batched ingest and the pausing subscriber (Implemented).
 - [Execution-host contract](execution-hosts.md) supplies host identity and assignment fencing.

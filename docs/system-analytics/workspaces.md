@@ -530,6 +530,8 @@ flowchart LR
 
 ## Host-owned workspaces Stage C (Implemented)
 
+The [Stage D placement contract](execution-host-placement.md) extends new workspace preparation to enrolled supervisors with a verified source binding. Existing shared or resumed work retains its original workspace host. The provisionally reserved Run ID becomes the assignment owner when the Run is inserted.
+
 [ADR-219](../decisions/adr-219.md) separates the project source, host-local
 materialization, logical Run workspace and physical incarnation. Web first
 commits owner and frozen input under an assignment. The host canonicalizes

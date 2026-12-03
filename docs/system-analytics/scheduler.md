@@ -690,6 +690,8 @@ See [the governing contract](waits.md).
 
 ## Linked artifacts
 
+- [Stage D placement](execution-host-placement.md) describes the ordinary task reservation while source is pending, the provisional host debit, and its transfer to the Run assignment under the scheduler lock. Global Flow and agent limits still apply to the placement transaction.
+
 - Spec: [`../../.ai-factory/specs/feature-m24-scheduler-service.md`](../../.ai-factory/specs/feature-m24-scheduler-service.md).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml).
 - DB: [`../database-schema.md`](../database-schema.md),

@@ -6,6 +6,7 @@ import { forbidden } from "next/navigation";
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
 import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
+import { ExecutionHostInventoryLive } from "@/components/admin/execution-host-inventory-live";
 import { isMaisterError } from "@/lib/errors";
 import { requireAdminExecutionHostStatus } from "@/lib/execution-host/admin-status";
 
@@ -50,10 +51,12 @@ export default async function AdminExecutionHostPage({
         </div>
       </header>
 
+      <ExecutionHostInventoryLive initialRevision={status.hostInventoryRevision}>
       <ExecutionHostInvitation
         copy={{
           title: t("invitation.title"),
           hostLabel: t("invitation.hostLabel"),
+          ownerId: t("invitation.ownerId"),
           generate: t("invitation.generate"),
           cancel: t("invitation.cancel"),
           expiresAt: t("invitation.expiresAt"),
@@ -71,6 +74,7 @@ export default async function AdminExecutionHostPage({
         poisonCursor={status.poisonCursor ?? undefined}
         status={status}
       />
+      </ExecutionHostInventoryLive>
     </div>
   );
 }

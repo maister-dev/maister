@@ -2031,6 +2031,25 @@
     "turnQuarantined": "The last turn's result could not be stored, so it ended without one. Send a new message to continue."
   },
   "board": {
+    "executionHostSettings": {
+      "title": "Execution hosts",
+      "defaultPlacement": "Default placement",
+      "inherit": "Use instance default",
+      "automatic": "Any eligible supervisor",
+      "save": "Save placement",
+      "approve": "Approve repository access",
+      "approveNewSource": "Approve current repository revision",
+      "remove": "Remove access",
+      "empty": "Enrolled instance hosts and personal hosts offered to this project appear here.",
+      "requestFailed": "Could not load or change execution host settings.",
+      "refreshRequired": "The settings changed. Review the current placement and bindings before retrying.",
+      "state": {
+        "offered": "Awaiting repository approval",
+        "sourceChanged": "The repository changed and needs a new approval",
+        "pendingApply": "Approved · waiting for the supervisor to apply the binding",
+        "applied": "Repository binding applied"
+      }
+    },
     "workspaces": {
       "title": "Runs and working copies",
       "executing": "Executing",
@@ -2394,6 +2413,18 @@
     }
   },
   "settings": {
+    "personalExecutionHosts": {
+      "title": "Personal execution hosts",
+      "description": "A project administrator must approve repository access before a shared host can run project work.",
+      "host": "Execution host",
+      "project": "Project",
+      "formerProject": "Former project {id}",
+      "offer": "Offer to project",
+      "withdraw": "Withdraw offer",
+      "offered": "The project administrator can now review this offer.",
+      "withdrawn": "The offer and its project access were withdrawn.",
+      "failed": "Could not change the offer. Review the latest settings and retry."
+    },
     "requestFailed": "Could not save the settings. Try again.",
     "title": "Settings",
     "addRunner": "Add runner",
@@ -4621,6 +4652,7 @@
     "invitation": {
       "title": "Enroll an instance supervisor",
       "hostLabel": "Host name",
+      "ownerId": "Personal owner user ID (optional)",
       "generate": "Generate one-time invitation",
       "cancel": "Cancel unused invitation",
       "expiresAt": "Expires at",
@@ -4659,6 +4691,17 @@
       "fallbackUnavailable": "WebSocket upgrade unavailable on this network.",
       "fallbackStatus": "WebSocket upgrade returned HTTP {status}.",
       "missingRunOperations": "Missing Run operations",
+      "readyProjects": "Projects ready: {count}",
+      "count": "{total, plural, one {# execution host} other {# execution hosts}}",
+      "first": "First page",
+      "next": "Next page",
+      "drain": "Drain",
+      "resume": "Resume",
+      "revoke": "Revoke",
+      "confirmRevoke": "Revoke {label} ({hostKey})? It must enroll again to connect.",
+      "confirm": "Confirm revocation",
+      "back": "Back",
+      "actionFailed": "The host changed or the action failed. Review the latest status and retry.",
       "connectionReason": {
         "revoked": "Host credential revoked.",
         "owner_inactive": "The host owner’s account is inactive.",

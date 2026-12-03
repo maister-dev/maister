@@ -3552,6 +3552,15 @@ export const executionHostObservations = pgTable(
   }),
 );
 
+export const executionHostInventoryRevision = pgTable(
+  "execution_host_inventory_revision",
+  {
+    id: text("id").primaryKey(),
+    revision: bigint("revision", { mode: "bigint" }).notNull().default(sql`0`),
+  },
+  (t) => ({ singleton: check("execution_host_inventory_revision_singleton_ck", sql`${t.id} = 'singleton' AND ${t.revision} >= 0`) }),
+);
+
 export const executionHostProjectOffers = pgTable(
   "execution_host_project_offers",
   {
