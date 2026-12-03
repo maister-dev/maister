@@ -518,6 +518,36 @@ jobs:
           MAISTER_MCP_QUALIFICATION_PUBLIC_FILTER_IMAGE: ""
         run: pnpm --filter maister-web test:qualification lib/execution-host/__tests__/assigned-host-mcp.qualification.test.ts
 
+  execution-stage-d-replicas:
+    name: Stage D production Web replicas
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium
+      - run: pnpm --filter maister-web build
+      - name: Verify cross-replica routing, rolling recovery and HTTPS fallback
+        working-directory: web
+        env:
+          MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+        run: |
+          set -o pipefail
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts | tee stage-d-replicas.log
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stage-d-replica-evidence
+          path: web/stage-d-replicas.log
+
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
