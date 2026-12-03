@@ -1,8 +1,10 @@
 # Implementation plan for R3 — files, media and visual review
 
-Branch: `feature/r3-files-media-visual-review`  
-Created: 2026-12-02  
-Planning baseline: `cc9441afdc36a02e32016663c044f7aefce67bdc` (master). Status: implementation in progress. The F specification checkpoint is verified. Product implementation and qualification gates are open. Proposed routes, relations and requirement IDs below describe the target.
+Branch: `feature/r3-files-media-visual-review`\
+Created: 2026-12-02\
+Planning baseline: `cc9441afdc36a02e32016663c044f7aefce67bdc` (master).
+
+The implementation checkpoints are complete. The [traceability matrix](../../docs/system-analytics/r3-files-media-traceability.md) records the delivered contracts and primary tests. Deployment qualifications are recorded with their release phases.
 
 ## Settings
 
@@ -12,7 +14,7 @@ Planning baseline: `cc9441afdc36a02e32016663c044f7aefce67bdc` (master). Status: 
 
 ## Roadmap Linkage
 
-**Milestone:** R3. Managed Preview Environments & Multimodal Visual Evidence ("Eyes").  
+**Milestone:** R3. Managed Preview Environments & Multimodal Visual Evidence ("Eyes").\
 **Rationale:** carry a specific file or visual from producer to reviewer and from reviewer to the intended consumer, with a retained revision and current access checks. This plan qualifies that portion of R3. Automatic visual judgment, general-purpose browser automation and every diagram format in R3 have separate acceptance criteria. [Roadmap](../ROADMAP.md) · [R1 boundary](feature-r1-structured-ask-personal-agents.md) · [Design brief](../../docs/plans/2026-12-02-files-and-media-design.md)
 
 **Review navigation.** [Release boundaries](#delivery-map) · [Wire examples](#v2-wire-examples) · [Operation contracts](#proposed-operation-registry) · [Migration design](#database-and-supervisor-migrations) · [Requirements and primary tests](#specification-owners-and-traceability) · [Tasks](#tasks) · [Qualification commands](#test-ownership-commands-and-release-gates)
@@ -340,12 +342,12 @@ T01–T03 establish the F contracts and register the following four behavior own
 | `media-review.md` · MRV | Authorized representations, viewer selection, evidence roles, review targets and recordings. Link Workbench, Product, review comments and the Flow evidence ledger. |
 | `preview-environments.md` · PVE | Static HTML compatibility, bundle publication, origin sessions, live workload leases and displayed-frame capture. Link Product HTML, project configuration trust and execution-host workload/process contracts. |
 
-All primary test titles and rows below are **Planned**. Lanes identify the actual entry point. DB uses the Web real-Postgres integration project. Host uses the real supervisor integration lane or Web execution-data lane with an addressed supervisor. Browser uses the applicable R1, Product, Workbench, review or execution-data Playwright project. Live uses the opt-in real-adapter lane. Provider uses the native integration fixture with a real S3-compatible service. Gateway uses a real browser and deployed isolated origin(s). Add tests to their collecting project. Reuse an existing behavioral test when it already observes the invariant and put the ID in its title. A single journey can witness several distinct outcomes with separate assertions; a passing fixture in a different topology does not qualify an advertised topology.
+Lanes identify the entry point for each primary test. DB uses the Web real-Postgres integration project. Host uses the real supervisor integration lane or Web execution-data lane with an addressed supervisor. Browser uses the applicable R1, Product, Workbench, review or execution-data Playwright project. Live uses the opt-in real-adapter lane. Provider uses the native integration fixture with a real S3-compatible service. Gateway uses a real browser and a deployed isolated origin. A single journey can witness several outcomes with distinct assertions. Each advertised deployment topology requires its own qualification.
 
 | ID | Contract and observable outcome | Enforcing tasks | Primary test and lane | Status |
 | --- | --- | --- | --- | --- |
 | MQ-01 | F · The advertised grammar round-trips each supported v1/v2 envelope; an incompatible package/owner/host refuses before opening a v2 request. | T01, T05 | CT-MQ-01 · generated grammar/MCP and package contract | Implemented |
-| MQ-02 | F · A field resolves its task, Brain revision, exact file or new-side hunk through the source owner. An unchanged tracked file opens its witnessed contents. An obsolete witness cannot open a different revision. | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Implemented |
+| MQ-02 | F · A field resolves its task, Brain revision, exact file or new-side hunk through the source owner. An unchanged tracked file opens its witnessed contents. An obsolete witness cannot open a different revision. | T05, T11 | E2E-MQ-02 · execution-data browser with real Git | Implemented |
 | MQ-03 | F · Reload recovers only the current stage for the same responder, request and field. Competing tabs use a versioned replacement so stale writes leave the current stage intact. Capacity is reserved before reading; over-budget streams, including bodies without a declared length, cannot create a seal. | T04, T08 | IT-MQ-03 · DB plus bounded HTTP upload | Implemented |
 | MQ-04 | F · First acceptance atomically binds the submitted seals and answer; optional omission succeeds. Concurrent answers and lost responses yield one accepted payload with the original responder. | T08 | IT-MQ-04 · two independent DB sessions | Implemented |
 | MQ-05 | F · Replaying the winning Scratch answer reaches the same continuation with the pinned file. A real runner returns a fact present only in those bytes. Native image capability separately requires a visual-only fact on that adapter/model. | T09, T12 | QL-MQ-05 · live configured adapter; record file and image mode separately | Implemented |
@@ -357,8 +359,8 @@ All primary test titles and rows below are **Planned**. Lanes identify the actua
 | MQ-11 | X · Private owners requeue the same Librarian card or the authorized next Space turn. Exercise each native owner with its actual recipient and prove a stale Space generation/context is refused. Enable each owner independently. | T18 | IT-MQ-11 · Librarian and Space native DB suites, separately titled owner cases | Implemented |
 | MQ-12 | X · A personal client stages/reads only within its exact media grants and uses native answer authority. A browser-only decision rejects a new token answer while authorized replay preserves first attribution. | T19 | IT-MQ-12 · external HTTP and stdio MCP backed by the native owner | Implemented |
 | EDGE-MQ-01 | F/X · Revocation or an epoch change between acceptance and dispatch withholds the transfer and records the native pending or terminal reason. The accepted answer survives. | T09, T10, T17, T18 | IT-EDGE-MQ-01 · DB with resumed/reallocated supervisor | Implemented |
-| MP-01 | F · Capture binds one exact workspace, witness, Git side and regular file. Added, deleted, renamed, modified and untracked selections yield the expected blob/bytes or an explicit stale/absent-side refusal. | T06 | IT-MP-01 · Host and Git | Planned |
-| MP-02 | F · Named producer output becomes addressable from the exact attempt or turn only after a matching seal event. A lost ACK recovers the same publication; changed bytes under its intent conflict. | T04, T06 | IT-MP-02 · Host receipt/event replay | Planned |
+| MP-01 | F · Capture binds one exact workspace, witness, Git side and regular file. Added, deleted, renamed, modified and untracked selections yield the expected blob/bytes or an explicit stale/absent-side refusal. | T06 | IT-MP-01 · Host and Git | Implemented |
+| MP-02 | F · Named producer output becomes addressable from the exact attempt or turn only after a matching seal event. A lost ACK recovers the same publication; changed bytes under its intent conflict. | T04, T06 | IT-MP-02 · Host receipt/event replay | Implemented |
 | MP-03 | F · A retained publication survives checkout removal. A currently authorized history reader gets the original generation/digest; source deletion or removal of the original grant withholds the reference while preserving the accepted decision. | T07, T12 | IT-MP-03 · addressed supervisor HTTP after worktree removal | Implemented |
 | MP-04 | F · Claim and GC serialize on the object generation. Abandoned staged bytes become collectible after grace; a winning answer hold prevents all cleanup paths from deleting them. | T04, T08 | IT-MP-04 · runtime-object retention with concurrent DB transactions | Implemented |
 | MP-05 | F/S · The selected named profile stays pinned per publication. A filesystem-only installation completes the F journey with Web and supervisor using disjoint filesystem roots. | T12, T20 | IT-MP-05 · split-service execution-host lane | Implemented |
@@ -366,11 +368,11 @@ All primary test titles and rows below are **Planned**. Lanes identify the actua
 | MP-07 | S · With producer A stopped, authorized Web reads and authorized materialization on B recover the same sealed bytes. A wrong receiving assignment refuses materialization. | T22 | IT-MP-07 · Provider and two supervisors with independent roots | Implemented |
 | MP-08 | S · A profile move switches the pointer only after destination verification. Retirement observes active holds; restoring the catalog and byte generation retrieves the same digest. | T23 | IT-MP-08 · Provider move/restore with active reader | Implemented |
 | EDGE-MP-01 | F · An additive rollout reads old rows and reconciles previously accepted new rows while new writers are disabled; no fabricated hash, dangling attachment or lost hold. | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Implemented |
-| MRV-01 | F · Preview authorizes and validates a passive representation before exposing bytes. Invalid raster data or excessive dimensions fail explicitly. Original 200/206 downloads retain the existing safe headers. | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Planned |
+| MRV-01 | F · Preview authorizes and validates a passive representation before exposing bytes. Invalid raster data or excessive dimensions fail explicitly. Original 200/206 downloads retain the existing safe headers. | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Implemented |
 | MRV-02 | F · Selecting a field/file opens its specific representation on demand. Paste/drop/picker lead to the same scoped draft; returning focus or changing the view preserves unsent input. | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |
 | MRV-03 | V · JSON/CSV/PDF viewers enforce parse, row/page and decoded resource bounds. Malformed, partial and opaque cases produce the declared state or authorized download. | T13 | E2E-MRV-03 · Workbench/Product browser with bounded-decoder and isolated PDF companion lanes | Implemented |
 | MRV-04 | V · The gallery admits only authorized immutable revisions; side-by-side comparison keeps the chosen baseline/actual pair and their orientation while navigating. | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Implemented |
-| MRV-05 | V/M · Native feedback pins a validated element, oriented-image region or time interval to one revision. Retrying converges on one feedback receipt. Reopening a successor leaves the original target intact. | T15, T25 | E2E-MRV-05 · review browser and original Scratch/review recipient | Implemented |
+| MRV-05 | V · Native feedback pins a validated HTML element or oriented-image region to one revision. Retrying converges on one feedback receipt. Reopening a successor leaves the original target intact. | T15 | E2E-MRV-05 · review browser and original Scratch/review recipient | Implemented |
 | MRV-06 | V · An explicitly produced visual role can supply its declared Flow evidence. Uploading an answer or opening a playable clip cannot change artifact validity or a failed verdict. | T16 | IT-MRV-06 · Flow evidence/gate DB | Implemented |
 | MRV-07 | M · Requested successful and failed Playwright runs publish finalized named clips. An incomplete output cannot publish; the verdict retains its separate receipt. | T24 | QL-MRV-07 · real browser context and named producer | Implemented |
 | MRV-08 | M · A supported bounded clip opens and seeks locally. The UI indicates an unsupported codec and provides original download. Advertise audio/poster/timecode controls only for qualified profiles. | T25 | E2E-MRV-08 · actual browser decode and seek | Implemented |
@@ -632,22 +634,43 @@ In CI the integration remainder requires the PR's `integration` label. Studio de
 
 **Technical references for implementation.** Qualify provider-specific conditional creation and checksums; record the immutable version and verify actual bytes. Finalize recording after browser context closure. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) · [S3 integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) · [Playwright video lifecycle](https://playwright.dev/docs/videos)
 
+### Local regression record
+
+The last product change is `e09601433`. Subsequent changes isolate browser fixtures and register the routine and qualification lanes. The packaged Linux build used `64f1b536c`. It passed the addressed two-supervisor smoke with separate service users, partition recovery, one-time replay and coordinated restore. The final browser lanes used `4268c68bf`.
+
+| Gate | Passing tests |
+| --- | ---: |
+| Web unit | 9,977 |
+| Web routine integration | 6,078 |
+| Web A/B integration | 865 |
+| Web isolation integration | 56 |
+| Default browser | 383 |
+| Addressed execution browser | 10 |
+| Studio browser | 3 |
+| Librarian browser | 16 |
+| Targeted Product review and transcript in Chromium and Firefox | 10 |
+| Supervisor unit and integration | 1,017 |
+| MCP unit and integration | 652 |
+| Test lane inventory and workflow contracts | 41 |
+
+The package type checks, API and event contract validators, populated database upgrade, ERD check and full documentation validator passed. The release sections above record the real adapter, configured provider and preview evidence for their respective profiles.
+
 ## Commit Plan
 
-| After | Proposed commit |
-| --- | --- |
-| T01–T03 | `docs(media): specify question ownership, upload and preview contracts` |
-| T04–T07 | `feat(media): publish and preview sealed workspace evidence` |
-| T08–T12 | `feat(hitl): deliver visual questions and file answers in project runs` |
-| T13–T16 | `feat(review): inspect files and annotate exact visual revisions` |
-| T17–T19 | `feat(hitl): extend media delivery to qualified owners and personal clients` |
-| T20–T23 | `feat(storage): publish and migrate verified shared media` |
-| T24–T27 | `feat(media): publish recordings and qualify verified playback` |
-| T28–T30 | `feat(preview): serve isolated immutable web reports` |
-| T31–T35 | `feat(preview): review and capture managed application sessions` |
+| Tasks | Checkpoint | Scope |
+| --- | --- | --- |
+| T01–T03 | `46949aec2` | Question ownership, upload and preview contracts |
+| T04–T07 | `990f102c5` | Publish and preview sealed workspace evidence |
+| T08–T12 | `a3d4403e0` | Visual questions and file answers in project Runs |
+| T13–T16 | `6513ace8e` | File inspection and revision-pinned visual feedback |
+| T17–T19 | `d30b4f9e5` | Media for additional native owners and personal clients |
+| T20–T23 | `cdbd04cfb` | Verified shared storage and migration |
+| T24–T27 | `4ca39d172` | Finalized recordings and verified byte ranges |
+| T28–T30 | `e2e41da0c` | Immutable web bundles on isolated browser sites |
+| T31–T35 | `7f4d62329`, `e09601433` | Managed application sessions, keyboard access and exact-frame capture |
 
 ## Release boundary and handoff
 
 **F ships after T12.** A project Scratch agent and a direct Flow-node agent can show published context, ask for a correction and read the accepted file after resume. A declared Flow form passes the exact ID and a declared downstream consumer reads its contents. Run, Inbox, decision history, Changes and Artifacts disclose the same retained evidence under current permissions. No media bytes are needed to list a question. A colleague can open the exact authorized screenshot after worktree cleanup. Filesystem storage on the selected supervisor is sufficient.
 
-**Remaining checkpoints in delivery order:** V richer review → X owner/client expansion → S verified shared storage → M recordings and scalable playback → B immutable interactive reports → L managed live application and capture. Short recordings can ship before S; the shared-backend large-seek gate waits for S. The B gateway can proceed independently of large playback. At each checkpoint record the frozen contract and outstanding capabilities, the RED/GREEN/refactor evidence and the passing distribution and documentation gates. Publish only the exercised topology, provider and adapter combinations.
+After F, the delivery order is V richer review → X owner and client expansion → S verified shared storage → M recordings and scalable playback → B immutable interactive reports → L managed live application and capture. Short recordings and the B gateway have independent rollout gates. Large seeks over the shared backend require S. Enable the exercised topology, provider and adapter combinations.

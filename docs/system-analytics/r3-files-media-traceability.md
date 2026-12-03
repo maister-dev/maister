@@ -5,7 +5,7 @@ All rows are Planned until the named primary test passes at the documented bound
 | ID | Owner and release | Enforcing tasks | Primary test and lane | Status |
 | --- | --- | --- | --- | --- |
 | MQ-01 | F · [Media questions](media-questions.md#expectations) | T01, T05 | CT-MQ-01 · generated grammar/MCP and package contract | Implemented |
-| MQ-02 | F · [Media questions](media-questions.md#expectations) | T05, T11 | E2E-MQ-02 · R1 browser with real Git | Implemented |
+| MQ-02 | F · [Media questions](media-questions.md#expectations) | T05, T11 | E2E-MQ-02 · execution-data browser with real Git | Implemented |
 | MQ-03 | F · [Media questions](media-questions.md#expectations) | T04, T08 | IT-MQ-03 · DB plus bounded HTTP upload | Implemented |
 | MQ-04 | F · [Media questions](media-questions.md#expectations) | T08 | IT-MQ-04 · two independent DB sessions | Implemented |
 | MQ-05 | F · [Media questions](media-questions.md#expectations) | T09, T12 | QL-MQ-05 · live configured adapter; record file and image mode separately | Implemented |
@@ -30,7 +30,7 @@ All rows are Planned until the named primary test passes at the documented bound
 | MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |
 | MRV-03 | V · [Visual file review](media-review.md#expectations) | T13 | E2E-MRV-03 · Workbench/Product browser with bounded-decoder and isolated PDF companion lanes | Implemented |
 | MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Implemented |
-| MRV-05 | V/M · [Visual file review](media-review.md#expectations) | T15, T25 | E2E-MRV-05 · review browser and original Scratch/review recipient | Implemented |
+| MRV-05 | V · [Visual file review](media-review.md#expectations) | T15 | E2E-MRV-05 · review browser and original Scratch/review recipient | Implemented |
 | MRV-06 | V · [Visual file review](media-review.md#expectations) | T16 | IT-MRV-06 · Flow evidence/gate DB | Implemented |
 | MRV-07 | M · [Visual file review](media-review.md#expectations) | T24 | QL-MRV-07 · real browser context and named producer | Implemented |
 | MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek | Implemented |

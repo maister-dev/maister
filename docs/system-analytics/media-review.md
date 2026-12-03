@@ -72,7 +72,7 @@ viewer increments.
 - **MRV-02:** Selecting a field/file opens its specific representation on demand. Paste/drop/picker lead to the same scoped draft; returning focus or changing the view preserves unsent input.
 - **MRV-03:** JSON/CSV/PDF viewers enforce parse, row/page and decoded resource bounds. Malformed, partial and opaque cases produce the declared state or authorized download.
 - **MRV-04:** The gallery admits only authorized immutable revisions; side-by-side comparison keeps the chosen baseline/actual pair and their orientation while navigating.
-- **MRV-05:** Native feedback pins a validated element, oriented-image region or time interval to one revision. Retrying converges on one feedback receipt. Reopening a successor leaves the original target intact.
+- **MRV-05:** Native feedback pins a validated HTML element or oriented-image region to one revision. Retrying converges on one feedback receipt. Reopening a successor leaves the original target intact.
 - **MRV-06:** An explicitly produced visual role can supply its declared Flow evidence. Uploading an answer or opening a playable clip cannot change artifact validity or a failed verdict.
 - **MRV-07:** Requested successful and failed Playwright runs publish finalized named clips. An incomplete output cannot publish; the verdict retains its separate receipt.
 - **MRV-08:** A supported bounded clip opens and seeks locally. The UI indicates an unsupported codec and provides original download. Advertise audio/poster/timecode controls only for qualified profiles.

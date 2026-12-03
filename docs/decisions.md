@@ -276,7 +276,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-234](#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure) | Invisible-by-default ambient memory injection, ADR-213 relevance guard, and live-RBAC inline disclosure | Implemented | 2026-12-01 |
 | [ADR-235](#adr-235-two-track-human-authoring-non-destructive-freshness-overrides-atomic-accept-and-confirm-and-unified-memory-and-knowledge-ux) | Two-track human authoring, non-destructive freshness overrides, atomic Accept and Confirm, and unified Memory and Knowledge UX | Implemented | 2026-12-01 |
 | [ADR-236](#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) | Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing | Implemented | 2026-12-01 |
-| [ADR-237](#adr-237-retained-media-for-human-decisions-and-run-review) | Retained media for Human decisions and Run review | Accepted | 2026-12-02 |
+| [ADR-237](#adr-237-retained-media-for-human-decisions-and-run-review) | Retained media for Human decisions and Run review | Implemented | 2026-12-02 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2687,7 +2687,7 @@ Full record: [`decisions/adr-236.md`](decisions/adr-236.md)
 
 ### ADR-237: Retained media for Human decisions and Run review
 
-**Status:** Accepted
+**Status:** Implemented
 **Date:** 2026-12-02
 
 Full record: [`decisions/adr-237.md`](decisions/adr-237.md)
