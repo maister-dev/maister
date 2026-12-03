@@ -71,6 +71,9 @@ import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
 import { hostForSelection } from "@/lib/execution-host/resolver";
+import { getHostById } from "@/lib/execution-host/hosts";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import { selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { assertProjectExecutionHost } from "@/lib/execution-host/project-preference";
 import {
@@ -1409,20 +1412,22 @@ export async function* launchScratchRunStaged(
     reasoningEffort: policy.reasoningEffort,
     catalog,
   });
-  // ADR-166: the launch places the run on the local execution host; an
-  // unavailable host refuses the launch before any row or worktree exists.
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
-  const placementHost = project.defaultExecutionHostId
-    ? await hostForSelection(db, project.defaultExecutionHostId, {
-        transport: hosts.transport,
-      })
+  const defaultHost = project.defaultExecutionHostId ? await getHostById(db, project.defaultExecutionHostId) : null;
+  const enrolledPolicy = project.executionHostAutoPlacement ? { kind: "anyEligible" as const }
+    : defaultHost?.kind === "outbound" ? { kind: "pinned" as const, executionHostId: defaultHost.id } : null;
+  const candidate = enrolledPolicy
+    ? await selectInteractiveProjectHost(db, project.id, runnerResolution.runnerId, enrolledPolicy)
+    : null;
+  const selectedHostId = candidate?.hostId ?? project.defaultExecutionHostId;
+  const placementHost = selectedHostId
+    ? await hostForSelection(db, selectedHostId, { transport: hosts.transport })
     : await localHost({
         db,
         transport: hosts.transport,
         force: configuredSelectedExecutionEndpoint() !== null,
       });
-
-  assertProjectExecutionHost(project, placementHost);
+  if (!candidate) assertProjectExecutionHost(project, placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
 
@@ -1536,6 +1541,25 @@ export async function* launchScratchRunStaged(
           );
       }
       await assertScratchCapacityAvailableInTransaction(tx);
+      if (candidate) {
+        if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun"])))
+          throw new MaisterError("UNAUTHORIZED", "Project launch authority changed");
+        const [currentProject] = await tx.select().from(projects).where(eq(projects.id, project.id)).for("share");
+        if (!currentProject || currentProject.archivedAt ||
+          currentProject.executionHostPreferenceRevision !== project.executionHostPreferenceRevision ||
+          currentProject.executionHostSourceRevision !== project.executionHostSourceRevision)
+          throw new MaisterError("CONFLICT", "Project host placement or source changed before scratch admission", {
+            details: { reason: "launch_settings_changed" },
+          });
+        const retained = await selectInteractiveProjectHost(tx, project.id, runnerResolution.runnerId, {
+          kind: "pinned", executionHostId: placementHost.id,
+        });
+        if (contentDigest(candidate.witness) !== contentDigest(retained.witness))
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected supervisor changed before scratch admission", {
+            details: { reason: "launch_execution_host_unavailable" },
+          });
+      }
+
       resolvedBrainContext = await resolveLaunchBrainContext(tx, {
         projectId: project.id,
       });
@@ -1604,6 +1628,10 @@ export async function* launchScratchRunStaged(
         reason: "launch",
         host: placementHost,
       });
+      if (candidate) {
+        const reason = await reserveRunHostCapacity(tx, runId);
+        if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this scratch Run", { details: { reason } });
+      }
 
       if (localMaterialization) {
         await tx.insert(workspaces).values({

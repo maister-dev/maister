@@ -43,6 +43,7 @@ import {
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { listCommandsForRun } from "@/lib/execution-host/commands";
 import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
@@ -78,7 +79,8 @@ vi.mock("@/lib/execution-host/prompt-incarnation", async (importOriginal) => {
 
   return { ...actual, waitForPromptIncarnation: admission.wait };
 });
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/authz")>(),
   requireActiveSession: vi.fn(async () => ({
     id: "scratch-placement-user",
     email: "scratch@test",
@@ -1694,6 +1696,49 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 });
 
 describe("Addressed Scratch preparation", () => {
+  it("reserves one addressed supervisor slot for a new Auto scratch Run", async () => {
+    const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
+      ...readyExecutionHostCapabilities(), workspaceProtocol: [1],
+    });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1000");
+    resetResolverForTests();
+    try {
+      const registered = await ensureLocalExecutionHost({ db, transport: fake.transport });
+      if (registered.status !== "registered") throw new Error("Expected the addressed scratch host to register");
+      await db.insert(schema.projectMembers).values({ projectId, userId: USER_ID, role: "admin" }).onConflictDoNothing();
+      await db.update(schema.projects).set({ executionHostAutoPlacement: true }).where(eq(schema.projects.id, projectId));
+      const selectedHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            expect(repositoryId).toBe(projectId);
+            return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
+          },
+        },
+      });
+      const staged = launchScratchRunStaged({ body: launchBody(), userId: USER_ID }, { executionHosts: selectedHosts });
+      expect(await staged.next()).toMatchObject({ done: false, value: { stage: "precondition" } });
+      const committed = await staged.next();
+      if (!committed.done) throw new Error("The addressed launch must finish without creating a local checkout");
+      const [debit] = await db.select({ hostId: schema.executionAssignments.executionHostId })
+        .from(schema.executionAssignments).innerJoin(schema.executionHostSlotReservations,
+          eq(schema.executionAssignments.id, schema.executionHostSlotReservations.assignmentId))
+        .where(eq(schema.executionAssignments.runId, committed.value.runId));
+      expect(debit).toEqual({ hostId: registered.host.id });
+      expect(await listCommandsForRun(db, committed.value.runId)).toEqual([
+        expect.objectContaining({ kind: "workspace.prepare", state: "queued", attempts: 0 }),
+      ]);
+    } finally {
+      await db.update(schema.projects).set({ executionHostAutoPlacement: false }).where(eq(schema.projects.id, projectId));
+      discovery.mockRestore();
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+    }
+  });
+
   it("C-05 scratch: reserves preparation without adoption or a child", async () => {
     const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
       ...readyExecutionHostCapabilities(),

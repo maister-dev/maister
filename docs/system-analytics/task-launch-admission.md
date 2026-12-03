@@ -493,6 +493,15 @@ Replacement uses a new intent key and requires quiescence of any prior owner.
 Revocation before dispatch holds the intent. A live revoked assignment can
 only reconcile or stop under its existing ownership and action authority.
 
+The Stage D receipt keeps the original operation response available on replay.
+Before first dispatch, replacing a source-verified intent cancels its existing
+reservation and creates a new source-pending request in one transaction. The
+historical request keeps its source witness, and its status links to the
+successor. Accepted and bound status responses can include a bounded queue
+reason for capacity, connectivity, repository access or readiness. The
+addressed owner rechecks current host capacity before the first preparation
+command is eligible for delivery.
+
 The picker shows the source of the suggested default before submission, keeps
 the saved choice while an intent is pending and exposes the actual host and
 epoch after dispatch. Use existing SSE refresh for pending reasons and actual

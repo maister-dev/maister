@@ -1829,6 +1829,9 @@ function LaunchPopoverContent({
         {tracking && intent.versionedReceipt ? (
           <div className="flex flex-col gap-3" aria-live="polite">
             <p>{t(`stageDStatus.${intent.versionedReceipt.kind}`)}</p>
+            {(intent.versionedReceipt.kind === "accepted" || intent.versionedReceipt.kind === "bound") && intent.versionedReceipt.queueReason ? (
+              <p>{t(`stageDWait.${intent.versionedReceipt.queueReason}`)}</p>
+            ) : null}
             {intent.versionedReceipt.kind === "bound" ? (
               <>
                 <p>{t("stageDAssignedHost", { host: enrolledChoices.find(({ id }) =>
@@ -1848,12 +1851,14 @@ function LaunchPopoverContent({
                       { expectedStateVersion: receipt.stateVersion }, TASK_LAUNCH_V2_MEDIA_TYPE);
                   }}>{t("stageDCancel")}</Button>
                 ) : null}
-              {["pendingSource", "held"].includes(intent.versionedReceipt.kind) ? (
+              {(["pendingSource", "held", "accepted"].includes(intent.versionedReceipt.kind) ||
+                (intent.versionedReceipt.kind === "bound" && !intent.versionedReceipt.runId)) ? (
                 <Button type="button" disabled={busy} onClick={() => {
                   const receipt = intent.versionedReceipt;
                   if (!receipt) return;
                   setReplacement({ intentId: receipt.requestId, stateVersion: receipt.stateVersion, versioned: true });
-                  setExecutionHostId("anyEligible");
+                  if ("placement" in receipt) setExecutionHostId(receipt.placement.kind === "pinned"
+                    ? receipt.placement.executionHostId : "anyEligible");
                   setOptions(null);
                   setOptionsError(false);
                 }}>{t("stageDReplace")}</Button>

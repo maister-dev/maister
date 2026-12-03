@@ -18,6 +18,7 @@ import type {
 import type { Db } from "./db";
 import { transportForExecutionHost } from "./default-transport";
 import { reserveRunHostCapacity } from "./host-capacity";
+import { assertProjectLaunchFirstEffect } from "./project-placement";
 import type { ExecutionHostTransport } from "./contracts";
 
 import { and, eq, isNull, lte, or } from "drizzle-orm";
@@ -299,6 +300,7 @@ export async function recoverWorkspacePreparation(
   if (command.kind === "workspace.prepare" && command.state === "queued" && command.attempts === 0) {
     const reason = await db.transaction(async (tx) => {
       await takeSchedulerLock(tx);
+      await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
       return reserveRunHostCapacity(tx, command.runId);
     });
     if (reason)

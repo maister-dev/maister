@@ -17,23 +17,24 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import { eligibleDirectHostIds, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
-import { cancelInteractiveTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
-import { schedulerTaskLaunchAuthority } from "./launch-intent";
+import { cancelInteractiveTaskLaunch, cancelLockedTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
+import { interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
 import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
-import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
 import {
   launchRefusal,
   taskLaunchPolicyNeutralPreview,
   taskLaunchSettingsMetadataToken,
 } from "./launch-resolution";
 import { taskLaunchPlacementSchema } from "./launch-schema";
-import { TASK_LAUNCH_V2_MEDIA_TYPE } from "./launch-v2-receipt";
+import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema } from "./launch-v2-receipt";
 
 export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
 const sourceWindowMs = 10 * 60_000;
@@ -245,12 +246,22 @@ async function requestReceipt(db: Db, row: LaunchEnvelope) {
   ).where(eq(taskLaunchIntents.id, row.id));
   if (!accepted) throw new Error("An accepted project launch has no immutable intent");
   const current = { ...base, stateVersion: base.stateVersion + accepted.stateVersion - 1 };
+  if (accepted.state === "cancelled") {
+    const [successor] = await db.select({ id: taskLaunchRequests.id }).from(taskLaunchRequests).where(and(
+      eq(taskLaunchRequests.projectId, row.projectId), eq(taskLaunchRequests.taskId, row.taskId),
+      eq(taskLaunchRequests.operation, "replace"), eq(taskLaunchRequests.policyVersion, 2),
+      sql`${taskLaunchRequests.requestWitness}->'replacement'->>'requestId' = ${row.id}`,
+    )).limit(1);
+    if (successor) return { ...current, kind: "replaced" as const, reason: "launch_replaced", successorRequestId: successor.id };
+  }
   if (["cancelled", "held", "failed"].includes(accepted.state))
     return { ...current, kind: accepted.state, reason: accepted.reason ?? "launch_unavailable" };
+  const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(accepted.reason);
   return {
     ...current, kind: accepted.hostId ? "bound" : "accepted", intentId: accepted.id,
     acceptedAt: accepted.acceptedAt.toISOString(), settingsDigest: accepted.settingsDigest,
     placement: storedPlacement(row), runId: accepted.runId, actualExecutionHostId: accepted.hostId,
+    ...(queueReason.success ? { queueReason: queueReason.data } : {}),
   };
 }
 
@@ -309,6 +320,37 @@ function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId: strin
   return schedulerTaskLaunchAuthority().assert(db, projectId, ["launchRun"]);
 }
 
+/** Keep the verified source receipt immutable and cancel the accepted intent in the successor transaction. */
+async function replaceVersionedRequest(
+  tx: Db, actor: LaunchActor, task: typeof tasks.$inferSelect, replacement: Replacement, requestId: string,
+): Promise<void> {
+  const [prior] = await tx.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, task.id),
+    eq(taskLaunchRequests.projectId, task.projectId), eq(taskLaunchRequests.policyVersion, 2),
+  )).for("update");
+  if (!prior) throw launchRefusal("launch_state_changed");
+  if (prior.state === "accepted") {
+    if (actor.kind === "system") throw launchRefusal("launch_state_changed");
+    const authority = actor.kind === "session_user"
+      ? interactiveTaskLaunchAuthority(actor.principal) : tokenTaskLaunchAuthority(actor.principal);
+    await lockTaskLaunchBoundRun(tx, prior.id);
+    const [intent] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, prior.id)).for("update");
+    if (!intent) throw launchRefusal("launch_state_changed");
+    if (requiresLaunchUnattended(intent.settingsSnapshot.executionPolicy))
+      await authority.assert(tx, task.projectId, ["launchRun", "launchUnattended"]);
+    const intentRevision = replacement.expectedStateVersion - Number(prior.stateVersion) + 1;
+    await cancelLockedTaskLaunch(tx, intent, { expectedStateVersion: intentRevision, receipt: null, actor: authority.actor });
+    return;
+  }
+  if (!["pending_source", "held"].includes(prior.state) || prior.stateVersion !== BigInt(replacement.expectedStateVersion))
+    throw launchRefusal("launch_state_changed");
+
+  await tx.update(taskLaunchRequests).set({
+    state: "replaced", stateVersion: prior.stateVersion + 1n,
+    terminalWitness: { reason: "launch_replaced", successorRequestId: requestId },
+  }).where(eq(taskLaunchRequests.id, prior.id));
+}
+
 export async function acceptVersionedSchedulerTaskLaunch(db: Db, taskId: string, requestKey: string) {
   const preview = await prepareTaskLaunchV2Preview(db, taskId, {});
   return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler" }, {
@@ -365,7 +407,7 @@ async function acceptVersionedTaskLaunch(
         eq(taskLaunchIntents.reservationLane, "ordinary"),
         inArray(taskLaunchIntents.state, ["queued", "preparing", "run_bound", "held"]),
       )).limit(1);
-    if (legacy) throw launchRefusal("launch_already_reserved");
+    if (legacy && legacy.id !== replacement?.requestId) throw launchRefusal("launch_already_reserved");
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, request.taskId)).for("update");
     if (!task || task.revision !== request.expectedTaskRevision || task.projectId !== scope.projectId)
       throw launchRefusal("launch_input_changed");
@@ -385,20 +427,7 @@ async function acceptVersionedTaskLaunch(
     const now = await databaseNow(tx);
     await declareStageDPlacementWriter(tx);
     const requestId = randomUUID();
-    if (replacement) {
-      const [replaced] = await tx.update(taskLaunchRequests).set({
-        state: "replaced", stateVersion: BigInt(replacement.expectedStateVersion) + 1n,
-        terminalWitness: { reason: "launch_replaced", successorRequestId: requestId },
-      }).where(and(
-        eq(taskLaunchRequests.id, replacement.requestId),
-        eq(taskLaunchRequests.taskId, task.id),
-        eq(taskLaunchRequests.projectId, project.id),
-        eq(taskLaunchRequests.policyVersion, 2),
-        inArray(taskLaunchRequests.state, ["pending_source", "held"]),
-        eq(taskLaunchRequests.stateVersion, BigInt(replacement.expectedStateVersion)),
-      )).returning({ id: taskLaunchRequests.id });
-      if (!replaced) throw launchRefusal("launch_state_changed");
-    }
+    if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId);
     const [created] = await tx.insert(taskLaunchRequests).values({
       id: requestId, taskId: task.id, projectId: task.projectId, principalKind: actor.kind,
       principalId, operation, requestKey, payloadDigest,

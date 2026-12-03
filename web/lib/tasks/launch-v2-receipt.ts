@@ -6,11 +6,17 @@ export const TASK_LAUNCH_V2_MEDIA_TYPE = "application/vnd.maister.task-launch.v2
 const base = {
   schemaVersion: z.literal(2), requestId: z.string().min(1).max(128), stateVersion: z.number().int().positive(),
 };
+export const taskLaunchPlacementWaitReasonSchema = z.enum([
+  "launch_capacity_wait", "launch_parent_capacity_wait", "launch_execution_host_capacity",
+  "launch_execution_host_unavailable", "launch_execution_host_draining", "host_pressured",
+  "project_binding_required", "host_transport_operations_unavailable", "launch_runner_readiness_required",
+]);
 const placed = {
   ...base,
   intentId: z.string().min(1).max(128), acceptedAt: z.iso.datetime(),
   settingsDigest: z.string().regex(/^[a-f0-9]{64}$/u), placement: taskLaunchPlacementSchema,
   runId: z.string().max(256).nullable(),
+  queueReason: taskLaunchPlacementWaitReasonSchema.optional(),
 };
 
 export const taskLaunchV2ReceiptSchema = z.discriminatedUnion("kind", [

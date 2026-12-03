@@ -13,15 +13,18 @@ import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
-import { executionHosts, platformAcpRunners, tasks } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners, runs, tasks } from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { git } from "@/test-support/git-fixture";
 import { updateTask } from "@/lib/services/tasks";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import * as worktree from "@/lib/worktree";
-import { mintAssignment } from "@/lib/execution-host/assignments";
-import { seedWorkspace } from "@/test-support/execution-host-seed";
+import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { mintPlacement } from "@/lib/execution-host/placement";
+import { dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
+import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import { MaisterError } from "@/lib/errors";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
@@ -30,6 +33,7 @@ import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { externalTaskLaunchErrorResponse } from "@/lib/tasks/launch-external";
 import { fakeExecutionHosts, type FakeTransport } from "@/test-support/fake-execution-host";
+import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
@@ -239,6 +243,7 @@ it("reserves one source-pending automatic task request and replays its versioned
 });
 
 it("promotes one pending source witness and serializes two claims against a single host slot", async () => {
+  const db: Db = database.db;
   const input = await body();
   const media = "application/vnd.maister.task-launch.v2+json";
   const preview = await TASK_OPTIONS(new Request(
@@ -273,6 +278,7 @@ it("promotes one pending source witness and serializes two claims against a sing
   const oldLimit = process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS;
   const expectedCommit = await git(fixture.repo, "rev-parse", "refs/heads/main");
   const verifiedRefs: string[] = [];
+  const sendWorkspacePreparation = vi.fn(async () => {});
   try {
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
@@ -281,11 +287,14 @@ it("promotes one pending source witness and serializes two claims against a sing
       .where(eq(executionHosts.id, fixtureHostId));
     setDefaultTransportForTests({
       ...fixtureTransport,
+      capabilities: async () => ({ ...readyExecutionHostCapabilities(), workspaceProtocol: [1] }),
       resolveWorkspaceRevision: async (repositoryId, ref) => {
         expect(repositoryId).toBe(fixture.projectId);
         verifiedRefs.push(ref);
         return { repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref) };
       },
+      sendWorkspacePreparation,
+      getWorkspaceCommandReceipt: async () => null,
     });
     await Promise.all([reconcilePendingTaskLaunchSources(database.db), reconcilePendingTaskLaunchSources(database.db)]);
     const { rows } = await database.pool.query(
@@ -324,6 +333,10 @@ it("promotes one pending source witness and serializes two claims against a sing
     expect(claims.filter(Boolean)).toHaveLength(1);
     expect(winner?.identity).toMatchObject({ version: 3, executionHostId: fixtureHostId });
     const otherId = claimIds.find((id) => id !== winner?.intentId);
+    const waiting = await GET(new Request(`http://localhost/api/task-launch-intents/${otherId}`, {
+      headers: { Accept: media },
+    }), { params: Promise.resolve({ intentId: otherId ?? "" }) });
+    expect(await waiting.json()).toMatchObject({ kind: "accepted", queueReason: "launch_execution_host_capacity" });
     const debits = await database.pool.query(
       "SELECT host_id, state FROM task_launch_host_reservations WHERE intent_id = ANY($1)", [claimIds],
     );
@@ -338,6 +351,59 @@ it("promotes one pending source witness and serializes two claims against a sing
     expect(finalDebit.rows).toEqual([{ state: "released" }]);
     await expect.poll(async () => (await claimTaskLaunchIntent(database.db, otherId ?? ""))?.identity, { timeout: 4_000, interval: 100 })
       .toMatchObject({ version: 3, executionHostId: fixtureHostId });
+
+    const otherRequest = otherId === original.requestId ? data : {
+      ...secondTask, placement: { kind: "pinned", executionHostId: fixtureHostId },
+      expectedSettingsToken: secondPreviewBody.settingsToken,
+    };
+    const otherUrl = `http://localhost/api/task-launch-intents/${otherId}`;
+    const otherParams = { params: Promise.resolve({ intentId: otherId ?? "" }) };
+    const otherStatus = await (await GET(new Request(otherUrl, { headers: { Accept: media } }), otherParams)).json();
+    expect(otherStatus).toMatchObject({ kind: "bound", runId: null });
+    const successorKey = randomUUID();
+    const replaceBound = () => REPLACE(write(`${otherUrl}/replace`, {
+      ...otherRequest, expectedStateVersion: otherStatus.stateVersion,
+    }, successorKey), otherParams);
+    const replaced = await replaceBound();
+    expect(replaced.status).toBe(202);
+    const successor = await replaced.json();
+    expect(successor).toMatchObject({ kind: "pendingSource", requestId: expect.any(String) });
+    expect(await (await replaceBound()).json()).toEqual(successor);
+    expect(await (await GET(new Request(otherUrl, { headers: { Accept: media } }), otherParams)).json()).toMatchObject({
+      kind: "replaced", successorRequestId: successor.requestId, stateVersion: otherStatus.stateVersion + 1,
+    });
+    await expect(database.pool.query("SELECT state FROM task_launch_host_reservations WHERE intent_id=$1", [otherId]))
+      .resolves.toMatchObject({ rows: [{ state: "released" }] });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+    const busy = await seedRun(database.db, { projectId: fixture.projectId, runKind: "flow", status: "Running" });
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await mintPlacement(tx, { runId: busy, reason: "launch", host });
+    });
+    await reconcilePendingTaskLaunchSources(database.db);
+    const fresh = await claimTaskLaunchIntent(database.db, successor.requestId);
+    if (!fresh) throw new Error("Expected a second slot for the successor");
+    const runId = fresh.identity.runId;
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await seedRun(tx, { id: runId, projectId: fixture.projectId, runKind: "flow", status: "Pending" });
+      const assignment = await mintPlacement(tx, { runId, reason: "launch", host });
+      await reserveHostWorkspace(tx, { host, assignment }, {
+        projectId: fixture.projectId, branch: `maister/${runId}`, baseBranch: "main", baseCommit: expectedCommit,
+      }, { mode: "ownWorktree", repositoryId: fixture.projectId, commit: expectedCommit, inputDigest: "a".repeat(64) });
+    });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    await expect(dispatchQueuedWorkspaceCommand(database.db, { runId })).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE", details: { reason: "launch_execution_host_capacity", runId },
+    });
+    expect(sendWorkspacePreparation).not.toHaveBeenCalled();
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await tx.update(runs).set({ status: "Done" }).where(eq(runs.id, busy));
+      await releaseAssignmentForRun(tx, busy, "run_terminal");
+    });
+    await dispatchQueuedWorkspaceCommand(database.db, { runId });
+    expect(sendWorkspacePreparation).toHaveBeenCalledTimes(1);
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", oldKey);

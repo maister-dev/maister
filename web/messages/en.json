@@ -2907,6 +2907,17 @@
     "stageDCancel": "Cancel launch",
     "stageDReplace": "Replace launch",
     "stageDNewLaunch": "New launch",
+    "stageDWait": {
+      "launch_capacity_wait": "Waiting for an instance execution slot.",
+      "launch_parent_capacity_wait": "Waiting for the parent Run to free a child slot.",
+      "launch_execution_host_capacity": "Waiting for a slot on an eligible supervisor.",
+      "launch_execution_host_unavailable": "Waiting for an eligible supervisor to reconnect.",
+      "launch_execution_host_draining": "The selected supervisor is draining.",
+      "host_pressured": "Waiting for the supervisor’s event backlog to clear.",
+      "project_binding_required": "Approve repository access in the project’s execution host settings.",
+      "host_transport_operations_unavailable": "The active transport is missing required Run operations.",
+      "launch_runner_readiness_required": "Check runner readiness in the project’s execution host settings."
+    },
     "stageDStatus": {
       "pendingSource": "Queued · waiting for repository verification",
       "accepted": "Queued · waiting for an eligible slot",
