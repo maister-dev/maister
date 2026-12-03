@@ -68,6 +68,16 @@ function workloadReadPath(request: ExecutionHostRead): string {
       if (format !== undefined) query.set("format", format);
       return `/v1/workspaces/${encodeURIComponent(handle)}/diff?${query}`;
     }
+    case "getWorkspaceLog": {
+      const [handle, { generation, base, head, cursor, limit }] =
+        request.arguments;
+      const query = new URLSearchParams({ generation: String(generation) });
+      if (base !== undefined) query.set("base", base);
+      if (head !== undefined) query.set("head", head);
+      if (cursor !== undefined) query.set("cursor", cursor);
+      if (limit !== undefined) query.set("limit", String(limit));
+      return `/v1/workspaces/${encodeURIComponent(handle)}/log?${query}`;
+    }
     case "streamRuntimeEvents": {
       const [{ streamId, afterSequence }] = request.arguments;
       const query = new URLSearchParams();

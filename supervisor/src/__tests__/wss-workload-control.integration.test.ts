@@ -73,6 +73,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "getWorkspaceCommandReceipt",
       "getWorkspaceStatus",
       "getWorkspaceDiff",
+      "getWorkspaceLog",
       "streamRuntimeEvents",
       "acknowledgeRuntimeEvents",
     ],
@@ -255,6 +256,29 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     );
     expect(bytes.status).toBe(200);
     expect(await bytes.text()).toContain("+changed text");
+    const log = await invoke({
+      operation: "getWorkspaceLog",
+      arguments: [handle, { generation, limit: 1 }],
+    });
+    expect(log).toMatchObject({
+      status: 200,
+      body: {
+        generation,
+        object: {
+          objectId: expect.any(String),
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        },
+      },
+    });
+    const logObject = (log.body as { object: { objectId: string } }).object;
+    const history = await fetch(
+      `${host.url}/runtime-objects/${logObject.objectId}/content`,
+    );
+    expect(await history.json()).toMatchObject({
+      head: commit,
+      commits: [{ commit, subject: "fixture" }],
+      nextCursor: null,
+    });
     expect(await invoke(create)).toMatchObject({
       status: 201,
       body: { sessionId },

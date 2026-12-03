@@ -158,7 +158,8 @@ export function createExecutionHostWssGateway(
   ): Promise<void> {
     if (
       request.operation === "getWorkspaceStatus" ||
-      request.operation === "getWorkspaceDiff"
+      request.operation === "getWorkspaceDiff" ||
+      request.operation === "getWorkspaceLog"
     ) {
       const handle = request.arguments[0];
       const generation =
@@ -451,11 +452,19 @@ export function createExecutionHostWssGateway(
         );
       await assertReadOwner(lease.hostId, request);
     }
-    if (request.operation === "getWorkspaceDiff" && result.status === 200) {
+    if (
+      (request.operation === "getWorkspaceDiff" ||
+        request.operation === "getWorkspaceLog") &&
+      result.status === 200
+    ) {
       const object = WorkspaceEvidenceObjectSchema.safeParse(result.body);
       if (
         !object.success ||
-        object.data.generation !== request.arguments[1].generation
+        object.data.generation !== request.arguments[1].generation ||
+        (request.operation === "getWorkspaceLog" &&
+          request.arguments[1].base !== undefined &&
+          (object.data.baseCommit !== request.arguments[1].base ||
+            object.data.headCommit !== request.arguments[1].head))
       )
         throw new MaisterError(
           "ACP_PROTOCOL",
@@ -1044,24 +1053,6 @@ export function createExecutionHostWssGateway(
       );
     const reprDigest = objectDigest(object.sha256);
     const etag = objectEtag(object.generation, object.sha256);
-    if (length === 0) {
-      if (
-        reprDigest !==
-        objectDigest(
-          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        )
-      )
-        throw runtimeObjectResponseIntegrityError();
-      opts.signal?.throwIfAborted();
-      return {
-        body: new ReadableStream({ start: (controller) => controller.close() }),
-        contentLength: 0,
-        contentRange: null,
-        contentDigest: reprDigest,
-        reprDigest,
-        etag,
-      };
-    }
     const ticket = objectData.offerRead(lease, {
       start,
       length,

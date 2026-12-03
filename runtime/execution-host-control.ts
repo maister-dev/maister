@@ -351,6 +351,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "diagnostics") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "getWorkspaceDiff") return 10_000;
+  if (operation === "getWorkspaceLog") return 10_000;
   return 5_000;
 }
 

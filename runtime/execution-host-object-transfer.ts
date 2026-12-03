@@ -90,7 +90,7 @@ export function readObjectTransferOffer(value: unknown): ObjectTransferOffer {
     !uuid.test(payload.transferId) ||
     typeof payload.length !== "number" ||
     !Number.isSafeInteger(payload.length) ||
-    payload.length < 1 ||
+    payload.length < 0 ||
     payload.length > MAX_OBJECT_RESPONSE_BYTES ||
     !isRuntimeEventWatermark(payload.offset) ||
     BigInt(payload.offset) + BigInt(payload.length) >

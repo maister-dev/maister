@@ -232,6 +232,11 @@ function outboundWorkspaceReader(hostId: string): RetainedWorkspaceTransport {
         operation: "getWorkspaceDiff", arguments: [handle, query],
       }));
     },
+    async getWorkspaceLog(handle, query) {
+      return WorkspaceEvidenceObjectSchema.parse(await read({
+        operation: "getWorkspaceLog", arguments: [handle, query],
+      }));
+    },
   };
 }
 

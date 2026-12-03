@@ -322,6 +322,14 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       objectId: randomUUID(),
       sha256: createHash("sha256").update(patchBytes).digest("hex"),
     };
+    const emptyObject = {
+      objectId: randomUUID(),
+      sha256: createHash("sha256").digest("hex"),
+    };
+    const retainedLog = {
+      objectId: randomUUID(),
+      sha256: createHash("sha256").update("git history fixture").digest("hex"),
+    };
     let retainedStatusReads = 0;
     const cancellationFrames: unknown[] = [];
     const createFrames: unknown[] = [];
@@ -417,6 +425,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         );
         return;
       }
+      if (request.url === `/runtime-objects/${emptyObject.objectId}/content`) {
+        response
+          .writeHead(200, {
+            "Content-Length": "0",
+            "Content-Digest": objectDigest(emptyObject.sha256),
+            "Repr-Digest": objectDigest(emptyObject.sha256),
+            ETag: objectEtag(1, emptyObject.sha256),
+          })
+          .end();
+        return;
+      }
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(JSON.stringify({ commandId, phase: "completed" }));
@@ -491,6 +510,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           deleteFrames.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           response.writeHead(204).end();
         });
+        return;
+      }
+      if (
+        request.url ===
+        `/v1/workspaces/${retainedHandle}/log?generation=1&limit=3`
+      ) {
+        response.end(JSON.stringify({ generation: 1, object: retainedLog }));
         return;
       }
       if (request.method === "POST" && request.url === "/sessions") {
@@ -805,6 +831,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         state: "available",
         sealedAt: createdAt,
       });
+      await tx.insert(executionRuntimeObjects).values({
+        id: emptyObject.objectId,
+        runId: retainedRunId,
+        executionHostId: receipt.hostId,
+        executionAssignmentId: retainedAssignmentId,
+        assignmentEpoch: 1,
+        kind: "diagnostic",
+        logicalName: "empty.patch",
+        mimeType: "text/x-diff",
+        sizeBytes: 0n,
+        sha256: emptyObject.sha256,
+        generation: 1,
+        retentionClass: "run",
+        state: "available",
+        sealedAt: createdAt,
+      });
       await tx.insert(workspaces).values({
         id: workspaceId,
         runId: prepareRunId,
@@ -931,8 +973,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       .where(eq(workspaces.runId, retainedRunId));
     if (!retained)
       throw new Error("The released run must retain its workspace");
-    const { readAddressedWorkspaceDiff, readAddressedWorkspaceStatus } =
-      await import("@/lib/execution-host/workspace-preparation");
+    const {
+      readAddressedWorkspaceDiff,
+      readAddressedWorkspaceLog,
+      readAddressedWorkspaceStatus,
+    } = await import("@/lib/execution-host/workspace-preparation");
     await expect(
       readAddressedWorkspaceStatus(database.db, retained),
     ).resolves.toMatchObject({
@@ -946,6 +991,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       baseCommit: retainedBase,
       object: retainedDiff,
     });
+    await expect(
+      readAddressedWorkspaceLog(database.db, retained, { limit: 3 }),
+    ).resolves.toEqual({ generation: 1, object: retainedLog });
     const { openRuntimeObjectContent } =
       await import("@/lib/execution-host/runtime-objects");
     const patchRequest = {
@@ -991,6 +1039,15 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await expect(openRuntimeObjectContent(patchRequest)).rejects.toMatchObject({
       details: { reason: "runtime_object_integrity_mismatch" },
     });
+    const empty = await openRuntimeObjectContent({
+      db: database.db,
+      runId: retainedRunId,
+      objectId: emptyObject.objectId,
+    });
+    expect(await new Response(empty.content.body).arrayBuffer()).toEqual(
+      new ArrayBuffer(0),
+    );
+    expect(objectSockets).toBe(3);
     expect(workspaceFrames).toEqual([
       {
         workspaceProtocol: 1,
