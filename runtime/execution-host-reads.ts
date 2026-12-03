@@ -18,6 +18,7 @@ export const executionHostReadOperations = [
   "getWorkspaceStatus",
   "getWorkspaceDiff",
   "getWorkspaceLog",
+  "listSessionsForRun",
   "streamRuntimeEvents",
 ] as const;
 export type ExecutionHostReadOperation =
@@ -28,6 +29,7 @@ export type ExecutionHostRead =
   | { operation: "capabilities"; arguments: [] }
   | { operation: "diagnostics"; arguments: [refresh: boolean] }
   | { operation: "getCommandReceipt"; arguments: [commandId: string] }
+  | { operation: "listSessionsForRun"; arguments: [runId: string] }
   | {
       operation: "getWorkspaceCommandReceipt";
       arguments: [commandId: string, eventId?: string];
@@ -249,6 +251,17 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
     args.length === 1 &&
     typeof args[0] === "string" &&
     executionHostCommandIdPattern.test(args[0])
+  )
+    return {
+      ...context,
+      kind: "command",
+      payload: { operation, arguments: [args[0]] },
+    };
+  if (
+    operation === "listSessionsForRun" &&
+    args.length === 1 &&
+    typeof args[0] === "string" &&
+    /^[A-Za-z0-9._:-]{1,128}$/u.test(args[0])
   )
     return {
       ...context,

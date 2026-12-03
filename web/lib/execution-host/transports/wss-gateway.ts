@@ -90,6 +90,7 @@ import { MaisterError } from "@/lib/errors";
 import { EXECUTION_HOST_WSS_PATH } from "@/lib/server-lifecycle";
 import {
   supervisorErrorToMaister,
+  readScopedSessionInventory,
   UNKNOWN_OUTCOME_TRANSPORT,
 } from "@/lib/supervisor-client";
 
@@ -164,6 +165,25 @@ export function createExecutionHostWssGateway(
     hostId: string,
     request: ExecutionHostRead,
   ): Promise<void> {
+    if (request.operation === "listSessionsForRun") {
+      const [runId] = request.arguments;
+      const [owner] = await db
+        .select({ id: executionAssignments.id })
+        .from(executionAssignments)
+        .where(
+          and(
+            eq(executionAssignments.executionHostId, hostId),
+            eq(executionAssignments.runId, runId),
+          ),
+        )
+        .limit(1);
+      if (!owner)
+        throw unavailable(
+          "execution_host_run_not_owned",
+          "This host has no assignment for the Run",
+        );
+      return;
+    }
     if (
       request.operation === "getWorkspaceStatus" ||
       request.operation === "getWorkspaceDiff" ||
@@ -446,6 +466,31 @@ export function createExecutionHostWssGateway(
   ): Promise<ExecutionHostReadResult> {
     await assertReadOwner(lease.hostId, request);
     const result = await dispatchLocal(lease, request);
+    if (request.operation === "listSessionsForRun" && result.status === 200) {
+      const body = result.body;
+      if (
+        !body ||
+        typeof body !== "object" ||
+        !("version" in body) ||
+        !("records" in body)
+      )
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The supervisor did not attest scoped process inventory",
+          {
+            details: {
+              reason: "session_inventory_unproven",
+              runId: request.arguments[0],
+            },
+          },
+        );
+      readScopedSessionInventory(
+        request.arguments[0],
+        body.version,
+        body.records,
+      );
+      await assertReadOwner(lease.hostId, request);
+    }
     if (request.operation === "getWorkspaceStatus" && result.status === 200) {
       const status = WorkspaceStatusSchema.safeParse(result.body);
       const [handle, generation] = request.arguments;

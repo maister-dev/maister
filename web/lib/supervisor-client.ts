@@ -1166,8 +1166,18 @@ export async function listSessionsForRun(
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
   });
 
-  const version = response.headers.get("x-maister-session-ownership-version");
+  return readScopedSessionInventory(
+    runId,
+    response.headers.get("x-maister-session-ownership-version"),
+    response.body,
+  );
+}
 
+export function readScopedSessionInventory(
+  runId: string,
+  version: unknown,
+  body: unknown,
+): SupervisorSessionRecord[] {
   if (version === null)
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -1191,7 +1201,7 @@ export async function listSessionsForRun(
         })
         .passthrough(),
     )
-    .safeParse(response.body);
+    .safeParse(body);
 
   if (!parsed.success)
     throw new MaisterError(
@@ -1200,7 +1210,7 @@ export async function listSessionsForRun(
       { details: { reason: "session_inventory_invalid", runId } },
     );
 
-  return response.body;
+  return body as SupervisorSessionRecord[];
 }
 
 export async function resolveModelSuggestions(

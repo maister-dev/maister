@@ -52,6 +52,8 @@ function workloadReadPath(request: ExecutionHostRead): string {
       return request.arguments[0] ? "/diagnostics?refresh=1" : "/diagnostics";
     case "getCommandReceipt":
       return `/commands/${encodeURIComponent(request.arguments[0])}`;
+    case "listSessionsForRun":
+      return `/sessions?runId=${encodeURIComponent(request.arguments[0])}`;
     case "getWorkspaceCommandReceipt": {
       const [commandId, eventId] = request.arguments;
       const suffix =
@@ -187,6 +189,18 @@ function privateControl(
                       Buffer.concat(chunks),
                     ),
                   );
+            if (request.operation === "listSessionsForRun" && status === 200) {
+              const version =
+                response.headers["x-maister-session-ownership-version"];
+              resolve({
+                status,
+                body: {
+                  version: typeof version === "string" ? version : null,
+                  records: body,
+                },
+              });
+              return;
+            }
             if (request.operation === "deliverInput" && status === 200) {
               resolve({
                 status,

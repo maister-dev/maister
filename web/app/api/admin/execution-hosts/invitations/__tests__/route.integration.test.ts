@@ -339,6 +339,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
     const hostSessionId = randomUUID();
+    let sessionInventoryReads = 0;
+    let ownershipWitness = true;
     const retainedHandle = asExecutionWorkspaceId(
       "ws_" + randomUUID().replaceAll("-", ""),
     );
@@ -393,6 +395,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           return;
         }
         response.end(JSON.stringify({ host: hostKey, probe: "fresh" }));
+        return;
+      }
+      if (request.url === `/sessions?runId=${runId}`) {
+        sessionInventoryReads++;
+        if (ownershipWitness)
+          response.setHeader("X-Maister-Session-Ownership-Version", "1");
+        response.end(
+          JSON.stringify([
+            { runId, sessionId: hostSessionId, status: "live", pid: 1001 },
+          ]),
+        );
         return;
       }
       if (request.url?.startsWith("/runtime-events/page?")) {
@@ -1050,6 +1063,37 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       pid: 1001,
       acpSessionId: "acp-session",
     });
+    await expect(
+      requestingGateway.read(receipt.hostId, {
+        operation: "listSessionsForRun",
+        arguments: [randomUUID()],
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_run_not_owned" },
+    });
+    expect(sessionInventoryReads).toBe(0);
+    await expect(
+      requestingGateway.read(receipt.hostId, {
+        operation: "listSessionsForRun",
+        arguments: [runId],
+      }),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: {
+        version: "1",
+        records: [{ runId, sessionId: hostSessionId, status: "live" }],
+      },
+    });
+    ownershipWitness = false;
+    await expect(
+      gateway.read(receipt.hostId, {
+        operation: "listSessionsForRun",
+        arguments: [runId],
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "session_inventory_unproven" },
+    });
+    ownershipWitness = true;
     await expect(
       requestingGateway.sendWorkspacePreparation(
         receipt.hostId,

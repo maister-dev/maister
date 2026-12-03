@@ -68,6 +68,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "startPrompt",
       "deliverInput",
       "deleteSession",
+      "listSessionsForRun",
       "cancelPrompt",
       "getCommandReceipt",
       "sendWorkspacePreparation",
@@ -504,6 +505,15 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     ).toMatchObject({
       status: 200,
       body: { phase: "completed", commandId: remove.command.id, runId },
+    });
+    expect(
+      await invoke({
+        operation: "listSessionsForRun",
+        arguments: [runId],
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { version: "1", records: [{ runId, sessionId, status: "exited" }] },
     });
     expect(
       host.registry
