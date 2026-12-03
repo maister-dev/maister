@@ -2062,3 +2062,18 @@ reachable during the copy. The maintenance worker verifies and switches the
 primary, then retires any superseded shared version. Preserve the catalog
 and bucket versions together in a backup. Keep the prior profile configured
 until its pending copies and retirement obligations settle.
+
+### Isolated Web previews
+
+`MAISTER_PREVIEW_ORIGIN_BASE` declares the isolated HTTPS public suffix
+origin. Configure wildcard DNS and TLS for its immediate subdomains. Each
+subdomain must be a distinct browser site, as determined by the public
+suffix list, and the MAIster Web app must be on a different site. For local
+Chromium qualification, use `http://localhost:PORT` and set
+`MAISTER_PREVIEW_LOCAL_HTTP=1`. Expose only `/api/preview-content/` on the
+preview host. Preserve the original Host header and omit request URLs from
+gateway logs because an exchange URL carries its short-lived ticket.
+The [Nginx preview sample](../deploy/maister-preview.nginx.conf.example)
+describes the separate virtual host. Validate the TLS certificate against an
+issued session hostname before enabling the profile. An absent origin disables
+interactive previews while leaving the passive profile available.

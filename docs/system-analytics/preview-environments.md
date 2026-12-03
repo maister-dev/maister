@@ -20,6 +20,31 @@ A live lease starts after an authorized reservation, becomes ready after its dec
 
 F reuses the 64 KiB passive Product HTML profile. B serves verified manifest entries under a reviewer-bound isolated origin. L supervises one allowlisted application service and binds requests to its lease. A capture reads the pinned frame already displayed to the reviewer and creates a draft.
 
+### Bundle manifest and static asset profile
+
+A bundle belongs to one Run and names one exact HTML entry. Its normalized
+relative paths are case-sensitive ASCII, have no empty or dot segments and
+have no encoded aliases. A member names an immutable publication in that Run
+with its exact generation, SHA-256, approved content type and byte count.
+Reject duplicate paths, absent entry points and any unpublished member before
+declaring the bundle available. A static asset bundle uses the existing
+sanitizer and 64 KiB HTML budget. A declared PNG or JPEG is decoded and
+derives a bounded inline raster representation. External and undeclared
+image sources are omitted. The fallback standalone profile keeps its
+existing target numbering and content policy.
+
+Active bundles require an isolated preview deployment and a destination
+access check. They open through a one-use exchange bound to the requesting
+reviewer and exact origin. Every member read verifies the short-lived grant
+and the current source ownership. Relative assets resolve only inside the
+manifest and original generations. The preview origin has no MAIster cookie
+credentials. Each preview uses a separate browser site with its own local
+storage and a secure host-only, partitioned access cookie. The active content
+policy allows authorized bundle resources and blocks service workers and
+outbound subresources and connections. The local Chromium qualifier uses
+separate loopback hosts. Production requires a delegated public suffix, DNS,
+TLS and an ingress that forwards only the preview content route.
+
 ## Expectations
 
 - **PVE-01:** A historical standalone HTML revision preserves the sanitized 64 KiB profile and published element targets. Local raster assets require the explicitly supported profile and pinned dependency.

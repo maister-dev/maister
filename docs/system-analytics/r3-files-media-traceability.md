@@ -36,9 +36,9 @@ All rows are Planned until the named primary test passes at the documented bound
 | MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek | Planned |
 | MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Planned |
 | EDGE-MRV-01 | M · [Visual file review](media-review.md#edge-cases) | T26, T27 | IT-EDGE-MRV-01 · Host/provider cancel and integrity fault | Planned |
-| PVE-01 | F/B · [Preview environments](preview-environments.md#expectations) | T07, T28 | E2E-PVE-01 · Product artifact review browser | Planned |
-| PVE-02 | B · [Preview environments](preview-environments.md#expectations) | T28, T29, T30 | E2E-PVE-02 · Gateway with real published report | Planned |
-| PVE-03 | B · [Preview environments](preview-environments.md#expectations) | T29, T30 | E2E-PVE-03 · Gateway, two browser sessions and two origins | Planned |
+| PVE-01 | F/B · [Preview environments](preview-environments.md#expectations) | T07, T28 | E2E-PVE-01 · Product artifact review browser | Implemented |
+| PVE-02 | B · [Preview environments](preview-environments.md#expectations) | T28, T29, T30 | E2E-PVE-02 · Gateway with real published report | Implemented |
+| PVE-03 | B · [Preview environments](preview-environments.md#expectations) | T29, T30 | E2E-PVE-03 · Gateway, two browser sessions and two origins | Implemented |
 | PVE-04 | L · [Preview environments](preview-environments.md#expectations) | T31 | IT-PVE-04 · DB and addressed Host capability/trust | Planned |
 | PVE-05 | L · [Preview environments](preview-environments.md#expectations) | T31, T32 | IT-PVE-05 · Host concurrent starts and readiness probe | Planned |
 | PVE-06 | L · [Preview environments](preview-environments.md#expectations) | T33 | E2E-PVE-06 · Gateway, browser HMR and live addressed service | Planned |

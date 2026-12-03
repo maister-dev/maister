@@ -55,6 +55,17 @@
     "tooLarge": "This file exceeds the limits for structured viewing.",
     "malformed": "This file cannot be displayed as structured data."
   },
+  "webPreview": {
+    "title": "Web previews",
+    "unavailable": "This preview is unavailable.",
+    "loading": "Loading previews…",
+    "empty": "No web previews have been published for this Run.",
+    "open": "Open preview",
+    "newTab": "Open in new tab",
+    "close": "Close preview",
+    "isolationUnavailable": "Interactive preview hosting is unavailable.",
+    "more": "Load more previews"
+  },
   "structuredAsk": {
     "backToRun": "Back to Run",
     "contextUnavailable": "The pinned change is no longer available.",

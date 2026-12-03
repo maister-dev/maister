@@ -5935,6 +5935,60 @@ table verification_tokens {
   }
 }
 
+table web_preview_bundles {
+  id text [pk, not null]
+  run_id text [not null]
+  author_id text
+  label text [not null]
+  intent_key text [not null]
+  profile text [not null]
+  entry_path text [not null]
+  manifest_digest text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'web_preview_bundles_intent_uq', unique]
+    (run_id, id) [name: 'web_preview_bundles_run_id_uq', unique]
+
+  }
+}
+
+table web_preview_members {
+  run_id text [not null]
+  bundle_id text [not null]
+  path text [not null]
+  publication_id text [not null]
+  generation integer [not null]
+  sha256 text [not null]
+  size_bytes integer [not null]
+  media_type text [not null]
+
+  indexes {
+    (bundle_id, path) [pk]
+
+
+
+  }
+}
+
+table web_preview_sessions {
+  id text [pk, not null]
+  bundle_id text [not null]
+  reviewer_id text [not null]
+  origin text [not null]
+  embedder_origin text [not null]
+  exchange_digest text [not null]
+  exchange_expires_at "timestamp with time zone" [not null]
+  access_digest text
+  expires_at "timestamp with time zone" [not null]
+  revoked_at "timestamp with time zone"
+
+  indexes {
+    expires_at [name: 'web_preview_sessions_expiry_idx']
+
+  }
+}
+
 table webhook_deliveries {
   id text [pk, not null]
   event_id text [not null]
@@ -7783,6 +7837,18 @@ ref token_lifecycle_events_project_id_projects_id_fk: token_lifecycle_events.pro
 ref token_lifecycle_events_actor_user_id_users_id_fk: token_lifecycle_events.actor_user_id > users.id [delete: set null, update: no action]
 
 ref user_activity_cursors_user_id_users_id_fk: user_activity_cursors.user_id > users.id [delete: cascade, update: no action]
+
+ref web_preview_bundles_run_id_runs_id_fk: web_preview_bundles.run_id > runs.id [delete: cascade, update: no action]
+
+ref web_preview_bundles_author_id_users_id_fk: web_preview_bundles.author_id > users.id [delete: set null, update: no action]
+
+ref web_preview_members_bundle_fk: web_preview_members.(run_id, bundle_id) > web_preview_bundles.(run_id, id) [delete: cascade, update: no action]
+
+ref web_preview_members_publication_fk: web_preview_members.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
+
+ref web_preview_sessions_bundle_id_web_preview_bundles_id_fk: web_preview_sessions.bundle_id > web_preview_bundles.id [delete: cascade, update: no action]
+
+ref web_preview_sessions_reviewer_id_users_id_fk: web_preview_sessions.reviewer_id > users.id [delete: cascade, update: no action]
 
 ref webhook_deliveries_event_id_webhook_events_id_fk: webhook_deliveries.event_id > webhook_events.id [delete: cascade, update: no action]
 

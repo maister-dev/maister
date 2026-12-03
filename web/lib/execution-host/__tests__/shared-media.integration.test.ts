@@ -48,7 +48,8 @@ async function selectedRun(db: Db, host: ExecutionHost, runId: string) {
   return createExecutionHosts({ db, transport: defaultTransport() }).forAssignment(assignment);
 }
 
-it.skipIf(!endpoint)("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version after A stops and seals its bytes on B", async () => {
+it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version after A stops and seals its bytes on B", async ({ skip }) => {
+  if (!endpoint) return skip();
   const root = await mkdtempReal("shared-media-qualification-");
   const database = await startMainPostgresTestDb({ databaseName: "r3_shared_media" });
   const db = database.db as unknown as Db;

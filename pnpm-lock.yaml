@@ -466,6 +466,9 @@ importers:
       tar:
         specifier: ^7.5.22
         version: 7.5.22
+      tldts:
+        specifier: 7.4.19
+        version: 7.4.19
       undici:
         specifier: 8.12.3
         version: 8.12.3

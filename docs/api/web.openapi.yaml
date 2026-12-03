@@ -30370,6 +30370,88 @@ paths:
         "415": { description: Unsupported representation. }
         "422": { description: Media validation failed. }
 
+  /api/runs/{runId}/web-previews:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listRunWebPreviewBundles
+      summary: List Run web preview metadata
+      parameters:
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Authorized page with up to 50 entries and interactive hosting availability.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, interactiveAvailable]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [id, label, profile]
+                      properties:
+                        id: { type: string, format: uuid }
+                        label: { type: string }
+                        profile: { type: string, enum: [static, interactive] }
+                  nextCursor: { type: string, format: uuid, nullable: true }
+                  interactiveAvailable: { type: boolean }
+        "404": { description: Run unavailable to the reviewer. }
+    post:
+      operationId: publishRunWebPreviewBundle
+      summary: Publish an immutable manifest with project launch permission
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'external/operations.openapi.yaml#/components/schemas/RunWebPreviewDeclaration' }
+      responses:
+        "200": { description: Existing bundleId and manifestDigest for this intent. }
+        "201": { description: New bundleId and manifestDigest. }
+        "404": { description: Source unavailable. }
+        "409": { description: Intent already bound to a different manifest. }
+        "422": { description: Invalid manifest. }
+  /api/runs/{runId}/web-previews/{bundleId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: bundleId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: readStaticRunWebPreview
+      summary: Read the sanitized static bundle
+      responses:
+        "200":
+          description: Isolated HTML with verified inline rasters.
+          content:
+            text/html: { schema: { type: string } }
+        "404": { description: Static content unavailable under current grants. }
+    post:
+      operationId: exchangeRunWebPreviewSession
+      summary: Issue a one-use isolated preview exchange
+      responses:
+        "201":
+          description: The exchange URL expires in one minute and the preview session in ten minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, expiresAt, url]
+                properties:
+                  id: { type: string, format: uuid }
+                  expiresAt: { type: string, format: date-time }
+                  url: { type: string, format: uri }
+        "404": { description: Interactive preview unavailable under current grants. }
+        "412": { description: Isolated preview hosting unavailable. }
+    delete:
+      operationId: revokeRunWebPreviewSession
+      summary: Revoke the caller's isolated preview session
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Session revoked. }
+        "404": { description: Session unavailable. }
 components:
   securitySchemes:
     cbHelperCredential:

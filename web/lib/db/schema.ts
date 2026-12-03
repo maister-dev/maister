@@ -16847,6 +16847,59 @@ export const mediaQuestionSubjects = pgTable(
   }),
 );
 
+export const webPreviewBundles = pgTable("web_preview_bundles", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+  label: text("label").notNull(),
+  intentKey: text("intent_key").notNull(),
+  profile: text("profile", { enum: ["static", "interactive"] }).notNull(),
+  entryPath: text("entry_path").notNull(),
+  manifestDigest: text("manifest_digest").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  intent: unique("web_preview_bundles_intent_uq").on(t.runId, t.intentKey),
+  runOwner: unique("web_preview_bundles_run_id_uq").on(t.runId, t.id),
+  shape: check("web_preview_bundles_shape_check", sql`${t.profile} in ('static', 'interactive')
+    and ${t.manifestDigest} ~ '^[a-f0-9]{64}$'`),
+}));
+
+export const webPreviewMembers = pgTable("web_preview_members", {
+  runId: text("run_id").notNull(),
+  bundleId: text("bundle_id").notNull(),
+  path: text("path").notNull(),
+  publicationId: text("publication_id").notNull(),
+  generation: integer("generation").notNull(),
+  sha256: text("sha256").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  mediaType: text("media_type").notNull(),
+}, (t) => ({
+  key: primaryKey({ columns: [t.bundleId, t.path] }),
+  bundle: foreignKey({ name: "web_preview_members_bundle_fk", columns: [t.runId, t.bundleId],
+    foreignColumns: [webPreviewBundles.runId, webPreviewBundles.id] }).onDelete("cascade"),
+  source: foreignKey({ name: "web_preview_members_publication_fk", columns: [t.runId, t.publicationId],
+    foreignColumns: [mediaPublications.runId, mediaPublications.id] }).onDelete("cascade"),
+  shape: check("web_preview_members_shape_check", sql`${t.generation} > 0
+    and ${t.sizeBytes} between 0 and 8388608 and ${t.sha256} ~ '^[a-f0-9]{64}$'`),
+}));
+
+export const webPreviewSessions = pgTable("web_preview_sessions", {
+  id: text("id").primaryKey(),
+  bundleId: text("bundle_id").notNull().references(() => webPreviewBundles.id, { onDelete: "cascade" }),
+  reviewerId: text("reviewer_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  origin: text("origin").notNull(),
+  embedderOrigin: text("embedder_origin").notNull(),
+  exchangeDigest: text("exchange_digest").notNull(),
+  exchangeExpiresAt: timestamp("exchange_expires_at", { withTimezone: true }).notNull(),
+  accessDigest: text("access_digest"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (t) => ({
+  expiry: index("web_preview_sessions_expiry_idx").on(t.expiresAt),
+  shape: check("web_preview_sessions_secrets_check", sql`${t.exchangeDigest} ~ '^[a-f0-9]{64}$'
+    and (${t.accessDigest} is null or ${t.accessDigest} ~ '^[a-f0-9]{64}$')`),
+}));
+
 export const hitlMediaUses = pgTable(
   "hitl_media_uses",
   {

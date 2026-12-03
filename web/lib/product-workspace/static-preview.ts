@@ -96,6 +96,11 @@ export interface PreviewTarget {
   label: string;
 }
 
+export type StaticPreviewRaster = Readonly<{
+  mediaType: "image/png" | "image/jpeg";
+  base64: string;
+}>;
+
 const htmlNamespace = "http://www.w3.org/1999/xhtml";
 const voidTags = new Set(["br", "hr"]);
 
@@ -109,7 +114,7 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-export function parseStaticPreview(html: string): {
+export function parseStaticPreview(html: string, rasters?: ReadonlyMap<string, StaticPreviewRaster>): {
   markup: string;
   targets: PreviewTarget[];
 } {
@@ -130,6 +135,15 @@ export function parseStaticPreview(html: string): {
       return { markup: "", text: "" };
 
     const tag = node.tagName;
+    if (tag === "img") {
+      const src = node.attrs.find(({ name }) => name === "src")?.value;
+      const alt = node.attrs.find(({ name }) => name === "alt")?.value ?? "";
+      const raster = src && rasters?.get(src);
+      return raster ? {
+        markup: `<img src="data:${raster.mediaType};base64,${escapeHtml(raster.base64)}" alt="${escapeHtml(alt)}">`,
+        text: alt,
+      } : { markup: "", text: "" };
+    }
     const children = node.childNodes.map((child) => render(child, depth + 1));
     const text = children.map((child) => child.text).join("");
     const markup = children.map((child) => child.markup).join("");
