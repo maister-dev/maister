@@ -22,6 +22,9 @@ Run and serves the transfer from the Web process that owns the host's delivery
 lease. The socket requires a single-use ticket signed by the active attachment.
 Web verifies the response and spools it before sending bytes to the caller.
 The command channel stays available while the separate byte stream is active.
+The socket owner can also send a whole input object in one window of up to
+8 MiB. The supervisor verifies its declaration and seals it using the original
+upload command and receipt. The signed ticket authorizes only the byte stream.
 See the [WSS frames contract](../api/async/execution-host-channel.asyncapi.yaml).
 
 ## Domain entities

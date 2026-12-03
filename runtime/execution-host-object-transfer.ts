@@ -17,21 +17,34 @@ export type ObjectDataCommand = Readonly<{
   operation: "openRuntimeObjectContent";
   arguments: [objectId: string, range: ObjectRange | null];
 }>;
+export type ObjectTransferDirection =
+  | Readonly<{ operation: "openRuntimeObjectContent"; direction: "toWeb" }>
+  | Readonly<{ operation: "uploadRuntimeObject"; direction: "toHost" }>;
 export type ObjectTransferOffer = Readonly<{
   sessionId: string;
   generation: string;
   correlationId: string;
   kind: "transfer";
-  payload: Readonly<{
-    transferId: string;
-    operation: "openRuntimeObjectContent";
-    direction: "toWeb";
-    length: number;
-    offset: string;
-    sha256: string;
-    expiresAt: string;
-  }>;
+  payload: ObjectTransferDirection &
+    Readonly<{
+      transferId: string;
+      length: number;
+      offset: string;
+      sha256: string;
+      expiresAt: string;
+    }>;
 }>;
+
+export function* objectDataFrames(
+  bytes: Uint8Array,
+): Generator<Uint8Array, void, void> {
+  for (
+    let offset = 0;
+    offset < bytes.byteLength;
+    offset += OBJECT_DATA_CHUNK_BYTES
+  )
+    yield bytes.subarray(offset, offset + OBJECT_DATA_CHUNK_BYTES);
+}
 
 export function readObjectDataArguments(
   args: unknown,
@@ -76,6 +89,20 @@ export function readObjectTransferOffer(value: unknown): ObjectTransferOffer {
     "sha256",
     "expiresAt",
   ]);
+  const direction =
+    payload?.operation === "openRuntimeObjectContent" &&
+    payload.direction === "toWeb"
+      ? ({
+          operation: payload.operation,
+          direction: payload.direction,
+        } as const)
+      : payload?.operation === "uploadRuntimeObject" &&
+          payload.direction === "toHost"
+        ? ({
+            operation: payload.operation,
+            direction: payload.direction,
+          } as const)
+        : undefined;
   if (
     frame?.kind !== "transfer" ||
     typeof frame.sessionId !== "string" ||
@@ -84,8 +111,8 @@ export function readObjectTransferOffer(value: unknown): ObjectTransferOffer {
     frame.generation === "0" ||
     typeof frame.correlationId !== "string" ||
     !uuid.test(frame.correlationId) ||
-    payload?.operation !== "openRuntimeObjectContent" ||
-    payload.direction !== "toWeb" ||
+    !payload ||
+    !direction ||
     typeof payload.transferId !== "string" ||
     !uuid.test(payload.transferId) ||
     typeof payload.length !== "number" ||
@@ -108,9 +135,8 @@ export function readObjectTransferOffer(value: unknown): ObjectTransferOffer {
     generation: frame.generation,
     correlationId: frame.correlationId,
     payload: {
+      ...direction,
       transferId: payload.transferId,
-      operation: payload.operation,
-      direction: payload.direction,
       length: payload.length,
       offset: payload.offset,
       sha256: payload.sha256,

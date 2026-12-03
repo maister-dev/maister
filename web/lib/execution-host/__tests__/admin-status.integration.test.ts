@@ -221,7 +221,8 @@ describe("execution host admin status", () => {
           '["sendWorkspacePreparation", "sendWorkspaceMaterialization", "createSession",
             "startPrompt", "deliverInput", "cancelPrompt", "getCommandReceipt", "deleteSession",
             "getWorkspaceCommandReceipt", "getWorkspaceDiff", "openRuntimeObjectContent",
-            "streamRuntimeEvents", "acknowledgeRuntimeEvents"]'::jsonb);
+            "streamRuntimeEvents", "acknowledgeRuntimeEvents", "reserveRuntimeObject",
+            "uploadRuntimeObject"]'::jsonb);
       `);
     });
     const read = async () => availablePanel((await getAdminExecutionHostStatus({ db: database.db })).hosts)

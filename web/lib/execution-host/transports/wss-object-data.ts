@@ -5,7 +5,10 @@ import type { Duplex } from "node:stream";
 import type { WebSocket } from "ws";
 import type { Db } from "../db";
 import type { ActiveDeliveryLease } from "../enrollment/session-lease";
-import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
+import type {
+  ObjectTransferDirection,
+  ObjectTransferOffer,
+} from "../../../../runtime/execution-host-object-transfer";
 
 import { randomUUID } from "node:crypto";
 import { Readable, Transform } from "node:stream";
@@ -19,6 +22,7 @@ import {
   OBJECT_DATA_CHUNK_BYTES,
   OBJECT_DATA_PROTOCOL,
   OBJECT_DATA_WINDOW_MS,
+  objectDataFrames,
   readObjectDataAuthorization,
   verifyObjectDataAuthorization,
 } from "../../../../runtime/execution-host-object-transfer";
@@ -39,7 +43,7 @@ type Ticket = {
   claimed: boolean;
   stop: (error: Error) => void;
   complete: () => void;
-  receive: (body: ReadableStream<Uint8Array>) => void;
+  activate: (socket: WebSocket) => void;
   controller: AbortController;
 };
 
@@ -61,6 +65,7 @@ export function createWssObjectDataGateway(db: Db) {
 
   async function currentLease(
     pinned: ActiveDeliveryLease,
+    operation: ObjectTransferOffer["payload"]["operation"],
   ): Promise<ActiveDeliveryLease> {
     const observed = await readActiveDeliveryLease(db, pinned.hostId);
     if (
@@ -69,7 +74,7 @@ export function createWssObjectDataGateway(db: Db) {
       observed.generation !== pinned.generation ||
       observed.attachmentId !== pinned.attachmentId ||
       observed.mode !== "wss" ||
-      !observed.effectiveOperations.includes("openRuntimeObjectContent")
+      !observed.effectiveOperations.includes(operation)
     )
       throw new EnrollmentProblem(
         409,
@@ -79,21 +84,23 @@ export function createWssObjectDataGateway(db: Db) {
     return observed;
   }
 
-  function offerRead(
+  function registerTicket<Value>(
     lease: ActiveDeliveryLease,
-    input: {
-      start: number;
-      length: number;
-      sha256: string;
-      signal?: AbortSignal;
-    },
+    payload: ObjectTransferDirection &
+      Pick<ObjectTransferOffer["payload"], "offset" | "length" | "sha256">,
+    activate: (
+      socket: WebSocket,
+      ticket: Ticket,
+      resolve: (value: Value) => void,
+    ) => void,
+    signal?: AbortSignal,
   ) {
     if (tickets.size >= maxTransfers)
       throw transferError(
         "command_in_progress",
         "Execution host object transfer capacity is busy",
       );
-    input.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     const transferId = randomUUID();
     const offer: ObjectTransferOffer = {
       kind: "transfer",
@@ -101,29 +108,25 @@ export function createWssObjectDataGateway(db: Db) {
       generation: lease.generation.toString(),
       correlationId: randomUUID(),
       payload: {
+        ...payload,
         transferId,
-        operation: "openRuntimeObjectContent",
-        direction: "toWeb",
-        offset: String(input.start),
-        length: input.length,
-        sha256: input.sha256,
         expiresAt: new Date(Date.now() + OBJECT_DATA_WINDOW_MS).toISOString(),
       },
     };
-    const body = Promise.withResolvers<ReadableStream<Uint8Array>>();
+    const attached = Promise.withResolvers<Value>();
     // Dispatch can fail before it starts waiting for the subordinate socket.
-    void body.promise.catch(() => undefined);
+    void attached.promise.catch(() => undefined);
     const controller = new AbortController();
     const stop = (error: Error): void => {
       controller.abort(error);
-      body.reject(error);
+      attached.reject(error);
       complete();
     };
     const cancel = (): void =>
       stop(transferError("aborted", "The object transfer was cancelled"));
     const complete = (): void => {
       clearTimeout(deadline);
-      input.signal?.removeEventListener("abort", cancel);
+      signal?.removeEventListener("abort", cancel);
       tickets.delete(transferId);
     };
     const deadline = setTimeout(
@@ -137,20 +140,89 @@ export function createWssObjectDataGateway(db: Db) {
       OBJECT_DATA_WINDOW_MS,
     );
     deadline.unref();
-    input.signal?.addEventListener("abort", cancel, { once: true });
-    tickets.set(transferId, {
+    signal?.addEventListener("abort", cancel, { once: true });
+    const ticket: Ticket = {
       offer,
       lease,
       claimed: false,
       stop,
       complete,
-      receive: body.resolve,
+      activate: (socket) => activate(socket, ticket, attached.resolve),
       controller,
-    });
-    return { offer, body: body.promise, cancel };
+    };
+    tickets.set(transferId, ticket);
+    return { offer, attached: attached.promise, cancel };
   }
 
-  function receive(socket: WebSocket, ticket: Ticket): void {
+  function offerRead(
+    lease: ActiveDeliveryLease,
+    input: {
+      start: number;
+      length: number;
+      sha256: string;
+      signal?: AbortSignal;
+    },
+  ) {
+    const { offer, attached, cancel } = registerTicket<
+      ReadableStream<Uint8Array>
+    >(
+      lease,
+      {
+        operation: "openRuntimeObjectContent",
+        direction: "toWeb",
+        offset: String(input.start),
+        length: input.length,
+        sha256: input.sha256,
+      },
+      receive,
+      input.signal,
+    );
+    return { offer, body: attached, cancel };
+  }
+
+  function offerUpload(
+    lease: ActiveDeliveryLease,
+    sha256: string,
+    bytes: Uint8Array,
+  ) {
+    return registerTicket<void>(
+      lease,
+      {
+        operation: "uploadRuntimeObject",
+        direction: "toHost",
+        offset: "0",
+        length: bytes.byteLength,
+        sha256,
+      },
+      (socket, ticket, resolve) => {
+        const stream = createWebSocketStream(socket, {
+          highWaterMark: OBJECT_DATA_CHUNK_BYTES,
+        });
+        socket.on("message", () =>
+          stream.destroy(new Error("The upload socket does not receive data")),
+        );
+        void pipeline(
+          Readable.from(objectDataFrames(bytes), { objectMode: false }),
+          stream,
+          {
+            signal: ticket.controller.signal,
+          },
+        )
+          .then(async () => {
+            await currentLease(ticket.lease, ticket.offer.payload.operation);
+            resolve();
+            ticket.complete();
+          })
+          .catch((error: Error) => ticket.stop(error));
+      },
+    );
+  }
+
+  function receive(
+    socket: WebSocket,
+    ticket: Ticket,
+    resolve: (body: ReadableStream<Uint8Array>) => void,
+  ): void {
     let received = 0;
     const source = createWebSocketStream(socket, {
       highWaterMark: OBJECT_DATA_CHUNK_BYTES,
@@ -171,7 +243,7 @@ export function createWssObjectDataGateway(db: Db) {
           callback(runtimeObjectResponseIntegrityError());
           return;
         }
-        void currentLease(ticket.lease).then(
+        void currentLease(ticket.lease, ticket.offer.payload.operation).then(
           () => callback(),
           (error: Error) => callback(error),
         );
@@ -180,7 +252,7 @@ export function createWssObjectDataGateway(db: Db) {
     const receive = pipeline(source, checked, {
       signal: ticket.controller.signal,
     });
-    ticket.receive(
+    resolve(
       Readable.toWeb(checked, {
         strategy: {
           highWaterMark: OBJECT_DATA_CHUNK_BYTES,
@@ -229,7 +301,10 @@ export function createWssObjectDataGateway(db: Db) {
         "object_ticket_unavailable",
         "The object transfer ticket is expired or in use",
       );
-    const lease = await currentLease(ticket.lease);
+    const lease = await currentLease(
+      ticket.lease,
+      ticket.offer.payload.operation,
+    );
     const key = decodeMachinePublicKey(lease.successorPublicKey);
     if (
       !key ||
@@ -247,9 +322,7 @@ export function createWssObjectDataGateway(db: Db) {
         "The object transfer ticket is expired or in use",
       );
     ticket.claimed = true;
-    dataSockets.handleUpgrade(request, socket, head, (dataSocket) =>
-      receive(dataSocket, ticket),
-    );
+    dataSockets.handleUpgrade(request, socket, head, ticket.activate);
   }
 
   function cancelAttachment(attachmentId: string): void {
@@ -277,5 +350,5 @@ export function createWssObjectDataGateway(db: Db) {
     );
   }
 
-  return { offerRead, upgrade, cancelAttachment, close };
+  return { offerRead, offerUpload, upgrade, cancelAttachment, close };
 }

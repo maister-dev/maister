@@ -7,6 +7,7 @@ import type { ObjectDataConnector } from "./object-data";
 import type {
   ExecutionHostControl,
   ExecutionHostControlReply,
+  UploadRuntimeObjectControl,
 } from "../../../runtime/execution-host-control";
 import type {
   ExecutionHostRead,
@@ -31,12 +32,15 @@ import {
 } from "../../../runtime/execution-host-control";
 import { readObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
 
-import { prepareObjectSend } from "./object-data";
+import { prepareObjectSend, receiveObjectUpload } from "./object-data";
 
 const log = pino({ name: "execution-host-read-dispatch" });
 const maxReads = 16;
 const maxBodyBytes = HOST_CONTROL_MAX_BYTES - 4096;
-type JsonControl = Exclude<ExecutionHostControl, ObjectDataCommand>;
+type JsonControl = Exclude<
+  ExecutionHostControl,
+  ObjectDataCommand | UploadRuntimeObjectControl
+>;
 
 function workloadReadPath(request: ExecutionHostRead): string {
   switch (request.operation) {
@@ -339,19 +343,32 @@ export function bindWorkloadControl(
           throw new Error("Execution host read is outside the active scope");
         let result: ExecutionHostReadResult;
         try {
-          if (command.payload.operation === "openRuntimeObjectContent") {
+          if (
+            command.payload.operation === "openRuntimeObjectContent" ||
+            command.payload.operation === "uploadRuntimeObject"
+          ) {
             const offer = offers.get(command.correlationId);
             if (!offer || !objectData)
               throw new Error("Missing matching data ticket");
             offers.delete(command.correlationId);
-            transfer = await prepareObjectSend({
-              command: command.payload,
+            const input = {
               offer,
               connector: objectData,
               hostKey,
               connection: disconnected.signal,
-            });
-            result = transfer.result;
+            };
+            if (command.payload.operation === "openRuntimeObjectContent") {
+              transfer = await prepareObjectSend({
+                ...input,
+                command: command.payload,
+              });
+              result = transfer.result;
+            } else {
+              result = await receiveObjectUpload({
+                ...input,
+                command: command.payload,
+              });
+            }
           } else
             result = await privateControl(
               command.payload,
@@ -360,6 +377,7 @@ export function bindWorkloadControl(
             );
         } catch (error) {
           if (
+            command.payload.operation === "uploadRuntimeObject" ||
             executionHostLedgerOperations.some(
               (operation) => operation === command.payload.operation,
             )

@@ -308,23 +308,33 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const materializedHandle = asExecutionWorkspaceId(
       "ws_" + randomUUID().replaceAll("-", ""),
     );
+    const inputBytes = Buffer.from(
+      "bound input manifest fixture\n".repeat(4096),
+    );
+    const inputSha256 = createHash("sha256").update(inputBytes).digest("hex");
     const materialization = {
       generation: 1,
-      manifestDigest: "a".repeat(64),
-      objects: [{ objectId: randomUUID(), sha256: "a".repeat(64) }],
+      manifestDigest: inputSha256,
+      objects: [{ objectId: randomUUID(), sha256: inputSha256 }],
     };
     const materializationFrames: unknown[] = [];
     const reservationId = randomUUID();
+    const uploadId = randomUUID();
     const reservation = {
       ...materialization.objects[0],
       kind: "capability_profile" as const,
       logicalName: "workspace-inputs.json",
       mimeType: "application/json",
-      sizeBytes: 100,
+      sizeBytes: inputBytes.byteLength,
       generation: 1,
       retentionClass: "run" as const,
     };
     const reservationFrames: unknown[] = [];
+    const uploads: Array<{
+      command: string | string[] | undefined;
+      digest: string | string[] | undefined;
+      bytes: Buffer;
+    }> = [];
     const cancellationId = randomUUID();
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
@@ -477,6 +487,32 @@ it("recovers headless enrollment and rotation across certificate refusal and los
               sha256: null,
               createdAt: new Date().toISOString(),
               sealedAt: null,
+              expiresAt: null,
+              deletedAt: null,
+            }),
+          );
+        });
+        return;
+      }
+      if (
+        request.method === "PUT" &&
+        request.url === `/runtime-objects/${reservation.objectId}/content`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          uploads.push({
+            command: request.headers["x-maister-command-id"],
+            digest: request.headers["content-digest"],
+            bytes: Buffer.concat(chunks),
+          });
+          const sealedAt = new Date().toISOString();
+          response.end(
+            JSON.stringify({
+              ...reservation,
+              state: "available",
+              createdAt: sealedAt,
+              sealedAt,
               expiresAt: null,
               deletedAt: null,
             }),
@@ -1069,6 +1105,25 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         createdAt,
       });
       await tx.insert(executionCommands).values({
+        id: uploadId,
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "runtime_object.upload",
+        targetSessionId: reservation.objectId,
+        state: "delivering",
+        payload: {
+          objectId: reservation.objectId,
+          generation: 1,
+          sizeBytes: inputBytes.byteLength,
+          sha256: inputSha256,
+        },
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
+      await tx.insert(executionCommands).values({
         id: materializeId,
         runId: prepareRunId,
         executionAssignmentId: preparationAssignmentId,
@@ -1219,6 +1274,32 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       new ArrayBuffer(0),
     );
     expect(objectSockets).toBe(3);
+    await expect(
+      gateway.uploadRuntimeObject(
+        receipt.hostId,
+        uploadId,
+        Buffer.alloc(inputBytes.byteLength),
+      ),
+    ).rejects.toMatchObject({
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
+    expect(uploads).toEqual([]);
+    await expect(
+      gateway.uploadRuntimeObject(receipt.hostId, uploadId, inputBytes),
+    ).resolves.toMatchObject({
+      objectId: reservation.objectId,
+      state: "available",
+      sha256: inputSha256,
+      sizeBytes: inputBytes.byteLength,
+    });
+    expect(uploads).toEqual([
+      {
+        command: uploadId,
+        digest: objectDigest(inputSha256),
+        bytes: inputBytes,
+      },
+    ]);
+    expect(objectSockets).toBe(4);
     expect(workspaceFrames).toEqual([
       {
         workspaceProtocol: 1,

@@ -24,6 +24,7 @@ import {
 
 type FencedCommandKind =
   | "runtime_object.reserve"
+  | "runtime_object.upload"
   | "session.cancel"
   | "session.create"
   | "session.delete"
@@ -268,6 +269,20 @@ type ReserveRuntimeObjectControl = Readonly<{
     FencedCommandEnvelope<"runtime_object.reserve", Record<string, unknown>>,
   ];
 }>;
+export type UploadRuntimeObjectControl = Readonly<{
+  operation: "uploadRuntimeObject";
+  arguments: [
+    FencedCommandEnvelope<
+      "runtime_object.upload",
+      {
+        objectId: string;
+        generation: number;
+        sizeBytes: number;
+        sha256: string;
+      }
+    >,
+  ];
+}>;
 
 function parseWorkspaceCommand<
   Kind extends "workspace.prepare" | "workspace.materialize",
@@ -368,6 +383,7 @@ export type ExecutionHostControl =
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
   | ReserveRuntimeObjectControl
+  | UploadRuntimeObjectControl
   | StartPromptControl
   | ObjectDataCommand
   | RuntimeEventAckControl;
@@ -400,6 +416,7 @@ export const executionHostWssOperations = [
   ...executionHostLedgerOperations,
   "acknowledgeRuntimeEvents",
   "openRuntimeObjectContent",
+  "uploadRuntimeObject",
 ] as const;
 
 export function executionHostControlTimeoutMs(
@@ -409,6 +426,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "deleteSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
+  if (operation === "uploadRuntimeObject") return 20_000;
   if (operation === "getWorkspaceDiff") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
@@ -419,6 +437,49 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "uploadRuntimeObject") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid execution-host runtime object upload arguments");
+    const envelope = parseFencedCommand(args[0], "runtime_object.upload");
+    const upload = exactRecord(envelope.payload, [
+      "objectId",
+      "generation",
+      "sizeBytes",
+      "sha256",
+    ]);
+    if (
+      typeof upload?.objectId !== "string" ||
+      !executionHostCommandIdPattern.test(upload.objectId) ||
+      typeof upload.generation !== "number" ||
+      !Number.isSafeInteger(upload.generation) ||
+      upload.generation < 1 ||
+      typeof upload.sizeBytes !== "number" ||
+      !Number.isSafeInteger(upload.sizeBytes) ||
+      upload.sizeBytes < 0 ||
+      typeof upload.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(upload.sha256)
+    )
+      throw new Error("Invalid execution-host runtime object upload envelope");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [
+          {
+            ...envelope,
+            payload: {
+              objectId: upload.objectId,
+              generation: upload.generation,
+              sizeBytes: upload.sizeBytes,
+              sha256: upload.sha256,
+            },
+          },
+        ],
+      },
+    };
+  }
   if (payload?.operation === "reserveRuntimeObject") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1)
@@ -598,7 +659,8 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const payload = exactRecord(body, ["operation", "result"]);
   const operation =
     payload?.operation === "acknowledgeRuntimeEvents" ||
-    payload?.operation === "openRuntimeObjectContent"
+    payload?.operation === "openRuntimeObjectContent" ||
+    payload?.operation === "uploadRuntimeObject"
       ? payload.operation
       : executionHostLedgerOperations.find(
           (name) => name === payload?.operation,

@@ -28,7 +28,7 @@ import type {
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
 import { and, eq, gt, isNull } from "drizzle-orm";
@@ -117,6 +117,7 @@ const ledgerCommandKinds = {
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
   reserveRuntimeObject: "runtime_object.reserve",
+  uploadRuntimeObject: "runtime_object.upload",
 } as const;
 
 type PendingRead = {
@@ -560,7 +561,9 @@ export function createExecutionHostWssGateway(
 
   async function resolveLedgerCommand(
     hostId: string,
-    request: ExecutionHostLedgerRelay,
+    request:
+      | ExecutionHostLedgerRelay
+      | { operation: "uploadRuntimeObject"; arguments: [commandId: string] },
   ) {
     const [commandId] = request.arguments;
     const kind = ledgerCommandKinds[request.operation];
@@ -622,7 +625,10 @@ export function createExecutionHostWssGateway(
         "The command has no admissible assignment on this host",
       );
     }
-    if (request.operation === "reserveRuntimeObject") {
+    if (
+      request.operation === "reserveRuntimeObject" ||
+      request.operation === "uploadRuntimeObject"
+    ) {
       const [declaration] = target
         ? await db
             .select()
@@ -654,16 +660,17 @@ export function createExecutionHostWssGateway(
         declaration.generation !== payload.generation ||
         declaration.declaredSha256 !== payload.sha256 ||
         Number(declaration.declaredSizeBytes ?? -1n) !== payload.sizeBytes ||
-        declaration.kind !== payload.kind ||
-        declaration.logicalName !== payload.logicalName ||
-        declaration.mimeType !== payload.mimeType ||
-        declaration.retentionClass !== payload.retentionClass ||
-        (declaration.expiresAt?.getTime() ?? null) !== expiresAt ||
+        (request.operation === "reserveRuntimeObject" &&
+          (declaration.kind !== payload.kind ||
+            declaration.logicalName !== payload.logicalName ||
+            declaration.mimeType !== payload.mimeType ||
+            declaration.retentionClass !== payload.retentionClass ||
+            (declaration.expiresAt?.getTime() ?? null) !== expiresAt)) ||
         (declaration.state !== "pending" && declaration.state !== "available")
       )
         throw unavailable(
           "execution_host_object_not_owned",
-          "The object reservation has no matching catalogue declaration",
+          "The object command has no matching catalogue declaration",
         );
     }
     return { owner, target };
@@ -802,7 +809,7 @@ export function createExecutionHostWssGateway(
   }
 
   function unknownCommandOutcome(
-    operation: ExecutionHostLedgerOperation,
+    operation: ExecutionHostLedgerOperation | "uploadRuntimeObject",
     reason: string,
     cause?: unknown,
   ): MaisterError {
@@ -935,7 +942,11 @@ export function createExecutionHostWssGateway(
     try {
       metadata = readRuntimeObjectMetadata(result.body);
     } catch (error) {
-      throw unknownCommandOutcome("reserveRuntimeObject", "invalid_object_reservation_reply", error);
+      throw unknownCommandOutcome(
+        "reserveRuntimeObject",
+        "invalid_object_reservation_reply",
+        error,
+      );
     }
     if (
       result.status !== 201 ||
@@ -947,6 +958,113 @@ export function createExecutionHostWssGateway(
         "invalid_object_reservation_reply",
       );
     return metadata;
+  }
+
+  async function uploadRuntimeObject(
+    hostId: string,
+    commandId: string,
+    bytes: Uint8Array,
+  ): Promise<RuntimeObjectMetadata> {
+    const { owner, target } = await resolveLedgerCommand(hostId, {
+      operation: "uploadRuntimeObject",
+      arguments: [commandId],
+    });
+    const { command, hostKey } = owner;
+    const { generation, sizeBytes, sha256 } = command.payload;
+    if (
+      !target ||
+      typeof generation !== "number" ||
+      !Number.isSafeInteger(generation) ||
+      generation < 1 ||
+      typeof sha256 !== "string" ||
+      sizeBytes !== bytes.byteLength ||
+      createHash("sha256").update(bytes).digest("hex") !== sha256
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "Runtime object upload differs from its committed declaration",
+        {
+          details: { reason: "runtime_object_integrity_mismatch" },
+        },
+      );
+    if (bytes.byteLength > MAX_OBJECT_RESPONSE_BYTES)
+      throw new MaisterError(
+        "PRECONDITION",
+        "Runtime object upload exceeds the WSS transfer window",
+        {
+          details: { reason: "runtime_object_too_large" },
+        },
+      );
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      lease.mode !== "wss" ||
+      lease.gatewayId !== gatewayId ||
+      !lease.effectiveOperations.includes("uploadRuntimeObject")
+    )
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The Web socket owner cannot upload this runtime object",
+      );
+    const ticket = objectData.offerUpload(lease, sha256, bytes);
+    let result: ExecutionHostReadResult;
+    try {
+      [result] = await Promise.all([
+        dispatchLocal(
+          lease,
+          {
+            operation: "uploadRuntimeObject",
+            arguments: [
+              {
+                command: {
+                  id: commandId,
+                  kind: "runtime_object.upload",
+                  issuedAt: command.createdAt.toISOString(),
+                },
+                fence: {
+                  hostKey,
+                  assignmentId: command.executionAssignmentId,
+                  assignmentEpoch: command.assignmentEpoch,
+                  runId: command.runId,
+                },
+                payload: { objectId: target, generation, sizeBytes, sha256 },
+              },
+            ],
+          },
+          ticket.offer,
+        ),
+        ticket.attached,
+      ]);
+    } catch (error) {
+      throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+    } finally {
+      ticket.cancel();
+    }
+    if (result.status >= 400)
+      throw supervisorErrorToMaister(
+        result.status,
+        result.body,
+        "ACP_PROTOCOL",
+      );
+    try {
+      const metadata = readRuntimeObjectMetadata(result.body);
+      if (
+        result.status !== 200 ||
+        metadata.state !== "available" ||
+        metadata.objectId !== target ||
+        metadata.generation !== generation ||
+        metadata.sizeBytes !== sizeBytes ||
+        metadata.sha256 !== sha256
+      )
+        throw runtimeObjectResponseIntegrityError();
+      return metadata;
+    } catch (error) {
+      throw unknownCommandOutcome(
+        "uploadRuntimeObject",
+        "invalid_object_upload_reply",
+        error,
+      );
+    }
   }
 
   async function startPrompt(
@@ -1281,6 +1399,7 @@ export function createExecutionHostWssGateway(
     cancelPrompt,
     deleteSession,
     reserveRuntimeObject,
+    uploadRuntimeObject,
     createSession,
     deliverInput,
     sendWorkspacePreparation: (hostId: string, commandId: string) =>

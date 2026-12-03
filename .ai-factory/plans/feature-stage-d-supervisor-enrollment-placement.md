@@ -355,6 +355,8 @@ The workspace input materialization operation now follows the prepared assignmen
 
 Runtime object reservation now follows the committed assignment and matching manager catalogue declaration. The real Supervisor test went RED at the unsupported reservation frame, then replayed the original command ID and received the same pending object. The Web TLS fixture reconstructed the declaration on the socket owner and returned the original object identity. The targeted Supervisor suites passed 22 tests. The separate upload remains open.
 
+The same signed data socket can now carry a whole upload within one 8 MiB window. The TLS test went RED before dispatch existed, then verified that bad bytes fail before the workload request and that a multi-frame upload arrives with its original command ID, digest and exact bytes. The real Supervisor object regressions also passed. Uploads spanning multiple windows, cross-Web byte routing and recovery through the project Run client remain open.
+
 The adjacent direct-host batching suite timed out on the real Supervisor fixture. Its burst case reproduced the same 60-second timeout when run from a disposable archive of `917a36473`. Keep this V3 regression check open while the focused outbound and claim-ownership suites remain independently verified.
 
 - [ ] **T07. Deliver typed commands over WSS** Extract shared command/read handlers from `supervisor/src/{http-api,execution-fence,command-receipts}.ts` and workspace handlers. Implement WSS control/secondary data transport under `web/lib/execution-host/transports/` and supervisor connection loop. Negotiate roles and feature versions. Route IPC to the existing host-process backend. Test two authenticated sessions presenting one host and duplicate replies/requests.
