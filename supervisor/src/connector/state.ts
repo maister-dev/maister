@@ -140,6 +140,17 @@ export async function readConnectorState(
   return parsed.data;
 }
 
+/** Reject a first workspace effect offered under an obsolete capacity observation. */
+export async function assertConnectorPreparationCapacity(
+  directory: string,
+  advertisedSlots: number,
+): Promise<void> {
+  const current = await readConnectorState(directory);
+
+  if (current.unpaired || current.paused || current.slots < advertisedSlots)
+    throw new Error("Local supervisor capacity changed. Reconnect before preparing more work.");
+}
+
 export async function readConnectorFallback(
   directory: string,
   identity: Readonly<{ instanceId: string; hostId: string }>,

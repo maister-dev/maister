@@ -105,12 +105,15 @@ function workloadReadPath(
   }
 }
 
-export function executeWorkloadControl(
+export async function executeWorkloadControl(
   request: JsonControl,
   connection: AbortSignal,
   hostKey?: string,
   webOrigin?: string,
+  admitWorkspacePreparation?: () => Promise<void>,
 ): Promise<ExecutionHostReadResult> {
+  if (request.operation === "sendWorkspacePreparation")
+    await admitWorkspacePreparation?.();
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
@@ -358,6 +361,7 @@ export function bindWorkloadControl(
   >,
   hostKey: string,
   objectData?: ObjectDataConnector,
+  admitWorkspacePreparation?: () => Promise<void>,
 ): void {
   const inFlight = new Map<string, string>();
   const offers = new Map<string, ObjectTransferOffer>();
@@ -454,6 +458,7 @@ export function bindWorkloadControl(
               disconnected.signal,
               hostKey,
               objectData?.origin,
+              admitWorkspacePreparation,
             );
         } catch (error) {
           if (

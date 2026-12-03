@@ -63,6 +63,7 @@ import { observeProcessEnvironment } from "./environment";
 import { runHttpsControlChannel } from "./poll-channel";
 import { bindWorkloadControl } from "./read-dispatch";
 import {
+  assertConnectorPreparationCapacity,
   connectorDirectory,
   readConnectorFallback,
   readConnectorState,
@@ -227,6 +228,7 @@ async function activateConnectorSession(
     offerExpiresAt: string;
     connection?: SocketCandidate;
     previous?: DeliverySession;
+    admitWorkspacePreparation: () => Promise<void>;
   }>,
 ): Promise<DeliverySession> {
   const {
@@ -300,10 +302,13 @@ async function activateConnectorSession(
       return active;
     });
   if (connection)
-    bindWorkloadControl(connection.socket, ready, hostKey, {
-      origin,
-      privateKey,
-    });
+    bindWorkloadControl(
+      connection.socket,
+      ready,
+      hostKey,
+      { origin, privateKey },
+      input.admitWorkspacePreparation,
+    );
   const active = await ready;
   log.info(
     {
@@ -456,6 +461,7 @@ async function pollWithUpgradeProbes(
     hostKey: string;
     earliestProbeAt: number;
     prepareWss: () => Promise<z.infer<typeof offerShape>>;
+    admitWorkspacePreparation: () => Promise<void>;
     recordProbeDelay: (probeAfter: number) => Promise<void>;
     signal: AbortSignal;
   }>,
@@ -479,6 +485,7 @@ async function pollWithUpgradeProbes(
     heartbeatInterval: prior.active.heartbeatInterval,
     effectiveOperations: prior.active.effectiveOperations,
     signal: AbortSignal.any([signal, pollingStop.signal]),
+    admitWorkspacePreparation: input.admitWorkspacePreparation,
   }).then(
     () => ({ kind: "poll" as const, error: undefined }),
     (error: unknown) => ({ kind: "poll" as const, error }),
@@ -717,6 +724,8 @@ export async function runConnectorChannel(): Promise<void> {
             scope,
             credentialKey: enrollment.privateKey,
             hostKey: workload.hostKey,
+            admitWorkspacePreparation: () =>
+              assertConnectorPreparationCapacity(directory, state.paused ? 0 : state.slots),
           };
           const delivery = await activateConnectorSession({
             ...activationContext,

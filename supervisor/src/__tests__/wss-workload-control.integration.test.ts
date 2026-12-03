@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import { decodeControlJson } from "../../../runtime/execution-host-reads";
 import { objectDigest } from "../../../runtime/object-integrity";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../runtime/workspace-prepare";
 import { bindWorkloadControl } from "../connector/read-dispatch";
+import { assertConnectorPreparationCapacity, saveConnectorState } from "../connector/state";
 
 import {
   bootHost,
@@ -57,6 +58,9 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     fixtureArgs: ["--hang", "--hang-permission", "--lines", "1"],
   });
   const privateSocket = join(root, "workload.sock");
+  const connectorState = join(root, "connector");
+  await mkdir(connectorState, { mode: 0o700 });
+  await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
   const ipc = createServer((socket) => {
     host.app.server.emit("connection", socket);
   });
@@ -105,6 +109,8 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
         connector,
         Promise.resolve(currentLease),
         host.hostState.hostKey,
+        undefined,
+        () => assertConnectorPreparationCapacity(connectorState, 1),
       );
       [manager] = (await peer) as [WebSocket];
       return manager;
@@ -128,7 +134,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       );
       return pending;
     }
-    const original = await connect(lease);
+    let original = await connect(lease);
 
     const preparedRunId = randomUUID();
     const prepareId = randomUUID();
@@ -158,6 +164,16 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
         },
       ],
     };
+    await saveConnectorState(connectorState, { version: 1, slots: 1, paused: true });
+    const closed = once(original, "close", { signal: AbortSignal.timeout(3_000) });
+    original.send(JSON.stringify({
+      kind: "command", sessionId: lease.sessionId, generation: lease.generation,
+      correlationId: randomUUID(), payload: prepare,
+    }));
+    await closed;
+    expect(host.hostState.getReceipt(prepareId)).toBeNull();
+    await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
+    original = await connect(lease);
     const [prepareFrame] = await exchange(original, lease, prepare);
     expect(
       readWssReply(decodeControlJson(prepareFrame)).payload.result,

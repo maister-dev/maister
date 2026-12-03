@@ -82,6 +82,7 @@ export async function runHttpsControlChannel(
     heartbeatInterval: number;
     effectiveOperations: readonly string[];
     signal: AbortSignal;
+    admitWorkspacePreparation: () => Promise<void>;
   }>,
 ): Promise<void> {
   const { origin, scope, privateKey } = input;
@@ -229,6 +230,7 @@ export async function runHttpsControlChannel(
           signal,
           input.hostKey,
           origin,
+          input.admitWorkspacePreparation,
         );
     } catch (error) {
       if (
