@@ -104,6 +104,8 @@ the approved `runner` launch descriptor with `permissionPolicy` set to
 `default`. The check sends one bounded model request and records the matching
 profile digest after a successful reply. The connector learns the proof through
 supervisor diagnostics while credentials and response text stay local.
+A failed named check removes that runner's proof. Other runners using the
+adapter keep their own proof, and adapter compatibility retains its own check.
 
 ```sh
 node "$MAISTER_SUPERVISOR_RELEASE/supervisor/dist/smoke-acp-adapter.mjs" \

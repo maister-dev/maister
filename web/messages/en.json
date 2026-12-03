@@ -2054,7 +2054,7 @@
         "runner_diagnostics_unavailable": "Check supervisor diagnostics and reconnect the host.",
         "runner_adapter_unavailable": "Install the default runner’s adapter for the workload account.",
         "runner_configuration_unavailable": "Check the default runner’s credentials and configuration on the supervisor.",
-        "runner_smoke_required": "Run the default runner’s smoke check on the supervisor.",
+        "runner_smoke_required": "Verify the default runner’s credentials and run its smoke check on the supervisor.",
         "git_source_unavailable": "Check Git access and the approved branch on the supervisor.",
         "facade_toolset_unavailable": "Install the matching MCP facade and verify its project Run tools.",
         "host_readiness_probe_unavailable": "Check supervisor connectivity and diagnostics, then allow the readiness check to retry."

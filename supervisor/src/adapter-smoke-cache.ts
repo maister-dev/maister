@@ -8,6 +8,8 @@ import { z } from "zod";
 import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
 import { getAdapterRuntime } from "./adapter-registry";
 
+export const namedRunnerSmokeFailure = "Named runner model access check did not complete";
+
 const AdapterSmokeEvidenceSchema = z
   .object({
     status: z.enum(["ok", "skipped", "error"]),
@@ -510,6 +512,25 @@ export async function writeAdapterSmokeCache(
     const profiles = entry.runnerProfileDigest && entry.status === "ok"
       ? [{ profileDigest: entry.runnerProfileDigest, checkedAt }, ...attestedRunnerProfiles]
       : attestedRunnerProfiles;
+
+    if (entry.runnerProfileDigest) {
+      // A previous writer could replace generic smoke with this exact named failure.
+      // Preserve independent dimensions and discard only that old aggregate refusal.
+      const base: AdapterSmokeEvidence = prev && prev.reason !== namedRunnerSmokeFailure
+        ? prev : { status: "skipped", checkedAt, reason: "Adapter compatibility smoke has not been run" };
+      const { status, checkedAt: adapterCheckedAt, reason, protocolVersion } = base;
+      adapters[entry.adapter] = {
+        status,
+        checkedAt: adapterCheckedAt,
+        ...(reason ? { reason } : {}),
+        ...(protocolVersion ? { protocolVersion } : {}),
+        ...(prev?.readOnlySession ? { readOnlySession: prev.readOnlySession } : {}),
+        ...(prev?.capabilityEnforcement ? { capabilityEnforcement: prev.capabilityEnforcement } : {}),
+        ...(prev?.steering ? { steering: prev.steering } : {}),
+        ...(profiles.length ? { attestedRunnerProfiles: profiles.slice(0, MAX_ATTESTED_RUNNER_PROFILES) } : {}),
+      };
+      continue;
+    }
 
     adapters[entry.adapter] = {
       status: entry.status,

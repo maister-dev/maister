@@ -108,7 +108,8 @@ async function observeCandidate(
   if (diagnosticResult.status !== 200 || !diagnostic.success)
     return "runner_diagnostics_unavailable";
   const adapter = diagnostic.data.adapters.find(({ id }) => id === runner.adapter);
-  if (!adapter?.available) return "runner_adapter_unavailable";
+  if (!adapter?.available)
+    return adapter?.version && adapter.smoke.status === "error" ? "runner_configuration_unavailable" : "runner_adapter_unavailable";
   if (evaluateRunnerReadiness({ runner, diagnostics: diagnostic.data }).status !== "Ready")
     return "runner_configuration_unavailable";
   const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });

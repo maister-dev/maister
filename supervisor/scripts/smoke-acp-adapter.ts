@@ -47,6 +47,7 @@ import { claudeToolArbitrationMeta } from "../src/claude-tool-arbitration";
 import {
   invalidateAdapterReadOnlySmokeCache,
   writeAdapterSmokeCache,
+  namedRunnerSmokeFailure,
 } from "../src/adapter-smoke-cache";
 import { withSqliteFileLock as withAdapterSmokeCacheLock } from "../src/sqlite-file-lock";
 import { provisionRunnerLaunch } from "../src/runner-provisioner";
@@ -876,7 +877,7 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
       results.map((result) => ({
         adapter: result.adapter,
         status: result.status,
-        ...(result.reason ? { reason: namedProfile ? "Named runner model access check did not complete" : result.reason } : {}),
+        ...(result.reason ? { reason: namedProfile ? namedRunnerSmokeFailure : result.reason } : {}),
         ...(result.protocolVersion
           ? { protocolVersion: result.protocolVersion }
           : {}),

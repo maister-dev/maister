@@ -115,20 +115,28 @@ describe("smoke ACP adapter CLI helpers", () => {
     const cachePath = join(dirname(binaryPath), "smoke.json");
     await writeFile(runnerPath, JSON.stringify(runner), { mode: 0o600 });
     const cli = fileURLToPath(new URL("../../scripts/smoke-acp-adapter.ts", import.meta.url));
-    const invoke = (binary: string) => promisify(execFile)(process.execPath, [
-      "--import", "tsx", cli, "--runner", runnerPath, "--cache", cachePath, "opencode",
+    const otherRunner = { ...runner, runnerId: "other-opencode" };
+    const otherRunnerPath = join(dirname(binaryPath), "other-runner.json");
+    await writeFile(otherRunnerPath, JSON.stringify(otherRunner), { mode: 0o600 });
+    const invoke = (binary: string, profile?: string) => promisify(execFile)(process.execPath, [
+      "--import", "tsx", cli, ...(profile ? ["--runner", profile] : []), "--cache", cachePath, "opencode",
     ], { env: { ...process.env, MAISTER_ADAPTER_BINARY_OPENCODE: binary } });
     await invoke(binaryPath);
+    const baseline = (await readAdapterSmokeCache(cachePath)).entries.opencode;
+    expect(baseline).toMatchObject({ status: "ok" });
+    await invoke(binaryPath, otherRunnerPath);
+    await invoke(binaryPath, runnerPath);
     expect((await readAdapterSmokeCache(cachePath)).entries.opencode?.attestedRunnerProfiles).toEqual([
       { profileDigest: runnerSmokeProfileDigest(runner), checkedAt: expect.any(String) },
+      { profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) },
     ]);
     const refused = await fixtureBinary(fixturePath, ["--named-runner-access", "--reject-model-access"]);
     cleanupDirs.push(dirname(refused));
-    await expect(invoke(refused)).rejects.toMatchObject({ code: 1 });
-    expect((await readAdapterSmokeCache(cachePath)).entries.opencode).toMatchObject({
-      status: "error", reason: "Named runner model access check did not complete",
+    await expect(invoke(refused, runnerPath)).rejects.toMatchObject({ code: 1 });
+    expect((await readAdapterSmokeCache(cachePath)).entries.opencode).toEqual({
+      ...baseline,
+      attestedRunnerProfiles: [{ profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) }],
     });
-    expect((await readAdapterSmokeCache(cachePath)).entries.opencode?.attestedRunnerProfiles).toBeUndefined();
   });
 
   it("produces ok read-only-session evidence after read, write, and unknown permission probes", async () => {
