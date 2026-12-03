@@ -10,7 +10,7 @@ import { RunInspector } from "@/components/runs/run-inspector";
 import { RunMemorySummary } from "@/components/runs/run-memory-summary";
 
 const streamState = vi.hoisted(() => ({
-  eventCount: 0,
+  workspaceTick: 0,
   liveness: "live" as
     "connecting" | "live" | "reconnecting" | "disconnected" | "closed",
   reconnect: vi.fn(),
@@ -28,7 +28,7 @@ vi.mock("@/components/feedback/feedback-provider", () => ({
 }));
 vi.mock("@/components/runs/run-stream-provider", () => ({
   useRunPageStream: () => ({
-    eventCount: streamState.eventCount,
+    workspaceTick: streamState.workspaceTick,
     liveness: streamState.liveness,
     reconnect: streamState.reconnect,
   }),
@@ -68,7 +68,7 @@ const sampleBlock: InjectedMemoryBlockView = {
 let container: HTMLDivElement;
 
 beforeEach(() => {
-  streamState.eventCount = 0;
+  streamState.workspaceTick = 0;
   streamState.liveness = "live";
   container = document.createElement("div");
   document.body.append(container);
@@ -129,7 +129,46 @@ describe("RunMemorySummary & RunInspector integration", () => {
     }
   });
 
-  it("renders legacy agentMemoryHash note when blocks are empty and refreshes via GET /api/runs/[runId]/memory-context on live SSE ticks", async () => {
+  it("drops previously visible memory when a live read loses authority", async () => {
+    vi.useFakeTimers();
+    const root = createRoot(container);
+    const fetchMock = vi.fn(async () => new Response(null, { status: 403 }));
+    const seed = {
+      runId: "run-live",
+      blocks: [sampleBlock],
+      agentMemoryHash: null,
+    };
+    const show = () =>
+      root.render(
+        createElement(RunMemorySummary, {
+          runId: seed.runId,
+          runStatus: "Running",
+          initialMemoryContext: seed,
+        }),
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await act(async () => show());
+      expect(
+        container.querySelector('[data-testid="run-memory-summary"]'),
+      ).not.toBeNull();
+
+      streamState.workspaceTick = 1;
+      await act(async () => show());
+      await act(async () => vi.advanceTimersByTimeAsync(350));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector('[data-testid="run-memory-summary"]'),
+      ).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders legacy agentMemoryHash note when blocks are empty and refreshes via GET /api/runs/[runId]/memory-context on live prompt/workspace SSE ticks", async () => {
     const fetchMock = vi.fn(async () =>
       Response.json(
         {
@@ -164,7 +203,7 @@ describe("RunMemorySummary & RunInspector integration", () => {
         container.querySelector('[data-testid="injected-memory-disclosure"]'),
       ).toBeNull();
 
-      streamState.eventCount = 1;
+      streamState.workspaceTick = 1;
       await act(async () => {
         root.render(
           createElement(RunMemorySummary, {

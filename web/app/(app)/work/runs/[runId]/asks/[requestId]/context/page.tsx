@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -10,6 +11,12 @@ import { getDb } from "@/lib/db/client";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { isMaisterError } from "@/lib/errors";
 import { readPinnedStructuredAskContext } from "@/lib/services/structured-ask-references";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("structuredAsk");
+
+  return { title: t("context") };
+}
 
 export default async function StructuredAskContextPage({
   params,

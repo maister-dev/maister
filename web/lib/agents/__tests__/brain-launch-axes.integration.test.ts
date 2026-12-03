@@ -2,7 +2,7 @@
 // persisted to runs.brain_context at launch — the launch writes ONLY the
 // boolean (no recall/embedding call, no snapshot insert; those are
 // consumption-time, T4.2/T4.3). Driven end-to-end through launchAgentRun with
-// tryStartRun stubbed (no supervisor session spawns) against a real Postgres.
+// dispatch held at startAllocatedRun against a real Postgres.
 // The flow-run launch path (web/lib/services/runs.ts) persists the identical
 // `input.brainContext ?? null` passthrough — a field typo there is a compile
 // error under strict TS, its ambient consumption is covered by the T4.3
@@ -39,14 +39,10 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-vi.mock("@/lib/scheduler", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/scheduler")>();
-
-  return {
-    ...actual,
-    tryStartRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
-  };
-});
+vi.mock(
+  import("@/lib/scheduler/start-allocated-run"),
+  () => import("@/test-support/queued-allocated-run"),
+);
 
 let template: PostgresTestDbTemplate;
 let testDatabase: StartedPostgresTestDb | undefined;
@@ -209,6 +205,7 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
 
     if ("deduped" in result) throw new Error("unexpected dedup");
 
+    expect(result.status).toBe("Pending");
     expect(await runBrainContext(result.runId)).toBe(true);
   });
 
@@ -224,6 +221,7 @@ describe("ADR-122 run-launch brain_context persistence (T5.3)", () => {
 
     if ("deduped" in result) throw new Error("unexpected dedup");
 
+    expect(result.status).toBe("Pending");
     expect(await runBrainContext(result.runId)).toBe(true);
   });
 });

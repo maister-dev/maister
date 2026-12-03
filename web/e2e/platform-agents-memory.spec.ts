@@ -4,12 +4,16 @@ import { expect, test } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 
-const projectId = randomUUID();
-const slug = `vault-${projectId.slice(0, 8)}`;
-const agentId = `fixture:${slug}`;
-const href = `/projects/${slug}/agents/${encodeURIComponent(agentId)}?tab=memory`;
+async function seedMemoryVault(): Promise<{
+  slug: string;
+  agentId: string;
+  href: string;
+}> {
+  const projectId = randomUUID();
+  const slug = `vault-${projectId.slice(0, 8)}`;
+  const agentId = `fixture:${slug}`;
+  const href = `/projects/${slug}/agents/${encodeURIComponent(agentId)}?tab=memory`;
 
-test.beforeAll(async () => {
   await withE2EDb(async (pool) => {
     await pool.query(
       "INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING",
@@ -33,13 +37,17 @@ test.beforeAll(async () => {
       [randomUUID(), projectId, agentId],
     );
   });
-});
+
+  return { slug, agentId, href };
+}
 
 test("AV-17 edits Markdown through Memory and restores a revision on a narrow screen", async ({
   page,
   context,
   baseURL,
 }) => {
+  const { slug, agentId, href } = await seedMemoryVault();
+
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
   ]);
@@ -147,6 +155,8 @@ test("C13 keeps independent vault index pages across both Memory entries", async
   baseURL,
 }) => {
   test.slow();
+  const { slug, agentId, href } = await seedMemoryVault();
+
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
   ]);

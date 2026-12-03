@@ -1276,6 +1276,7 @@ export async function createSpaceDiscussion(
         body: insertedMsg.body,
         restricted: false,
         citations: [],
+        injectedMemory: null,
         createdAt: insertedMsg.createdAt.toISOString(),
       };
       turnDto = toTurnDTO(insertedTurn);
@@ -3121,6 +3122,7 @@ export async function appendSpaceDiscussionMessage(
       ...(question ? { askResponseToId: question.source.id } : {}),
       restricted: false,
       citations,
+      injectedMemory: null,
       createdAt: insertedMsg.createdAt.toISOString(),
     };
 

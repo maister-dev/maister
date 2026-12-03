@@ -34,17 +34,16 @@ export function RunMemorySummary({
 }: RunMemorySummaryProps): ReactElement | null {
   const t = useTranslations("run");
   const live = runStatus ? isLiveRunStatus(runStatus) : false;
-  const { eventCount } = useRunPageStream(
-    runId,
-    live || initialMemoryContext === undefined,
-  );
+  const { workspaceTick } = useRunPageStream(runId, live, { inspector: true });
   const [liveOverride, setLiveOverride] = useState<{
     runId: string;
-    value: RunMemoryContextView;
+    initial: RunMemoryContextView | null | undefined;
+    value: RunMemoryContextView | null;
   } | null>(null);
 
   const context =
-    liveOverride?.runId === runId
+    liveOverride?.runId === runId &&
+    liveOverride.initial === initialMemoryContext
       ? liveOverride.value
       : (initialMemoryContext ?? null);
 
@@ -56,47 +55,41 @@ export function RunMemorySummary({
           { signal },
         );
 
-        if (signal.aborted || !res.ok) return;
+        if (signal.aborted) return;
+        if (!res.ok) {
+          // Access to historical sources can change while the inspector is open.
+          setLiveOverride({
+            runId,
+            initial: initialMemoryContext,
+            value: null,
+          });
+
+          return;
+        }
         const next = (await res.json()) as RunMemoryContextView;
 
         if (signal.aborted) return;
-        setLiveOverride({ runId, value: next });
+        setLiveOverride({ runId, initial: initialMemoryContext, value: next });
       } catch {
-        // Keep the last good snapshot if refresh fails.
+        if (!signal.aborted) {
+          setLiveOverride({
+            runId,
+            initial: initialMemoryContext,
+            value: null,
+          });
+        }
       }
     },
     MEMORY_SUMMARY_REFRESH_COALESCE_MS,
     runId,
   );
 
-  useEffect(() => {
-    if (initialMemoryContext !== undefined) return;
-
-    const controller = new AbortController();
-
-    void fetch(`/api/runs/${encodeURIComponent(runId)}/memory-context`, {
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (controller.signal.aborted || !res.ok) return;
-        const next = (await res.json()) as RunMemoryContextView;
-
-        if (!controller.signal.aborted) {
-          setLiveOverride({ runId, value: next });
-        }
-      })
-      .catch(() => {
-        // Graceful fallback when memory context is unavailable.
-      });
-
-    return () => controller.abort();
-  }, [initialMemoryContext, runId]);
+  const needsInitialRead = initialMemoryContext === undefined;
 
   useEffect(() => {
-    if (!live || eventCount === 0) return;
-
-    triggerRefresh();
-  }, [eventCount, live, triggerRefresh]);
+    // The workspace projection includes node-attempt transitions, prompt dispatch and catch-up.
+    if (needsInitialRead || (live && workspaceTick)) triggerRefresh();
+  }, [live, needsInitialRead, runId, triggerRefresh, workspaceTick]);
 
   if (!context) return null;
 

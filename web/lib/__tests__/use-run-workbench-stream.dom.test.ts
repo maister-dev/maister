@@ -3,6 +3,7 @@
 import type { WorkbenchStream } from "@/lib/use-run-workbench-stream";
 import type { Root } from "react-dom/client";
 
+import { NextIntlClientProvider } from "next-intl";
 import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { RunShell } from "@/components/runs/run-shell";
 import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
 import { RunWorkbenchStreamProvider } from "@/components/runs/run-workbench-stream-provider";
 import { useRunWorkbenchStream } from "@/lib/use-run-workbench-stream";
+import messages from "@/messages/en.json";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
 
@@ -145,9 +147,12 @@ describe("useRunWorkbenchStream", () => {
       byModel: {},
     };
     const summary = { fileCount: 0, additions: 0, deletions: 0, files: [] };
-    const read = vi.fn(async (url: string) =>
-      Response.json(url.includes("/cost-summary") ? cost : summary),
-    );
+    const memory = { runId: "run-1", blocks: [], agentMemoryHash: null };
+    const read = vi.fn(async (url: string) => {
+      if (url.includes("/memory-context")) return Response.json(memory);
+
+      return Response.json(url.includes("/cost-summary") ? cost : summary);
+    });
 
     vi.stubGlobal("fetch", read);
     vi.stubGlobal("matchMedia", () => ({
@@ -160,6 +165,7 @@ describe("useRunWorkbenchStream", () => {
       runId: "run-1",
       runStatus: "Running",
       changeSummary: summary,
+      initialMemoryContext: memory,
       facts: [],
       actions: [],
       labels: {
@@ -208,10 +214,16 @@ describe("useRunWorkbenchStream", () => {
           review: "Review",
         },
       });
+      const intlProps = {
+        locale: "en",
+        messages: { run: messages.run },
+        timeZone: "UTC",
+        children: shell,
+      };
       const providerProps = {
         anchorRunId: "run-1",
         selectedRunId: null,
-        children: shell,
+        children: createElement(NextIntlClientProvider, intlProps),
       };
 
       act(() =>
@@ -229,6 +241,7 @@ describe("useRunWorkbenchStream", () => {
       selectionState: "none",
     };
     const changes = "/api/runs/run-1/change-summary?scope=run";
+    const disclosure = "/api/runs/run-1/memory-context";
     const usage = "/api/runs/run-1/cost-summary?scope=run";
     const urls = (): string[] => read.mock.calls.map(([url]) => url);
 
@@ -237,7 +250,7 @@ describe("useRunWorkbenchStream", () => {
     expect(urls()).toEqual([]);
     renderShell("?inspector=open");
     await emit(ready);
-    expect(urls().sort()).toEqual([changes, usage].sort());
+    expect(urls().sort()).toEqual([changes, usage, disclosure].sort());
     read.mockClear();
     for (const kind of ["transcript", "execution", "execution"]) {
       await emit({ type: "run.changed", runId: "run-1", kind });
@@ -249,7 +262,7 @@ describe("useRunWorkbenchStream", () => {
       runId: "run-1",
       kind: "workspace",
     });
-    expect(urls()).toEqual([usage, changes]);
+    expect(urls().sort()).toEqual([usage, changes, disclosure].sort());
     read.mockClear();
     renderShell("?inspector=open&flow=fullscreen");
     await emit({
@@ -260,7 +273,7 @@ describe("useRunWorkbenchStream", () => {
     expect(urls()).toEqual([]);
     renderShell("?inspector=open");
     await emit(ready);
-    expect(urls().sort()).toEqual([changes, usage].sort());
+    expect(urls().sort()).toEqual([changes, usage, disclosure].sort());
     window.history.replaceState(null, "", "/");
   });
 

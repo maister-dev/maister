@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -15,6 +16,12 @@ import { isMaisterError } from "@/lib/errors";
 import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { readProjectRunHumanDecisions } from "@/lib/runs/human-decisions";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("run.humanDecisionHistory");
+
+  return { title: t("title") };
+}
 
 export default async function ProjectRunDecisionsPage({
   params,

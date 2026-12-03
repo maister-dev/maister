@@ -322,7 +322,7 @@ export function RunInspector({
             </div>
           ) : null}
         </dl>
-        {initialMemoryContext !== undefined || memorySummaryEnabled ? (
+        {activeTab === "overview" && (initialMemoryContext !== undefined || memorySummaryEnabled) ? (
           <RunMemorySummary
             initialMemoryContext={initialMemoryContext}
             runId={runId}

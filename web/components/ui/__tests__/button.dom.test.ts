@@ -187,8 +187,7 @@ describe("UIA-04 web/components/ui/button.tsx", () => {
     expect(onClick).not.toHaveBeenCalled();
   });
 
-  it("filled amber and danger variants use the contrast-safe on-* text tokens", () => {
-    // Plain white text fails WCAG in dark mode (1.66:1 on amber, 2.62:1 on danger).
+  it("pairs filled primary and danger backgrounds with their contrasting text tokens", () => {
     const host = mount(
       createElement(
         "div",
@@ -201,8 +200,12 @@ describe("UIA-04 web/components/ui/button.tsx", () => {
       b.className.split(" "),
     );
 
-    expect(primary).toContain("text-on-primary");
-    expect(danger).toContain("text-on-danger");
+    expect(primary).toEqual(
+      expect.arrayContaining(["bg-primary-bg", "text-on-primary"]),
+    );
+    expect(danger).toEqual(
+      expect.arrayContaining(["bg-danger", "text-on-danger"]),
+    );
     expect([...primary!, ...danger!]).not.toContain("text-white");
   });
 });

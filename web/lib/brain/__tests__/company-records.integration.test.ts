@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import bcrypt from "bcryptjs";
 import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -140,7 +141,8 @@ it("IT-CBK-01 explicit action grants are isolated from ownership, global admin a
     requireCompanyActionForUser("reader", companyId, "knowledge:read"),
   ).rejects.toMatchObject({ code: "ACCOUNT_INACTIVE" });
   await database.pool.query(
-    "UPDATE users SET account_status='active',must_change_password=true WHERE id='reader'",
+    "UPDATE users SET account_status='active',password_hash=$1,must_change_password=true WHERE id='reader'",
+    [await bcrypt.hash(randomUUID(), 4)],
   );
   await expect(
     requireCompanyActionForUser("reader", companyId, "knowledge:read"),

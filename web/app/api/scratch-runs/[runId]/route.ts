@@ -396,7 +396,10 @@ export async function GET(
 
     const injectedMemoryByMessageId = new Map<string, InjectedMemoryBlock>();
 
-    if (transcript.messages.length > 0 && (await isBrainSchemaApplied(getDb()))) {
+    if (
+      transcript.messages.length > 0 &&
+      (await isBrainSchemaApplied(getDb()))
+    ) {
       const messageIds = transcript.messages.map(({ id }) => id);
       const blocks = await loadInjectedMemoryForViewer(
         getDb(),
@@ -458,7 +461,10 @@ export async function GET(
         : null,
     ]);
     const messages = transcript.messages.map((row) => {
-      const message = publicMessage(row, injectedMemoryByMessageId.get(row.id) ?? null);
+      const message = publicMessage(
+        row,
+        injectedMemoryByMessageId.get(row.id) ?? null,
+      );
       const structuredAsk = asks.get(message.id);
 
       return structuredAsk ? { ...message, structuredAsk } : message;

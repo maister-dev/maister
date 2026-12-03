@@ -293,6 +293,7 @@ function summarizeKnowledge(
     query.trim().length > 0
       ? buildSafeHighlightSnippet(record.assertion, query, 240)
       : [];
+
   return {
     ...baseSummary,
     ...(snippet.length > 0 ? { snippet } : {}),
@@ -441,6 +442,7 @@ export async function searchKnowledgeWithScores(
           sql`${searchSelection(parsed.data, selected)} AND i.created_at<=${upper}::timestamptz`,
         );
         const ranking = rankedKnowledgeCte(policy, parsed.data, embedResult);
+
         activeLegs = ranking.activeLegs;
         const after =
           rankedCursor === null

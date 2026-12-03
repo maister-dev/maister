@@ -374,7 +374,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
       .getByRole("link", { name: "Предложить исправление", exact: true })
       .click();
     await page
-      .getByRole("textbox", { name: "Утверждение", exact: true })
+      .getByLabel("Утверждение", { exact: true })
       .fill(`${assertion}: corrected`);
     const retained = page.getByRole("checkbox", { name: new RegExp(missing) });
 
@@ -503,7 +503,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
         .getByRole("link", { name: "Предложить исправление", exact: true })
         .click();
       await page
-        .getByRole("textbox", { name: "Утверждение", exact: true })
+        .getByLabel("Утверждение", { exact: true })
         .fill(`${assertion}: ${relation}`);
       await reference.fill(witnessId);
       await inspect.click();
@@ -820,9 +820,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(
     surface.locator("label").filter({ hasText: /^Assertion$/ }),
   ).toBeVisible();
-  await surface
-    .getByRole("textbox", { name: "Assertion", exact: true })
-    .fill(source);
+  await surface.getByLabel("Assertion", { exact: true }).fill(source);
   await page
     .getByLabel("Source title", { exact: true })
     .fill("Configured maintenance runbook");
@@ -830,7 +828,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .getByLabel("Captured source text", { exact: true })
     .fill(source);
   const ownerSelection = surface.getByRole("button", {
-    name: /Ownership$/u,
+    name: /\bOwnership\b/u,
   });
 
   await chooseSelectOption(page, ownerSelection, "Company");
@@ -1021,9 +1019,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     .click();
   const corrected = `${source} Preserve its original version witness.`;
 
-  await surface
-    .getByRole("textbox", { name: "Утверждение", exact: true })
-    .fill(corrected);
+  await surface.getByLabel("Утверждение", { exact: true }).fill(corrected);
   await submitKnowledgeProposal(page, "Отправить предложение");
 
   await expect(

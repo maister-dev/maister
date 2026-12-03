@@ -1,12 +1,13 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { projects, runMessages, runs } from "@/lib/db/schema";
+import { runMessages } from "@/lib/db/schema";
 import {
   scratchTranscriptAssistantPredicate,
   scratchTranscriptClearPredicate,
 } from "@/lib/db/scratch-transcript-predicates";
 import { isScratchTranscriptClearCommand } from "@/lib/scratch-runs/commands";
+import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import {
   applyMainMigration,
   declareCurrentTestDatabaseWriter,
@@ -15,7 +16,6 @@ import {
 } from "@/test-support/pg-container";
 
 const runId = "scratch-boundary-history";
-const projectId = "scratch-boundary-project";
 // Check the server predicate against the existing JavaScript command on each
 // ECMAScript whitespace code point and neighboring non-whitespace characters.
 const candidates = [
@@ -37,19 +37,14 @@ beforeAll(async () => {
   const { db } = database;
 
   await declareCurrentTestDatabaseWriter(database);
-  await db.insert(projects).values({
-    id: projectId,
-    taskKey: "BOUNDARY",
+  const projectId = await seedProject(db, {
     slug: "scratch-boundary",
-    name: "Scratch",
     repoPath: "/tmp/scratch-boundary",
-    maisterYamlPath: "/tmp/scratch-boundary/maister.yaml",
   });
-  await db.insert(runs).values({
+  await seedRun(db, {
     id: runId,
     projectId,
     runKind: "scratch",
-    flowVersion: "scratch",
     status: "Running",
   });
   await db.insert(runMessages).values(
