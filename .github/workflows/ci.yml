@@ -112,6 +112,9 @@ jobs:
       - name: Install dependencies (monorepo root)
         run: pnpm install --frozen-lockfile
 
+      - name: Install Chromium for integration playback and preview tests
+        run: pnpm --filter maister-web exec playwright install --with-deps chromium
+
       - name: Integration tests outside the mandatory A/B and isolation jobs
         run: pnpm --filter maister-web test:integration:remainder
 

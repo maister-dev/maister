@@ -123,6 +123,11 @@ export function webRemainderFiles(files) {
     "test-support/__tests__/execution-ab-preflight.integration.test.ts",
     "lib/execution-host/__tests__/event-plane-load.integration.test.ts",
     "lib/execution-host/__tests__/host-span-load.integration.test.ts",
+    "lib/execution-host/__tests__/chunked-recording.integration.test.ts",
+    "lib/execution-host/__tests__/recording-mp4-qualification.integration.test.ts",
+    "lib/execution-host/__tests__/shared-media.integration.test.ts",
+    "lib/packages/__tests__/flow-waits-reference.integration.test.ts",
+    "lib/product-workspace/__tests__/live-preview.integration.test.ts",
     "lib/scratch-runs/__tests__/context-provider.integration.test.ts",
   ]);
 
