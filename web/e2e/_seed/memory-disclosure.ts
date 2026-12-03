@@ -123,12 +123,20 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
     return run.project_id;
   });
 
-  await page.context().clearCookies();
-  await page.goto("/login");
-  await page.locator('input[name="email"]').fill(email);
-  await page.locator('input[name="password"]').fill(adminPassword);
-  await page.locator('form button[type="submit"]').click();
-  await expect(page).not.toHaveURL(/\/login/, { timeout: 45_000 });
+  const context = page.context();
+
+  await context.clearCookies();
+  const signIn = await context.newPage();
+
+  try {
+    await signIn.goto("/login");
+    await signIn.locator('input[name="email"]').fill(email);
+    await signIn.locator('input[name="password"]').fill(adminPassword);
+    await signIn.locator('form button[type="submit"]').click();
+    await expect(signIn).toHaveURL(/\/work$/, { timeout: 45_000 });
+  } finally {
+    await signIn.close();
+  }
   const revoked = await createFact(page, revokedProjectId, "Restricted source");
   const facts = new Map<DisclosureSurface, Fact>();
 

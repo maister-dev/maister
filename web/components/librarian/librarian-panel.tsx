@@ -43,7 +43,7 @@ import {
 
 import { LibrarianQuestion } from "./librarian-question";
 
-import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
+import { useConversationMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
 import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -318,6 +318,9 @@ function SpaceDiscussionLibrarianPanel({
   const t = useTranslations("librarian");
   const tSpaces = useTranslations("spaces");
   const [personalMode, setPersonalMode] = useState(false);
+  const renderMemoryDisclosure = useConversationMemoryDisclosure(
+    librarian.ownerId,
+  );
   const {
     mode,
     modal,
@@ -545,7 +548,9 @@ function SpaceDiscussionLibrarianPanel({
                       ))}
                     </div>
                   ) : null}
-                  <SpaceMessageMemoryDisclosure message={message} />
+                  {!message.restricted && message.role === "assistant"
+                    ? renderMemoryDisclosure(message.injectedMemory, "mt-2")
+                    : null}
                 </article>
               ))
             )}
@@ -965,11 +970,7 @@ function LibrarianPanelBody({
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<LibrarianWorkView | null>(null);
   const [messages, setMessages] = useState<LibrarianMessageDto[]>([]);
-  // Access rechecks temporarily remove message rows. Keep only the reader's
-  // expansion choices in this owner-keyed panel.
-  const [expandedSnapshots, setExpandedSnapshots] = useState<readonly string[]>(
-    [],
-  );
+  const renderMemoryDisclosure = useConversationMemoryDisclosure(ownerId);
   const [attachments, setAttachments] = useState<ReceiptAttachments>({});
   const [hasOlder, setHasOlder] = useState(false);
   const [readingOlder, setReadingOlder] = useState(false);
@@ -1750,28 +1751,12 @@ function LibrarianPanelBody({
                     </article>
                   ) : null;
                 }}
-                renderMessageFooter={(message) => {
-                  const block = message.injectedMemory;
-
-                  if (!block?.items.length) return null;
-
-                  return (
-                    <InjectedMemoryDisclosure
-                      block={block}
-                      className="mt-2 max-w-[88%]"
-                      defaultExpanded={expandedSnapshots.includes(
-                        block.snapshotId,
-                      )}
-                      onExpandedChange={(open) =>
-                        setExpandedSnapshots((current) =>
-                          open
-                            ? [...current, block.snapshotId]
-                            : current.filter((id) => id !== block.snapshotId),
-                        )
-                      }
-                    />
-                  );
-                }}
+                renderMessageFooter={(message) =>
+                  renderMemoryDisclosure(
+                    message.injectedMemory,
+                    "mt-2 max-w-[88%]",
+                  )
+                }
                 running={responding}
                 userLabel={t("you")}
               />
@@ -2075,24 +2060,5 @@ function WorkspaceKnowledgeToggle({
     >
       {label}
     </CheckboxField>
-  );
-}
-
-function SpaceMessageMemoryDisclosure({
-  message,
-}: {
-  message: import("@/lib/spaces/types").SpaceDiscussionMessageDTO;
-}): ReactElement | null {
-  if (
-    message.restricted ||
-    message.role !== "assistant" ||
-    !message.injectedMemory ||
-    message.injectedMemory.items.length === 0
-  ) {
-    return null;
-  }
-
-  return (
-    <InjectedMemoryDisclosure block={message.injectedMemory} className="mt-2" />
   );
 }

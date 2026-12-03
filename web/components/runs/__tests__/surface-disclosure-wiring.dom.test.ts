@@ -193,7 +193,7 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
     }
   });
 
-  it("Space DiscussionView renders disclosure only on unrestricted assistant messages", async () => {
+  it("Space restores an expanded disclosure after a live reset only for its original viewer and visible message", async () => {
     const detail: SpaceDiscussionDetail = {
       discussion: {
         id: "disc-1",
@@ -250,25 +250,45 @@ describe("5-surface InjectedMemoryDisclosure UI wiring", () => {
     ];
 
     const root = createRoot(container);
-
-    try {
-      await act(async () => {
+    const originalMessages = spaceThreadState.messages;
+    const renderThread = async (viewerId: string) => {
+      await act(async () =>
         root.render(
           createElement(DiscussionView, {
-            viewerId: "user-1",
+            viewerId,
             initialDetail: detail,
-            initialMessages: spaceThreadState.messages,
+            initialMessages: originalMessages,
             initialHasMoreBefore: false,
             initialViewerRevision: 1,
           }),
-        );
-      });
+        ),
+      );
+    };
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="injected-memory-disclosure"] button[aria-expanded]',
+      );
+
+    try {
+      await renderThread("user-1");
 
       const disclosures = container.querySelectorAll(
         '[data-testid="injected-memory-disclosure"]',
       );
 
       expect(disclosures).toHaveLength(1);
+      await act(async () => toggle()!.click());
+      expect(container.textContent).toContain("Space Fact");
+      expect(container.textContent).not.toContain("Leaked Space Fact");
+      spaceThreadState.messages = [];
+      await renderThread("user-1");
+      expect(toggle()).toBeNull();
+      expect(container.textContent).not.toContain("Space Fact");
+      spaceThreadState.messages = originalMessages;
+      await renderThread("user-1");
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+      await renderThread("user-2");
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
     } finally {
       await act(async () => root.unmount());
     }

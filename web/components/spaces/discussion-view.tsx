@@ -29,7 +29,7 @@ import { SpaceProposalCard } from "./space-proposal-card";
 import { DiscussionBindModal } from "./discussion-bind-modal";
 import { useSpaceDiscussion } from "./use-space-discussion";
 
-import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
+import { useConversationMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
 import { TextareaField } from "@/components/ui/text-field";
 import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
@@ -84,6 +84,7 @@ export function DiscussionView({
   const feedback = useFeedback();
   const router = useRouter();
   const [, startTransition] = useTransition();
+  const renderMemoryDisclosure = useConversationMemoryDisclosure(viewerId);
 
   // Keep the upper-right Librarian panel in sheet mode beside this composer.
   useLibrarianHostComposer(true);
@@ -427,15 +428,9 @@ export function DiscussionView({
                   </div>
                 ) : null}
 
-                {!message.restricted &&
-                message.role === "assistant" &&
-                message.injectedMemory &&
-                message.injectedMemory.items.length > 0 ? (
-                  <InjectedMemoryDisclosure
-                    block={message.injectedMemory}
-                    className="mt-2.5"
-                  />
-                ) : null}
+                {!message.restricted && message.role === "assistant"
+                  ? renderMemoryDisclosure(message.injectedMemory, "mt-2.5")
+                  : null}
               </article>
             );
           })

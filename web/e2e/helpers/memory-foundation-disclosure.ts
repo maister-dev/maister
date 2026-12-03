@@ -141,7 +141,7 @@ for (const locale of ["en", "ru"] as const) {
       }> = [
         {
           surface: "librarian",
-          url: "/",
+          url: "/work",
           api: "/api/librarian/messages",
           container: page.getByTestId("librarian-transcript"),
         },

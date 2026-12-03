@@ -832,9 +832,10 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   });
 
   await chooseSelectOption(page, ownerSelection, "Company");
-  await expect(
-    surface.locator('input[type="hidden"][name="owner"]'),
-  ).toHaveValue(/^c:/u);
+  const ownerField = surface.locator('input[type="hidden"][name="owner"]');
+
+  await expect(ownerField).toHaveValue(/^c:/u);
+  const companyOwner = await ownerField.inputValue();
   const originalProposalUrl = await submitKnowledgeProposal(
     page,
     "Submit proposal",
@@ -855,6 +856,15 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     batch.getByRole("button", { name: "Accept selected" }),
   ).toBeEnabled();
   await page.goto(originalProposalUrl);
+  await surface
+    .getByRole("link", { name: "Inspect evidence", exact: true })
+    .click();
+  await expect(surface.getByText(source, { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/knowledge\/witnesses\/[^/]+$/);
+  const witnessUrl = page.url();
+
+  await page.goBack();
+  await expect(page).toHaveURL(originalProposalUrl);
   // Model two independent reviewers so each has its own HTTP/1.1 connection pool.
   const competingReview = await browser.newPage({
     storageState: await context.storageState(),
@@ -870,13 +880,6 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     await expect(
       surface.getByText("Pending review", { exact: true }),
     ).toBeVisible();
-    await page
-      .getByRole("link", { name: "Inspect evidence", exact: true })
-      .click();
-    await expect(surface.getByText(source, { exact: true })).toBeVisible();
-    await expect(page).toHaveURL(/\/knowledge\/witnesses\/[^/]+$/);
-    await page.goBack();
-    await expect(page).toHaveURL(originalProposalUrl);
     await page.goto("/knowledge/proposals");
     await expect(page).toHaveURL("/knowledge/reviews?kind=knowledge");
     await surface
@@ -1154,7 +1157,9 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(
     revokedSurface.getByText(corrected, { exact: true }),
   ).toBeHidden();
-  await revokedPage.goto(`/knowledge?q=${encodeURIComponent(title)}`);
+  await revokedPage.goto(
+    `/knowledge?${new URLSearchParams({ owner: companyOwner, q: title })}`,
+  );
   await expect(
     revokedSurface.getByText("Нет доступных знаний по этим фильтрам.", {
       exact: true,
@@ -1163,13 +1168,14 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   await expect(
     revokedSurface.getByRole("link", { name: title, exact: true }),
   ).toBeHidden();
-  await revokedPage.goto(`/knowledge/witnesses/${randomUUID()}`);
+  await revokedPage.goto(witnessUrl);
   await expect(
     revokedSurface.getByRole("heading", {
       name: "Знание недоступно",
       exact: true,
     }),
   ).toBeVisible();
+  await expect(revokedSurface.getByText(source, { exact: true })).toBeHidden();
   await revokedPage.close();
 });
 

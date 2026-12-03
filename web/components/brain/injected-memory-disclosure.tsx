@@ -95,6 +95,42 @@ function publishDisclosureChange(change: DisclosureChange): void {
   for (const listener of disclosureListeners) listener(change);
 }
 
+/** Keep only expansion choices while a live conversation rechecks access and replaces its rows. */
+export function useConversationMemoryDisclosure(
+  viewerId: string,
+): (
+  block: InjectedMemoryBlockView | null | undefined,
+  className: string,
+) => ReactElement | null {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  return (block, className) => {
+    if (!block?.items.length) return null;
+    const key = JSON.stringify([viewerId, block.snapshotId]);
+
+    return (
+      <InjectedMemoryDisclosure
+        key={key}
+        block={block}
+        className={className}
+        defaultExpanded={expanded.has(key)}
+        onExpandedChange={(open) =>
+          setExpanded((current) => {
+            const next = new Set(current);
+
+            if (open) next.add(key);
+            else next.delete(key);
+
+            return next;
+          })
+        }
+      />
+    );
+  };
+}
+
 const SCOPE_ORDER: readonly InjectedMemoryScopeView[] = [
   "personal",
   "project",
