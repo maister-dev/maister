@@ -297,6 +297,7 @@ export async function registerNodeRuntime(): Promise<void> {
     readExecutionHost: executionHostGateway.read,
     openExecutionHostObject: executionHostGateway.openObject,
     cancelExecutionHostPrompt: executionHostGateway.cancelPrompt,
+    deleteExecutionHostSession: executionHostGateway.deleteSession,
     createExecutionHostSession: executionHostGateway.createSession,
     startExecutionHostPrompt: executionHostGateway.startPrompt,
     deliverExecutionHostInput: executionHostGateway.deliverInput,

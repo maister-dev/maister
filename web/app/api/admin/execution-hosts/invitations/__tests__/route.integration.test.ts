@@ -301,6 +301,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     let runtimeEvent: object | undefined;
     const runtimeAcknowledgements: string[] = [];
     const commandId = randomUUID();
+    const deleteId = randomUUID();
+    const deleteFrames: unknown[] = [];
     const workspaceCommandId = randomUUID();
     const cancellationId = randomUUID();
     const permissionCommandId = randomUUID();
@@ -477,6 +479,18 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             object: retainedDiff,
           }),
         );
+        return;
+      }
+      if (
+        request.method === "DELETE" &&
+        request.url === `/sessions/${hostSessionId}`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          deleteFrames.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          response.writeHead(204).end();
+        });
         return;
       }
       if (request.method === "POST" && request.url === "/sessions") {
@@ -826,6 +840,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         insert into execution_commands (id, run_id, execution_assignment_id, execution_host_id,
           assignment_epoch, kind, target_session_id, state, attempts, max_attempts)
         values (${cancellationId}, ${runId}, ${assignmentId}, ${receipt.hostId}, 1, 'session.cancel',
+          ${hostSessionId}, 'delivering', 1, 2),
+          (${deleteId}, ${retainedRunId}, ${retainedAssignmentId}, ${receipt.hostId}, 1, 'session.delete',
           ${hostSessionId}, 'delivering', 1, 2)
       `);
       await tx.insert(executionCommands).values({
@@ -1044,6 +1060,25 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       body: { commandId, phase: "completed" },
     });
     expect(receiptReads).toBe(1);
+    await expect(
+      requestingGateway.deleteSession(receipt.hostId, deleteId),
+    ).resolves.toEqual({ outcome: "terminated" });
+    expect(deleteFrames).toEqual([
+      {
+        command: {
+          id: deleteId,
+          issuedAt: expect.any(String),
+          kind: "session.delete",
+        },
+        fence: {
+          hostKey,
+          assignmentId: retainedAssignmentId,
+          assignmentEpoch: 1,
+          runId: retainedRunId,
+        },
+        payload: {},
+      },
+    ]);
     runtimeEvent = {
       envelopeVersion: 1,
       eventId,

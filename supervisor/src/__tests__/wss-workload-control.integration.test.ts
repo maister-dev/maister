@@ -66,6 +66,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "createSession",
       "startPrompt",
       "deliverInput",
+      "deleteSession",
       "cancelPrompt",
       "getCommandReceipt",
       "sendWorkspacePreparation",
@@ -372,6 +373,25 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
             event.phase === "completed",
         ),
     ).toHaveLength(1);
+    const remove = envelope("session.delete", {
+      runId,
+      hostKey: host.hostState.hostKey,
+    });
+    const deletion = {
+      operation: "deleteSession",
+      arguments: [sessionId, remove],
+    };
+    expect(await invoke(deletion)).toEqual({ status: 204, body: null });
+    expect(await invoke(deletion)).toEqual({ status: 204, body: null });
+    expect(
+      await invoke({
+        operation: "getCommandReceipt",
+        arguments: [remove.command.id],
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { phase: "completed", commandId: remove.command.id, runId },
+    });
     expect(
       host.registry
         .snapshotEvents(sessionId)

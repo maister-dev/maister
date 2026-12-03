@@ -6,8 +6,11 @@ import type {
   WssAttachment,
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
-import type { InputDeliveryResult } from "@/lib/execution-host/contracts";
-import type { RuntimeObjectContentStream } from "@/lib/execution-host/contracts";
+import type {
+  DeleteSessionOutcome,
+  InputDeliveryResult,
+  RuntimeObjectContentStream,
+} from "@/lib/execution-host/contracts";
 import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
 import type {
   CreateSessionResult,
@@ -58,6 +61,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
+import { isAdmissible } from "@/lib/execution-host/assignments";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
@@ -102,6 +106,7 @@ const objectResponseHeaders = z.strictObject({
 const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
   createSession: "session.create",
+  deleteSession: "session.delete",
   deliverInput: "session.input",
   startPrompt: "session.prompt",
   sendWorkspacePreparation: "workspace.prepare",
@@ -544,7 +549,11 @@ export function createExecutionHostWssGateway(
     const [commandId] = request.arguments;
     const kind = ledgerCommandKinds[request.operation];
     const [owner] = await db
-      .select({ command: executionCommands, hostKey: executionHosts.hostKey })
+      .select({
+        command: executionCommands,
+        hostKey: executionHosts.hostKey,
+        assignmentState: executionAssignments.state,
+      })
       .from(executionCommands)
       .innerJoin(
         executionHosts,
@@ -560,7 +569,6 @@ export function createExecutionHostWssGateway(
             executionAssignments.executionHostId,
             executionCommands.executionHostId,
           ),
-          eq(executionAssignments.state, "active"),
         ),
       )
       .where(
@@ -575,6 +583,13 @@ export function createExecutionHostWssGateway(
     const target = owner?.command.targetSessionId;
     if (
       !owner ||
+      !isAdmissible(
+        kind,
+        owner.assignmentState,
+        request.operation === "deliverInput"
+          ? { inputAction: parsePermissionInput(owner.command.payload).action }
+          : {},
+      ) ||
       (!target &&
         request.operation !== "createSession" &&
         request.operation !== "sendWorkspacePreparation")
@@ -585,7 +600,7 @@ export function createExecutionHostWssGateway(
       );
       throw unavailable(
         "execution_host_command_not_owned",
-        "The command has no active assignment on this host",
+        "The command has no admissible assignment on this host",
       );
     }
     return { owner, target };
@@ -677,6 +692,19 @@ export function createExecutionHostWssGateway(
         ],
       });
     }
+    if (request.operation === "deleteSession") {
+      return dispatchLocal(current, {
+        operation: "deleteSession",
+        arguments: [
+          target,
+          {
+            command: { ...identity, kind: "session.delete" },
+            fence,
+            payload: {},
+          },
+        ],
+      });
+    }
 
     return dispatchLocal(current, {
       operation: "cancelPrompt",
@@ -738,6 +766,8 @@ export function createExecutionHostWssGateway(
     const result = await delivery.catch((cause: unknown) => {
       throw unknownCommandOutcome(request.operation, "network", cause);
     });
+    if (request.operation === "deleteSession" && result.status === 404)
+      return { result, target };
     if (result.status >= 400) {
       const refusal = supervisorErrorToMaister(
         result.status,
@@ -783,6 +813,30 @@ export function createExecutionHostWssGateway(
       throw unknownCommandOutcome("cancelPrompt", "invalid_cancellation_reply");
     }
     return { cancelled: body.cancelled };
+  }
+
+  async function deleteSession(
+    hostId: string,
+    commandId: string,
+  ): Promise<{ outcome: DeleteSessionOutcome }> {
+    const { result } = await sendLedgerCommand(hostId, {
+      operation: "deleteSession",
+      arguments: [commandId],
+    });
+    if (result.status === 204 && result.body === null)
+      return { outcome: "terminated" };
+    if (
+      result.status === 404 &&
+      result.body &&
+      typeof result.body === "object" &&
+      "code" in result.body &&
+      result.body.code === "PRECONDITION"
+    )
+      return { outcome: "gone" };
+    throw unknownCommandOutcome(
+      "deleteSession",
+      "invalid_session_delete_reply",
+    );
   }
 
   async function startPrompt(
@@ -1135,6 +1189,7 @@ export function createExecutionHostWssGateway(
     read,
     openObject,
     cancelPrompt,
+    deleteSession,
     createSession,
     deliverInput,
     sendWorkspacePreparation,

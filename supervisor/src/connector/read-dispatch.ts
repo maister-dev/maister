@@ -93,7 +93,11 @@ function privateControl(
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
-  const { path, body } = workloadRequest(request);
+  const {
+    path,
+    body,
+    method = body === undefined ? "GET" : "POST",
+  } = workloadRequest(request);
   const responseLimit =
     request.operation === "streamRuntimeEvents"
       ? HOST_CONTROL_MAX_BYTES + 1024
@@ -111,7 +115,7 @@ function privateControl(
         path,
         agent: false,
         signal,
-        method: body === undefined ? "GET" : "POST",
+        method,
         headers: {
           ...(hostKey === undefined
             ? {}
@@ -190,6 +194,7 @@ function privateControl(
 function workloadRequest(request: JsonControl): {
   path: string;
   body?: string;
+  method?: "DELETE";
 } {
   switch (request.operation) {
     case "sendWorkspacePreparation":
@@ -204,6 +209,14 @@ function workloadRequest(request: JsonControl): {
       };
     case "createSession":
       return { path: "/sessions", body: JSON.stringify(request.arguments[0]) };
+    case "deleteSession": {
+      const [target, envelope] = request.arguments;
+      return {
+        method: "DELETE",
+        path: `/sessions/${encodeURIComponent(target)}`,
+        body: JSON.stringify(envelope),
+      };
+    }
     case "cancelPrompt":
     case "deliverInput":
     case "startPrompt": {

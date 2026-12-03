@@ -29,6 +29,10 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     commandId: string,
   ) => Promise<{ cancelled: boolean }>;
+  deleteExecutionHostSession?: (
+    hostId: string,
+    commandId: string,
+  ) => Promise<{ outcome: "terminated" | "gone" }>;
   createExecutionHostSession?: (
     hostId: string,
     commandId: string,

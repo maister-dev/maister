@@ -19,7 +19,11 @@ import {
 } from "./execution-host-reads";
 
 type SessionControlKind =
-  "session.cancel" | "session.create" | "session.input" | "session.prompt";
+  | "session.cancel"
+  | "session.create"
+  | "session.delete"
+  | "session.input"
+  | "session.prompt";
 type SessionControlEnvelope<
   Kind extends SessionControlKind,
   Payload,
@@ -87,12 +91,15 @@ function parseSessionControl<Kind extends SessionControlKind>(
   };
 }
 
-function parseCancellation(
+function parseEmptySessionControl<
+  Kind extends "session.cancel" | "session.delete",
+>(
   value: unknown,
-): SessionControlEnvelope<"session.cancel", Record<string, never>> {
-  const envelope = parseSessionControl(value, "session.cancel");
+  kind: Kind,
+): SessionControlEnvelope<Kind, Record<string, never>> {
+  const envelope = parseSessionControl(value, kind);
   if (!exactRecord(envelope.payload, []))
-    throw new Error("Invalid execution-host cancellation payload");
+    throw new Error("Invalid execution-host teardown payload");
   return { ...envelope, payload: {} };
 }
 
@@ -206,6 +213,13 @@ type CancelPromptControl = Readonly<{
     envelope: SessionControlEnvelope<"session.cancel", Record<string, never>>,
   ];
 }>;
+type DeleteSessionControl = Readonly<{
+  operation: "deleteSession";
+  arguments: [
+    target: string,
+    envelope: SessionControlEnvelope<"session.delete", Record<string, never>>,
+  ];
+}>;
 type StartPromptControl = Readonly<{
   operation: "startPrompt";
   arguments: [
@@ -277,6 +291,7 @@ function parseWorkspacePreparation(
 export const executionHostLedgerOperations = [
   "cancelPrompt",
   "createSession",
+  "deleteSession",
   "deliverInput",
   "startPrompt",
   "sendWorkspacePreparation",
@@ -291,6 +306,7 @@ export type ExecutionHostControl =
   | ExecutionHostRead
   | CancelPromptControl
   | CreateSessionControl
+  | DeleteSessionControl
   | DeliverInputControl
   | PrepareWorkspaceControl
   | StartPromptControl
@@ -331,6 +347,7 @@ export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
 ): number {
   if (operation === "createSession") return 30_000;
+  if (operation === "deleteSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "getWorkspaceDiff") return 10_000;
@@ -404,6 +421,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   }
   if (
     payload?.operation !== "cancelPrompt" &&
+    payload?.operation !== "deleteSession" &&
     payload?.operation !== "startPrompt" &&
     payload?.operation !== "deliverInput"
   )
@@ -430,20 +448,41 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       },
     };
   }
-  return {
-    ...context,
-    kind: "command",
-    payload:
-      payload.operation === "cancelPrompt"
-        ? {
-            operation: "cancelPrompt",
-            arguments: [args[0], parseCancellation(args[1])],
-          }
-        : {
-            operation: "startPrompt",
-            arguments: [args[0], parseStartPrompt(args[1])],
-          },
-  };
+  switch (payload.operation) {
+    case "cancelPrompt":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [
+            args[0],
+            parseEmptySessionControl(args[1], "session.cancel"),
+          ],
+        },
+      };
+    case "deleteSession":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [
+            args[0],
+            parseEmptySessionControl(args[1], "session.delete"),
+          ],
+        },
+      };
+    case "startPrompt":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [args[0], parseStartPrompt(args[1])],
+        },
+      };
+  }
 }
 
 export function readWssReply(value: unknown): ExecutionHostControlReply {
