@@ -3,21 +3,57 @@ import { z } from "zod";
 import { getDb } from "@/lib/db/client";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
-import { uploadHttpsObjectRange } from "@/lib/execution-host/transports/https-object-data";
+import {
+  downloadHttpsInputRange,
+  uploadHttpsObjectRange,
+} from "@/lib/execution-host/transports/https-object-data";
+
+type Context = { params: Promise<{ id: string }> };
+
+async function ticketId(params: Context["params"]): Promise<string> {
+  const id = z.uuid().safeParse((await params).id);
+  if (!id.success)
+    throw new EnrollmentProblem(
+      400,
+      "invalid_transfer_id",
+      "Provide a valid object transfer ticket ID",
+    );
+  return id.data;
+}
+
+export async function GET(
+  request: Request,
+  { params }: Context,
+): Promise<Response> {
+  try {
+    const { bytes, etag, digest, contentRange } = await downloadHttpsInputRange(
+      getDb(),
+      request,
+      await ticketId(params),
+    );
+    return new Response(new Uint8Array(bytes), {
+      status: contentRange ? 206 : 200,
+      headers: {
+        "Cache-Control": "private, no-store",
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(bytes.byteLength),
+        ETag: etag,
+        "Content-Digest": digest,
+        "Repr-Digest": digest,
+        ...(contentRange ? { "Content-Range": contentRange } : {}),
+      },
+    });
+  } catch (error) {
+    return enrollmentError(error, "transfer");
+  }
+}
 
 export async function PUT(
   request: Request,
-  { params }: { params: Promise<{ id: string }> },
+  { params }: Context,
 ): Promise<Response> {
   try {
-    const id = z.uuid().safeParse((await params).id);
-    if (!id.success)
-      throw new EnrollmentProblem(
-        400,
-        "invalid_transfer_id",
-        "Provide a valid object transfer ticket ID",
-      );
-    await uploadHttpsObjectRange(getDb(), request, id.data);
+    await uploadHttpsObjectRange(getDb(), request, await ticketId(params));
     return new Response(null, {
       status: 204,
       headers: { "Cache-Control": "private, no-store" },

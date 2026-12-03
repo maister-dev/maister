@@ -701,11 +701,13 @@ export function createExecutionHostWssGateway(
     commandId: string,
     bytes: Uint8Array,
   ): Promise<RuntimeObjectMetadata> {
-    const { owner, target } = await readLedgerCommand(db, hostId, {
+    const upload = {
       operation: "uploadRuntimeObject",
       arguments: [commandId],
-    });
-    const { command, hostKey } = owner;
+    } satisfies ExecutionHostLedgerRelay;
+    const witness = await readLedgerCommand(db, hostId, upload);
+    const { owner, target } = witness;
+    const { command } = owner;
     const { generation, sizeBytes, sha256 } = command.payload;
 
     if (
@@ -727,7 +729,7 @@ export function createExecutionHostWssGateway(
     if (bytes.byteLength > MAX_OBJECT_RESPONSE_BYTES)
       throw new MaisterError(
         "PRECONDITION",
-        "Runtime object upload exceeds the WSS transfer window",
+        "Runtime object upload exceeds the transfer window",
         {
           details: { reason: "runtime_object_too_large" },
         },
@@ -736,48 +738,41 @@ export function createExecutionHostWssGateway(
 
     if (
       !lease ||
-      lease.mode !== "wss" ||
-      lease.gatewayId !== gatewayId ||
+      (lease.mode === "wss" && lease.gatewayId !== gatewayId) ||
       !lease.effectiveOperations.includes("uploadRuntimeObject")
     )
       throw unavailable(
         "execution_host_operation_unavailable",
         "The Web socket owner cannot upload this runtime object",
       );
-    const ticket = objectData.offerUpload(lease, sha256, bytes);
     let result: ExecutionHostReadResult;
 
     try {
-      [result] = await Promise.all([
-        dispatchLocal(
+      if (lease.mode === "httpsPoll")
+        result = await relay.requestObjectUpload(
+          hostId,
           lease,
-          {
-            operation: "uploadRuntimeObject",
-            arguments: [
-              {
-                command: {
-                  id: commandId,
-                  kind: "runtime_object.upload",
-                  issuedAt: command.createdAt.toISOString(),
-                },
-                fence: {
-                  hostKey,
-                  assignmentId: command.executionAssignmentId,
-                  assignmentEpoch: command.assignmentEpoch,
-                  runId: command.runId,
-                },
-                payload: { objectId: target, generation, sizeBytes, sha256 },
-              },
-            ],
-          },
-          ticket.offer,
-        ),
-        ticket.attached,
-      ]);
+          upload,
+          sha256,
+          bytes,
+        );
+      else {
+        const ticket = objectData.offerUpload(lease, sha256, bytes);
+        try {
+          [result] = await Promise.all([
+            dispatchLocal(
+              lease,
+              renderLedgerControl(upload, witness),
+              ticket.offer,
+            ),
+            ticket.attached,
+          ]);
+        } finally {
+          ticket.cancel();
+        }
+      }
     } catch (error) {
       throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
-    } finally {
-      ticket.cancel();
     }
     if (result.status >= 400)
       throw supervisorErrorToMaister(

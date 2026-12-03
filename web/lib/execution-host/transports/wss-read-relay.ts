@@ -42,6 +42,11 @@ const maxInFlight = 16;
 
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
 type RangeWitness = Readonly<{ length: number; start: number; sha256: string }>;
+type UploadCommand = Readonly<{
+  operation: "uploadRuntimeObject";
+  arguments: [commandId: string];
+}>;
+type TransferWindow = RangeWitness & Readonly<{ bytes?: Uint8Array }>;
 type RelayResult = {
   reply: ExecutionHostReadResult;
   transferBytes: Buffer | null;
@@ -307,7 +312,7 @@ export function createWssReadRelay(
     hostId: string,
     scope: ActiveDeliveryLease,
     read: ExecutionHostRelayOperation | ObjectDataCommand,
-    range?: RangeWitness,
+    range?: TransferWindow,
     signal?: AbortSignal,
   ): Promise<RelayResult> {
     if (stopping)
@@ -350,8 +355,8 @@ export function createWssReadRelay(
             eq(executionHostReadRelays.hostId, hostId),
             gt(executionHostReadRelays.expiresAt, now),
             range
-              ? sql`${executionHostReadRelays.request}->>'operation' = 'openRuntimeObjectContent'`
-              : sql`${executionHostReadRelays.request}->>'operation' <> 'openRuntimeObjectContent'`,
+              ? sql`${executionHostReadRelays.request}->'transfer' IS NOT NULL`
+              : sql`${executionHostReadRelays.request}->'transfer' IS NULL`,
           ),
         )
         .limit(maxInFlight);
@@ -371,7 +376,7 @@ export function createWssReadRelay(
           .where(
             and(
               gt(executionHostReadRelays.expiresAt, now),
-              sql`${executionHostReadRelays.request}->>'operation' = 'openRuntimeObjectContent'`,
+              sql`${executionHostReadRelays.request}->'transfer' IS NOT NULL`,
             ),
           )
           .limit(8);
@@ -383,21 +388,40 @@ export function createWssReadRelay(
       }
       let request: ExecutionHostRelayOperation;
 
-      if (read.operation === "openRuntimeObjectContent") {
+      if (
+        read.operation === "openRuntimeObjectContent" ||
+        read.operation === "uploadRuntimeObject"
+      ) {
         if (!range)
           throw new Error("An object relay requires a verified range");
-        request = {
-          ...read,
-          transfer: {
-            operation: read.operation,
-            direction: "toWeb",
-            transferId: id,
-            length: range.length,
-            offset: String(range.start),
-            sha256: range.sha256,
-            expiresAt: expiry.toISOString(),
-          },
+        const evidence = {
+          transferId: id,
+          length: range.length,
+          offset: String(range.start),
+          sha256: range.sha256,
+          expiresAt: new Date(
+            now.getTime() + Math.min(duration, 15_000),
+          ).toISOString(),
         };
+        request =
+          read.operation === "openRuntimeObjectContent"
+            ? {
+                ...read,
+                transfer: {
+                  ...evidence,
+                  operation: read.operation,
+                  direction: "toWeb",
+                },
+              }
+            : {
+                operation: read.operation,
+                arguments: read.arguments,
+                transfer: {
+                  ...evidence,
+                  operation: read.operation,
+                  direction: "toHost",
+                },
+              };
       } else request = read;
       await tx.insert(executionHostReadRelays).values({
         id,
@@ -407,6 +431,7 @@ export function createWssReadRelay(
         ownerGatewayId: scope.gatewayId,
         requesterGatewayId: gatewayId,
         request,
+        ...(range?.bytes ? { transferBytes: Buffer.from(range.bytes) } : {}),
         createdAt: now,
         expiresAt: expiry,
       });
@@ -506,6 +531,25 @@ export function createWssReadRelay(
     await Promise.all(pending);
     await Promise.allSettled(requests);
   }
+
+  async function requestObjectUpload(
+    hostId: string,
+    scope: ActiveDeliveryLease,
+    read: UploadCommand,
+    sha256: string,
+    bytes: Uint8Array,
+  ): Promise<ExecutionHostReadResult> {
+    return (
+      await track(
+        readAcrossGateways(hostId, scope, read, {
+          length: bytes.byteLength,
+          start: 0,
+          sha256,
+          bytes,
+        }),
+      )
+    ).reply;
+  }
   function subscribeReceive(gateway: string, notify: () => void): () => void {
     const watchers = receiveWaiters.get(gateway) ?? new Set<() => void>();
 
@@ -518,5 +562,11 @@ export function createWssReadRelay(
     };
   }
 
-  return { request, requestObjectRead, shutdown, subscribeReceive };
+  return {
+    request,
+    requestObjectRead,
+    requestObjectUpload,
+    shutdown,
+    subscribeReceive,
+  };
 }

@@ -3502,14 +3502,15 @@ export const executionHostReadRelays = pgTable(
     host: index("execution_host_read_relays_host_idx").on(t.hostId, t.expiresAt),
     transferShape: check("execution_host_read_relays_transfer_ck", sql`(
       ${t.transferBytes} IS NULL OR (
-        ${t.request}->>'operation' = 'openRuntimeObjectContent'
-        AND ${t.state} IN ('running', 'done')
+        ((${t.request}->>'operation' = 'openRuntimeObjectContent' AND ${t.state} IN ('running', 'done'))
+          OR (${t.request}->>'operation' = 'uploadRuntimeObject' AND ${t.state} IN ('queued', 'running')))
         AND octet_length(${t.transferBytes}) <= 8388608
         AND octet_length(${t.transferBytes})::text = ${t.request}->'transfer'->>'length'
       ) IS TRUE
     ) AND (NOT ${t.transferClaimed} OR (
-      ${t.request}->>'operation' = 'openRuntimeObjectContent'
-      AND ${t.state} = 'running' AND ${t.transferBytes} IS NULL
+      ${t.state} = 'running'
+      AND ((${t.request}->>'operation' = 'openRuntimeObjectContent' AND ${t.transferBytes} IS NULL)
+        OR (${t.request}->>'operation' = 'uploadRuntimeObject' AND ${t.transferBytes} IS NOT NULL))
     ) IS TRUE)`),
     shape: check("execution_host_read_relays_shape_ck", sql`(
       ${t.generation} > 0 AND ${t.expiresAt} > ${t.createdAt}

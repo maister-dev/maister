@@ -719,8 +719,26 @@ paths:
       operationId: stageDHostDownload
       summary: Download bounded authenticated input range
       security:
-        - MachineProof: []
+        - TransferProof: []
       responses:
+        "200":
+          description: A verified empty representation
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+                maxLength: 128
+            Content-Digest:
+              required: true
+              schema:
+                type: string
+                maxLength: 128
+            Repr-Digest:
+              required: true
+              schema:
+                type: string
+                maxLength: 128
         "206":
           description: Verified range, at most 8 MiB
           content:
@@ -818,10 +836,16 @@ paths:
       parameters:
         - name: Range
           in: header
-          required: true
+          description: Required for a nonempty representation. Omit for an empty representation.
           schema:
             type: string
             minLength: 1
+            maxLength: 128
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
             maxLength: 128
     put:
       operationId: stageDHostUpload
@@ -966,11 +990,12 @@ components:
       bearerFormat: Signed single-use MAIster object range
       description: >
         Send eot1.<signature>. The active HTTPS delivery key signs the UTF-8
-        JSON array ["maister.execution-host.https-data.v1","PUT",path,sessionId,
-        generation,correlationId,direction,offset,length,sha256,expiresAt,
-        contentLength,contentRange,contentDigest,reprDigest,etag]. Use null for
-        an absent Content-Range. A ticket expires after 15 seconds and covers
-        a single authenticated range with no redirect.
+        JSON array ["maister.execution-host.https-data.v1",method,path,sessionId,
+        generation,correlationId,direction,offset,length,sha256,expiresAt,...headers].
+        For PUT the headers are [contentLength,contentRange,contentDigest,reprDigest,etag].
+        For GET they are [range,etag] with etag from If-Match. Use null for an absent
+        range header. A ticket expires after 15 seconds and covers a single
+        authenticated range with no redirect.
   schemas:
     EventAck:
       type: object

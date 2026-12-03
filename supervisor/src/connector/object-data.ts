@@ -8,6 +8,7 @@ import type {
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { UploadRuntimeObjectControl } from "../../../runtime/execution-host-control";
 
+import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { Agent } from "node:https";
 import { once } from "node:events";
@@ -24,11 +25,13 @@ import {
   OBJECT_DATA_WINDOW_MS,
   objectDataAuthorization,
   objectDataFrames,
+  objectHttpsDownloadAuthorization,
   objectHttpsTransferPath,
   objectHttpsUploadAuthorization,
 } from "../../../runtime/execution-host-object-transfer";
 import {
   objectDigest,
+  objectEtag,
   parseObjectContentLength,
   parseObjectContentRange,
   parseObjectDigest,
@@ -295,19 +298,21 @@ export async function uploadObjectRangeOverHttps(input: {
   }
 }
 
-export async function receiveObjectUpload(input: {
+type IncomingObjectUpload = Readonly<{
   command: UploadRuntimeObjectControl;
   offer: ObjectTransferOffer;
   connector: ObjectDataConnector;
   hostKey: string;
   connection: AbortSignal;
-}): Promise<ExecutionHostReadResult> {
-  const { command, offer, connector, hostKey, connection } = input;
+}>;
+
+function requireUploadOffer({
+  command,
+  offer,
+  hostKey,
+}: IncomingObjectUpload): void {
   const [envelope] = command.arguments;
-  const { objectId, generation, sha256, sizeBytes } = envelope.payload;
-  const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
-  if (!socketPath)
-    throw new Error("The private workload socket is not configured");
+  const { sha256, sizeBytes } = envelope.payload;
   if (
     offer.payload.direction !== "toHost" ||
     offer.payload.offset !== "0" ||
@@ -316,6 +321,13 @@ export async function receiveObjectUpload(input: {
     envelope.fence.hostKey !== hostKey
   )
     throw new Error("The runtime object upload does not match its ticket");
+}
+
+export async function receiveObjectUpload(
+  input: IncomingObjectUpload,
+): Promise<ExecutionHostReadResult> {
+  requireUploadOffer(input);
+  const { offer, connector, connection } = input;
 
   const abort = new AbortController();
   const signal = AbortSignal.any([
@@ -334,80 +346,158 @@ export async function receiveObjectUpload(input: {
     if (!binary)
       source.destroy(new Error("Upload data must use binary frames"));
   });
+  try {
+    await once(socket, "open", { signal });
+    return await writeWorkloadUpload(input, source, signal);
+  } finally {
+    abort.abort();
+    source.destroy();
+  }
+}
+
+export async function receiveObjectUploadOverHttps(
+  input: IncomingObjectUpload,
+): Promise<ExecutionHostReadResult> {
+  requireUploadOffer(input);
+  const { command, offer, connector, connection } = input;
+  const { generation, sha256, sizeBytes } = command.arguments[0].payload;
+  const etag = objectEtag(generation, sha256);
+  const range = sizeBytes ? `bytes=0-${sizeBytes - 1}` : null;
+  const signal = AbortSignal.any([
+    connection,
+    AbortSignal.timeout(OBJECT_DATA_WINDOW_MS),
+  ]);
+  const response = await fetch(
+    new URL(
+      objectHttpsTransferPath(offer.payload.transferId),
+      connector.origin,
+    ),
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: {
+        authorization: objectHttpsDownloadAuthorization(
+          offer,
+          range,
+          etag,
+          connector.privateKey,
+        ),
+        "accept-encoding": "identity",
+        "if-match": etag,
+        ...(range ? { range } : {}),
+      },
+    },
+  );
+  if (
+    response.status !== (range ? 206 : 200) ||
+    response.headers.get("etag") !== etag ||
+    parseObjectContentLength(response.headers.get("content-length")) !==
+      sizeBytes ||
+    response.headers.get("content-range") !==
+      (range ? `bytes 0-${sizeBytes - 1}/${sizeBytes}` : null) ||
+    parseObjectDigest(response.headers.get("content-digest")) !== sha256 ||
+    parseObjectDigest(response.headers.get("repr-digest")) !== sha256 ||
+    ![null, "identity"].includes(response.headers.get("content-encoding")) ||
+    (sizeBytes > 0 && !response.body)
+  ) {
+    await response.body?.cancel();
+    throw new Error(
+      `The HTTPS input range did not match its ticket (status ${response.status})`,
+    );
+  }
+  const source = response.body
+    ? Readable.fromWeb(response.body)
+    : Readable.from([]);
+  try {
+    return await writeWorkloadUpload(input, source, signal);
+  } finally {
+    source.destroy();
+  }
+}
+
+async function writeWorkloadUpload(
+  { command, hostKey }: IncomingObjectUpload,
+  source: Readable,
+  signal: AbortSignal,
+): Promise<ExecutionHostReadResult> {
+  const [envelope] = command.arguments;
+  const { objectId, generation, sha256, sizeBytes } = envelope.payload;
+  const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
+  if (!socketPath)
+    throw new Error("The private workload socket is not configured");
   let received = 0;
+  const hash = createHash("sha256");
   const checked = new Transform({
     highWaterMark: OBJECT_DATA_CHUNK_BYTES,
     transform(chunk: Buffer, _encoding, callback) {
       received += chunk.length;
       if (received > sizeBytes)
         callback(new Error("Upload exceeds its declared length"));
-      else callback(null, chunk);
+      else {
+        hash.update(chunk);
+        callback(null, chunk);
+      }
     },
     flush(callback) {
       if (received !== sizeBytes)
         callback(new Error("Upload ended before its declared length"));
+      else if (hash.digest("hex") !== sha256)
+        callback(new Error("Upload bytes do not match the committed digest"));
       else callback();
     },
   });
 
-  try {
-    await once(socket, "open", { signal });
-    return await new Promise<ExecutionHostReadResult>((resolve, reject) => {
-      const request = httpRequest(
-        {
-          socketPath,
-          path: `/runtime-objects/${encodeURIComponent(objectId)}/content`,
-          method: "PUT",
-          agent: false,
-          signal,
-          headers: {
-            [EXECUTION_HOST_KEY_HEADER]: hostKey,
-            "content-type": "application/octet-stream",
-            "content-length": String(sizeBytes),
-            "content-digest": objectDigest(sha256),
-            "x-maister-command-id": envelope.command.id,
-            "x-maister-command-issued-at": envelope.command.issuedAt,
-            "x-maister-assignment-id": envelope.fence.assignmentId,
-            "x-maister-assignment-epoch": String(
-              envelope.fence.assignmentEpoch,
-            ),
-            "x-maister-object-generation": String(generation),
-            "x-maister-sha256": sha256,
-          },
+  return new Promise<ExecutionHostReadResult>((resolve, reject) => {
+    const request = httpRequest(
+      {
+        socketPath,
+        path: `/runtime-objects/${encodeURIComponent(objectId)}/content`,
+        method: "PUT",
+        agent: false,
+        signal,
+        headers: {
+          [EXECUTION_HOST_KEY_HEADER]: hostKey,
+          "content-type": "application/octet-stream",
+          "content-length": String(sizeBytes),
+          "content-digest": objectDigest(sha256),
+          "x-maister-command-id": envelope.command.id,
+          "x-maister-command-issued-at": envelope.command.issuedAt,
+          "x-maister-assignment-id": envelope.fence.assignmentId,
+          "x-maister-assignment-epoch": String(envelope.fence.assignmentEpoch),
+          "x-maister-object-generation": String(generation),
+          "x-maister-sha256": sha256,
         },
-        (response) => {
-          const chunks: Buffer[] = [];
-          let replyLength = 0;
-          response.on("data", (chunk: Buffer) => {
-            replyLength += chunk.length;
-            if (replyLength > OBJECT_DATA_CHUNK_BYTES)
-              response.destroy(new Error("Workload upload reply is too large"));
-            else chunks.push(chunk);
-          });
-          response.once("error", reject);
-          response.once("end", () => {
-            try {
-              const status = response.statusCode;
-              if (!status || status < 200 || status > 599)
-                throw new Error("Workload upload returned an invalid status");
-              const body: unknown = JSON.parse(
-                new TextDecoder("utf8", { fatal: true }).decode(
-                  Buffer.concat(chunks),
-                ),
-              );
-              void delivered.then(() => resolve({ status, body }), reject);
-            } catch (error) {
-              reject(error);
-            }
-          });
-        },
-      );
-      request.once("error", reject);
-      const delivered = pipeline(source, checked, request, { signal });
-      void delivered.catch(reject);
-    });
-  } finally {
-    abort.abort();
-    source.destroy();
-  }
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        let replyLength = 0;
+        response.on("data", (chunk: Buffer) => {
+          replyLength += chunk.length;
+          if (replyLength > OBJECT_DATA_CHUNK_BYTES)
+            response.destroy(new Error("Workload upload reply is too large"));
+          else chunks.push(chunk);
+        });
+        response.once("error", reject);
+        response.once("end", () => {
+          try {
+            const status = response.statusCode;
+            if (!status || status < 200 || status > 599)
+              throw new Error("Workload upload returned an invalid status");
+            const body: unknown = JSON.parse(
+              new TextDecoder("utf8", { fatal: true }).decode(
+                Buffer.concat(chunks),
+              ),
+            );
+            void delivered.then(() => resolve({ status, body }), reject);
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    request.once("error", reject);
+    const delivered = pipeline(source, checked, request, { signal });
+    void delivered.catch(reject);
+  });
 }

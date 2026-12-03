@@ -14,6 +14,8 @@ export const OBJECT_DATA_CHUNK_BYTES = 64 * 1024;
 export const OBJECT_DATA_WINDOW_MS = 15_000;
 export const HTTPS_POLL_OBJECT_READ_CAPABILITY =
   "delivery.https-poll.object-read.v1";
+export const HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY =
+  "delivery.https-poll.object-upload.v1";
 export type ObjectRange = Readonly<{ start: number; end: number }>;
 export type ObjectDataCommand = Readonly<{
   operation: "openRuntimeObjectContent";
@@ -40,6 +42,11 @@ export type HttpsObjectReadRelay = ObjectDataCommand &
   Readonly<{
     transfer: ObjectTransferOffer["payload"];
   }>;
+export type HttpsObjectUploadRelay = Readonly<{
+  operation: "uploadRuntimeObject";
+  arguments: [commandId: string];
+  transfer: ObjectTransferOffer["payload"];
+}>;
 export type ObjectTransferHeaders = Readonly<{
   contentLength: number;
   contentRange: string | null;
@@ -85,7 +92,7 @@ export function objectHttpsUploadAuthorization(
   headers: ObjectTransferHeaders,
   key: KeyObject,
 ): string {
-  return `Bearer eot1.${sign(null, httpsUploadProofBytes(offer, headers), key).toString("base64url")}`;
+  return signTransfer(httpsUploadProofBytes(offer, headers), key);
 }
 
 export function verifyObjectHttpsUpload(
@@ -94,12 +101,77 @@ export function verifyObjectHttpsUpload(
   authorization: string | null,
   key: KeyObject,
 ): boolean {
+  return verifyTransfer(
+    httpsUploadProofBytes(offer, headers),
+    authorization,
+    key,
+  );
+}
+
+function signTransfer(bytes: Buffer, key: KeyObject): string {
+  return `Bearer eot1.${sign(null, bytes, key).toString("base64url")}`;
+}
+
+function verifyTransfer(
+  bytes: Buffer,
+  authorization: string | null,
+  key: KeyObject,
+): boolean {
   const match = /^Bearer eot1\.([A-Za-z0-9_-]{86})$/u.exec(authorization ?? "");
   if (!match) return false;
   const signature = Buffer.from(match[1], "base64url");
   return (
     signature.toString("base64url") === match[1] &&
-    verify(null, httpsUploadProofBytes(offer, headers), key, signature)
+    verify(null, bytes, key, signature)
+  );
+}
+
+function httpsDownloadProofBytes(
+  offer: ObjectTransferOffer,
+  range: string | null,
+  etag: string,
+): Buffer {
+  const { transferId, direction, offset, length, sha256, expiresAt } =
+    offer.payload;
+  return Buffer.from(
+    JSON.stringify([
+      "maister.execution-host.https-data.v1",
+      "GET",
+      objectHttpsTransferPath(transferId),
+      offer.sessionId,
+      offer.generation,
+      offer.correlationId,
+      direction,
+      offset,
+      length,
+      sha256,
+      expiresAt,
+      range,
+      etag,
+    ]),
+  );
+}
+
+export function objectHttpsDownloadAuthorization(
+  offer: ObjectTransferOffer,
+  range: string | null,
+  etag: string,
+  key: KeyObject,
+): string {
+  return signTransfer(httpsDownloadProofBytes(offer, range, etag), key);
+}
+
+export function verifyObjectHttpsDownload(
+  offer: ObjectTransferOffer,
+  range: string | null,
+  etag: string,
+  authorization: string | null,
+  key: KeyObject,
+): boolean {
+  return verifyTransfer(
+    httpsDownloadProofBytes(offer, range, etag),
+    authorization,
+    key,
   );
 }
 

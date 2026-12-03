@@ -289,6 +289,36 @@ export function renderLedgerControl(
         },
       ],
     };
+  if (request.operation === "uploadRuntimeObject") {
+    const { generation, sizeBytes, sha256 } = command.payload;
+    if (
+      typeof generation !== "number" ||
+      !Number.isSafeInteger(generation) ||
+      generation < 1 ||
+      typeof sizeBytes !== "number" ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 0 ||
+      typeof sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(sha256)
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The committed runtime object upload metadata is invalid",
+        {
+          details: { reason: "runtime_object_integrity_mismatch" },
+        },
+      );
+    return {
+      operation: request.operation,
+      arguments: [
+        {
+          command: { ...identity, kind: "runtime_object.upload" },
+          fence,
+          payload: { objectId: target, generation, sizeBytes, sha256 },
+        },
+      ],
+    };
+  }
   if (request.operation === "deleteRuntimeObject") {
     const generation = command.payload.generation;
 

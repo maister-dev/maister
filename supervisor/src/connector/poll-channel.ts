@@ -29,7 +29,10 @@ import {
   isConnectorCertificateError,
 } from "./enrollment";
 import { executeWorkloadControl } from "./read-dispatch";
-import { uploadObjectRangeOverHttps } from "./object-data";
+import {
+  receiveObjectUploadOverHttps,
+  uploadObjectRangeOverHttps,
+} from "./object-data";
 
 const log = pino({ name: "execution-host-https-poll" });
 const maxBatchBytes = 2 * 1024 * 1024;
@@ -183,30 +186,41 @@ export async function runHttpsControlChannel(
     if (
       command.sessionId !== scope.sessionId ||
       command.generation !== scope.generation ||
-      !input.effectiveOperations.includes(command.payload.operation) ||
-      command.payload.operation === "uploadRuntimeObject"
+      !input.effectiveOperations.includes(command.payload.operation)
     )
       throw new Error("HTTPS command escaped the negotiated session");
     let result: ExecutionHostReadResult;
     try {
-      if (command.payload.operation === "openRuntimeObjectContent") {
+      if (
+        command.payload.operation === "openRuntimeObjectContent" ||
+        command.payload.operation === "uploadRuntimeObject"
+      ) {
         if (
           !offer ||
           offer.sessionId !== scope.sessionId ||
           offer.generation !== scope.generation ||
           offer.correlationId !== command.correlationId ||
-          offer.payload.direction !== "toWeb"
+          offer.payload.operation !== command.payload.operation
         )
           throw new Error(
             "HTTPS object command has no matching transfer offer",
           );
-        result = await uploadObjectRangeOverHttps({
-          command: command.payload,
+        const base = {
           offer,
           connector: { origin, privateKey },
           hostKey: input.hostKey,
           connection: signal,
-        });
+        };
+        result =
+          command.payload.operation === "openRuntimeObjectContent"
+            ? await uploadObjectRangeOverHttps({
+                ...base,
+                command: command.payload,
+              })
+            : await receiveObjectUploadOverHttps({
+                ...base,
+                command: command.payload,
+              });
       } else
         result = await executeWorkloadControl(
           command.payload,

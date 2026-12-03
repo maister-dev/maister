@@ -12,10 +12,12 @@ import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrol
 import {
   OBJECT_DATA_WINDOW_MS,
   readObjectTransferOffer,
+  verifyObjectHttpsDownload,
   verifyObjectHttpsUpload,
 } from "../../../../runtime/execution-host-object-transfer";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
+  objectDigest,
   objectEtag,
   parseObjectContentLength,
   parseObjectDigest,
@@ -27,11 +29,44 @@ import {
 import { lockPollLease } from "@/lib/execution-host/enrollment/delivery-proof";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
+import { isMaisterError } from "@/lib/errors";
+import { readLedgerControl } from "./ledger-control";
 
 type RelayIdentity = Pick<
   typeof executionHostReadRelays.$inferSelect,
   "id" | "sessionId" | "generation" | "request"
 >;
+
+function transferOffer(row: RelayIdentity, payload: unknown) {
+  const offer = readObjectTransferOffer({
+    kind: "transfer",
+    sessionId: row.sessionId,
+    generation: row.generation.toString(),
+    correlationId: row.id,
+    payload,
+  });
+  if (offer.payload.transferId !== row.id)
+    throw new Error("The HTTPS object offer has inconsistent ownership");
+  return offer;
+}
+
+export function readHttpsInputOffer(row: RelayIdentity) {
+  if (
+    row.request.operation !== "uploadRuntimeObject" ||
+    !("transfer" in row.request)
+  )
+    return null;
+  const offer = transferOffer(row, row.request.transfer);
+  if (offer.payload.direction !== "toHost")
+    throw new Error("The HTTPS input ticket has the wrong direction");
+  return {
+    offer,
+    relay: {
+      operation: row.request.operation,
+      arguments: row.request.arguments,
+    },
+  };
+}
 
 export function readHttpsObjectTransfer(row: RelayIdentity) {
   const request = row.request;
@@ -46,17 +81,26 @@ export function readHttpsObjectTransfer(row: RelayIdentity) {
     kind: "command",
     payload: { operation: request.operation, arguments: request.arguments },
   });
-  const offer = readObjectTransferOffer({
-    ...scope,
-    kind: "transfer",
-    payload: request.transfer,
-  });
-  if (
-    offer.payload.transferId !== row.id ||
-    offer.payload.direction !== "toWeb"
-  )
-    throw new Error("The HTTPS object offer has inconsistent ownership");
+  const offer = transferOffer(row, request.transfer);
+  if (offer.payload.direction !== "toWeb")
+    throw new Error("The HTTPS read ticket has the wrong direction");
   return { command, offer, arguments: request.arguments };
+}
+
+async function loadTransferRelay(
+  db: Db,
+  id: string,
+): Promise<RelayIdentity | undefined> {
+  const [row] = await db
+    .select({
+      id: executionHostReadRelays.id,
+      request: executionHostReadRelays.request,
+      sessionId: executionHostReadRelays.sessionId,
+      generation: executionHostReadRelays.generation,
+    })
+    .from(executionHostReadRelays)
+    .where(eq(executionHostReadRelays.id, id));
+  return row;
 }
 
 function invalidTicket(): EnrollmentProblem {
@@ -171,15 +215,7 @@ export async function uploadHttpsObjectRange(
   const authorization = request.headers.get("authorization");
   if (!authorization?.startsWith("Bearer eot1.")) throw invalidTicket();
   const headers = readHeaders(request);
-  const [row] = await db
-    .select({
-      id: executionHostReadRelays.id,
-      request: executionHostReadRelays.request,
-      sessionId: executionHostReadRelays.sessionId,
-      generation: executionHostReadRelays.generation,
-    })
-    .from(executionHostReadRelays)
-    .where(eq(executionHostReadRelays.id, id));
+  const row = await loadTransferRelay(db, id);
   const transfer = row && readHttpsObjectTransfer(row);
   if (!transfer) throw invalidTicket();
   const { offer } = transfer;
@@ -289,4 +325,92 @@ export async function uploadHttpsObjectRange(
       .where(eq(executionHostReadRelays.id, id));
     throw error;
   }
+}
+
+export async function downloadHttpsInputRange(
+  db: Db,
+  request: Request,
+  id: string,
+) {
+  if (isApplicationStopping())
+    throw new EnrollmentProblem(
+      503,
+      "gateway_draining",
+      "Retry after the Web gateway restarts",
+    );
+  const range = request.headers.get("range");
+  const expectedEtag = request.headers.get("if-match");
+  const authorization = request.headers.get("authorization");
+  if (!expectedEtag || !authorization?.startsWith("Bearer eot1."))
+    throw invalidTicket();
+  const row = await loadTransferRelay(db, id);
+  const transfer = row && readHttpsInputOffer(row);
+  if (!transfer) throw invalidTicket();
+  const { offer, relay } = transfer;
+
+  return db.transaction(async (tx) => {
+    const { lease, now } = await lockPollLease(tx, offer);
+    const key = decodeMachinePublicKey(lease.successorPublicKey);
+    if (
+      !key ||
+      !verifyObjectHttpsDownload(
+        offer,
+        range,
+        expectedEtag,
+        authorization,
+        key.key,
+      )
+    )
+      throw invalidTicket();
+    if (Date.parse(offer.payload.expiresAt) <= now.getTime())
+      throw staleTicket();
+    const control = await readLedgerControl(tx, lease.hostId, relay).catch(
+      (error: unknown) => {
+        if (!isMaisterError(error)) throw error;
+        throw new EnrollmentProblem(
+          403,
+          "resource_forbidden",
+          "The host no longer owns the approved input command",
+        );
+      },
+    );
+    if (control.operation !== "uploadRuntimeObject")
+      throw new Error("The HTTPS input relay identifies another operation");
+    const { sha256, sizeBytes, generation } = control.arguments[0].payload;
+    const etag = objectEtag(generation, sha256);
+    const end = sizeBytes - 1;
+    if (
+      etag !== expectedEtag ||
+      sha256 !== offer.payload.sha256 ||
+      sizeBytes !== offer.payload.length ||
+      offer.payload.offset !== "0" ||
+      range !== (sizeBytes ? `bytes=0-${end}` : null)
+    )
+      throw new EnrollmentProblem(
+        416,
+        "range_outside_transfer",
+        "Request the exact input representation on the transfer ticket",
+      );
+    const [claimed] = await tx
+      .update(executionHostReadRelays)
+      .set({ transferClaimed: true })
+      .where(
+        and(
+          eq(executionHostReadRelays.id, id),
+          eq(executionHostReadRelays.hostId, lease.hostId),
+          eq(executionHostReadRelays.state, "running"),
+          eq(executionHostReadRelays.transferClaimed, false),
+          gt(executionHostReadRelays.expiresAt, now),
+        ),
+      )
+      .returning({ bytes: executionHostReadRelays.transferBytes });
+    if (!claimed?.bytes || claimed.bytes.byteLength !== sizeBytes)
+      throw staleTicket();
+    return {
+      bytes: claimed.bytes,
+      etag,
+      digest: objectDigest(sha256),
+      contentRange: sizeBytes ? `bytes 0-${end}/${sizeBytes}` : null,
+    };
+  });
 }

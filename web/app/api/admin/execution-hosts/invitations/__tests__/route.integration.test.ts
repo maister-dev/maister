@@ -120,7 +120,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await import("@/app/api/execution-host/v1/receive/route");
   const { POST: sendFrames } =
     await import("@/app/api/execution-host/v1/send/route");
-  const { PUT: transferRange } =
+  const { PUT: transferRange, GET: inputRange } =
     await import("@/app/api/execution-host/v1/transfers/[id]/route");
   const { createExecutionHostWssGateway } =
     await import("@/lib/execution-host/transports/wss-gateway");
@@ -198,6 +198,24 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             /^\/api\/execution-host\/v1\/transfers\/([a-f0-9-]{36})$/u.exec(
               request.url ?? "",
             );
+          if (request.method === "GET" && transferPath) {
+            const reply = await inputRange(
+              new Request(origin + request.url, {
+                headers: {
+                  authorization: request.headers.authorization ?? "",
+                  "if-match": request.headers["if-match"] ?? "",
+                  ...(request.headers.range
+                    ? { range: request.headers.range }
+                    : {}),
+                },
+              }),
+              { params: Promise.resolve({ id: transferPath[1] }) },
+            );
+            transferStatuses.push(reply.status);
+            response.writeHead(reply.status, Object.fromEntries(reply.headers));
+            response.end(Buffer.from(await reply.arrayBuffer()));
+            return;
+          }
           if (request.method === "PUT" && transferPath) {
             const disconnected = new AbortController();
             response.once("close", () => disconnected.abort());
@@ -390,6 +408,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       generation: 1,
       retentionClass: "run" as const,
     };
+    const fallbackUploadId = randomUUID();
+    const fallbackReservation = { ...reservation, objectId: randomUUID() };
     const reservationFrames: unknown[] = [];
     const objectDeletionFrames: unknown[] = [];
     const uploads: Array<{
@@ -625,7 +645,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }
       if (
         request.method === "PUT" &&
-        request.url === `/runtime-objects/${reservation.objectId}/content`
+        [reservation, fallbackReservation].some(
+          (item) => request.url === `/runtime-objects/${item.objectId}/content`,
+        )
       ) {
         const chunks: Buffer[] = [];
         request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -638,7 +660,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           const sealedAt = new Date().toISOString();
           response.end(
             JSON.stringify({
-              ...reservation,
+              ...(request.url?.includes(fallbackReservation.objectId)
+                ? fallbackReservation
+                : reservation),
               state: "available",
               createdAt: sealedAt,
               sealedAt,
@@ -1997,6 +2021,58 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         )
       ).rowCount,
     ).toBe(0);
+    await database.db.transaction(async (tx) => {
+      await tx.insert(executionRuntimeObjects).values({
+        id: fallbackReservation.objectId,
+        runId: prepareRunId,
+        executionHostId: receipt.hostId,
+        executionAssignmentId: preparationAssignmentId,
+        assignmentEpoch: 1,
+        kind: fallbackReservation.kind,
+        logicalName: fallbackReservation.logicalName,
+        mimeType: fallbackReservation.mimeType,
+        declaredSizeBytes: BigInt(fallbackReservation.sizeBytes),
+        declaredSha256: fallbackReservation.sha256,
+        generation: fallbackReservation.generation,
+        retentionClass: fallbackReservation.retentionClass,
+        state: "pending",
+      });
+      await tx.insert(executionCommands).values({
+        id: fallbackUploadId,
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "runtime_object.upload",
+        targetSessionId: fallbackReservation.objectId,
+        state: "delivering",
+        payload: {
+          objectId: fallbackReservation.objectId,
+          generation: 1,
+          sizeBytes: inputBytes.byteLength,
+          sha256: inputSha256,
+        },
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
+    });
+    await expect(
+      requestingGateway.uploadRuntimeObject(
+        receipt.hostId,
+        fallbackUploadId,
+        inputBytes,
+      ),
+    ).resolves.toMatchObject({
+      objectId: fallbackReservation.objectId,
+      state: "available",
+      sha256: inputSha256,
+      sizeBytes: inputBytes.byteLength,
+    });
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).toEqual({ ...uploads[0], command: fallbackUploadId });
+    expect(transferStatuses).toEqual([204, 400, 206]);
+    expect(objectSockets).toBe(previousSocketTransfers);
     await vi.waitFor(() =>
       expect(cancellationPostStatuses).toEqual([204, 204]),
     );

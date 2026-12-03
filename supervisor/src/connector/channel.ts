@@ -34,7 +34,10 @@ import {
   HTTPS_POLL_LEDGER_CAPABILITY,
   HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../runtime/execution-host-control";
-import { HTTPS_POLL_OBJECT_READ_CAPABILITY } from "../../../runtime/execution-host-object-transfer";
+import {
+  HTTPS_POLL_OBJECT_READ_CAPABILITY,
+  HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
+} from "../../../runtime/execution-host-object-transfer";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 
 import {
@@ -315,6 +318,7 @@ export async function runConnectorChannel(): Promise<void> {
             HTTPS_POLL_LEDGER_CAPABILITY,
             HTTPS_POLL_EVENTS_CAPABILITY,
             HTTPS_POLL_OBJECT_READ_CAPABILITY,
+            HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
           ],
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,

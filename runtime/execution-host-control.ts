@@ -11,6 +11,7 @@ import type {
 } from "./workspace-prepare";
 import type {
   HttpsObjectReadRelay,
+  HttpsObjectUploadRelay,
   ObjectDataCommand,
 } from "./execution-host-object-transfer";
 
@@ -478,6 +479,7 @@ export const executionHostLedgerOperations = [
   "sendWorkspaceWorkload",
   "cancelWorkspaceWorkload",
   "reserveRuntimeObject",
+  "uploadRuntimeObject",
   "deleteRuntimeObject",
   "retireCommand",
 ] as const;
@@ -519,7 +521,8 @@ export type ExecutionHostRelayOperation =
   | ExecutionHostRead
   | ExecutionHostLedgerRelay
   | ExecutionHostEventAckRelay
-  | HttpsObjectReadRelay;
+  | HttpsObjectReadRelay
+  | HttpsObjectUploadRelay;
 export type ExecutionHostControlCommand = Readonly<{
   kind: "command";
   sessionId: string;
@@ -543,7 +546,6 @@ export const executionHostWssOperations = [
   ...executionHostLedgerOperations,
   "acknowledgeRuntimeEvents",
   "openRuntimeObjectContent",
-  "uploadRuntimeObject",
 ] as const;
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
@@ -553,7 +555,9 @@ export const executionHostPollControlOperations = [
   ...executionHostReadOperations.filter(
     (operation) => operation !== "streamRuntimeEvents",
   ),
-  ...executionHostLedgerOperations,
+  ...executionHostLedgerOperations.filter(
+    (operation) => operation !== "uploadRuntimeObject",
+  ),
 ] as const;
 
 export function executionHostControlTimeoutMs(

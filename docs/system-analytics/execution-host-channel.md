@@ -60,6 +60,13 @@ the range and integrity headers. Web verifies the bytes before serving them,
 using migration `0446` to hold at most 8 MiB per transfer for the requesting
 replica. Web permits two live ranges per host and eight per installation.
 
+`delivery.https-poll.object-upload.v1` enables supervisor input downloads on
+the same lane. Migration `0447` extends the short-lived window to a staged
+input. The connector signs GET against the exact range and strong ETag. Web
+rechecks the original declaration and marks the ticket served before returning
+bytes. The native upload retains its command ID and assignment. The connector
+checks the digest before completing the private upload stream.
+
 | Observation | Response and retry |
 |---|---|
 | Invalid shape or exceeded size | `400 invalid_frame` or `413 message_too_large`. Fix the request. No effect is accepted. |

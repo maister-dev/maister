@@ -26,7 +26,10 @@ import {
   validateExecutionHostReadResult,
 } from "./read-authority";
 import { EXECUTION_HOST_READ_WAKE_CHANNEL } from "./wss-read-relay";
-import { readHttpsObjectTransfer } from "./https-object-data";
+import {
+  readHttpsInputOffer,
+  readHttpsObjectTransfer,
+} from "./https-object-data";
 
 import {
   executionHostDelivery,
@@ -141,7 +144,13 @@ export async function receiveHttpsFrames(
 
           if (lease.pollNonce !== input.pollNonce) throw pollConflict();
           const queued = await tx
-            .select()
+            .select({
+              id: executionHostReadRelays.id,
+              request: executionHostReadRelays.request,
+              sessionId: executionHostReadRelays.sessionId,
+              generation: executionHostReadRelays.generation,
+              requesterGatewayId: executionHostReadRelays.requesterGatewayId,
+            })
             .from(executionHostReadRelays)
             .where(
               and(
@@ -172,8 +181,10 @@ export async function receiveHttpsFrames(
 
             try {
               const transfer = readHttpsObjectTransfer(row);
+              const inputTransfer = readHttpsInputOffer(row);
+              const offer = transfer?.offer ?? inputTransfer?.offer;
               const ledger = executionHostLedgerRelaySchema.safeParse(
-                row.request,
+                inputTransfer?.relay ?? row.request,
               );
               const eventAck = executionHostEventAckRelaySchema.safeParse(
                 row.request,
@@ -221,9 +232,7 @@ export async function receiveHttpsFrames(
               const frameBytes =
                 Buffer.byteLength(JSON.stringify(command)) +
                 1 +
-                (transfer
-                  ? Buffer.byteLength(JSON.stringify(transfer.offer)) + 1
-                  : 0);
+                (offer ? Buffer.byteLength(JSON.stringify(offer)) + 1 : 0);
 
               if (frameBytes > HOST_CONTROL_MAX_BYTES)
                 throw new MaisterError(
@@ -233,7 +242,7 @@ export async function receiveHttpsFrames(
                 );
               if (bytes + frameBytes > maxReceiveBytes) break;
               bytes += frameBytes;
-              if (transfer) frames.push(transfer.offer);
+              if (offer) frames.push(offer);
               frames.push(command);
             } catch (error) {
               if (
@@ -251,7 +260,7 @@ export async function receiveHttpsFrames(
               );
               await tx
                 .update(executionHostReadRelays)
-                .set({ state: "failed", result: null })
+                .set({ state: "failed", result: null, transferBytes: null })
                 .where(eq(executionHostReadRelays.id, row.id));
               await tx.execute(
                 sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${row.requesterGatewayId})`,
@@ -386,6 +395,13 @@ export async function acceptHttpsFrames(
             "object_transfer_incomplete",
             "Finish the signed object transfer before confirming it",
           );
+      } else if (relay.request.operation === "uploadRuntimeObject") {
+        if (reply.payload.result.status < 300 && !relay.transferClaimed)
+          throw new EnrollmentProblem(
+            409,
+            "object_transfer_incomplete",
+            "Fetch the signed input range before confirming the upload",
+          );
       } else if (eventAck.success) {
         await requireEventAcknowledgementAuthority(
           tx,
@@ -423,7 +439,13 @@ export async function acceptHttpsFrames(
 
       const rows = await tx
         .update(executionHostReadRelays)
-        .set({ state: "done", result: reply.payload.result })
+        .set({
+          state: "done",
+          result: reply.payload.result,
+          ...(relay.request.operation === "uploadRuntimeObject"
+            ? { transferBytes: null, transferClaimed: false }
+            : {}),
+        })
         .where(matching)
         .returning({
           requesterGatewayId: executionHostReadRelays.requesterGatewayId,
