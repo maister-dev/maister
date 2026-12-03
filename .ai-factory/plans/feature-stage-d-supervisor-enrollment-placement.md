@@ -453,6 +453,10 @@ Two production Web replicas raced to upload the same frozen workspace input. The
 
 The task API regression reproduced placement on a direct host without a configured slot ceiling. Its Git evidence remains usable for source verification. The v2 request now stays queued with a localized slot-limit reason. The session, PAT and scratch integration lanes passed 47 cases.
 
+The V4 local PostgreSQL groups passed 36 admission, shared reservation and MCP cases, and 58 scheduler, trusted-host-pair, scratch and shared-worktree cases. These groups cover the direct and outbound placement foundations. The cross-pool contention and blocked-prefix acceptance in T18 remain open.
+
+An expired preparer recovered the same provisional reservation, host and Run identity while its old lease could no longer publish. The PostgreSQL regression then found a slot leak when a permanent refusal held an expired, unbound preparation. Holding now releases the provisional debit in the same transaction, and the test proves no additional supervisor call. The full task launch API file passed all 19 tests. Independent native slot enforcement remains open in T17.
+
 ### P7 — Inventory and normal product entry points
 
 The admin inventory checkpoint projects the last authenticated hello and current delivery lease alongside existing direct registrations. The PostgreSQL regression first reproduced the missing metadata, then passed with the same host ID across connected, offline and changed-build observations. The instance invitation form uses the existing issue and cancellation APIs and gives the operator a stdin-based command. The EN/RU browser check follows the Settings entry and verifies the retained build, backend, environments, slot count and fallback explanation on an offline host. The full admin browser file passed, including the member and live-demotion refusals. It uses a seeded offline row and a newly built Web server. The rows are sampled on navigation or reload. The live inventory stream, pagination, browser redemption and scoped project and personal views remain part of T19–T20.

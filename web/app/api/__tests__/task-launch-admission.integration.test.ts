@@ -14,6 +14,7 @@ import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
 import { executionHosts, platformAcpRunners, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { git } from "@/test-support/git-fixture";
 import { updateTask } from "@/lib/services/tasks";
@@ -29,20 +30,20 @@ import { MaisterError } from "@/lib/errors";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import { takeSchedulerLock } from "@/lib/scheduler";
-import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { holdQueuedTaskLaunchIntent, prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { externalTaskLaunchErrorResponse } from "@/lib/tasks/launch-external";
 import { fakeExecutionHosts, type FakeTransport } from "@/test-support/fake-execution-host";
 import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
-import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
+import { claimTaskLaunchIntent, renewTaskLaunchClaim } from "@/lib/tasks/launch-dispatch-claim";
 import {
   claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
 import { findVersionedScheduledTaskLaunch } from "@/lib/tasks/launch-v2";
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   seedTaskLaunchFixture,
@@ -249,6 +250,15 @@ it("reserves one source-pending automatic task request and replays its versioned
 
 it("promotes one pending source witness and serializes two claims against a single host slot", async () => {
   const db: Db = database.db;
+  const expireClaim = async (intentId: string): Promise<void> => {
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.update(taskLaunchIntents)
+        .set({ leaseExpiresAt: sql`clock_timestamp() + interval '100 milliseconds'` })
+        .where(eq(taskLaunchIntents.id, intentId));
+    });
+    await database.pool.query("SELECT pg_sleep(0.11)");
+  };
   const input = await body();
   const media = "application/vnd.maister.task-launch.v2+json";
   const preview = await TASK_OPTIONS(new Request(
@@ -346,6 +356,15 @@ it("promotes one pending source witness and serializes two claims against a sing
       "SELECT host_id, state FROM task_launch_host_reservations WHERE intent_id = ANY($1)", [claimIds],
     );
     expect(debits.rows).toEqual([{ host_id: fixtureHostId, state: "provisional" }]);
+    if (!winner) throw new Error("Expected one worker to own the provisional debit");
+    await expireClaim(winner.intentId);
+    const recovered = await claimTaskLaunchIntent(database.db, winner.intentId);
+    expect(recovered?.identity).toEqual(winner.identity);
+    expect(recovered?.leaseToken).not.toBe(winner.leaseToken);
+    await expect(renewTaskLaunchClaim(database.db, winner)).rejects.toMatchObject({
+      details: { reason: "launch_worker_fenced" },
+    });
+    expect(sendWorkspacePreparation).not.toHaveBeenCalled();
     const winnerUrl = `http://localhost/api/task-launch-intents/${winner?.intentId}`;
     const winnerParams = { params: Promise.resolve({ intentId: winner?.intentId ?? "" }) };
     const bound = await (await GET(new Request(winnerUrl, { headers: { Accept: media } }), winnerParams)).json();
@@ -426,6 +445,19 @@ it("promotes one pending source witness and serializes two claims against a sing
       headers: { Accept: media },
     }), { params: Promise.resolve({ intentId: uncapped.requestId }) });
     expect(await uncappedStatus.json()).toMatchObject({ kind: "accepted", queueReason: "launch_execution_host_limit_required" });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+    await expect.poll(async () => (await claimTaskLaunchIntent(database.db, uncapped.requestId))?.intentId,
+      { timeout: 6_000, interval: 100 }).toBe(uncapped.requestId);
+    await expireClaim(uncapped.requestId);
+    await holdQueuedTaskLaunchIntent(db, uncapped.requestId, new MaisterError("PRECONDITION",
+      "The approved source changed", { details: { reason: "launch_workspace_changed" } }));
+    expect(await (await GET(new Request(`http://localhost/api/task-launch-intents/${uncapped.requestId}`, {
+      headers: { Accept: media },
+    }), { params: Promise.resolve({ intentId: uncapped.requestId }) })).json()).toMatchObject({ kind: "held" });
+    await expect(database.pool.query(
+      "SELECT state, assignment_id FROM task_launch_host_reservations WHERE intent_id=$1", [uncapped.requestId],
+    )).resolves.toMatchObject({ rows: [{ state: "released", assignment_id: null }] });
+    expect(sendWorkspacePreparation).toHaveBeenCalledTimes(1);
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", oldKey);

@@ -441,8 +441,11 @@ export async function holdQueuedTaskLaunchIntent(
       )
       .returning();
 
-    if (held)
+    if (held) {
+      if (held.preparationIdentity?.version === 3 || held.preparationIdentity?.version === 4)
+        await releaseUnboundTaskLaunchReservation(tx, held.id);
       await emitTaskLaunchChanged(tx, held, { type: "system", id: null });
+    }
 
     return held;
   });
