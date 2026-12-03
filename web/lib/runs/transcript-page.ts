@@ -2,7 +2,10 @@ import "server-only";
 
 import type { SQL } from "drizzle-orm";
 import type { TranscriptMessage } from "@/components/run-transcript/transcript-view";
-import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
+import type {
+  InjectedMemoryBlock,
+  TranscriptMemory,
+} from "@/lib/brain/injected-memory-read";
 import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { ContextSnapshot } from "./context-snapshot";
 
@@ -445,7 +448,10 @@ async function readWindow(
     const baseBytes =
       Buffer.byteLength(JSON.stringify(messageOf(row, ""))) - 2 + row.wireBytes;
     const block = memoryByMessageId.get(row.id);
-    let blockBytes = block ? Buffer.byteLength(JSON.stringify(block)) - 4 : 0;
+    let blockBytes = block
+      ? Buffer.byteLength(JSON.stringify(block)) -
+        Buffer.byteLength('{"injectedMemory":null}')
+      : 0;
     if (
       block &&
       individualEnvelope +
@@ -520,7 +526,7 @@ function positionOf(row: Position): Position {
 function messageOf(
   row: Metadata,
   content: string,
-  injectedMemory: InjectedMemoryBlock | null = null,
+  memory: TranscriptMemory = { injectedMemory: null },
 ): TranscriptPageMessage {
   return {
     id: row.id,
@@ -528,7 +534,7 @@ function messageOf(
     content,
     createdAt: row.createdAt,
     attemptId: row.nodeAttemptId,
-    injectedMemory,
+    ...memory,
   };
 }
 
@@ -560,7 +566,7 @@ async function readMessageBodies(
   runId: string,
   records: { row: Metadata; preview: boolean }[],
   scope: "run" | "native",
-  memoryByMessageId: ReadonlyMap<string, InjectedMemoryBlock>,
+  memoryByMessageId: ReadonlyMap<string, TranscriptMemory>,
 ): Promise<TranscriptPageMessage[]> {
   const bodies = await db.execute<{ id: string; content: string }>(
     sql`SELECT m.id,CASE WHEN a.preview THEN ${previewContent()} ELSE m.content END AS content FROM run_messages m JOIN (VALUES ${sql.join(
@@ -607,7 +613,7 @@ async function readMessageBodies(
       measurement
         ? JSON.stringify({ ...JSON.parse(body), ...measurement })
         : body,
-      memoryByMessageId.get(row.id) ?? null,
+      memoryByMessageId.get(row.id),
     );
 
     const params = new URLSearchParams();

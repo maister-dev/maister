@@ -103,6 +103,7 @@ function makeBlock(
   title = "Surface Fact",
 ): InjectedMemoryBlock {
   return {
+    evidenceKind: "ambient",
     snapshotId: `snap-${surface}`,
     surface,
     nodeAttemptId: null,

@@ -10,6 +10,9 @@ import pino from "pino";
 import { resolveAmbientMemoryEnabled } from "./ambient-config";
 import {
   assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+  loadRetainedAmbientContext,
+  type AssembleAmbientContextInput,
   isAmbientNegativeCached,
   markAmbientFailure,
   resetAmbientFailureCache,
@@ -59,10 +62,6 @@ export async function getAmbientBrainProjection(
     args.runId,
   ]);
 
-  if (isAmbientNegativeCached(failureKey, nowMs)) {
-    return undefined;
-  }
-
   try {
     if (await usesNativeKnowledgeTransport(args.db, args.runId))
       return undefined;
@@ -72,33 +71,37 @@ export async function getAmbientBrainProjection(
       runOverride: args.brainContext,
     });
 
-    if (!policy.effective) return undefined;
+    const query = `${args.taskTitle}\n${args.taskPrompt}`.trim();
+    const anchor = {
+      surface: "flow" as const,
+      projectId: args.projectId,
+      runId: args.runId,
+      nodeAttemptId: args.nodeAttemptId ?? null,
+    };
 
-    if (!(await isProjectBrainEnabled(args.db, args.projectId))) {
+    if (
+      !policy.effective ||
+      !(await isProjectBrainEnabled(args.db, args.projectId)) ||
+      !query
+    ) {
+      await assertAmbientDeliveryCanBeOmitted(args.db, anchor, query);
       return undefined;
     }
-
-    const query = `${args.taskTitle}\n${args.taskPrompt}`.trim();
-
-    if (!query) return undefined;
-
-    const bundle = await assembleAmbientMemoryContext({
+    const input: AssembleAmbientContextInput = {
       db: args.db,
-      anchor: {
-        surface: "flow",
-        projectId: args.projectId,
-        runId: args.runId,
-        nodeAttemptId: args.nodeAttemptId ?? null,
-      },
+      anchor,
       actor: { type: "system", id: args.runId },
       queryText: query,
       maxFacts: BRAIN_POLICY.ambientK,
       projectScopes: [{ projectId: args.projectId }],
       client: args.client,
       nowMs,
-    });
+    };
+    const bundle = isAmbientNegativeCached(failureKey, nowMs)
+      ? await loadRetainedAmbientContext(input)
+      : await assembleAmbientMemoryContext(input);
 
-    if (bundle.facts.length === 0) return undefined;
+    if (!bundle?.facts.length) return undefined;
 
     return bundle.facts.map((fact) => ({
       kind: fact.kind,
@@ -108,6 +111,11 @@ export async function getAmbientBrainProjection(
       tags: fact.chunkId ? ["indexed"] : [],
     }));
   } catch (err) {
+    if (
+      isMaisterError(err) &&
+      err.details?.reason === "ambient_snapshot_replay_conflict"
+    )
+      throw err;
     markAmbientFailure(failureKey, nowMs);
     log.warn(
       {

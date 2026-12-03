@@ -46,6 +46,7 @@ erDiagram
     RUNS ||--o{ BRAIN_ITEMS : "provenance source_run_id (SET NULL)"
     DOMAIN_EVENTS ||--o{ BRAIN_ITEMS : "provenance source_domain_event_id (SET NULL)"
     RUNS ||--o{ BRAIN_SNAPSHOTS : "run-bound recall run_id (CASCADE)"
+    BRAIN_SNAPSHOTS ||--o{ BRAIN_SNAPSHOT_DISPATCHES : "dispatch evidence (CASCADE)"
     FLOWS ||--o{ BRAIN_PROJECT_CONFIG : "projection_flow_id (SET NULL)"
     TASKS ||--o{ BRAIN_PROPOSALS : "projection task_id (SET NULL)"
     RUNS ||--o{ BRAIN_PROPOSALS : "projection run_id (SET NULL)"
@@ -157,6 +158,11 @@ erDiagram
         timestamptz created_at
     }
 
+    BRAIN_SNAPSHOT_DISPATCHES {
+        text prompt_dispatch_key PK
+        text snapshot_id FK "0017 prompt-to-snapshot evidence"
+    }
+
     BRAIN_INDEX_JOBS {
         text id PK "uuid"
         text project_id FK "Implemented (0014): NULLABLE -> projects(id) CASCADE"
@@ -237,7 +243,7 @@ erDiagram
 | Table | Change |
 | ----- | ------ |
 | `platform_runtime_settings` | += `embedding_base_url` (text, NULL), `embedding_model` (text, NULL), `embedding_dimensions` (integer, NULL), `embedding_api_key_ref` (text, NULL — `env:NAME` ref only), `distill_base_url` (text, NULL), `distill_model` (text, NULL), `distill_api_key_ref` (text, NULL — `env:NAME` ref only). Singleton row. |
-| `projects` | += `brain_enabled` (boolean, NOT NULL DEFAULT false). Enable-gate refuses `CONFIG` unless platform embedding + `distill_model` are set. |
+| `projects` | += `brain_enabled` (boolean, NOT NULL DEFAULT false). Enabling Project Brain requires the Brain schema. Lexical search works before either provider is configured. |
 | `agent_project_links` | += `can_read_brain` (boolean, NOT NULL DEFAULT false — gates recall/clusters), `can_write_brain` (boolean, NOT NULL DEFAULT false — gates retain/propose, separate write axis). `can_propose_brain` remains deferred; C reuses `can_write_brain`. |
 | `runs` | += `brain_context` (boolean, NULL — null = off (default) in A, a flow/agent-level default is reserved; the persisted launch-time decision. `runs.runner_snapshot` no longer exists since the ADR-114 `run_sessions` split, so a dedicated column is required). |
 
@@ -352,11 +358,14 @@ The Project Brain model above is extended by the implemented [Company Brain pers
 
 ## Multilingual hybrid search, ambient defaults, and surface snapshots (Implemented — ADR-236, ADR-234)
 
-Main migration `0441_ambient_memory_defaults` and Brain migrations `0014_multilingual_hybrid_search`, `0015_ambient_snapshots_and_direct_authoring` and `0016_snapshot_history_and_edit_reason` extend the tables above without breaking standalone main-only installations (Implemented):
+Main migrations `0441_ambient_memory_defaults`, `0442_scratch_ambient_sources` and Brain migrations `0014_multilingual_hybrid_search`, `0015_ambient_snapshots_and_direct_authoring`, `0016_snapshot_history_and_edit_reason` and `0017_snapshot_dispatches` extend the tables above without breaking standalone main-only installations (Implemented):
 
 - **Main `0441_ambient_memory_defaults`:** Enables `pg_trgm`, defines `IMMUTABLE` `maister_build_multilingual_tsv(title text, body text, extra_a text, extra_b text)`, adds `platform_runtime_settings.ambient_memory_enabled` (`boolean NOT NULL DEFAULT true`), `projects.ambient_memory_enabled` (`boolean NULL` — `null` inherits platform default), and `spaces.ambient_company_knowledge_enabled` (`boolean NOT NULL DEFAULT true`), and widens `space_discussion_turn_sources_kind_check` with `'company_knowledge'`.
+- **Main `0442_scratch_ambient_sources`.** Scratch queue messages retain sender identity and Scratch runs retain the sources required to read derived content.
 - **Brain `0014_multilingual_hybrid_search`:** Enables `pg_trgm`, `CREATE OR REPLACE`s `maister_build_multilingual_tsv` and `brain_jsonb_tags_text(jsonb)`, adds `GENERATED ALWAYS AS (...) STORED` `tsv_multi`, `trgm_title`, and `trgm_body` columns + GIN `tsv_multi` and `gin_trgm_ops` indexes on `brain_items` and `brain_chunks` (zero table-wide `UPDATE` backfill), and updates `brain_index_jobs` (`project_id DROP NOT NULL`, `company_id REFERENCES companies(id) ON DELETE RESTRICT`, `CHECK ((project_id IS NULL) <> (company_id IS NULL))`, `CHECK (company_id IS NULL OR source_id IS NULL)`, `attempts`, `next_attempt_at`, `last_error`, preserving `brain_check_source_owner()`).
 - **Brain `0015_ambient_snapshots_and_direct_authoring`:** Replaces `brain_snapshots_owner_check` with surface-aware owner and anchor checks (`NOT (project_id IS NOT NULL AND company_id IS NOT NULL)`), drops `NOT NULL` on `embedding_model` with `CHECK ((retrieval_mode = 'hybrid') = (embedding_model IS NOT NULL))`, adds `surface`, `librarian_turn_id` (`ON DELETE CASCADE`), `space_discussion_turn_id` (`ON DELETE CASCADE`), `scratch_message_id`, `scratch_turn_seq`, `retrieval_mode`, `rendered_chars`, `scope_counts`, and `dismissed_refs`, and creates deduplication indexes for Librarian turns, Space turns and Scratch messages, plus surface lookup indexes.
 - **Brain `0016_snapshot_history_and_edit_reason`.** When multiple predecessor run snapshots share an ambient key, the earliest row retains the key and later historical rows are marked `legacy_duplicate`. All their original returned items remain inspectable. New deliveries use the unique key. `brain_record_changes.edit_reason` retains the rationale on new direct edit revisions.
+
+- **Brain `0017_snapshot_dispatches`.** Each recorded prompt dispatch key refers to one ambient snapshot. The indexed snapshot foreign key cascades on deletion. Replaying the same snapshot can create another dispatch link. Existing history without a dispatch key stays unanchored.
 
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).

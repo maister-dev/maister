@@ -213,7 +213,7 @@ async function loadExistingChunks(
           SELECT c.id, c.stable_id, c.content_hash,
                  EXISTS (
                    SELECT 1 FROM brain_embeddings e
-                   WHERE e.chunk_id = c.id
+                   WHERE e.chunk_id = c.id AND e.content_hash = c.content_hash
                      AND e.embedding_model = ${client.model}
                      AND e.embedding_dimensions = ${client.dimensions}
                      AND e.chunker_id = ${source.chunker_id}
@@ -256,7 +256,7 @@ async function hasCurrentCoverage(
            count(e.id)::int AS embedding_count
     FROM brain_chunks c
     LEFT JOIN brain_embeddings e
-      ON e.chunk_id = c.id
+      ON e.chunk_id = c.id AND e.content_hash = c.content_hash
      AND e.embedding_model = ${client.model}
      AND e.embedding_dimensions = ${client.dimensions}
      AND e.chunker_id = ${source.chunker_id}
@@ -559,6 +559,12 @@ async function upsertChunkPlans(
     }
 
     if (!client || !plan.shouldEmbed) continue;
+
+    await tx.execute(sql`
+      DELETE FROM brain_embeddings
+      WHERE chunk_id=${chunkId} AND embedding_model=${client.model} AND embedding_dimensions=${client.dimensions}
+        AND chunker_id=${source.chunker_id} AND chunker_version=${source.chunker_version} AND content_hash<>${plan.contentHash}
+    `);
 
     for (let i = 0; i < plan.segments.length; i++) {
       await tx.execute(sql`

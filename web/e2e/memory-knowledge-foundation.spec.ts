@@ -91,11 +91,49 @@ for (const locale of ["en", "ru"] as const) {
     const tags = editor.getByRole("textbox", {
       name: copy.directEditor.tagsLabel,
     });
+    const submitNote = editor.getByRole("button", {
+      name: copy.directEditor.submitCreate,
+    });
+    const release = Promise.withResolvers<void>();
+    const committed = Promise.withResolvers<{
+      status: number;
+      body: string | null;
+    }>();
 
     await tags.fill("release, checkpoint");
-    await editor
-      .getByRole("button", { name: copy.directEditor.submitCreate })
-      .click();
+    await page.route(
+      "**/api/knowledge/records",
+      async (route) => {
+        const response = await route.fetch();
+
+        committed.resolve({
+          status: response.status(),
+          body: route.request().postData(),
+        });
+        await release.promise;
+        await route.abort("failed");
+      },
+      { times: 1 },
+    );
+    try {
+      await submitNote.click();
+      expect((await committed.promise).status).toBe(201);
+      await expect(editor).toHaveAttribute("aria-busy", "true");
+      await page.keyboard.press("Escape");
+      await page.mouse.click(4, 4);
+      await expect(editor).toBeVisible();
+    } finally {
+      release.resolve();
+    }
+    await expect(editor.getByRole("alert")).toHaveText(copy.errorUnknown);
+    await expect(tags).toHaveValue("release, checkpoint");
+    const retry = page.waitForResponse("**/api/knowledge/records");
+
+    await submitNote.click();
+    const replay = await retry;
+
+    expect(replay.status()).toBe(200);
+    expect(replay.request().postData()).toBe((await committed.promise).body);
     await expect(editor).toBeHidden();
 
     const result = main

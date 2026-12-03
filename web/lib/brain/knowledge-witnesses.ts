@@ -26,7 +26,10 @@ import {
   lockKnowledgeReadConsumer,
   recordKnowledgeDisclosure,
 } from "./knowledge-disclosure";
-import { knowledgeOwnerActionPolicy } from "./knowledge-query-policy";
+import {
+  knowledgeOwnerActionPolicy,
+  knowledgeSourceRestrictionsReadable,
+} from "./knowledge-query-policy";
 import {
   authorizeSourceRestrictions,
   parseKnowledgeRestrictions,
@@ -39,7 +42,7 @@ import {
 } from "./knowledge-read-types";
 import { sha256 } from "./codec";
 
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { MaisterError } from "@/lib/errors";
 import { truncateUtf8 } from "@/lib/utf8";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { redactQueryError } from "@/lib/db/pg-error";
@@ -273,7 +276,6 @@ export async function listKnowledgeWitnesses(
   }
 
   const limit = Math.min(Math.max(1, options.limit ?? 20), 50);
-  const candidateLimit = limit * 3;
   const likePattern = rawQuery ? `%${escapeLikePattern(rawQuery)}%` : null;
 
   try {
@@ -311,44 +313,34 @@ export async function listKnowledgeWitnesses(
         "knowledge:read",
       );
 
-      const candidates = (
+      const witnesses = (
         await tx.execute(sql`
           SELECT w.id,w.source_version,w.content_sha256,w.selector,w.restrictions,w.capture_locator,w.captured_at,
             o.source_id,o.project_id,o.company_id,o.attribution,o.observed_at,o.source_at,o.independence_group_id
           FROM brain_evidence_witnesses w
           JOIN brain_evidence_observations o ON o.id=w.observation_id
           WHERE (${policy})
+            AND (${knowledgeSourceRestrictionsReadable(identity, sql`w.restrictions`)})
             ${ownerScope}
             ${searchFilter}
           ORDER BY w.captured_at DESC, w.id DESC
-          LIMIT ${candidateLimit}
+          LIMIT ${limit}
+          FOR SHARE OF w,o
         `)
       ).rows;
 
       let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
       const items: KnowledgeWitnessSummaryDto[] = [];
 
-      for (const row of candidates) {
-        if (items.length >= limit) break;
+      for (const row of witnesses) {
         const restrictions = parseKnowledgeRestrictions(row.restrictions);
 
-        try {
-          access = await authorizeSourceRestrictions(
-            tx,
-            principal,
-            [knowledgeOwner(row), ...(restrictions ?? [])],
-            access,
-          );
-        } catch (error) {
-          if (
-            isMaisterError(error) &&
-            (error.code === "UNAUTHORIZED" ||
-              error.details?.reason === "knowledge_reference_unavailable")
-          ) {
-            continue;
-          }
-          throw error;
-        }
+        access = await authorizeSourceRestrictions(
+          tx,
+          principal,
+          [knowledgeOwner(row), ...(restrictions ?? [])],
+          access,
+        );
 
         const locator = row.capture_locator as Readonly<{
           kind?: unknown;
@@ -397,7 +389,12 @@ export async function listKnowledgeWitnesses(
           attribution: row.attribution,
         });
 
-        if (parsed.success) items.push(parsed.data);
+        if (!parsed.success)
+          throw new MaisterError(
+            "CONFIG",
+            "Stored evidence does not match its native summary contract",
+          );
+        items.push(parsed.data);
       }
 
       await recordKnowledgeDisclosure(

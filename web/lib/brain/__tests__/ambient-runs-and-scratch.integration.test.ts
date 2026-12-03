@@ -41,6 +41,7 @@ import { resetHybridSearchCircuitBreaker } from "@/lib/brain/hybrid-search";
 import { authorizeRunMemoryContextAccess, loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
+import { writeBrainSnapshot } from "@/lib/brain/recall";
 import { retain } from "@/lib/brain/retain";
 import { createCompanyGrants } from "@/lib/company/grants";
 import * as schema from "@/lib/db/schema";
@@ -962,6 +963,17 @@ describe("Task 13: Ambient injection for Flow runs", () => {
 
     expect(Number(totalSnaps.rows[0]?.n)).toBe(1);
 
+    await writeBrainSnapshot(database.db, {
+      projectId,
+      runId,
+      nodeAttemptId: attemptId,
+      actorType: "agent",
+      actorId: agent.agentId,
+      trigger: "explicit",
+      query: "lookup after the reply",
+      rankerVersion: "hybrid-rrf-v2",
+      returnedItems: [{ tier: "owned", itemId: record.record.id, score: 1 }],
+    });
     const authorizedPage = await readTranscriptPage(userId, runId, {
       scope: "run",
     });
@@ -972,6 +984,43 @@ describe("Task 13: Ambient injection for Flow runs", () => {
           m.content.includes("Applied the native vault disclosure rule."),
       ),
     ).toBe(true);
+
+    const original = authorizedPage.messages.find(
+      (m) => m.content === sentPrompts[0],
+    );
+
+    expect(original).toMatchObject({
+      role: "user",
+      injectedMemory: { evidenceKind: "ambient" },
+      additionalInjectedMemory: [{ evidenceKind: "vault_manifest" }],
+    });
+    expect(
+      authorizedPage.messages
+        .filter((m) => m.role === "assistant")
+        .every((m) => !m.injectedMemory),
+    ).toBe(true);
+    const paged = await readTranscriptPage(userId, runId, {
+      scope: "run",
+      anchor: original!.id,
+      limit: "1",
+    });
+
+    expect(paged.messages[0]).toEqual(original);
+    const history = await loadRunInjectedMemoryForViewer(
+      database.db,
+      userId,
+      runId,
+    );
+
+    expect(
+      history.blocks.find((b) => b.evidenceKind === "explicit_lookup")
+        ?.items[0],
+    ).toMatchObject({
+      masked: false,
+      capturedText: false,
+      excerpt: "",
+      recordRevision: null,
+    });
 
     await database.db.execute(sql`
       UPDATE brain_items SET visibility = 'restricted' WHERE id = ${record.record.id}
@@ -1379,6 +1428,18 @@ describe("Task 13: Ambient injection for Project standalone agents", () => {
         company_id: null,
       });
 
+      const agentPage = await readTranscriptPage(userId, allowedLaunch.runId, {
+        limit: "20",
+      });
+
+      expect(
+        agentPage.messages.find(
+          (m) =>
+            m.role === "user" && m.content.includes("Standalone Agent Rule"),
+        ),
+      ).toMatchObject({
+        injectedMemory: { evidenceKind: "ambient" },
+      });
       // Legacy standalone run keeps knowledge_access NULL
       const [allowedRun] = await database.db
         .select({ knowledgeAccess: schema.runs.knowledgeAccess })

@@ -25739,7 +25739,7 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
       responses:
         "200":
-          description: Most recently captured authorized witnesses first.
+          description: Most recently captured authorized matching witnesses first. The limit counts readable witnesses after checking their source permissions.
           content:
             application/json:
               schema:
@@ -33294,6 +33294,10 @@ components:
         content: { type: string }
         createdAt: { type: string }
         attemptId: { type: string, nullable: true }
+        additionalInjectedMemory:
+          type: array
+          description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
+          items: { $ref: "#/components/schemas/InjectedMemoryBlock" }
         injectedMemory:
           oneOf:
             - $ref: "#/components/schemas/InjectedMemoryBlock"
@@ -39802,6 +39806,10 @@ components:
         content: { type: string }
         createdAt: { type: string, format: date-time }
         attemptId: { type: string, nullable: true }
+        additionalInjectedMemory:
+          type: array
+          description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
+          items: { $ref: "#/components/schemas/InjectedMemoryBlock" }
         injectedMemory:
           oneOf:
             - $ref: "#/components/schemas/InjectedMemoryBlock"
@@ -54434,6 +54442,10 @@ components:
         scope: { $ref: "#/components/schemas/InjectedMemoryScope" }
         masked: { type: boolean, enum: [false] }
         title: { type: string }
+        capturedText:
+          type: boolean
+          enum: [false]
+          description: False when the original excerpt was never retained. The excerpt is then empty.
         excerpt:
           type: string
           description: Bounded authorized text from this delivery. A path-only vault manifest entry has an empty excerpt.
@@ -54448,9 +54460,17 @@ components:
     InjectedMemoryBlock:
       type: object
       additionalProperties: false
-      required: [snapshotId, surface, nodeAttemptId, retrievalMode, totalFacts, renderedChars, scopeCounts, items]
+      required: [snapshotId, evidenceKind, surface, nodeAttemptId, retrievalMode, totalFacts, renderedChars, scopeCounts, items]
       properties:
         snapshotId: { type: string }
+        evidenceKind:
+          type: string
+          enum: [ambient, explicit_lookup, vault_manifest]
+          description: How the material became available to the agent.
+        originalMessageUnrecorded:
+          type: boolean
+          enum: [true]
+          description: The Inspector has a historical ambient delivery or applied vault manifest with no recorded prompt message.
         surface:
           type: string
           enum: [flow, scratch, agent, company_agent, company_flow, librarian, space_discussion, explicit]

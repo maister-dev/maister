@@ -31,7 +31,10 @@ import pino from "pino";
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
 import { PERMISSION_RESUME_PROMPT } from "./graph/permission-resume";
-import { recordDispatchedPrompt } from "./graph/prompt-record";
+import {
+  recordDispatchedPrompt,
+  promptDispatchKey,
+} from "./graph/prompt-record";
 import { renderStrict } from "./templating";
 import {
   admitNodePrompt,
@@ -85,9 +88,17 @@ import {
 } from "@/lib/run-results/contract";
 import { nativeFindingsCompletionPrompt } from "@/lib/run-results/findings-prompt";
 import { assertOperationalDispatchIntegrity } from "@/lib/agents/operational-context";
-import { assembleCompanySpecialistAmbientContext } from "@/lib/agents/company-session-context";
+import {
+  assembleCompanySpecialistAmbientContext,
+  buildCompanyAmbientQuery,
+} from "@/lib/agents/company-session-context";
 import { resolveAmbientMemoryEnabled } from "@/lib/brain/ambient-config";
-import { assembleAmbientMemoryContext } from "@/lib/brain/ambient-context";
+import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
+import {
+  assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+  type AmbientMemoryBundle,
+} from "@/lib/brain/ambient-context";
 import {
   assertNativeRunKnowledgeInputs,
   recordNativeRunSourcesInTransaction,
@@ -1594,7 +1605,7 @@ async function dispatchAgentStep(
           nodeId: ctx.stepId,
         })
       : null;
-  const ambientBlock = await resolveFlowNodeAmbientPrompt({
+  const ambient = await resolveFlowNodeAmbientPrompt({
     db: database,
     ctx,
     rolePersonaId: role.personaId ?? undefined,
@@ -1606,7 +1617,7 @@ async function dispatchAgentStep(
   });
   const visiblePrompt = ctx.resumeSessionId
     ? RESUME_READONLY_LIFT + clarifiedPrompt
-    : [clarifiedPrompt, memory?.text, ambientBlock]
+    : [clarifiedPrompt, memory?.text, ambient?.promptBlock]
         .filter((part): part is string => Boolean(part && part.length > 0))
         .join("\n\n");
 
@@ -1730,6 +1741,7 @@ async function dispatchAgentStep(
     ctx,
     bound,
     resolvedPrompt,
+    ambient?.snapshotId ?? null,
     memory?.projectId,
     nodeQuestion,
   );
@@ -1746,7 +1758,7 @@ async function resolveFlowNodeAmbientPrompt(args: {
   ctx: RunAgentStepCtx;
   rolePersonaId: string | undefined;
   stepPromptText: string;
-}): Promise<string | null> {
+}): Promise<AmbientMemoryBundle | null> {
   const { db, ctx, rolePersonaId, stepPromptText } = args;
 
   if (
@@ -1775,6 +1787,7 @@ async function resolveFlowNodeAmbientPrompt(args: {
     .where(eq(runs.id, ctx.runId));
 
   if (!runRow) return null;
+  const dispatchKey = promptDispatchKey(ctx.promptOwner);
 
   if (
     "owner" in ctx.context.run &&
@@ -1800,6 +1813,19 @@ async function resolveFlowNodeAmbientPrompt(args: {
         "[FlowRunnerAgent.ambient] skipped company flow ambient context",
       );
 
+      if (companyId) {
+        await assertAmbientDeliveryCanBeOmitted(
+          db,
+          {
+            surface: "company_flow",
+            companyId,
+            runId: ctx.runId,
+            nodeAttemptId: ctx.nodeAttemptId,
+          },
+          buildCompanyAmbientQuery(ctx.context.assignment),
+          dispatchKey,
+        );
+      }
       return null;
     }
 
@@ -1811,12 +1837,8 @@ async function resolveFlowNodeAmbientPrompt(args: {
       agentId: companyAgentId,
       userId: runRow.createdByUserId,
       brainContext: runRow.brainContext,
-      objectiveInput: {
-        objective: ctx.context.assignment.objective,
-        expectedOutcome: ctx.context.assignment.expectedOutcome,
-        targetIds: ctx.context.assignment.targetIds,
-        input: ctx.context.assignment.input,
-      },
+      promptDispatchKey: dispatchKey,
+      objectiveInput: ctx.context.assignment,
     });
 
     log.info(
@@ -1832,11 +1854,26 @@ async function resolveFlowNodeAmbientPrompt(args: {
       "[FlowRunnerAgent.ambient] company flow ambient context resolved",
     );
 
-    return bundle && bundle.promptBlock.length > 0 ? bundle.promptBlock : null;
+    return bundle?.promptBlock ? bundle : null;
   }
 
   if (!runRow.projectId) return null;
 
+  const queryParts =
+    "task" in ctx.context
+      ? [ctx.context.task.title, ctx.context.task.prompt]
+      : [stepPromptText];
+  const queryText = queryParts
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join("\n");
+
+  const anchor = {
+    surface: "flow" as const,
+    projectId: runRow.projectId,
+    runId: ctx.runId,
+    nodeAttemptId: ctx.nodeAttemptId,
+  };
   const policy = await resolveAmbientMemoryEnabled(db, {
     projectId: runRow.projectId,
     runOverride: runRow.brainContext,
@@ -1853,6 +1890,7 @@ async function resolveFlowNodeAmbientPrompt(args: {
       "[FlowRunnerAgent.ambient] skipped project flow ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText, dispatchKey);
     return null;
   }
 
@@ -1867,16 +1905,12 @@ async function resolveFlowNodeAmbientPrompt(args: {
     runRow.sourceAgentId ??
     runRow.agentId ??
     null;
-  if (isNative && !flowAgentId) return null;
 
-  const queryParts =
-    "task" in ctx.context
-      ? [ctx.context.task.title, ctx.context.task.prompt]
-      : [stepPromptText];
-  const queryText = queryParts
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-    .join("\n");
+  if (isNative && !flowAgentId) {
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText, dispatchKey);
+
+    return null;
+  }
 
   if (queryText.length === 0) {
     log.debug(
@@ -1889,6 +1923,7 @@ async function resolveFlowNodeAmbientPrompt(args: {
       "[FlowRunnerAgent.ambient] skipped project flow ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText, dispatchKey);
     return null;
   }
 
@@ -1908,12 +1943,8 @@ async function resolveFlowNodeAmbientPrompt(args: {
 
   const bundle = await assembleAmbientMemoryContext({
     db,
-    anchor: {
-      surface: "flow",
-      projectId: runRow.projectId,
-      runId: ctx.runId,
-      nodeAttemptId: ctx.nodeAttemptId,
-    },
+    anchor,
+    promptDispatchKey: dispatchKey,
     actor:
       isNative && flowAgentId
         ? {
@@ -1970,7 +2001,7 @@ async function resolveFlowNodeAmbientPrompt(args: {
     "[FlowRunnerAgent.ambient] project flow ambient context resolved",
   );
 
-  return bundle.promptBlock.length > 0 ? bundle.promptBlock : null;
+  return bundle.promptBlock ? bundle : null;
 }
 
 async function runNewSession(
@@ -1978,6 +2009,7 @@ async function runNewSession(
   ctx: RunAgentStepCtx,
   execution: AgentExecution,
   resolvedPrompt: string,
+  ambientSnapshotId: string | null,
   memoryProjectId?: string,
   nodeQuestion?: NodeQuestionCapability,
 ): Promise<
@@ -2205,6 +2237,14 @@ async function runNewSession(
                       hostSessionId,
                       promptOwner,
                     );
+
+            if (ambientSnapshotId)
+              await bindAmbientSnapshotToDispatch(
+                tx,
+                ctx.runId,
+                ambientSnapshotId,
+                promptDispatchKey(promptOwner),
+              );
             const claim = ctx.flowDriverClaim;
 
             return {

@@ -22,7 +22,11 @@ import {
   type OpenAiCompatibleClient,
 } from "@/lib/brain/openai-compatible";
 import { createBrainProposal } from "@/lib/brain/proposals";
-import { recall, writeBrainSnapshot } from "@/lib/brain/recall";
+import {
+  captureRecallResult,
+  recall,
+  writeBrainSnapshot,
+} from "@/lib/brain/recall";
 import { RANKER_VERSION } from "@/lib/brain/recall-ranker";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
@@ -114,11 +118,7 @@ export async function recallInstallationBrain(
       retrievalMode,
       embeddingModel,
       rankerVersion: RANKER_VERSION,
-      returnedItems: hits.map(({ itemId, score }) => ({
-        tier: "owned",
-        itemId,
-        score,
-      })),
+      returnedItems: hits.map(captureRecallResult),
     });
 
     return { items: hits };

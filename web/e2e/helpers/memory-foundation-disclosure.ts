@@ -117,64 +117,70 @@ async function updateDisclosure(
 for (const locale of ["en", "ru"] as const) {
   for (const theme of ["light", "dark"] as const) {
     test(`discloses retained memory across Librarian, Space, Scratch, Flow, Agent and Inspector in ${locale} ${theme}`, async ({
-      page,
+      page: setupPage,
+      context,
       baseURL,
     }, testInfo) => {
       test.setTimeout(240_000);
-      await page.setViewportSize({ width: 1600, height: 1000 });
-      const history = await seedDisclosureHistory(page, testInfo);
+      const history = await seedDisclosureHistory(setupPage, testInfo);
       const { ids, facts } = history;
 
       if (!baseURL)
         throw new Error("The disclosure test requires a browser baseURL");
-      await page.context().addCookies([
+      await context.addCookies([
         { name: "NEXT_LOCALE", value: locale, url: baseURL },
         { name: "theme", value: theme, url: baseURL },
       ]);
-      const main = page.getByRole("main");
       const destinations: ReadonlyArray<{
         surface: DisclosureSurface;
         url: string;
         api: string;
-        container: Locator;
+        containerId: string;
       }> = [
         {
           surface: "librarian",
           url: "/work",
           api: "/api/librarian/messages",
-          container: page.getByTestId("librarian-transcript"),
+          containerId: "librarian-transcript",
         },
         {
           surface: "space_discussion",
           url: `/product/discussions/${ids.discussion}`,
           api: `/api/space-discussions/${ids.discussion}/messages`,
-          container: main.getByTestId("discussion-messages"),
+          containerId: "discussion-messages",
         },
         {
           surface: "scratch",
           url: `/scratch-runs/${ids.scratch}`,
           api: `/api/scratch-runs/${ids.scratch}`,
-          container: main.getByTestId("scratch-conversation"),
+          containerId: "scratch-conversation",
         },
         {
           surface: "flow",
           url: `/runs/${ids.flow}?node=implement&inspector=open`,
           api: `/api/runs/${ids.flow}/transcript?node=implement&limit=20`,
-          container: main.getByTestId("node-transcript-panel"),
+          containerId: "node-transcript-panel",
         },
         {
           surface: "agent",
           url: `/runs/${ids.agent}?inspector=open`,
           api: `/api/runs/${ids.agent}/transcript?limit=20`,
-          container: main.getByTestId("agent-run-transcript"),
+          containerId: "agent-run-transcript",
         },
       ];
 
-      for (const { surface, url, api, container } of destinations) {
+      for (const { surface, url, api, containerId } of destinations) {
         await test.step(surface, async () => {
           const fact = facts.get(surface);
 
           if (!fact) throw new Error(`Missing ${surface} disclosure fixture`);
+          const page = await context.newPage();
+          const main = page.getByRole("main");
+          const container = (surface === "librarian" ? page : main).getByTestId(
+            containerId,
+          );
+
+          await page.setViewportSize({ width: 1600, height: 1000 });
           await assertMaskedResponse(page, api, history);
           await page.goto(url);
           await expect(page.locator("html")).toHaveClass(
@@ -264,6 +270,7 @@ for (const locale of ["en", "ru"] as const) {
             (await persisted.text()).includes(fact.id),
             `Dismissed item in ${api}`,
           ).toBe(false);
+          await page.close();
         });
       }
     });

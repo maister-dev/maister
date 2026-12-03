@@ -249,13 +249,25 @@ describe("ext memory routes (T4.2)", () => {
     expect(body.items.length).toBeGreaterThanOrEqual(1);
 
     const snap = await dbRef.execute(
-      sql`SELECT trigger, run_id, actor_type FROM brain_snapshots WHERE project_id = ${projectId}`,
+      sql`SELECT trigger, run_id, actor_type, returned_items FROM brain_snapshots WHERE project_id = ${projectId}`,
     );
 
     expect(snap.rows).toHaveLength(1);
     expect(snap.rows[0]?.trigger).toBe("explicit");
     expect(snap.rows[0]?.run_id).toBeNull();
     expect(snap.rows[0]?.actor_type).toBe("system");
+    expect(snap.rows[0]?.returned_items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          itemId: body.items[0].itemId,
+          captured: {
+            title: body.items[0].title,
+            revision: 1,
+            excerpt: body.items[0].content,
+          },
+        }),
+      ]),
+    );
   });
 
   it("recall serializes indexed hits with pointers and snapshots chunk entries", async () => {
@@ -307,6 +319,10 @@ describe("ext memory routes (T4.2)", () => {
           tier: "indexed",
           chunkId: indexed.chunkId,
           pointer: expect.objectContaining({ sourcePath: "docs/brain.md" }),
+          captured: {
+            title: body.items[0].title,
+            excerpt: body.items[0].preview,
+          },
         }),
       ]),
     );

@@ -12,7 +12,11 @@ import {
   assertBrainSchemaApplied,
   assertProjectBrainEnabled,
 } from "@/lib/brain/guard";
-import { recall, writeBrainSnapshot } from "@/lib/brain/recall";
+import {
+  captureRecallResult,
+  recall,
+  writeBrainSnapshot,
+} from "@/lib/brain/recall";
 import { RANKER_VERSION } from "@/lib/brain/recall-ranker";
 import { retain } from "@/lib/brain/retain";
 import { tryEmbedQueryWithFallback } from "@/lib/brain/hybrid-search";
@@ -242,16 +246,7 @@ export async function GET(
           query: q,
           retrievalMode,
           embeddingModel,
-          returnedItems: items.map((i) =>
-            i.tier === "owned"
-              ? { tier: "owned", itemId: i.itemId, score: i.score }
-              : {
-                  tier: "indexed",
-                  chunkId: i.chunkId,
-                  score: i.score,
-                  pointer: i.pointer,
-                },
-          ),
+          returnedItems: items.map(captureRecallResult),
           rankerVersion: RANKER_VERSION,
         });
 

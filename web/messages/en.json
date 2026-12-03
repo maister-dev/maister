@@ -8523,6 +8523,9 @@
       "proposal_source_capture_missing": "The proposal's retained source capture is currently unavailable."
     },
     "disclosure": {
+      "lookupHeader": "Tool lookup · {count, plural, one {# result} other {# results}}",
+      "originalMessageUnrecorded": "The original transcript message was not recorded.",
+      "originalTextUnrecorded": "The original text was not recorded.",
       "headerLabel": "Memory context · {count, plural, one {# fact} other {# facts}}",
       "modeHybrid": "Hybrid",
       "modeLexical": "Lexical",

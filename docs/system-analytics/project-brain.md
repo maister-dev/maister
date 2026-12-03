@@ -399,7 +399,7 @@ The shared review transaction retains the observed version in the Brain resoluti
 | Multilingual FTS & trigrams | `maister_build_multilingual_tsv` (`russian` + `english` + `simple`, weights `A`/`B`/`C`) + `pg_trgm` `gin_trgm_ops` across `brain_items`, `brain_chunks`, `agent_memory_note_index`, and `librarian_memory_item_revisions` | Main `0441` SQL function + GIN indexes; Brain `0014` `GENERATED ALWAYS AS (...) STORED` `tsv_multi`, `trgm_title`, `trgm_body` (zero `UPDATE` backfill) |
 | Weighted RRF & Cursor v2 | `hybrid-rrf-v2` (`w_vec=1.0`, `w_fts=0.85`, `w_trgm=0.55`, `k=60`) quantized to `bigint` (`score_scaled`), tie-broken on `(score_scaled DESC, created_at DESC, id DESC)`; Cursor v2 when `q !== ""` | `web/lib/brain/hybrid-search.ts` pre-`LIMIT` SQL authZ CTEs inside every leg; `knowledge-cursor.ts` `knowledgeCursorScope` hashing `retrievalMode`, `embeddingModel`, `embeddingDimensions` |
 | Transparent lexical-only degradation | Missing/disabled/failing embedding provider executes FTS + trigram RRF with `retrievalMode = "lexical-only"` and 60s negative cache without throwing; `indexer.ts` still chunks repo files for lexical search | `hybrid-search.ts` fail-open circuit breaker + `28`-case `multilingual-hybrid-eval.integration.test.ts` (both `hybrid` and `lexical-only` modes) |
-| Dual-owner background indexing | `brain_index_jobs` supports project or company owned records, retry backoff (`attempts`, `next_attempt_at`, `last_error`), and stale `content_hash` re-embedding | Brain `0014` `CHECK ((project_id IS NULL) <> (company_id IS NULL))`, `CHECK (company_id IS NULL OR source_id IS NULL)`, preserved `brain_check_source_owner()`, `enqueueKnowledgeItemEmbedJob` (`reindex.ts`), `dual-owner-indexing.integration.test.ts` |
+| Dual-owner background indexing | `brain_index_jobs` supports project or company owned records, retry backoff (`attempts`, `next_attempt_at`, `last_error`), and stale `content_hash` re-embedding. After provider setup and on ordinary scheduler sweeps, enabled repository sources with indexed chunks missing current embeddings receive a source job. A queued or running job already covers the source. | Brain `0014` `CHECK ((project_id IS NULL) <> (company_id IS NULL))`, `CHECK (company_id IS NULL OR source_id IS NULL)`, preserved `brain_check_source_owner()`, `enqueueKnowledgeItemEmbedJob` (`reindex.ts`), `dual-owner-indexing.integration.test.ts` |
 | Lexical-first activation & ambient defaults | `projects.brain_enabled` requires only `assertBrainSchemaApplied(db)`; `canShowProjectBrainTab` decouples from `isProjectBrainIndexingAvailable`; `platform -> project -> flow/agent -> run` inheritance defaults ambient ON | Main `0441` `ambient_memory_enabled` columns; `PATCH /api/projects/[slug]/settings`; `ambient-context.ts` + `0015` surface-aware `brain_snapshots`; `ambient-runs-and-scratch.integration.test.ts` |
 
 The shared multilingual hybrid retrieval pipeline applies live authorization inside each leg before ranking and transparently falls back to `lexical-only` mode when embeddings are absent or unavailable (Implemented).
@@ -474,7 +474,7 @@ implemented in this branch unless a bullet explicitly names a later deferral.)*
   A Postgres installation missing the Brain lineage returns 409
   `PRECONDITION`; MCP memory tools fail closed while the facade still lists
   `TOOL_SPECS` statically. (Implemented)
-- **E-12** — Explicit recall records the calling token's bound run when available. Ambient consumption records the relevant run, attempt, message or turn anchor and reuses the snapshot on duplicate delivery. Browsing Project Brain is a read-only list operation. (Implemented)
+- **E-12** — Explicit recall records the calling token's bound run when available. Ambient consumption records the relevant run, attempt, message or turn anchor and reuses the snapshot on duplicate delivery after current-access checks. Flow and agent transcripts attach memory to the prompt dispatch recorded in `brain_snapshot_dispatches`. Unanchored receipts and explicit tool lookups remain separately identified in the Inspector. Browsing Project Brain is a read-only list operation. (Implemented)
 - Enablement MUST flow through the ONE shared guard (`web/lib/brain/guard.ts`
   `isProjectBrainEnabled`/`assertProjectBrainEnabled`) — enforced at the ext route
   AND inside `recall()`/`retain()` as a belt, with ambient inject and harvest
@@ -536,9 +536,7 @@ implemented in this branch unless a bullet explicitly names a later deferral.)*
   recallable until a reviewer resolves the conflict. Legacy `superseded` rows stay
   excluded from recall.
 - **Ambient recall failure** → the enable-check runs INSIDE the best-effort try:
-  any DB/provider error degrades to no-injection (the run NEVER fails) and is
-  negative-cached for 60s per process; items below `confidence` 0.3
-  (`ambientMinConfidence`) are not injected.
+  transient retrieval failures omit optional new context and are cached per recipient scope for 60 seconds. A retry with an existing delivery must still reauthorize its original evidence. An ineligible retained source yields an ambient replay conflict, including when fresh retrieval finds zero facts.
 - **Oversized/abusive ext input** → the ext memory routes + MCP mirror cap
   `content` ≤ 32000 chars, `title` 1..512, `tags` ≤ 10 items × ≤ 64 chars, recall
   `q` 1..2000, `limit` 1..50, `minConfidence` 0..1; an unknown `kinds` value → 422

@@ -238,10 +238,11 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
         [ids.scratch, runProject, viewerId],
       );
       const scratchMessage = randomUUID();
+      const dispatchKeys = { flow: randomUUID(), agent: randomUUID() };
 
       await client.query(
-        `INSERT INTO run_messages(id,run_id,node_attempt_id,sequence,role,content)
-        VALUES ($1,$2,$3,1,'assistant','Flow reply'),($4,$5,NULL,1,'assistant','Agent reply'),($6,$7,NULL,1,'user','Check the release')`,
+        `INSERT INTO run_messages(id,run_id,node_attempt_id,sequence,role,content,prompt_dispatch_key)
+        VALUES ($1,$2,$3,1,'user','Flow request',$8),($4,$5,NULL,1,'user','Agent request',$9),($6,$7,NULL,1,'user','Check the release',NULL)`,
         [
           randomUUID(),
           ids.flow,
@@ -250,6 +251,8 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
           ids.agent,
           scratchMessage,
           ids.scratch,
+          dispatchKeys.flow,
+          dispatchKeys.agent,
         ],
       );
       for (const [surface, visible] of facts) {
@@ -280,12 +283,13 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
             ? ids[surface]
             : null;
 
+        const snapshotId = randomUUID();
         await client.query(
           `INSERT INTO brain_snapshots(id,project_id,run_id,node_attempt_id,librarian_turn_id,space_discussion_turn_id,scratch_message_id,scratch_turn_seq,
           surface,actor_type,actor_id,trigger,query,query_hash,retrieval_mode,embedding_model,returned_items,rendered_chars,scope_counts,ranker_version)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'user',$10,'ambient','fixture',$11,'lexical-only',NULL,$12,120,$13::jsonb,'hybrid-rrf-v2')`,
           [
-            randomUUID(),
+            snapshotId,
             runId ? runProject : null,
             runId,
             surface === "flow" ? ids.attempt : null,
@@ -304,6 +308,12 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
             ),
           ],
         );
+        if (surface === "agent" || surface === "flow") {
+          await client.query(
+            "INSERT INTO brain_snapshot_dispatches(snapshot_id,prompt_dispatch_key) VALUES ($1,$2)",
+            [snapshotId, dispatchKeys[surface]],
+          );
+        }
       }
       await client.query("COMMIT");
     } catch (err) {

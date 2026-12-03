@@ -41,6 +41,7 @@ export type TranscriptMessage = {
   delivery?: "queued" | "prompted" | "steered" | null;
   preview?: { originalBytes: number; fullContentHref: string };
   injectedMemory?: InjectedMemoryBlockView | null;
+  additionalInjectedMemory?: readonly InjectedMemoryBlockView[];
   structuredAsk?: TranscriptStructuredAsk;
 };
 
@@ -876,16 +877,21 @@ export function TranscriptView({
 
     const footer =
       renderMessageFooter?.(block.message) ??
-      (block.message.injectedMemory &&
-      block.message.injectedMemory.items.length > 0 ? (
-        <InjectedMemoryDisclosure
-          block={block.message.injectedMemory}
-          className={clsx(
-            "mt-2 max-w-[88%]",
-            block.message.role === "user" && "ml-auto",
-          )}
-        />
-      ) : null);
+      [
+        block.message.injectedMemory,
+        ...(block.message.additionalInjectedMemory ?? []),
+      ].map((memory) =>
+        memory && memory.items.length > 0 ? (
+          <InjectedMemoryDisclosure
+            key={memory.snapshotId}
+            block={memory}
+            className={clsx(
+              "mt-2 max-w-[88%]",
+              block.message.role === "user" && "ml-auto",
+            )}
+          />
+        ) : null,
+      );
 
     return (
       <div

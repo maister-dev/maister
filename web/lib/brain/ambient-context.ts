@@ -1,12 +1,7 @@
 import "server-only";
 
-import type {
-  PrepareVaultAccess,
-  VaultAccess,
-} from "@/lib/agent-memory-vault/store";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { SqlDatabase } from "@/lib/db/sql-types";
-import type { KnowledgePrincipal } from "./knowledge-types";
 import type {
   BrainRetrievalMode,
   BrainSnapshotSurface,
@@ -18,6 +13,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  canAgentReadProjectBrain,
+  resolveCompanyPrincipal,
+  resolveVaultAccessForAmbient,
+  replayConflict,
+  retainedRestrictions,
+} from "./ambient-evidence";
 import { getAmbientRuntimeLimits } from "./ambient-config";
 import { isBrainSchemaApplied, isProjectBrainEnabled } from "./guard";
 import {
@@ -29,8 +31,7 @@ import {
   type RetrievalMode,
 } from "./hybrid-search";
 import { authorizeKnowledge } from "./knowledge-access";
-import { usesNativeKnowledgeTransport } from "./knowledge-execution-access";
-import { searchKnowledgeWithScores } from "./knowledge-search";
+import { findAmbientKnowledgeCandidates } from "./knowledge-search";
 import {
   getBrainEmbeddingClient,
   type OpenAiCompatibleClient,
@@ -39,12 +40,6 @@ import { BRAIN_POLICY } from "./policy";
 import { queryHash, recall } from "./recall";
 import { pgVectorRecallRanker } from "./recall-ranker";
 
-import { requireVaultActive } from "@/lib/agent-memory-vault/cutover";
-import {
-  canReadProjectExecutionRevision,
-  prepareHumanProjectVault,
-  requireEnabledAttachment,
-} from "@/lib/agent-memory-vault/project-access";
 import { searchMemory } from "@/lib/agent-memory-vault/search";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { truncateUtf16 } from "@/lib/utf8";
@@ -185,6 +180,7 @@ export interface AssembleAmbientContextInput {
   };
   readonly personalFacts?: readonly AmbientFact[];
   readonly persistSnapshot?: boolean;
+  readonly promptDispatchKey?: string;
   readonly nowMs?: number;
   readonly client?: OpenAiCompatibleClient;
 }
@@ -479,42 +475,6 @@ function toReturnedItem(entry: InternalFactEntry): AmbientReturnedItem {
   };
 }
 
-function resolveCompanyPrincipal(
-  input: AssembleAmbientContextInput,
-): KnowledgePrincipal | null {
-  if (
-    input.anchor.surface === "company_agent" ||
-    input.anchor.surface === "company_flow"
-  ) {
-    if (input.actor.type === "agent") {
-      if (
-        input.anchor.surface === "company_flow" &&
-        input.anchor.nodeAttemptId === null
-      ) {
-        return null;
-      }
-
-      return {
-        kind: "execution",
-        runId: input.anchor.runId,
-        nodeAttemptId:
-          input.anchor.surface === "company_flow"
-            ? input.anchor.nodeAttemptId
-            : null,
-      };
-    }
-  }
-
-  const userId =
-    input.actor.userId ?? (input.actor.type === "user" ? input.actor.id : null);
-
-  if (typeof userId === "string" && userId.length > 0) {
-    return { kind: "user", userId };
-  }
-
-  return null;
-}
-
 function statusBadgeForKnowledge(args: {
   freshnessState: string;
   confirmationState: string;
@@ -587,127 +547,159 @@ async function fetchOwnedItemMetadata(
   return result;
 }
 
-async function canAgentReadProjectBrain(
+async function readAmbientDelivery(
   db: AmbientContextDb,
-  agentId: string,
-  projectId: string,
-): Promise<boolean> {
+  anchor: AmbientContextAnchor,
+  hash: string,
+  dispatchKey?: string,
+): Promise<Record<string, unknown> | null> {
+  let anchorFilter: SQL;
+  let bound = sql`false`;
+
+  switch (anchor.surface) {
+    case "librarian":
+      anchorFilter = sql`s.librarian_turn_id=${anchor.librarianTurnId}`;
+      break;
+    case "space_discussion":
+      anchorFilter = sql`s.space_discussion_turn_id=${anchor.spaceDiscussionTurnId}`;
+      break;
+    case "scratch":
+      anchorFilter = sql`s.run_id=${anchor.runId} AND s.scratch_message_id=${anchor.scratchMessageId}`;
+      break;
+    default: {
+      const attempt = "nodeAttemptId" in anchor ? anchor.nodeAttemptId : null;
+
+      if (dispatchKey) {
+        bound = sql`EXISTS (SELECT 1 FROM brain_snapshot_dispatches d
+          WHERE d.snapshot_id=s.id AND d.prompt_dispatch_key=${dispatchKey})`;
+      }
+      anchorFilter = sql`s.run_id=${anchor.runId} AND s.node_attempt_id IS NOT DISTINCT FROM ${attempt}
+        AND (${bound} OR (NOT s.legacy_duplicate AND s.query_hash=${hash}))`;
+    }
+  }
   const { rows } = await db.execute(sql`
-    SELECT enabled AND can_read_brain AS can_read_brain
-    FROM agent_project_links
-    WHERE agent_id = ${agentId} AND project_id = ${projectId}
-    LIMIT 1
+    SELECT s.id,s.project_id,s.company_id,s.actor_type,s.actor_id,s.query_hash,s.retrieval_mode,
+      s.embedding_model,s.returned_items,s.rendered_chars
+    FROM brain_snapshots s WHERE s.trigger='ambient' AND s.surface=${anchor.surface} AND ${anchorFilter}
+    ORDER BY CASE WHEN ${bound} THEN 0 ELSE 1 END,s.created_at,s.id LIMIT 1
   `);
 
-  return Boolean(rows[0]?.can_read_brain);
+  return rows[0] ?? null;
 }
 
-async function resolveVaultAccessForAmbient(
+/** Disabled or missing authority can omit fresh memory, but cannot silently alter an admitted delivery. */
+export async function assertAmbientDeliveryCanBeOmitted(
+  db: AmbientContextDb,
+  anchor: AmbientContextAnchor,
+  query: string,
+  dispatchKey?: string,
+): Promise<void> {
+  if (
+    (await isBrainSchemaApplied(db)) &&
+    (await readAmbientDelivery(
+      db,
+      anchor,
+      queryHash(truncateUtf16(query.trim(), MAX_QUERY_CHARS)),
+      dispatchKey,
+    ))
+  )
+    throw replayConflict();
+}
+
+async function replayAmbientDelivery(
   input: AssembleAmbientContextInput,
-  vaultId: string,
-): Promise<{
-  prepare: PrepareVaultAccess;
-  sourceLabel: string;
-} | null> {
-  const { rows } = await input.db.execute(sql`
-    SELECT id, project_id, company_id, agent_id
-    FROM agent_memory_vaults
-    WHERE id = ${vaultId}
-    LIMIT 1
-  `);
-  const vault = rows[0];
+  stored: Record<string, unknown>,
+  query: string,
+): Promise<AmbientMemoryBundle> {
+  if (
+    !Array.isArray(stored.returned_items) ||
+    !stored.returned_items.length ||
+    stored.query_hash !== queryHash(query) ||
+    stored.actor_type !== input.actor.type ||
+    stored.actor_id !== input.actor.id ||
+    stored.project_id !==
+      ("projectId" in input.anchor ? input.anchor.projectId : null) ||
+    stored.company_id !==
+      ("companyId" in input.anchor ? input.anchor.companyId : null)
+  )
+    throw replayConflict();
+  const items = stored.returned_items as AmbientReturnedItem[];
+  const facts: AmbientFact[] = [];
 
-  if (!vault) return null;
-
-  const vaultProjectId =
-    typeof vault.project_id === "string" ? vault.project_id : null;
-  const vaultAgentId = String(vault.agent_id);
+  try {
+    for (const item of items) {
+      if (
+        !item ||
+        typeof item.itemKey !== "string" ||
+        typeof item.title !== "string" ||
+        typeof item.excerpt !== "string"
+      )
+        throw replayConflict();
+      facts.push({
+        itemKey: item.itemKey,
+        scope: item.scope,
+        ownerId: item.ownerId,
+        recordId: item.recordId,
+        revision: item.revision,
+        title: item.title,
+        excerpt: item.excerpt,
+        kind: item.kind,
+        score: item.score,
+        statusBadge: item.statusBadge,
+        restrictions: await retainedRestrictions(input, item),
+        ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+        ...(item.tier === "indexed" ? { chunkId: item.chunkId } : {}),
+      });
+    }
+  } catch (error) {
+    log.warn(
+      {
+        surface: input.anchor.surface,
+        snapshotId: stored.id,
+        code: isMaisterError(error) ? error.code : undefined,
+      },
+      "Retained ambient evidence could not be authorized",
+    );
+    throw replayConflict();
+  }
+  const formatted = formatAmbientPromptBlock(facts, {
+    maxChars: Number(stored.rendered_chars),
+    maxFacts: items.length,
+  });
 
   if (
-    vaultProjectId === null ||
-    (input.vaultScope?.projectId && vaultProjectId !== input.vaultScope.projectId)
-  ) return null;
+    formatted.renderedChars !== Number(stored.rendered_chars) ||
+    formatted.includedFacts.length !== items.length
+  )
+    throw replayConflict();
 
-  const userId =
-    input.actor.userId ?? (input.actor.type === "user" ? input.actor.id : null);
-
-  if (input.actor.type === "user" && userId) {
-    const projectRows = await input.db.execute(
-      sql`SELECT slug FROM projects WHERE id = ${vaultProjectId} LIMIT 1`,
-    );
-    const slug = projectRows.rows[0]?.slug;
-
-    if (typeof slug !== "string") return null;
-
-    return {
-      prepare: prepareHumanProjectVault({
-        userId,
-        slug,
-        agentId: vaultAgentId,
-        action: "readRepoFiles",
-      }),
-      sourceLabel: `${slug}:${vaultAgentId}`,
-    };
-  }
-
-  if (input.actor.type === "agent") {
-    const runId = "runId" in input.anchor ? input.anchor.runId : null;
-    const nodeAttemptId =
-      "nodeAttemptId" in input.anchor ? input.anchor.nodeAttemptId : null;
-    if (!runId || input.actor.agentId !== vaultAgentId) return null;
-
-    const prepare: PrepareVaultAccess = async (tx) => {
-      await requireVaultActive(tx);
-      await requireEnabledAttachment(tx, vaultProjectId, vaultAgentId);
-      if (!(await canAgentReadProjectBrain(tx, vaultAgentId, vaultProjectId))) {
-        throw new MaisterError("PRECONDITION", "Agent Brain access is disabled");
-      }
-      const principal: KnowledgePrincipal | null =
-        (await usesNativeKnowledgeTransport(tx, runId))
-          ? { kind: "execution", runId, nodeAttemptId }
-          : null;
-
-      const access: VaultAccess = {
-        vaultId,
-        principalKey: `${input.actor.type}:${input.actor.id}`,
-        actor: {
-          kind: "agent_session",
-          agentId: vaultAgentId,
-          runId: runId ?? input.actor.id,
-          sessionKey: "ambient",
-          nodeAttemptId,
-        },
-        sourceProjectIds: [vaultProjectId],
-        sourceRestrictions: [],
-        writeAdmission: "apply",
-        canRead: (readTx, revision) =>
-          canReadProjectExecutionRevision(readTx, vaultProjectId, revision, principal),
-        capture: async () => {},
-      };
-
-      return access;
-    };
-
-    return {
-      prepare,
-      sourceLabel: vaultAgentId,
-    };
-  }
-
-  return null;
+  return {
+    surface: input.anchor.surface,
+    query,
+    queryHash: queryHash(query),
+    facts,
+    promptBlock: formatted.promptBlock,
+    renderedChars: formatted.renderedChars,
+    returnedItems: items,
+    scopeCounts: scopeCountsOf(facts),
+    restrictions: [
+      ...new Map(
+        facts.flatMap((fact) =>
+          fact.restrictions.map((r) => [JSON.stringify(r), r] as const),
+        ),
+      ).values(),
+    ],
+    retrievalMode:
+      stored.retrieval_mode === "hybrid" ? "hybrid" : "lexical-only",
+    embeddingModel:
+      typeof stored.embedding_model === "string"
+        ? stored.embedding_model
+        : null,
+    snapshotId: String(stored.id),
+  };
 }
 
-function replayConflict(): MaisterError {
-  return new MaisterError(
-    "CONFLICT",
-    "The original ambient selection cannot be safely replayed",
-    {
-      details: { reason: "ambient_snapshot_replay_conflict" },
-    },
-  );
-}
-
-async function persistAmbientSnapshot(
+async function insertAmbientSnapshot(
   input: AssembleAmbientContextInput,
   bundle: AmbientMemoryBundle,
 ): Promise<AmbientMemoryBundle> {
@@ -761,110 +753,68 @@ async function persistAmbientSnapshot(
   `);
 
   if (inserted.rows[0]?.id) return { ...bundle, snapshotId };
+  const existing = await readAmbientDelivery(
+    input.db,
+    input.anchor,
+    bundle.queryHash,
+    input.promptDispatchKey,
+  );
 
-  const anchorFilter =
-    anchor.surface === "librarian"
-      ? sql`librarian_turn_id = ${librarianTurnId}`
-      : anchor.surface === "space_discussion"
-        ? sql`space_discussion_turn_id = ${spaceDiscussionTurnId}`
-        : anchor.surface === "scratch"
-          ? sql`run_id = ${runId} AND scratch_message_id = ${scratchMessageId}`
-          : sql`run_id = ${runId} AND node_attempt_id IS NOT DISTINCT FROM ${nodeAttemptId}
-            AND NOT legacy_duplicate AND query_hash = ${bundle.queryHash}
-            AND retrieval_mode = ${bundle.retrievalMode}
-            AND embedding_model IS NOT DISTINCT FROM ${bundle.embeddingModel}`;
-  const {
-    rows: [stored],
-  } = await db.execute(sql`
-    SELECT id, returned_items, rendered_chars, query_hash, retrieval_mode, embedding_model
-    FROM brain_snapshots WHERE trigger = 'ambient' AND surface = ${anchor.surface} AND ${anchorFilter}
-      AND actor_type = ${actor.type} AND actor_id = ${actor.id}
-  `);
-  if (
-    !stored ||
-    !Array.isArray(stored.returned_items) ||
-    !stored.returned_items.length ||
-    stored.query_hash !== bundle.queryHash
-  )
-    throw replayConflict();
+  if (!existing) throw replayConflict();
 
-  // Use live retrieval only to recheck eligibility. Text, order and revisions on
-  // retry come from the original committed selection, including its excerpt budget.
-  const items = stored.returned_items as AmbientReturnedItem[];
-  const current = new Map(bundle.facts.map((fact) => [fact.itemKey, fact]));
-  const facts: AmbientFact[] = [];
-  for (const item of items) {
-    const live = current.get(item.itemKey);
-    if (
-      !live ||
-      live.scope !== item.scope ||
-      live.ownerId !== item.ownerId ||
-      live.recordId !== item.recordId ||
-      typeof item.title !== "string" ||
-      typeof item.excerpt !== "string"
-    ) {
-      throw replayConflict();
+  return replayAmbientDelivery(input, existing, bundle.query);
+}
+
+function checkAmbientDelivery(
+  input: AssembleAmbientContextInput,
+  query: string,
+  candidate?: AmbientMemoryBundle,
+): Promise<AmbientMemoryBundle | null> {
+  const check = async (
+    db: AmbientContextDb,
+  ): Promise<AmbientMemoryBundle | null> => {
+    if (!(await isBrainSchemaApplied(db))) return null;
+    const anchor = input.anchor;
+
+    if (candidate && input.db.transaction) {
+      // Retrieval mode and embedding model are outcomes. Serialize competing first
+      // writers even when the provider changed between their independent lookups.
+      const owner =
+        "runId" in anchor
+          ? anchor.runId
+          : anchor.surface === "librarian"
+            ? anchor.librarianTurnId
+            : anchor.spaceDiscussionTurnId;
+
+      await db.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${"ambient:" + anchor.surface + ":" + owner}, 0))`,
+      );
     }
-    if (live.revision !== item.revision) {
-      if (item.tier !== "owned" || typeof item.revision !== "number")
-        throw replayConflict();
-      // A current record capture also protects its unrestricted historical text.
-      // An old revision with separate evidence needs its own source authority.
-      const previous = await db.execute(sql`
-        SELECT 1 FROM brain_record_revisions v
-        WHERE v.record_id = ${item.recordId} AND v.revision = ${item.revision}
-          AND coalesce(v.source_restrictions,'[]'::jsonb) = '[]'::jsonb
-          AND NOT EXISTS (SELECT 1 FROM brain_revision_evidence e
-            WHERE e.record_id = v.record_id AND e.revision = v.revision
-            AND coalesce(e.witness_snapshot->'restrictions','[]'::jsonb) <> '[]'::jsonb)
-      `);
-      if (!previous.rows.length) throw replayConflict();
-    }
-    facts.push({
-      scope: item.scope,
-      itemKey: item.itemKey,
-      ownerId: item.ownerId,
-      recordId: item.recordId,
-      revision: item.revision,
-      title: item.title,
-      excerpt: item.excerpt,
-      kind: item.kind,
-      score: item.score,
-      statusBadge: item.statusBadge,
-      restrictions: live.restrictions,
-      ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
-      ...(item.tier === "indexed" ? { chunkId: item.chunkId } : {}),
-    });
-  }
-  const formatted = formatAmbientPromptBlock(facts, {
-    maxChars: input.maxChars,
-    maxFacts: input.maxFacts,
-  });
-  if (
-    formatted.renderedChars !== Number(stored.rendered_chars) ||
-    formatted.includedFacts.length !== items.length
-  )
-    throw replayConflict();
-  return {
-    ...bundle,
-    facts,
-    promptBlock: formatted.promptBlock,
-    returnedItems: items,
-    scopeCounts: scopeCountsOf(facts),
-    renderedChars: formatted.renderedChars,
-    restrictions: [
-      ...new Map(
-        facts.flatMap((f) => f.restrictions).map((r) => [JSON.stringify(r), r]),
-      ).values(),
-    ],
-    retrievalMode:
-      stored.retrieval_mode === "hybrid" ? "hybrid" : "lexical-only",
-    embeddingModel:
-      typeof stored.embedding_model === "string"
-        ? stored.embedding_model
-        : null,
-    snapshotId: String(stored.id),
+    const scoped = { ...input, db };
+    const existing = await readAmbientDelivery(
+      db,
+      anchor,
+      queryHash(query),
+      input.promptDispatchKey,
+    );
+
+    if (existing) return replayAmbientDelivery(scoped, existing, query);
+
+    return candidate?.facts.length
+      ? insertAmbientSnapshot(scoped, candidate)
+      : null;
   };
+
+  return input.db.transaction ? input.db.transaction(check) : check(input.db);
+}
+
+export function loadRetainedAmbientContext(
+  input: AssembleAmbientContextInput,
+): Promise<AmbientMemoryBundle | null> {
+  return checkAmbientDelivery(
+    input,
+    truncateUtf16(input.queryText.trim(), MAX_QUERY_CHARS),
+  );
 }
 
 /**
@@ -881,47 +831,57 @@ export async function assembleAmbientMemoryContext(
   const boundedQuery = truncateUtf16(input.queryText.trim(), MAX_QUERY_CHARS);
   const surface = input.anchor.surface;
 
-  if (
-    boundedQuery.length === 0 &&
-    (!input.personalFacts || input.personalFacts.length === 0)
-  ) {
-    return emptyBundle({
-      surface,
-      retrievalMode: "lexical-only",
-      embeddingModel: null,
-      query: boundedQuery,
-      skippedReason: "empty_query",
-    });
-  }
-
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const failureKey = JSON.stringify([
-    surface, input.actor.type, input.actor.id, input.actor.userId ?? null,
+    surface,
+    input.actor.type,
+    input.actor.id,
+    input.actor.userId ?? null,
     "runId" in input.anchor ? input.anchor.runId : null,
     input.projectScopes?.map((scope) => scope.projectId).sort(),
-    input.companyScope?.companyId, input.vaultScope?.vaultId,
+    input.companyScope?.companyId,
+    input.vaultScope?.vaultId,
   ]);
-  if (isAmbientNegativeCached(failureKey, nowMs, limits.failureTtlMs)) {
-    log.debug(
-      {
-        surface,
-        runId: "runId" in input.anchor ? input.anchor.runId : null,
-        skippedReason: "negative_cache",
-      },
-      "[AmbientContext.assemble] skipped during negative-cache TTL",
-    );
-
-    return emptyBundle({
-      surface,
-      retrievalMode: "lexical-only",
-      embeddingModel: null,
-      query: boundedQuery,
-      skippedReason: "negative_cache",
-    });
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
+    if (input.persistSnapshot !== false || surface === "scratch") {
+      const existing = await checkAmbientDelivery(input, boundedQuery);
+
+      if (existing) return existing;
+    }
+
+    if (
+      boundedQuery.length === 0 &&
+      (!input.personalFacts || input.personalFacts.length === 0)
+    ) {
+      return emptyBundle({
+        surface,
+        retrievalMode: "lexical-only",
+        embeddingModel: null,
+        query: boundedQuery,
+        skippedReason: "empty_query",
+      });
+    }
+
+    if (isAmbientNegativeCached(failureKey, nowMs, limits.failureTtlMs)) {
+      log.debug(
+        {
+          surface,
+          runId: "runId" in input.anchor ? input.anchor.runId : null,
+          skippedReason: "negative_cache",
+        },
+        "[AmbientContext.assemble] skipped during negative-cache TTL",
+      );
+
+      return emptyBundle({
+        surface,
+        retrievalMode: "lexical-only",
+        embeddingModel: null,
+        query: boundedQuery,
+        skippedReason: "negative_cache",
+      });
+    }
+
     const work = (async (): Promise<{
       bundle: AmbientMemoryBundle;
       persist: boolean;
@@ -1028,7 +988,11 @@ export async function assembleAmbientMemoryContext(
                 "knowledge:read",
               );
             } catch (error) {
-              if (isMaisterError(error) && ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)) continue;
+              if (
+                isMaisterError(error) &&
+                ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
+              )
+                continue;
               throw error;
             }
           }
@@ -1140,18 +1104,19 @@ export async function assembleAmbientMemoryContext(
 
         if (principal) {
           try {
-            const { page, scoresById } = await searchKnowledgeWithScores(
-              input.db as unknown as SqlDatabase,
-              principal,
-              {
-                owner: {
-                  kind: "company",
-                  companyId: input.companyScope.companyId,
+            const { page, scoresById, restrictionsById } =
+              await findAmbientKnowledgeCandidates(
+                input.db as unknown as SqlDatabase,
+                principal,
+                {
+                  owner: {
+                    kind: "company",
+                    companyId: input.companyScope.companyId,
+                  },
+                  q: boundedQuery,
+                  limit: maxFacts,
                 },
-                q: boundedQuery,
-                limit: maxFacts,
-              },
-            );
+              );
 
             if (page.retrievalMode === "hybrid" && retrievalMode !== "hybrid") {
               const settingsRows = await input.db.execute(
@@ -1185,6 +1150,13 @@ export async function assembleAmbientMemoryContext(
 
             for (const item of page.items) {
               const score = scoresById.get(item.id) ?? 0;
+              const restrictions = restrictionsById.get(item.id);
+
+              if (!restrictions)
+                throw new MaisterError(
+                  "PRECONDITION",
+                  "Ambient knowledge candidate is missing its source restrictions",
+                );
 
               candidates.push({
                 fact: {
@@ -1205,7 +1177,7 @@ export async function assembleAmbientMemoryContext(
                   ...(item.snippet && item.snippet.length > 0
                     ? { snippet: item.snippet }
                     : {}),
-                  restrictions: [{ kind: "record", recordId: item.id }],
+                  restrictions,
                 },
               });
             }
@@ -1433,11 +1405,12 @@ export async function assembleAmbientMemoryContext(
 
     // Once persistence starts, report its actual outcome even if the retrieval deadline elapses.
     if (timer) clearTimeout(timer);
-    if (bundle.facts.length === 0) return bundle;
+    const committed =
+      persist || (input.persistSnapshot !== false && bundle.facts.length === 0)
+        ? ((await checkAmbientDelivery(input, boundedQuery, bundle)) ?? bundle)
+        : bundle;
 
-    const committed = persist
-      ? await persistAmbientSnapshot(input, bundle)
-      : bundle;
+    if (!committed.facts.length) return committed;
 
     log.info(
       {
@@ -1460,7 +1433,33 @@ export async function assembleAmbientMemoryContext(
 
     return committed;
   } catch (err) {
-    if (isMaisterError(err) && err.details?.reason === "ambient_snapshot_replay_conflict") throw err;
+    if (
+      isMaisterError(err) &&
+      err.details?.reason === "ambient_snapshot_replay_conflict"
+    )
+      throw err;
+    // A competing sender may commit this identity while provider retrieval
+    // times out, or an insert may succeed before its acknowledgment is lost.
+    if (input.persistSnapshot !== false || surface === "scratch") {
+      try {
+        const committed = await loadRetainedAmbientContext(input);
+
+        if (committed) return committed;
+      } catch (recheckError) {
+        if (
+          isMaisterError(recheckError) &&
+          recheckError.details?.reason === "ambient_snapshot_replay_conflict"
+        )
+          throw recheckError;
+        log.debug(
+          {
+            surface,
+            code: isMaisterError(recheckError) ? recheckError.code : undefined,
+          },
+          "Ambient receipt unavailable during failure recovery",
+        );
+      }
+    }
     markAmbientFailure(failureKey, nowMs);
     const reason =
       err instanceof Error && err.message === "AMBIENT_CONTEXT_TIMEOUT"

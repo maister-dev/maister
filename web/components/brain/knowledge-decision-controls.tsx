@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { DirectKnowledgeEditorProps } from "./direct-knowledge-editor";
 import type { KnowledgeDelivery } from "./knowledge-client";
 import type { DirectKnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-selection";
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
@@ -175,6 +176,46 @@ export function KnowledgeConfirmation({
   );
 }
 
+function DirectKnowledgeDialog({
+  open,
+  onClose,
+  record,
+  ...ownerProps
+}: Pick<DirectKnowledgeEditorProps, "record" | "fixedOwner" | "owners"> & {
+  open: boolean;
+  onClose: () => void;
+}): ReactElement {
+  const t = useTranslations("knowledge");
+  const router = useRouter();
+  const [pending, setPending] = useState(false);
+
+  return (
+    <ModalSurface
+      bodyClassName="space-y-4"
+      busy={pending}
+      closeLabel={t("cancel")}
+      isOpen={open}
+      size="lg"
+      testId={record ? "record-edit-modal" : "knowledge-add-note-modal"}
+      title={t(
+        record ? "directEditor.editHeading" : "directEditor.createHeading",
+      )}
+      onClose={onClose}
+    >
+      <DirectKnowledgeEditor
+        {...ownerProps}
+        record={record}
+        onCancel={onClose}
+        onPendingChange={setPending}
+        onSuccess={() => {
+          onClose();
+          router.refresh();
+        }}
+      />
+    </ModalSurface>
+  );
+}
+
 export function KnowledgeAddNoteButton({
   owners,
   defaultOwner,
@@ -183,7 +224,6 @@ export function KnowledgeAddNoteButton({
   defaultOwner?: Owner;
 }): ReactElement | null {
   const t = useTranslations("knowledge");
-  const router = useRouter();
   const [open, setOpen] = useState(false);
 
   if (
@@ -206,25 +246,12 @@ export function KnowledgeAddNoteButton({
         <PlusIcon className="h-3.5 w-3.5" />
         {t("addNote")}
       </Button>
-      <ModalSurface
-        bodyClassName="space-y-4"
-        closeLabel={t("cancel")}
-        isOpen={open}
-        size="lg"
-        testId="knowledge-add-note-modal"
-        title={t("directEditor.createHeading")}
+      <DirectKnowledgeDialog
+        fixedOwner={defaultOwner}
+        open={open}
+        owners={owners}
         onClose={() => setOpen(false)}
-      >
-        <DirectKnowledgeEditor
-          fixedOwner={defaultOwner}
-          owners={owners}
-          onCancel={() => setOpen(false)}
-          onSuccess={() => {
-            setOpen(false);
-            router.refresh();
-          }}
-        />
-      </ModalSurface>
+      />
     </>
   );
 }
@@ -319,24 +346,11 @@ export function KnowledgeRecordActions({
         </Button>
       ) : null}
       {editing ? (
-        <ModalSurface
-          bodyClassName="space-y-4"
-          closeLabel={t("cancel")}
-          isOpen={editing}
-          size="lg"
-          testId="record-edit-modal"
-          title={t("directEditor.editHeading")}
+        <DirectKnowledgeDialog
+          open={editing}
+          record={record}
           onClose={() => setEditing(false)}
-        >
-          <DirectKnowledgeEditor
-            record={record}
-            onCancel={() => setEditing(false)}
-            onSuccess={() => {
-              setEditing(false);
-              router.refresh();
-            }}
-          />
-        </ModalSurface>
+        />
       ) : null}
     </>
   );

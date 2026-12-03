@@ -678,9 +678,12 @@ describe("Task 16: Live-RBAC loadInjectedMemoryForViewer, Run Memory Context API
       canDismiss: true,
     });
 
-    expect(legacyBlock.items[0].excerpt).toBe(
-      "export function createPool() {}",
-    );
+    expect(legacyBlock.evidenceKind).toBe("explicit_lookup");
+    expect(legacyBlock.items[0]).toMatchObject({
+      excerpt: "",
+      capturedText: false,
+    });
+    expect(ambientBlock.originalMessageUnrecorded).toBe(true);
     expect(ambientBlock.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

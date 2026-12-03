@@ -181,6 +181,8 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   await page.goto(`/inbox?proposalKind=vault&proposalId=${receipt.proposalId}`);
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Close proposal" }).click();
+  await expect(page).toHaveURL("/inbox#knowledge-memory");
+  await expect(dialog).toBeHidden();
 
   await page.goto(
     `/knowledge/memory?${new URLSearchParams({ projectId, agentId })}`,

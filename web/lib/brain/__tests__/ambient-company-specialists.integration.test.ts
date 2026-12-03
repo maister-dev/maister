@@ -14,6 +14,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { stringify } from "yaml";
@@ -440,16 +441,26 @@ beforeEach(async () => {
 });
 
 describe("Task 14: Ambient injection for Platform & Company Specialists", () => {
-  it("injects matching Company Brain records into standalone company specialist, commits knowledge_access + company-owned brain_snapshots before dispatch, and leaves Retained execution policy untouched", async () => {
+  it.each([200, 6000])("captures only fitted facts (%i)", async (maxChars) => {
+    const fits = maxChars === 6000;
+    const originalBudget = process.env.MAISTER_AMBIENT_MEMORY_MAX_CHARS;
+
+    process.env.MAISTER_AMBIENT_MEMORY_MAX_CHARS = String(maxChars);
+    onTestFinished(() => {
+      if (originalBudget === undefined)
+        delete process.env.MAISTER_AMBIENT_MEMORY_MAX_CHARS;
+      else process.env.MAISTER_AMBIENT_MEMORY_MAX_CHARS = originalBudget;
+    });
     const runbook = await createDirectKnowledgeRecord(
       database.db,
       { kind: "user", userId },
       {
         owner: { kind: "company", companyId },
         kind: "procedure",
-        title: "Stand Worker Drain Procedure",
-        content:
-          "Inspect stand-worker queue drain behavior and check eu-west-stand stand-worker status for confirmed safe drain sequence before restart.",
+        title: fits
+          ? "Stand Worker Drain Procedure"
+          : "Stand Worker Drain Procedure ".repeat(7).trim(),
+        content: `Inspect stand-worker queue drain behavior and check eu-west-stand stand-worker status for confirmed safe drain sequence before restart. Runbook edition ${maxChars}.`,
         tags: ["stand-worker"],
         idempotencyKey: randomUUID(),
       },
@@ -593,6 +604,18 @@ describe("Task 14: Ambient injection for Platform & Company Specialists", () => 
     });
 
     expect(sentPrompts).toHaveLength(1);
+    if (!fits) {
+      expect(sentPrompts[0]).not.toContain(AMBIENT_PROMPT_HEADER);
+      expect(snapshotCountAtSend).toBe(0);
+      expect(knowledgeAccessAtSend).toMatchObject({
+        state: "complete",
+        restrictions: expect.not.arrayContaining([
+          { kind: "record", recordId: runbook.record.id },
+        ]),
+      });
+
+      return;
+    }
     expect(sentPrompts[0]).toContain(AMBIENT_PROMPT_HEADER);
     expect(sentPrompts[0]).toContain("Stand Worker Drain Procedure");
     expect(sentPrompts[0]).toContain(

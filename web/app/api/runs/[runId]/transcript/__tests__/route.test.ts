@@ -43,7 +43,11 @@ vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
   ),
 }));
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => ({}) }));
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => ({
+    transaction: <T>(read: (tx: object) => Promise<T>) => read({}),
+  }),
+}));
 
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(),
@@ -70,7 +74,7 @@ vi.mock("@/lib/runs/peek-read-model", () => ({
   authorizePeekRun: vi.fn(),
 }));
 vi.mock("@/lib/brain/injected-memory-read", () => ({
-  loadInjectedMemoryForViewer: vi.fn(async () => []),
+  loadTranscriptMemoryForViewer: vi.fn(async () => new Map()),
 }));
 
 beforeEach(() => {
@@ -340,7 +344,7 @@ describe("GET /api/runs/[runId]/transcript", () => {
 
   it("authorizes company runs (projectId === null) via authorizePeekRun instead of crashing at requireProjectAction", async () => {
     const { authorizePeekRun } = await import("@/lib/runs/peek-read-model");
-    const { loadInjectedMemoryForViewer } =
+    const { loadTranscriptMemoryForViewer } =
       await import("@/lib/brain/injected-memory-read");
 
     vi.mocked(getRunDetail).mockResolvedValueOnce({
@@ -353,18 +357,37 @@ describe("GET /api/runs/[runId]/transcript", () => {
       user: { id: "user-1", role: "member" },
       canReadTranscript: true,
     } as unknown as Awaited<ReturnType<typeof authorizePeekRun>>);
-    vi.mocked(loadInjectedMemoryForViewer).mockResolvedValueOnce([
-      {
-        snapshotId: "snap-co-1",
-        surface: "company_agent",
-        nodeAttemptId: null,
-        retrievalMode: "hybrid",
-        totalFacts: 1,
-        renderedChars: 60,
-        scopeCounts: { personal: 0, project: 0, company: 1, vault: 0 },
-        items: [],
-      },
-    ]);
+    vi.mocked(getAgentRunTranscript).mockResolvedValueOnce({
+      messages: [
+        {
+          id: "agent-prompt",
+          role: "user",
+          content: "Prepared prompt",
+          createdAt: "",
+        },
+      ],
+      usage: null,
+    });
+    vi.mocked(loadTranscriptMemoryForViewer).mockResolvedValueOnce(
+      new Map([
+        [
+          "agent-prompt",
+          {
+            injectedMemory: {
+              evidenceKind: "ambient",
+              snapshotId: "snap-co-1",
+              surface: "company_agent",
+              nodeAttemptId: null,
+              retrievalMode: "hybrid",
+              totalFacts: 1,
+              renderedChars: 60,
+              scopeCounts: { personal: 0, project: 0, company: 1, vault: 0 },
+              items: [],
+            },
+          },
+        ],
+      ]),
+    );
 
     const res = await invoke(RUN_ID);
     const body = (await res.json()) as {

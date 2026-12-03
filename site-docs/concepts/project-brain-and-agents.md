@@ -8,18 +8,13 @@ vector and keyword search over canonical repository files with governed memory
 saved from past runs. Platform agents can read or propose updates to that
 knowledge only when the project grants them explicit access.
 
-For company-wide assertions, exact source evidence, and separate publication
-and fact-confirmation steps, use
-[structured knowledge review](/guides/company-brain). Company Knowledge works
-without a repository and manages access on its own.
+For company-wide assertions, evidence, publication and confirmation, see [structured knowledge review](/guides/company-brain). Company Knowledge works without a repository and manages access on its own.
 
 ## Prerequisites
 
 - Postgres with the `pgvector` extension and Brain migrations applied.
-- Global embedding and distillation model providers configured by an admin.
-- Project Brain turned on in project settings.
-- Explicit Brain read or write permissions on any platform agent's project
-  attachment.
+- Permission to change project settings if you need to turn on Project Brain.
+- Explicit Brain read or write permissions on any platform agent’s project attachment.
 
 ![Project Brain sources, indexing, and governed knowledge](/assets/screens/en/project-brain.png)
 
@@ -34,7 +29,7 @@ When a decision or guideline already has a canonical file in the repository, an
 agent must propose an edit to that file instead of adding a competing memory
 entry.
 
-## Configure providers
+## Configure optional model providers
 
 As a global administrator, open **Settings → Project Brain providers** and set:
 
@@ -49,14 +44,9 @@ reindexing rather than overwriting existing vectors in place.
 
 ## Turn on Brain for a project
 
-Open **Project → Settings → Brain**. MAIster blocks activation until global
-embedding and distillation settings are complete. Once enabled, open
-**Project → Brain** to add sources and track indexing.
+After the Brain migrations are applied, enable Brain in **Project → Settings → Brain**. Open **Project → Brain** to add sources and run keyword searches. An embedding provider adds vector search. A distillation model is needed to extract lessons automatically from Runs.
 
-Each source is a repository-relative file path or bounded glob. MAIster reads
-tracked files from the project's default branch, splits them with a typed
-parser, stores source pointers and excerpts, and generates embeddings. Ignored,
-untracked, absolute, or out-of-repo paths are refused.
+Each source is a repository-relative file path or bounded glob. MAIster reads tracked files from the project’s default branch and indexes excerpts with links to the originals. Enabling embeddings later lets the scheduler add vectors for previously indexed content. Ignored, untracked, absolute and out-of-repository paths are refused.
 
 A plain path targets one tracked file. If a filename contains glob characters
 (such as brackets), escape them with a backslash, for example
@@ -70,22 +60,15 @@ or provider blocked indexing.
 
 ## Search and ambient context
 
-When MAIster runs a search (recall), it embeds the query once and blends:
+Search uses the available signals.
 
-- vector similarity against the active embedding generation;
-- keyword match across indexed chunks and owned memory;
-- confidence score and lifecycle state for memory entries.
+- Keyword matching across indexed chunks and owned memory.
+- Similarity to the query vector when an embedding provider is available.
+- Confidence and lifecycle state for memory entries.
 
-Recall makes no chat-completion call. Indexed matches return a bounded excerpt
-and a pointer to the source file. Each search logs the query, model, returned
-IDs, scores, and pointers so you can audit which context an agent received.
+Search returns a bounded excerpt and a link for indexed files. In the Run Inspector, you can check which facts accompanied a prompt and which records the agent looked up later. Older history can lack the original message or excerpt.
 
-A workflow Run can also opt into ambient Brain context. MAIster searches using
-the task title and description, places the top active hits into
-`.maister/run.json`, and labels them as background context rather than
-commands. If the embedding provider is down, the Run continues without ambient
-context and logs a warning. Knowledge never leaks across projects unless you
-configure an explicit link.
+Ambient memory is on by default. Platform and project defaults, the Flow or agent definition, and the Run setting determine whether a Run uses it. Each native Flow agent receives facts it can read as background information. If embeddings are unavailable, keyword retrieval still works. A Run can start without matching facts. A retry of a prompt that already received facts must still have access to those original sources.
 
 ## From lessons to reviewed improvements
 
@@ -162,16 +145,10 @@ librarian's **Memory** button.
 
 ## Signs something is wrong
 
-- **Brain tab missing**: Project Brain is turned off for the project or global
-  Brain migrations are missing.
-- **Cannot enable Brain**: finish configuring both embedding and distillation
-  providers in global Settings first.
-- **Source error**: fix the repository-relative path, narrow an overbroad glob,
-  fix parser issues, or check provider access.
-- **Embeddings unavailable**: retry transient network errors; fix keys or URLs
-  for authentication or request errors.
-- **No ambient context**: the Run did not opt in, Brain is off, no match passed
-  the confidence threshold, or recall degraded safely during a provider outage.
+- **Brain tab missing or Brain cannot be enabled** — Ask an administrator to check the Brain migrations and your project settings permission.
+- **Source error** — Check the relative path, glob, file format and access to the tracked file.
+- **Lexical-only search** — Keyword search is available. An administrator can check the embedding provider for semantic search.
+- **No ambient context** — Check the installation and project switches, the Run override, and access to matching records.
 
 ## Related guides
 

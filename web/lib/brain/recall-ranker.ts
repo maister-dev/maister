@@ -362,6 +362,9 @@ async function rankIndexedChunks(
             SELECT 1 FROM brain_chunks c
             JOIN brain_sources s ON s.id = c.source_id
             WHERE c.id = brain_embeddings.chunk_id
+              AND c.content_hash = brain_embeddings.content_hash
+              AND s.chunker_id = brain_embeddings.chunker_id
+              AND s.chunker_version = brain_embeddings.chunker_version
               AND ${baseFilter}
           )
         ORDER BY (vector::vector(${nRaw})) <=> ${queryVec}::vector(${nRaw})

@@ -87,6 +87,8 @@ const embedCalls: string[][] = [];
 const tempDirs: string[] = [];
 
 function vectorForText(text: string): number[] {
+  if (text === "recover service" || text.includes("getAdminAcpRunners"))
+    return [1, 0, 0, 0, 0, 0, 0, 0];
   const v = new Array<number>(8).fill(0);
   let hash = 2166136261;
 
@@ -383,7 +385,7 @@ describe("dual-owner indexing, stale-hash re-embed & vault parity (Task 6)", () 
     ]);
   });
 
-  it("chunks repo files into brain_chunks in lexical-only mode and leaves system_sweep green without embedding config", async () => {
+  it("indexes repo files lexically, then activates semantic recall on the next configured sweep", async () => {
     await clearEmbeddingsConfig();
     delete process.env.MAISTER_AGENT_MEMORY_VECTOR_ENABLED;
 
@@ -437,6 +439,54 @@ describe("dual-owner indexing, stale-hash re-embed & vault parity (Task 6)", () 
     `);
 
     expect(job.rows[0]?.status).toBe("completed");
+
+    await configureEmbeddings();
+    const activation = await triggerSystemSweep();
+
+    expect(activation.succeededCount).toBe(1);
+    const chunk = chunks.rows[0]!;
+    const currentVectors = sql`
+      SELECT e.chunk_id FROM brain_embeddings e JOIN brain_chunks c ON c.id=e.chunk_id
+      JOIN brain_sources s ON s.id=c.source_id
+      WHERE s.id=${source.id} AND e.content_hash=c.content_hash AND e.chunker_id=s.chunker_id
+        AND e.chunker_version=s.chunker_version AND e.embedding_model='dual-embed-v1' AND e.embedding_dimensions=8
+    `;
+    const vectors = await ctx.db.execute(currentVectors);
+
+    expect(vectors.rows).toContainEqual({ chunk_id: chunk.id });
+    const semantic = await recall(projectId, "recover service", { db: ctx.db });
+
+    expect(semantic).toContainEqual(
+      expect.objectContaining({ tier: "indexed", chunkId: chunk.id }),
+    );
+    await triggerSystemSweep();
+    const jobs = await ctx.db.execute(
+      sql`SELECT count(*)::int AS n FROM brain_index_jobs WHERE source_id = ${source.id}`,
+    );
+
+    expect(jobs.rows[0]?.n).toBe(2);
+
+    // A stale vector may share the chunk identity and current provider profile.
+    // Recovery must work on a later sweep without another settings write.
+    await ctx.db.execute(sql`
+      UPDATE brain_embeddings SET content_hash='previous-source-content' WHERE chunk_id=${chunk.id}
+    `);
+    const beforeRecovery = await recall(projectId, "recover service", {
+      db: ctx.db,
+    });
+
+    expect(beforeRecovery).toEqual([]);
+    await triggerSystemSweep();
+    const repaired = await ctx.db.execute(currentVectors);
+
+    expect(repaired.rows).toContainEqual({ chunk_id: chunk.id });
+    const afterRecovery = await recall(projectId, "recover service", {
+      db: ctx.db,
+    });
+
+    expect(afterRecovery).toContainEqual(
+      expect.objectContaining({ tier: "indexed", chunkId: chunk.id }),
+    );
   });
 
   it("isolates poison CONFIG jobs with last_error and backs off transient EMBEDDING_UNAVAILABLE jobs via next_attempt_at", async () => {

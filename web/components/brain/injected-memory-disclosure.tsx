@@ -46,6 +46,7 @@ export type VisibleInjectedMemoryItemView = Readonly<{
   masked: false;
   title?: string | null;
   excerpt?: string | null;
+  capturedText?: false;
   statusBadge?: InjectedMemoryStatusBadgeView | null;
   sourceHref?: string | null;
   recordId?: string | null;
@@ -61,6 +62,8 @@ export type InjectedMemoryItemView =
 
 export type InjectedMemoryBlockView = Readonly<{
   snapshotId: string;
+  evidenceKind?: "ambient" | "explicit_lookup" | "vault_manifest";
+  originalMessageUnrecorded?: true;
   surface: string;
   nodeAttemptId?: string | null;
   retrievalMode: "hybrid" | "lexical-only";
@@ -446,7 +449,12 @@ export function InjectedMemoryDisclosure({
             <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-memory-accent" />
           )}
           <span>
-            {t("disclosure.headerLabel", { count: activeItems.length })}
+            {t(
+              block.evidenceKind === "explicit_lookup"
+                ? "disclosure.lookupHeader"
+                : "disclosure.headerLabel",
+              { count: activeItems.length },
+            )}
           </span>
         </span>
         <span className="flex flex-wrap items-center gap-1.5">
@@ -468,6 +476,11 @@ export function InjectedMemoryDisclosure({
         </span>
       </button>
 
+      {expanded && block.originalMessageUnrecorded ? (
+        <p className="px-3 text-xs text-memory-muted">
+          {t("disclosure.originalMessageUnrecorded")}
+        </p>
+      ) : null}
       {expanded ? (
         <ul
           className="divide-y divide-memory-border border-t border-memory-border px-3 py-2"
@@ -541,7 +554,11 @@ export function InjectedMemoryDisclosure({
                   ) : null}
                 </div>
 
-                {item.excerpt ? (
+                {item.capturedText === false ? (
+                  <p className="text-xs text-memory-muted">
+                    {t("disclosure.originalTextUnrecorded")}
+                  </p>
+                ) : item.excerpt ? (
                   <p className="line-clamp-3 text-[11.5px] leading-relaxed text-memory-muted">
                     {item.excerpt}
                   </p>

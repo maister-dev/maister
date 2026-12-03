@@ -42,7 +42,7 @@ import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import {
   embedKnowledgeQuery,
-  searchKnowledgeWithScores,
+  findAmbientKnowledgeCandidates,
 } from "@/lib/brain/knowledge-search";
 import { queryHash } from "@/lib/brain/recall";
 import * as schema from "@/lib/db/schema";
@@ -386,11 +386,10 @@ async function loadSpaceAmbientWithinDeadline(
       if (signal.aborted) return null;
       try {
         const { page, scoresById, restrictionsById } =
-          await searchKnowledgeWithScores(
+          await findAmbientKnowledgeCandidates(
             db as unknown as KnowledgeDatabase,
             principal,
             { owner, q: input.query, limit: 8 },
-            undefined,
             {
               embedding,
               statementTimeoutMs: Math.max(

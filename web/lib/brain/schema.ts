@@ -9,6 +9,7 @@ import {
   bigint,
   boolean,
   customType,
+  index,
   integer,
   jsonb,
   numeric,
@@ -279,6 +280,17 @@ export const brainSnapshots = pgTable("brain_snapshots", {
     .notNull()
     .defaultNow(),
 });
+
+export const brainSnapshotDispatches = pgTable(
+  "brain_snapshot_dispatches",
+  {
+    promptDispatchKey: text("prompt_dispatch_key").primaryKey(),
+    snapshotId: text("snapshot_id")
+      .notNull()
+      .references(() => brainSnapshots.id, { onDelete: "cascade" }),
+  },
+  (t) => [index("brain_snapshot_dispatches_snapshot_idx").on(t.snapshotId)],
+);
 
 export const brainIndexJobs = pgTable("brain_index_jobs", {
   id: text("id").primaryKey(),
@@ -815,11 +827,13 @@ export type BrainSnapshotReturnedItem =
   | {
       tier: "owned";
       itemId: string;
+      captured?: { title: string; excerpt: string; revision: number };
       score: number;
     }
   | {
       tier: "indexed";
       chunkId: string;
+      captured?: { title: string; excerpt: string };
       score: number;
       pointer: BrainSourceRef;
     };

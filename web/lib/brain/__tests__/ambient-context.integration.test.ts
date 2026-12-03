@@ -37,6 +37,7 @@ import {
 } from "@/lib/brain/ambient-context";
 import { resetHybridSearchCircuitBreaker } from "@/lib/brain/hybrid-search";
 import { retain } from "@/lib/brain/retain";
+import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 
 let ctx: BrainTestDb;
@@ -360,13 +361,24 @@ describe("assembleAmbientMemoryContext", () => {
 
     const first = await assembleAmbientMemoryContext(input);
     await ctx.db.execute(sql`
-      UPDATE brain_items SET title = 'Revised Migration Lock Order', content = 'Changed migrations Testcontainers rule'
+      UPDATE brain_items SET title = 'Archived subject terminology', content = 'Use stable transaction ordering.'
       WHERE id = ${first.facts[0]?.recordId}
     `);
-    const second = await assembleAmbientMemoryContext(input);
+    const unavailableProvider = {
+      ...client,
+      embed: vi.fn(async () => {
+        throw new Error("unavailable");
+      }),
+    };
+    const second = await assembleAmbientMemoryContext({
+      ...input,
+      client: unavailableProvider,
+      maxChars: 200,
+    });
+
+    expect(unavailableProvider.embed).not.toHaveBeenCalled();
     expect(second.promptBlock).toBe(first.promptBlock);
     expect(second.returnedItems).toEqual(first.returnedItems);
-
 
     expect(first.retrievalMode).toBe("hybrid");
     expect(first.embeddingModel).toBe(TEST_EMBEDDING_MODEL);
@@ -393,6 +405,94 @@ describe("assembleAmbientMemoryContext", () => {
     expect(snaps.rows[0]?.retrieval_mode).toBe("hybrid");
     expect(snaps.rows[0]?.embedding_model).toBe(TEST_EMBEDDING_MODEL);
     expect(Number(snaps.rows[0]?.rendered_chars)).toBe(first.renderedChars);
+    const dispatchKey = `dispatch:test:${runId}`;
+
+    await bindAmbientSnapshotToDispatch(
+      ctx.db,
+      runId,
+      String(first.snapshotId),
+      dispatchKey,
+    );
+    await expect(
+      assembleAmbientMemoryContext({
+        ...input,
+        promptDispatchKey: dispatchKey,
+        queryText: "a different prompt",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "ambient_snapshot_replay_conflict" },
+    });
+    await ctx.db
+      .execute(sql`UPDATE brain_items SET expires_at=now()-interval '1 second'
+      WHERE id=${first.facts[0]!.recordId}`);
+    await expect(assembleAmbientMemoryContext(input)).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "ambient_snapshot_replay_conflict" },
+    });
+  });
+
+  it("keeps one original selection when concurrent senders use different retrieval modes", async () => {
+    const projectId = await seedBrainProject(ctx.db);
+    const runId = await seedRun(projectId, null);
+
+    await retain(
+      projectId,
+      { kind: "lesson", content: "Verify the shared release checklist." },
+      {},
+      { db: ctx.db, client },
+    );
+    const embeddingStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const waitingClient = {
+      ...client,
+      async embed(texts: string[]) {
+        embeddingStarted.resolve();
+        await release.promise;
+
+        return client.embed(texts);
+      },
+    };
+    const request = {
+      db: ctx.db,
+      anchor: {
+        surface: "flow" as const,
+        projectId,
+        runId,
+        nodeAttemptId: null,
+      },
+      actor: { type: "system" as const, id: runId },
+      queryText: "shared release checklist",
+      projectScopes: [{ projectId }],
+    };
+    const waiting = assembleAmbientMemoryContext({
+      ...request,
+      client: waitingClient,
+    });
+
+    try {
+      await embeddingStarted.promise;
+      const first = await assembleAmbientMemoryContext(request);
+
+      expect(first.retrievalMode).toBe("lexical-only");
+      expect(first.snapshotId).toBeTruthy();
+      release.resolve();
+      const replay = await waiting;
+
+      expect(replay).toMatchObject({
+        snapshotId: first.snapshotId,
+        promptBlock: first.promptBlock,
+        retrievalMode: first.retrievalMode,
+      });
+      const rows = await ctx.db.execute(
+        sql`SELECT id FROM brain_snapshots WHERE run_id=${runId} AND trigger='ambient'`,
+      );
+
+      expect(rows.rows).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await waiting;
+    }
   });
 
   it("degrades cleanly to lexical-only without throwing when embeddings are unconfigured or provider returns 503", async () => {
@@ -421,9 +521,15 @@ describe("assembleAmbientMemoryContext", () => {
 
     expect(blocked.facts).toEqual([]);
 
-    await ctx.db.execute(sql`INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`);
-    await ctx.db.execute(sql`UPDATE agent_project_links SET memory_enabled=false WHERE project_id=${projectId} AND agent_id='pkg:a'`);
-    const { rows: [disabledVault] } = await ctx.db.execute(sql`
+    await ctx.db.execute(
+      sql`INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`,
+    );
+    await ctx.db.execute(
+      sql`UPDATE agent_project_links SET memory_enabled=false WHERE project_id=${projectId} AND agent_id='pkg:a'`,
+    );
+    const {
+      rows: [disabledVault],
+    } = await ctx.db.execute(sql`
       INSERT INTO agent_memory_vaults(project_id, agent_id) VALUES (${projectId}, 'pkg:a') RETURNING id
     `);
     const unconfigured = await assembleAmbientMemoryContext({
@@ -555,7 +661,12 @@ describe("assembleAmbientMemoryContext", () => {
     const otherRunId = await seedRun(projectId, null);
     const independent = await assembleAmbientMemoryContext({
       db: ctx.db,
-      anchor: { surface: "flow", projectId, runId: otherRunId, nodeAttemptId: null },
+      anchor: {
+        surface: "flow",
+        projectId,
+        runId: otherRunId,
+        nodeAttemptId: null,
+      },
       actor: { type: "system", id: otherRunId },
       queryText: "recovery verification",
       projectScopes: [{ projectId }],

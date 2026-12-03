@@ -8523,6 +8523,9 @@
       "proposal_source_capture_missing": "Сохранённый снимок источника предложения сейчас недоступен."
     },
     "disclosure": {
+      "lookupHeader": "Поиск инструментом · {count, plural, one {# результат} few {# результата} many {# результатов} other {# результата}}",
+      "originalMessageUnrecorded": "Исходное сообщение в переписке не сохранено.",
+      "originalTextUnrecorded": "Исходный текст не сохранён.",
       "headerLabel": "Контекст памяти · {count, plural, one {# факт} few {# факта} many {# фактов} other {# факта}}",
       "modeHybrid": "Гибридный",
       "modeLexical": "Лексический",

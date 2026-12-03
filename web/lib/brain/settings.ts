@@ -129,6 +129,26 @@ async function insertReconcileJobs(
     RETURNING id
   `);
 
+  const sources = await exec.execute(sql`
+    INSERT INTO brain_index_jobs (id, project_id, source_id, reason, status)
+    SELECT gen_random_uuid()::text, p.id, s.id, ${reason}, 'queued'
+    FROM brain_sources s JOIN projects p ON p.id=s.project_id
+    WHERE p.brain_enabled AND s.enabled AND s.chunker_id <> 'native_submission' ${projectClause}
+      AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
+      AND (${reason} <> 'event' OR s.last_error IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM brain_index_jobs j
+        WHERE j.source_id=s.id AND j.status IN ('queued','running')
+      )
+      AND EXISTS (
+        SELECT 1 FROM brain_chunks c WHERE c.source_id=s.id AND NOT EXISTS (
+          SELECT 1 FROM brain_embeddings e WHERE e.chunk_id=c.id AND e.content_hash=c.content_hash
+            AND e.embedding_model=${model} AND e.embedding_dimensions=${dimensions}
+            AND e.chunker_id=s.chunker_id AND e.chunker_version=s.chunker_version
+        )
+      )
+    RETURNING id
+  `);
   let companyCount = 0;
 
   if (!projectId) {
@@ -164,7 +184,7 @@ async function insertReconcileJobs(
     companyCount = companyResult.rows.length;
   }
 
-  return projectResult.rows.length + companyCount;
+  return projectResult.rows.length + sources.rows.length + companyCount;
 }
 
 // Public reconcile entry (project brain-enable path): reads the live config and

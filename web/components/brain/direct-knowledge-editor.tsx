@@ -25,6 +25,7 @@ export interface DirectKnowledgeEditorProps {
   record?: KnowledgeRecordDto;
   onSuccess?: (record: KnowledgeRecordDto) => void;
   onCancel?: () => void;
+  onPendingChange?: (pending: boolean) => void;
   className?: string;
 }
 
@@ -139,6 +140,7 @@ export function DirectKnowledgeEditor({
   className,
   fixedOwner,
   onCancel,
+  onPendingChange,
   onSuccess,
   owners = [],
   record,
@@ -217,6 +219,7 @@ export function DirectKnowledgeEditor({
       .filter((tag) => tag.length > 0);
 
     setBusy(true);
+    onPendingChange?.(true);
 
     let mutationId = "direct-knowledge-editor";
 
@@ -286,6 +289,7 @@ export function DirectKnowledgeEditor({
       feedback.error({ message, mutationId });
     } finally {
       setBusy(false);
+      onPendingChange?.(false);
     }
   }
 
@@ -307,6 +311,7 @@ export function DirectKnowledgeEditor({
         <SelectField
           isRequired
           errorMessage={ownerError}
+          isDisabled={busy}
           label={t("directEditor.ownerLabel")}
           name="owner"
           options={owners.map((choice) => ({
@@ -329,7 +334,7 @@ export function DirectKnowledgeEditor({
         <div className="grid gap-3 sm:grid-cols-2">
           <SelectField
             isRequired
-            isDisabled={!selectedChoice}
+            isDisabled={busy || !selectedChoice}
             label={t("directEditor.kindLabel")}
             name="kind"
             options={(selectedChoice?.kinds ?? []).map((k) => ({
@@ -341,6 +346,7 @@ export function DirectKnowledgeEditor({
           />
           <SelectField
             isRequired
+            isDisabled={busy}
             label={t("directEditor.basisLabel")}
             name="basis"
             options={KNOWLEDGE_BASES.map((b) => ({
@@ -357,6 +363,7 @@ export function DirectKnowledgeEditor({
         isRequired
         errorMessage={titleError}
         font="sans"
+        isDisabled={busy}
         label={t("directEditor.titleLabel")}
         maxLength={256}
         name="title"
@@ -372,6 +379,7 @@ export function DirectKnowledgeEditor({
         isRequired
         errorMessage={contentError}
         font="sans"
+        isDisabled={busy}
         label={t("directEditor.contentLabel")}
         maxLength={32000}
         name="content"
@@ -386,6 +394,7 @@ export function DirectKnowledgeEditor({
 
       <TextField
         font="mono"
+        isDisabled={busy}
         label={t("directEditor.tagsLabel")}
         name="tags"
         placeholder={t("directEditor.tagsPlaceholder")}
@@ -398,6 +407,7 @@ export function DirectKnowledgeEditor({
           isRequired
           errorMessage={reasonError}
           font="sans"
+          isDisabled={busy}
           label={t("directEditor.reasonLabel")}
           maxLength={2000}
           name="reason"

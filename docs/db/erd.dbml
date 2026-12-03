@@ -6310,6 +6310,15 @@ table brain_revision_evidence {
   }
 }
 
+table brain_snapshot_dispatches {
+  prompt_dispatch_key text [pk, not null]
+  snapshot_id text [not null]
+
+  indexes {
+    snapshot_id [name: 'brain_snapshot_dispatches_snapshot_idx']
+  }
+}
+
 table brain_snapshots {
   id text [pk, not null]
   project_id text
@@ -7615,3 +7624,5 @@ ref workspaces_promotion_owner_user_id_users_id_fk: workspaces.promotion_owner_u
 ref workspaces_preparation_assignment_fk: workspaces.(preparation_assignment_id, run_id, execution_host_id) > execution_assignments.(id, run_id, execution_host_id) [delete: no action, update: no action]
 
 ref workspaces_root_host_fk: workspaces.(root_workspace_id, execution_host_id) > workspaces.(id, execution_host_id) [delete: no action, update: no action]
+
+ref brain_snapshot_dispatches_snapshot_id_brain_snapshots_id_fk: brain_snapshot_dispatches.snapshot_id > brain_snapshots.id [delete: cascade, update: no action]

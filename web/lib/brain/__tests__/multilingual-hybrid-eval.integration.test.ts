@@ -541,6 +541,10 @@ async function evaluateCorpus(modeLabel: string) {
   }
 
   const overall = totalHits / totalCount;
+  const semantic = byCat.get("en_semantic");
+
+  expect(totalCount).toBe(28);
+  expect(semantic?.total).toBe(6);
 
   evalLog.info(
     {
@@ -553,7 +557,9 @@ async function evaluateCorpus(modeLabel: string) {
     "[MultilingualEval] recall@5 summary",
   );
 
-  return { overall, summaryRows };
+  const semanticHits = semantic?.hits ?? 0;
+
+  return { overall, semanticHits, lexicalTargetHits: totalHits - semanticHits };
 }
 
 beforeAll(async () => {
@@ -792,9 +798,10 @@ describe("Task 9 — 28-case multilingual hybrid retrieval benchmark & security 
     faultMode = "none";
     await configureProvider();
 
-    const { overall } = await evaluateCorpus("hybrid");
+    const { overall, semanticHits } = await evaluateCorpus("hybrid");
 
     expect(overall).toBeGreaterThanOrEqual(0.85);
+    expect(semanticHits).toBe(6);
   });
 
   it("achieves recall@5 >= 0.75 in lexical-only fallback mode (unconfigured & 503 outage)", async () => {
@@ -802,6 +809,7 @@ describe("Task 9 — 28-case multilingual hybrid retrieval benchmark & security 
     const unconfigured = await evaluateCorpus("lexical-only (unconfigured)");
 
     expect(unconfigured.overall).toBeGreaterThanOrEqual(0.75);
+    expect(unconfigured.lexicalTargetHits).toBeGreaterThanOrEqual(21);
 
     await configureProvider();
     faultMode = "503";
@@ -809,6 +817,7 @@ describe("Task 9 — 28-case multilingual hybrid retrieval benchmark & security 
     const outage = await evaluateCorpus("lexical-only (503 outage)");
 
     expect(outage.overall).toBeGreaterThanOrEqual(0.75);
+    expect(outage.lexicalTargetHits).toBeGreaterThanOrEqual(21);
   });
 
   it("enforces full security negative matrix and pre-LIMIT fill in BOTH hybrid and lexical-only modes", async () => {

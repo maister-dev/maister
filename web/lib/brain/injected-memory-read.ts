@@ -67,6 +67,7 @@ export type InjectedMemoryVisibleItem = Readonly<{
   masked: false;
   title: string;
   excerpt: string;
+  capturedText?: false;
   statusBadge: InjectedMemoryStatusBadge | null;
   sourceHref: string | null;
   recordId: string | null;
@@ -81,6 +82,8 @@ export type InjectedMemoryItem =
   InjectedMemoryMaskedItem | InjectedMemoryVisibleItem;
 
 export type InjectedMemoryBlock = Readonly<{
+  evidenceKind: "ambient" | "explicit_lookup" | "vault_manifest";
+  originalMessageUnrecorded?: true;
   snapshotId: string;
   surface: BrainSnapshotSurface;
   nodeAttemptId: string | null;
@@ -151,6 +154,8 @@ interface NormalizedSnapshotItem {
 interface SnapshotRow {
   readonly id: string;
   readonly isInjectionBlock: boolean;
+  readonly evidenceKind: InjectedMemoryBlock["evidenceKind"];
+  readonly originalMessageUnrecorded: boolean;
   readonly projectId: string | null;
   readonly companyId: string | null;
   readonly runId: string | null;
@@ -167,8 +172,6 @@ interface SnapshotRow {
 interface OwnedEval {
   readonly visible: boolean;
   readonly maskReason: string;
-  readonly title: string;
-  readonly excerpt: string;
   readonly statusBadge: InjectedMemoryStatusBadge;
   readonly recordRevision: number;
   readonly isCurrent: boolean;
@@ -179,16 +182,12 @@ interface OwnedEval {
 interface ChunkEval {
   readonly visible: boolean;
   readonly maskReason: string;
-  readonly title: string;
-  readonly excerpt: string;
   readonly sourceHref: string | null;
 }
 
 interface PersonalEval {
   readonly visible: boolean;
   readonly maskReason: string;
-  readonly title: string;
-  readonly excerpt: string;
   readonly recordId: string;
   readonly recordRevision: number;
 }
@@ -308,6 +307,9 @@ function normalizeReturnedItem(
       return {
         scope: ownerScope,
         tier: "owned",
+        ...(entry.captured
+          ? { capturedRevision: entry.captured.revision }
+          : { legacy: true as const }),
         itemKey: `${ownerScope}:owned:${entry.itemId}`,
         recordId: entry.itemId,
         chunkId: null,
@@ -315,8 +317,8 @@ function normalizeReturnedItem(
         vaultId: null,
         noteId: null,
         revisionId: null,
-        fallbackTitle: entry.itemId,
-        fallbackExcerpt: "",
+        fallbackTitle: entry.captured?.title ?? "",
+        fallbackExcerpt: entry.captured?.excerpt ?? "",
         canDismiss,
       };
     }
@@ -324,7 +326,7 @@ function normalizeReturnedItem(
     return {
       scope: "project",
       tier: "indexed",
-      legacy: true,
+      ...(entry.captured ? {} : { legacy: true as const }),
       itemKey: `project:indexed:${entry.chunkId}`,
       recordId: null,
       chunkId: entry.chunkId,
@@ -332,8 +334,8 @@ function normalizeReturnedItem(
       vaultId: null,
       noteId: null,
       revisionId: null,
-      fallbackTitle: entry.pointer.sourcePath,
-      fallbackExcerpt: "",
+      fallbackTitle: entry.captured?.title ?? entry.pointer.sourcePath,
+      fallbackExcerpt: entry.captured?.excerpt ?? "",
       canDismiss,
     };
   }
@@ -455,6 +457,8 @@ function normalizeSnapshotRow(row: Record<string, unknown>): SnapshotRow {
   return {
     id: String(row.id),
     isInjectionBlock: false,
+    evidenceKind: row.trigger === "explicit" ? "explicit_lookup" : "ambient",
+    originalMessageUnrecorded: row.original_message_unrecorded === true,
     projectId,
     companyId,
     runId: typeof row.run_id === "string" ? row.run_id : null,
@@ -513,14 +517,26 @@ async function fetchTargetSnapshots(
   const { rows } = await tx.execute(sql`
     SELECT id, project_id, company_id, run_id, node_attempt_id,
            librarian_turn_id, space_discussion_turn_id,
-           surface, retrieval_mode, rendered_chars, returned_items, dismissed_refs
-    FROM brain_snapshots
+           surface, trigger, retrieval_mode, rendered_chars, returned_items, dismissed_refs,
+           (trigger = 'ambient' AND surface IN ('flow','agent','company_flow','company_agent') AND NOT EXISTS (
+             SELECT 1 FROM brain_snapshot_dispatches d JOIN run_messages m USING (prompt_dispatch_key)
+             WHERE d.snapshot_id = s.id AND m.run_id = s.run_id AND m.role = 'user'
+               AND m.node_attempt_id IS NOT DISTINCT FROM s.node_attempt_id
+           )) AS original_message_unrecorded
+    FROM brain_snapshots s
     WHERE ${filter}
     ORDER BY created_at ASC, id ASC
   `);
 
   return rows.map((row) => normalizeSnapshotRow(row));
 }
+
+// Both joins resolve the receipt through the same command that owns the user prompt.
+const vaultReceiptCommand = sql`execution_commands c
+  LEFT JOIN agent_turns t ON t.command_id = c.id AND t.run_id = c.run_id`;
+const vaultReceiptPrompt = sql`m.node_attempt_id IS NOT DISTINCT FROM i.node_attempt_id
+  AND m.prompt_dispatch_key = CASE WHEN t.id IS NULL THEN 'dispatch:' || c.logical_operation_key
+    ELSE 'agent_turn:' || t.variant || ':' || t.id || ':' || t.ordinal END`;
 
 async function fetchRunVaultInjectionBlocks(
   tx: SqlTransaction,
@@ -549,8 +565,11 @@ async function fetchRunVaultInjectionBlocks(
 
   const injRows = (
     await tx.execute(sql`
-      SELECT id, vault_id, node_attempt_id, tree, index_note_id, index_revision_id, rendered_chars
-      FROM agent_memory_injections
+      SELECT id, vault_id, node_attempt_id, tree, index_note_id, index_revision_id, rendered_chars,
+             NOT EXISTS (SELECT 1 FROM ${vaultReceiptCommand}
+               JOIN run_messages m ON m.run_id = c.run_id AND m.role = 'user' AND ${vaultReceiptPrompt}
+               WHERE c.id = i.application_receipt_id AND c.run_id = i.run_id) AS original_message_unrecorded
+      FROM agent_memory_injections i
       WHERE run_id = ${runId} AND application_state = 'applied'
         AND application_receipt_id IS NOT NULL AND ${filter}
       ORDER BY created_at ASC, id ASC
@@ -628,6 +647,8 @@ async function fetchRunVaultInjectionBlocks(
       blocks.push({
         id: `injection:${String(inj.id)}`,
         isInjectionBlock: true,
+        evidenceKind: "vault_manifest",
+        originalMessageUnrecorded: inj.original_message_unrecorded === true,
         projectId: null,
         companyId:
           typeof runRow.company_id === "string" ? runRow.company_id : null,
@@ -690,8 +711,6 @@ async function evaluateOwnedRecordsBatch(
       r.visibility,
       r.current_revision,
       r.selected_revision,
-      rev.title,
-      rev.assertion,
       rev.kind,
       rev.provenance,
       rev.freshness,
@@ -801,8 +820,6 @@ async function evaluateOwnedRecordsBatch(
           item.scope === "company"
             ? "company_access_revoked"
             : "project_access_revoked",
-        title: "",
-        excerpt: "",
         statusBadge: "active",
         recordRevision: 0,
         isCurrent: false,
@@ -868,11 +885,6 @@ async function evaluateOwnedRecordsBatch(
     result.set(key, {
       visible: true,
       maskReason: "",
-      title: String(row.title ?? item.fallbackTitle),
-      excerpt: truncateUtf16(
-        String(row.assertion ?? item.fallbackExcerpt),
-        600,
-      ),
       statusBadge,
       recordRevision: Number(row.selected_revision),
       isCurrent: row.current_revision === row.selected_revision,
@@ -903,8 +915,6 @@ async function evaluateIndexedChunksBatch(
     SELECT
       c.id,
       c.path,
-      c.symbol,
-      c.content,
       c.source_range,
       s.enabled AS source_enabled,
       p.slug,
@@ -948,15 +958,12 @@ async function evaluateIndexedChunksBatch(
       result.set(item.chunkId, {
         visible: false,
         maskReason: "project_access_revoked",
-        title: "",
-        excerpt: "",
         sourceHref: null,
       });
       continue;
     }
 
     const path = String(row.path);
-    const symbol = typeof row.symbol === "string" ? row.symbol : null;
     const pointer: BrainSourceRef = item.pointer ?? {
       sourcePath: path,
       sourceRange:
@@ -969,8 +976,6 @@ async function evaluateIndexedChunksBatch(
     result.set(item.chunkId, {
       visible: true,
       maskReason: "",
-      title: symbol ? `${symbol} (${path})` : path,
-      excerpt: truncateUtf16(String(row.content ?? ""), 600),
       sourceHref: repoFileHref(slug, pointer),
     });
   }
@@ -994,7 +999,7 @@ async function evaluatePersonalMemoryBatch(
   if (itemIds.length === 0) return result;
 
   const { rows } = await tx.execute(sql`
-    SELECT id, user_id, kind, content, project_id, source_project_ids,
+    SELECT id, user_id, project_id, source_project_ids,
            valid_until, revision, forgotten_at
     FROM librarian_memory_items
     WHERE id IN (${inListSql(itemIds)})
@@ -1031,8 +1036,6 @@ async function evaluatePersonalMemoryBatch(
       result.set(item.recordId, {
         visible: false,
         maskReason: "personal_memory_unavailable",
-        title: "",
-        excerpt: "",
         recordId: item.recordId,
         recordRevision: 0,
       });
@@ -1043,8 +1046,6 @@ async function evaluatePersonalMemoryBatch(
       result.set(item.recordId, {
         visible: false,
         maskReason: "personal_memory_forgotten",
-        title: "",
-        excerpt: "",
         recordId: item.recordId,
         recordRevision: 0,
       });
@@ -1062,8 +1063,6 @@ async function evaluatePersonalMemoryBatch(
       result.set(item.recordId, {
         visible: false,
         maskReason: "personal_memory_unavailable",
-        title: "",
-        excerpt: "",
         recordId: item.recordId,
         recordRevision: 0,
       });
@@ -1083,8 +1082,6 @@ async function evaluatePersonalMemoryBatch(
       result.set(item.recordId, {
         visible: false,
         maskReason: "project_access_revoked",
-        title: "",
-        excerpt: "",
         recordId: item.recordId,
         recordRevision: 0,
       });
@@ -1094,8 +1091,6 @@ async function evaluatePersonalMemoryBatch(
     result.set(item.recordId, {
       visible: true,
       maskReason: "",
-      title: item.fallbackTitle || String(row.kind ?? "memory"),
-      excerpt: truncateUtf16(String(row.content ?? item.fallbackExcerpt), 600),
       recordId: item.recordId,
       recordRevision: Number(row.revision ?? 1),
     });
@@ -1919,20 +1914,19 @@ async function evaluateSnapshotBlocksForViewer(
             itemKey: item.itemKey,
             scope: item.scope,
             masked: false,
-            title:
-              item.capturedRevision === undefined
-                ? ev.title
-                : item.fallbackTitle,
-            excerpt:
-              item.capturedRevision === undefined
-                ? ev.excerpt
-                : item.fallbackExcerpt,
-            statusBadge: ev.statusBadge,
+            title: item.fallbackTitle,
+            excerpt: item.fallbackExcerpt,
+            ...(item.legacy ? { capturedText: false as const } : {}),
+            statusBadge: item.legacy ? null : ev.statusBadge,
             sourceHref: `/knowledge/${encodeURIComponent(item.recordId!)}${ev.isCurrent ? "" : `?revision=${ev.recordRevision}`}`,
             recordId: item.recordId,
-            recordRevision: ev.recordRevision,
-            canMarkStale: ev.isCurrent && ev.canMarkStale,
-            canEdit: ev.isCurrent && ev.canEdit,
+            recordRevision: item.capturedRevision ?? null,
+            canMarkStale:
+              item.capturedRevision !== undefined &&
+              ev.isCurrent &&
+              ev.canMarkStale,
+            canEdit:
+              item.capturedRevision !== undefined && ev.isCurrent && ev.canEdit,
             canForget: false,
             canDismiss: item.canDismiss && blockCanDismiss,
           });
@@ -1958,10 +1952,9 @@ async function evaluateSnapshotBlocksForViewer(
             itemKey: item.itemKey,
             scope: "project",
             masked: false,
-            title: item.legacy
-              ? item.fallbackTitle || ev.title
-              : item.fallbackTitle,
-            excerpt: item.legacy ? ev.excerpt : item.fallbackExcerpt,
+            title: item.fallbackTitle,
+            excerpt: item.fallbackExcerpt,
+            ...(item.legacy ? { capturedText: false as const } : {}),
             statusBadge: "active",
             sourceHref: ev.sourceHref,
             recordId: null,
@@ -1998,8 +1991,8 @@ async function evaluateSnapshotBlocksForViewer(
             itemKey: item.itemKey,
             scope: "personal",
             masked: false,
-            title: item.fallbackTitle || ev.title,
-            excerpt: item.fallbackExcerpt || ev.excerpt,
+            title: item.fallbackTitle,
+            excerpt: item.fallbackExcerpt,
             statusBadge: "note",
             sourceHref: null,
             recordId: ev.recordId,
@@ -2046,6 +2039,10 @@ async function evaluateSnapshotBlocksForViewer(
     }
 
     blocks.push({
+      evidenceKind: block.evidenceKind,
+      ...(block.originalMessageUnrecorded
+        ? { originalMessageUnrecorded: true as const }
+        : {}),
       snapshotId: block.id,
       surface: block.surface,
       nodeAttemptId: block.nodeAttemptId,
@@ -2127,59 +2124,46 @@ export async function loadInjectedMemoryForViewer(
   });
 }
 
-/** Resolve stable message anchors before loading the current page’s authorized evidence. */
+export type TranscriptMemory = Readonly<{
+  injectedMemory: InjectedMemoryBlock | null;
+  additionalInjectedMemory?: readonly InjectedMemoryBlock[];
+}>;
+
+/** Resolve only receipts belonging to the actual user prompt on this page. */
 export async function loadTranscriptMemoryForViewer(
   tx: SqlTransaction,
   viewerId: string,
   runId: string,
-  page: readonly { id: string; nodeAttemptId: string | null }[],
-): Promise<Map<string, InjectedMemoryBlock>> {
-  if (!page.length) return new Map();
-  const attempts = [...new Set(page.map((row) => row.nodeAttemptId))];
-  const attemptValues = sql.join(
-    attempts.map((id) => sql`(${id}::text)`),
-    sql`,`,
-  );
+  page: readonly { id: string }[],
+): Promise<Map<string, TranscriptMemory>> {
+  const result = new Map<string, TranscriptMemory>();
+
+  if (!page.length) return result;
   const brain = await isBrainSchemaApplied(tx);
   const { rows } = await tx.execute(sql`
-    WITH attempts(id) AS (VALUES ${attemptValues}),
-    blocks AS (
-      ${
-        brain
-          ? sql`SELECT id, node_attempt_id, created_at, false AS manifest
-        FROM brain_snapshots WHERE run_id = ${runId}
-        UNION ALL`
-          : sql``
-      }
-      SELECT id, node_attempt_id, created_at, true AS manifest
-      FROM agent_memory_injections WHERE run_id = ${runId}
-        AND application_state = 'applied' AND application_receipt_id IS NOT NULL
-        AND (index_note_id IS NOT NULL OR jsonb_array_length(tree->'references') > 0)
-    ),
-    ranked AS (
-      SELECT blocks.*, row_number() OVER (
-        PARTITION BY node_attempt_id ORDER BY manifest, created_at, blocks.id
-      ) AS position
-      FROM blocks JOIN attempts a ON blocks.node_attempt_id IS NOT DISTINCT FROM a.id
-    ),
-    counts AS (SELECT node_attempt_id, count(*) AS total FROM ranked GROUP BY node_attempt_id)
-    SELECT r.id, r.manifest, m.id AS message_id
-    FROM counts c CROSS JOIN LATERAL (
-      SELECT id, row_number() OVER (ORDER BY priority, horizon, dispatch, created, sequence, id) AS position
-      FROM (
-        SELECT id, sequence,
-          CASE role WHEN 'assistant' THEN 0 WHEN 'user' THEN 1 ELSE 2 END AS priority,
-          CASE WHEN c.node_attempt_id IS NOT NULL THEN coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint END AS horizon,
-          CASE WHEN c.node_attempt_id IS NOT NULL THEN prompt_dispatch_key IS NOT NULL END AS dispatch,
-          CASE WHEN c.node_attempt_id IS NULL THEN created_at END AS created
-        FROM run_messages WHERE run_id = ${runId}
-          AND node_attempt_id IS NOT DISTINCT FROM c.node_attempt_id
-        ORDER BY priority, horizon, dispatch, created, sequence, id LIMIT c.total
-      ) candidates
-    ) m JOIN ranked r ON r.node_attempt_id IS NOT DISTINCT FROM c.node_attempt_id AND r.position = m.position
-    WHERE m.id IN (${inListSql(page.map((row) => row.id))})
+    WITH prompts AS (
+      SELECT id, node_attempt_id, prompt_dispatch_key FROM run_messages
+      WHERE run_id = ${runId} AND role = 'user' AND prompt_dispatch_key IS NOT NULL
+        AND id = ANY(${sql.param(page.map((m) => m.id))}::text[])
+    )
+    ${
+      brain
+        ? sql`SELECT s.id, false AS manifest, m.id AS message_id
+      FROM prompts m JOIN brain_snapshot_dispatches d USING (prompt_dispatch_key)
+      JOIN brain_snapshots s ON s.id = d.snapshot_id AND s.run_id = ${runId}
+        AND s.node_attempt_id IS NOT DISTINCT FROM m.node_attempt_id AND s.trigger = 'ambient'
+      UNION ALL`
+        : sql``
+    }
+    SELECT i.id, true AS manifest, m.id AS message_id
+    FROM agent_memory_injections i
+    JOIN (${vaultReceiptCommand}) ON c.id = i.application_receipt_id AND c.run_id = i.run_id
+    JOIN prompts m ON ${vaultReceiptPrompt}
+    WHERE i.run_id = ${runId} AND i.application_state = 'applied'
+    ORDER BY manifest, id
   `);
-  if (!rows.length) return new Map();
+
+  if (!rows.length) return result;
   const snapshots = rows.filter((r) => !r.manifest).map((r) => String(r.id));
   const manifests = rows.filter((r) => r.manifest).map((r) => String(r.id));
   const viewer = await loadActiveUserInTx(tx, viewerId);
@@ -2199,15 +2183,32 @@ export async function loadTranscriptMemoryForViewer(
     ...ambient,
     ...vault,
   ]);
-  const messageByBlock = new Map(
-    rows.map((row) => [
+  const byId = new Map(blocks.map((b) => [b.snapshotId, b]));
+
+  for (const row of rows) {
+    const block = byId.get(
       row.manifest ? `injection:${row.id}` : String(row.id),
-      String(row.message_id),
-    ]),
-  );
-  return new Map(
-    blocks.map((block) => [messageByBlock.get(block.snapshotId)!, block]),
-  );
+    );
+
+    if (!block) continue;
+    const messageId = String(row.message_id);
+    const prior = result.get(messageId);
+
+    result.set(
+      messageId,
+      prior
+        ? {
+            injectedMemory: prior.injectedMemory,
+            additionalInjectedMemory: [
+              ...(prior.additionalInjectedMemory ?? []),
+              block,
+            ],
+          }
+        : { injectedMemory: block },
+    );
+  }
+
+  return result;
 }
 
 export async function loadRunInjectedMemoryForViewer(

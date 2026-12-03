@@ -752,6 +752,14 @@ describe("Task 18: 5-surface InjectedMemoryDisclosure & Company Transcript Auth"
       )
     `);
 
+    await database.db.execute(sql`
+      UPDATE run_messages SET prompt_dispatch_key = ${`dispatch:flow_node_attempt:node:${attemptId}:0`}
+      WHERE run_id = ${flowRunId} AND role = 'user'
+    `);
+    await database.db.execute(sql`
+      INSERT INTO brain_snapshot_dispatches (snapshot_id, prompt_dispatch_key)
+      VALUES (${flowSnapId}, ${`dispatch:flow_node_attempt:node:${attemptId}:0`})
+    `);
     const flowPage = await readTranscriptPage(memberId, flowRunId, {
       node: "implement",
       limit: "20",
@@ -761,7 +769,8 @@ describe("Task 18: 5-surface InjectedMemoryDisclosure & Company Transcript Auth"
     expect(flowPage.messages).toHaveLength(2);
     expect(flowPage.messages[0]!.attemptId).toBe(attemptId);
     expect(flowPage.messages[1]!.attemptId).toBe(attemptId);
-    expect(flowPage.messages[1]!.injectedMemory).toMatchObject({
+    expect(flowPage.messages[1]!.injectedMemory).toBeNull();
+    expect(flowPage.messages[0]!.injectedMemory).toMatchObject({
       snapshotId: flowSnapId,
       nodeAttemptId: attemptId,
     });
@@ -997,7 +1006,7 @@ Inspect the target stand carefully.
 
     await database.db.execute(sql`
       INSERT INTO run_messages (id, run_id, node_attempt_id, sequence, role, content, supervisor_event_id)
-      VALUES (${randomUUID()}, ${companyRunId}, NULL, 1, 'assistant', 'Company audit reply', '1')
+      VALUES (${randomUUID()}, ${companyRunId}, NULL, 1, 'user', 'Company audit prompt', '1')
     `);
 
     const companySnapId = randomUUID();
@@ -1031,6 +1040,14 @@ Inspect the target stand carefully.
       mustChangePassword: false,
     };
 
+    const companyDispatchKey = `agent_turn:initial:${randomUUID()}:1`;
+
+    await database.db.execute(sql`
+      UPDATE run_messages SET prompt_dispatch_key = ${companyDispatchKey} WHERE run_id = ${companyRunId} AND role = 'user'
+    `);
+    await database.db.execute(sql`
+      INSERT INTO brain_snapshot_dispatches(snapshot_id, prompt_dispatch_key) VALUES (${companySnapId}, ${companyDispatchKey})
+    `);
     // Non-paged legacy endpoint: previously crashed on requireProjectAction(null, "readRepoFiles")!
     const coRes = await getRunTranscriptRoute(
       new NextRequest(`http://localhost/api/runs/${companyRunId}/transcript`),
@@ -1387,7 +1404,7 @@ Inspect the target stand carefully.
     expect(restrictedPaged.status).toBe(409);
   });
 
-  it("Surface 4c (Paging Budget & Anchor Consistency): avoids double-counting blockBytes and keeps multi-snapshot forward/reverse paging consistent with mapInjectedMemoryAnchors", async () => {
+  it("Surface 4c (Paging Budget & Anchor Consistency): avoids double-counting blockBytes and keeps multi-snapshot forward/reverse paging on their originating prompts", async () => {
     const memberId = await seedActiveUser(database.db, { role: "member" });
     const project = await seedProjectRow(database.db);
 
@@ -1464,7 +1481,7 @@ Inspect the target stand carefully.
     `);
     await database.db.execute(sql`
       INSERT INTO run_messages (id, run_id, node_attempt_id, sequence, role, content, supervisor_event_id)
-      VALUES (${randomUUID()}, ${singleRunId}, ${singleAttemptId}, 1, 'assistant', ${"a".repeat(335_000)}, '1')
+      VALUES (${randomUUID()}, ${singleRunId}, ${singleAttemptId}, 1, 'user', ${"a".repeat(335_000)}, '1')
     `);
     const singleSnapId = randomUUID();
 
@@ -1481,6 +1498,12 @@ Inspect the target stand carefully.
       )
     `);
 
+    await database.db.execute(sql`
+      UPDATE run_messages SET prompt_dispatch_key = ${`dispatch:flow_node_attempt:node:${singleAttemptId}:0`} WHERE run_id = ${singleRunId}
+    `);
+    await database.db.execute(sql`
+      INSERT INTO brain_snapshot_dispatches(snapshot_id, prompt_dispatch_key) VALUES (${singleSnapId}, ${`dispatch:flow_node_attempt:node:${singleAttemptId}:0`})
+    `);
     const singlePage = await readTranscriptPage(memberId, singleRunId, {
       node: "implement",
       limit: "20",
@@ -1493,7 +1516,7 @@ Inspect the target stand carefully.
     );
 
     // 2. Multi-snapshot reverse & forward paging:
-    //    M0 (user, 200 B, seq 1), M1 (assistant, 355,000 B, seq 2), M2 (user, 200 B, seq 3)
+    //    M0 (prompt, 200 B, seq 1), M1 (prompt, 355,000 B, seq 2), M2 (reply, 200 B, seq 3)
     //    with B0 (~400 B, earlier) and B1 (~40,000 B, later) on the same attempt.
     const multiRunId = await seedRun(database.db, {
       projectId: project.id,
@@ -1518,8 +1541,8 @@ Inspect the target stand carefully.
       INSERT INTO run_messages (id, run_id, node_attempt_id, sequence, role, content, supervisor_event_id)
       VALUES
         (${m0Id}, ${multiRunId}, ${multiAttemptId}, 1, 'user', ${"0".repeat(200)}, '1'),
-        (${m1Id}, ${multiRunId}, ${multiAttemptId}, 2, 'assistant', ${"m".repeat(355_000)}, '2'),
-        (${m2Id}, ${multiRunId}, ${multiAttemptId}, 3, 'user', ${"u".repeat(200)}, '3')
+        (${m1Id}, ${multiRunId}, ${multiAttemptId}, 2, 'user', ${"m".repeat(355_000)}, '2'),
+        (${m2Id}, ${multiRunId}, ${multiAttemptId}, 3, 'assistant', ${"u".repeat(200)}, '3')
     `);
 
     const b0Id = randomUUID();
@@ -1556,8 +1579,20 @@ Inspect the target stand carefully.
       )
     `);
 
-    // The earliest assistant and earliest user keep their respective disclosures
-    // in forward, backward, and anchor windows, regardless of the page budget.
+    // A subsequent assistant reply cannot acquire either prompt's disclosure.
+    for (const [ordinal, messageId, snapshotId] of [
+      [0, m0Id, b1Id],
+      [1, m1Id, b0Id],
+    ] as const) {
+      const key = `dispatch:flow_node_attempt:node:${multiAttemptId}:${ordinal}`;
+
+      await database.db.execute(
+        sql`UPDATE run_messages SET prompt_dispatch_key=${key} WHERE id=${messageId}`,
+      );
+      await database.db.execute(
+        sql`INSERT INTO brain_snapshot_dispatches(snapshot_id,prompt_dispatch_key) VALUES (${snapshotId},${key})`,
+      );
+    }
     const reverse = await readTranscriptPage(memberId, multiRunId, {
       node: "implement",
       limit: "20",

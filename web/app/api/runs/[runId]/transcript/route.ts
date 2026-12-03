@@ -9,7 +9,7 @@ import { peekQuery, peekResponse, parsePeekRunId } from "@/lib/runs/peek-http";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
-import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
+import { loadTranscriptMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
@@ -24,7 +24,6 @@ import {
 import {
   getAgentRunTranscript,
   getRunNodeTranscript,
-  mapInjectedMemoryAnchors,
   projectRunTranscript,
 } from "@/lib/runs/run-transcript-projector";
 
@@ -227,18 +226,13 @@ export async function GET(
     if (!nodeId) {
       const transcript = await getAgentRunTranscript(runId);
 
-      const blocks =
-        transcript.messages.length > 0
-          ? await loadInjectedMemoryForViewer(getDb(), user.id, {
-              kind: "run",
-              runId,
-            })
-          : [];
       const withAttemptId = transcript.messages.map((m) => ({
         ...m,
         attemptId: m.attemptId ?? null,
       }));
-      const memoryByMessageId = mapInjectedMemoryAnchors(withAttemptId, blocks);
+      const memoryByMessageId = await getDb().transaction((tx) =>
+        loadTranscriptMemoryForViewer(tx, user.id, runId, withAttemptId),
+      );
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
       await authorizeScratchRead?.();
@@ -248,7 +242,7 @@ export async function GET(
           runId,
           scope: "agent",
           hasCompanyOwner,
-          snapshotBlocks: blocks.length,
+          messagesWithMemory: memoryByMessageId.size,
         },
         "[TranscriptRoute.get] loaded whole-run transcript",
       );
@@ -256,7 +250,7 @@ export async function GET(
       return NextResponse.json({
         messages: withAttemptId.map((m) => ({
           ...m,
-          injectedMemory: memoryByMessageId.get(m.id) ?? null,
+          ...(memoryByMessageId.get(m.id) ?? { injectedMemory: null }),
         })),
         usage: transcript.usage,
       });
@@ -289,25 +283,13 @@ export async function GET(
     const transcript = await getRunNodeTranscript(runId, nodeId);
 
     const rawMessages = transcript?.messages ?? [];
-    const blocks =
-      rawMessages.length > 0
-        ? await loadInjectedMemoryForViewer(
-            getDb(),
-            user.id,
-            transcript?.attemptId
-              ? {
-                  kind: "node_attempts",
-                  runId,
-                  attemptIds: [transcript.attemptId],
-                }
-              : { kind: "run", runId },
-          )
-        : [];
     const withAttemptId = rawMessages.map((m) => ({
       ...m,
       attemptId: m.attemptId ?? transcript?.attemptId ?? null,
     }));
-    const memoryByMessageId = mapInjectedMemoryAnchors(withAttemptId, blocks);
+    const memoryByMessageId = await getDb().transaction((tx) =>
+      loadTranscriptMemoryForViewer(tx, user.id, runId, withAttemptId),
+    );
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
     await authorizeScratchRead?.();
@@ -317,7 +299,7 @@ export async function GET(
         runId,
         scope: "node",
         hasCompanyOwner,
-        snapshotBlocks: blocks.length,
+        messagesWithMemory: memoryByMessageId.size,
       },
       "[TranscriptRoute.get] loaded node transcript",
     );
@@ -327,7 +309,7 @@ export async function GET(
       incompatibility: null,
       messages: withAttemptId.map((m) => ({
         ...m,
-        injectedMemory: memoryByMessageId.get(m.id) ?? null,
+        ...(memoryByMessageId.get(m.id) ?? { injectedMemory: null }),
       })),
       usage: transcript?.usage ?? null,
     });

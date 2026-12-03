@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { directKnowledgeOwnerChoices } from "@/lib/brain/knowledge-owner-selection";
 import { DirectKnowledgeEditor } from "@/components/brain/direct-knowledge-editor";
+import { KnowledgeRecordActions } from "@/components/brain/knowledge-decision-controls";
 
 const mockPush = vi.fn();
 const mockRefresh = vi.fn();
@@ -308,6 +309,65 @@ it("submits PATCH /api/knowledge/[recordId] in edit mode and branches errors on 
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(
       "directEditor.errorHumanOnly",
     );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("keeps a pending edit open and retries the same delivery after losing the response", async () => {
+  const delivery = Promise.withResolvers<Response>();
+
+  fetchMock
+    .mockReturnValueOnce(delivery.promise)
+    .mockResolvedValueOnce(Response.json(existingRecord));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+
+  document.body.append(host);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(KnowledgeRecordActions, {
+          record: existingRecord,
+          canEdit: true,
+          canToggleFreshness: false,
+        }),
+      ),
+    );
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="record-edit-btn"]')!
+        .click(),
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const reason = dialog.querySelector<HTMLInputElement>(
+      'input[name="reason"]',
+    )!;
+
+    change(reason, "Clarify the observed limits");
+    await submit(dialog);
+    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    const close = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="cancel"]',
+    )!;
+
+    expect(close.disabled).toBe(true);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      close.click();
+    });
+    expect(dialog.isConnected).toBe(true);
+    await act(async () => delivery.reject(new TypeError("Connection lost")));
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+      "errorUnknown",
+    );
+    expect(reason.value).toBe("Clarify the observed limits");
+    expect(close.disabled).toBe(false);
+    await submit(dialog);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+    expect(mockRefresh).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     host.remove();

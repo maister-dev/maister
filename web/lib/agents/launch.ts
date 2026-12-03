@@ -69,7 +69,11 @@ import {
 } from "./steering";
 import { claimAgentMessage } from "./turn-claim";
 import { OWNED_TURN_VARIANTS } from "./turn-variants";
-import { admitAgentGenerationTurn, resumeVariantFor } from "./generation-turn";
+import {
+  admitAgentGenerationTurn,
+  agentPromptDispatchKey,
+  resumeVariantFor,
+} from "./generation-turn";
 import {
   parkClaimedAgentTurnForHostPressure,
   settleAgentCreateFailure,
@@ -307,7 +311,12 @@ import {
   resolveAmbientMemoryEnabled,
   resolveLaunchBrainContext,
 } from "@/lib/brain/ambient-config";
-import { assembleAmbientMemoryContext } from "@/lib/brain/ambient-context";
+import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
+import {
+  assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+  type AmbientMemoryBundle,
+} from "@/lib/brain/ambient-context";
 import {
   assertNativeRunKnowledgeInputs,
   assertNativeRunKnowledgeInputsInTransaction,
@@ -3646,7 +3655,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
   companyContext: Awaited<
     ReturnType<typeof loadCompanyAgentSessionContext>
   > | null;
-}): Promise<string | null> {
+}): Promise<AmbientMemoryBundle | null> {
   const { db, runId, run, projectSlug, companyContext } = args;
 
   if (companyContext) {
@@ -3682,11 +3691,19 @@ async function resolveStandaloneAgentAmbientBlock(args: {
       "[AgentLaunch.ambient] company standalone agent ambient context resolved",
     );
 
-    return bundle && bundle.promptBlock.length > 0 ? bundle.promptBlock : null;
+    return bundle?.promptBlock ? bundle : null;
   }
 
-  if (!run.projectId || !run.agentId) return null;
+  if (!run.projectId) return null;
 
+  const anchor = { surface: "agent" as const, projectId: run.projectId, runId };
+  const queryText = await buildProjectAgentAmbientQuery(db, run);
+
+  if (!run.agentId) {
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
+
+    return null;
+  }
   const policy = await resolveAmbientMemoryEnabled(db, {
     projectId: run.projectId,
     runOverride: run.brainContext ?? null,
@@ -3703,6 +3720,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
       "[AgentLaunch.ambient] skipped project standalone agent ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
     return null;
   }
 
@@ -3728,10 +3746,9 @@ async function resolveStandaloneAgentAmbientBlock(args: {
       "[AgentLaunch.ambient] skipped project standalone agent ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
     return null;
   }
-
-  const queryText = await buildProjectAgentAmbientQuery(db, run);
 
   if (queryText.length === 0) {
     log.debug(
@@ -3744,6 +3761,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
       "[AgentLaunch.ambient] skipped project standalone agent ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
     return null;
   }
 
@@ -3759,11 +3777,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
 
   const bundle = await assembleAmbientMemoryContext({
     db,
-    anchor: {
-      surface: "agent",
-      projectId: run.projectId,
-      runId,
-    },
+    anchor,
     actor: {
       type: "agent",
       id: run.agentId,
@@ -3810,7 +3824,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
     "[AgentLaunch.ambient] project standalone agent ambient context resolved",
   );
 
-  return bundle.promptBlock.length > 0 ? bundle.promptBlock : null;
+  return bundle.promptBlock ? bundle : null;
 }
 
 type ConsensusDraftPayload = {
@@ -6286,7 +6300,7 @@ async function driveAgentSession(
           },
           "project agent persona resolved",
         );
-      const ambientBlock =
+      const ambient =
         overridePrompt === undefined && !run.acpSessionId && !agentTurn
           ? await resolveStandaloneAgentAmbientBlock({
               db: _db,
@@ -6300,7 +6314,7 @@ async function driveAgentSession(
         ? [
             buildCompanyAgentPrompt(companyContext),
             installationMemory,
-            ambientBlock,
+            ambient?.promptBlock,
           ]
             .filter(Boolean)
             .join("\n\n")
@@ -6310,7 +6324,7 @@ async function driveAgentSession(
             run,
             memory?.legacy,
             memory?.vault,
-            ambientBlock,
+            ambient?.promptBlock,
           );
       const selectedPrompt =
         overridePrompt === undefined
@@ -6586,12 +6600,22 @@ async function driveAgentSession(
               projectEventSource.scratchRunId,
             );
 
-          return admitAgentGenerationTurn(tx, {
+          const admitted = await admitAgentGenerationTurn(tx, {
             runId,
             assignmentId: execution.client.assignment.id,
             variant: ownedVariant,
             prompt,
           });
+
+          if (ambient?.snapshotId)
+            await bindAmbientSnapshotToDispatch(
+              tx,
+              runId,
+              ambient.snapshotId,
+              agentPromptDispatchKey(admitted),
+            );
+
+          return admitted;
         });
       }
       const ownedTurn = agentTurn;

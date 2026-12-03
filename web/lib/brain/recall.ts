@@ -21,6 +21,7 @@ import {
   type RecallRanker,
 } from "./recall-ranker";
 
+import { truncateUtf16 } from "@/lib/utf8";
 import { getDb } from "@/lib/db/client";
 
 const log = pino({
@@ -125,6 +126,31 @@ export async function recall(
 
 export function queryHash(query: string): string {
   return sha256(query);
+}
+
+/** Preserve the excerpt that was returned by the explicit tool lookup. */
+export function captureRecallResult(
+  hit: RankedBrainItem,
+): BrainSnapshotReturnedItem {
+  if (hit.tier === "owned")
+    return {
+      tier: "owned",
+      itemId: hit.itemId,
+      score: hit.score,
+      captured: {
+        revision: hit.revision,
+        title: hit.title,
+        excerpt: truncateUtf16(hit.content, 600),
+      },
+    };
+
+  return {
+    tier: "indexed",
+    chunkId: hit.chunkId,
+    score: hit.score,
+    pointer: hit.pointer,
+    captured: { title: hit.title, excerpt: truncateUtf16(hit.preview, 600) },
+  };
 }
 
 export interface SnapshotInput {

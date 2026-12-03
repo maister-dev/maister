@@ -47,7 +47,12 @@ import {
   resolveAmbientMemoryEnabled,
   resolveLaunchBrainContext,
 } from "@/lib/brain/ambient-config";
-import { assembleAmbientMemoryContext } from "@/lib/brain/ambient-context";
+import {
+  assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+  type AssembleAmbientContextInput,
+} from "@/lib/brain/ambient-context";
+import { replayConflict } from "@/lib/brain/ambient-evidence";
 import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
 import { HYBRID_RANKER_VERSION } from "@/lib/brain/hybrid-search";
 import {
@@ -291,9 +296,18 @@ async function assembleScratchAmbientContext(args: {
   persistSnapshot: boolean;
 }): Promise<AmbientMemoryBundle | null> {
   const trimmed = args.queryText.trim();
+  const anchor = {
+    surface: "scratch" as const,
+    projectId: args.projectId,
+    runId: args.runId,
+    scratchMessageId: args.scratchMessageId,
+    scratchTurnSeq: args.scratchTurnSeq,
+  };
 
-  if (trimmed.length === 0 || !args.userId) return null;
-  if (typeof (args.db as { execute?: unknown }).execute !== "function") {
+  if (typeof (args.db as { execute?: unknown }).execute !== "function")
+    return null;
+  if (!trimmed || !args.userId) {
+    await assertAmbientDeliveryCanBeOmitted(args.db, anchor, trimmed);
     return null;
   }
 
@@ -313,6 +327,7 @@ async function assembleScratchAmbientContext(args: {
       "[ScratchService.ambient] skipped scratch ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(args.db, anchor, trimmed);
     return null;
   }
 
@@ -328,22 +343,14 @@ async function assembleScratchAmbientContext(args: {
       "[ScratchService.ambient] skipped scratch ambient context",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(args.db, anchor, trimmed);
     return null;
   }
 
-  const actorId = args.userId ?? args.runId;
-  const bundle = await assembleAmbientMemoryContext({
+  const input: AssembleAmbientContextInput = {
     db: args.db,
-    anchor: {
-      surface: "scratch",
-      projectId: args.projectId,
-      runId: args.runId,
-      scratchMessageId: args.scratchMessageId,
-      scratchTurnSeq: args.scratchTurnSeq,
-    },
-    actor: args.userId
-      ? { type: "user", id: args.userId, userId: args.userId }
-      : { type: "system", id: actorId },
+    anchor,
+    actor: { type: "user", id: args.userId, userId: args.userId },
     queryText: trimmed,
     ...(args.projectId
       ? {
@@ -357,7 +364,8 @@ async function assembleScratchAmbientContext(args: {
       : {}),
     ...(companyId ? { companyScope: { companyId } } : {}),
     persistSnapshot: false,
-  });
+  };
+  const bundle = await assembleAmbientMemoryContext(input);
 
   if (args.persistSnapshot && bundle.facts.length > 0) {
     const snapshotId = await args.db.transaction((tx: Db) =>
@@ -418,6 +426,7 @@ async function persistScratchAmbientSnapshotInTx(
   if (!Array.isArray(existing)) throw unavailableKnowledgeReference();
   const merged = [...existing, ...sources];
   if (
+    !bundle.snapshotId &&
     merged.length > 256 &&
     new Set(merged.map((source) => canonicalCommandJson(source))).size > 256
   ) {
@@ -433,7 +442,8 @@ async function persistScratchAmbientSnapshotInTx(
       { kind: "user", userId: args.userId },
       merged,
     );
-    if (checked.visited.length > 256) {
+
+    if (!bundle.snapshotId && checked.visited.length > 256) {
       log.info(
         { runId: args.runId, reason: "knowledge_reference_budget_exceeded" },
         "Scratch omitted new ambient memory at the source limit",
@@ -445,6 +455,7 @@ async function persistScratchAmbientSnapshotInTx(
       isMaisterError(error) &&
       error.details?.reason === "knowledge_reference_budget_exceeded"
     ) {
+      if (bundle.snapshotId) throw replayConflict();
       log.info(
         { runId: args.runId, reason: error.details.reason },
         "Scratch omitted new ambient memory at the source limit",
@@ -487,10 +498,15 @@ async function persistScratchAmbientSnapshotInTx(
       : (
           await tx.execute(sql`
     SELECT id FROM brain_snapshots WHERE run_id=${args.runId} AND scratch_message_id=${args.scratchMessageId}
-      AND trigger='ambient' AND surface='scratch' AND returned_items=${JSON.stringify(bundle.returnedItems)}::jsonb
+      AND trigger='ambient' AND surface='scratch' AND actor_type='user' AND actor_id=${args.userId}
+      AND project_id IS NOT DISTINCT FROM ${args.projectId} AND query_hash=${bundle.queryHash}
+      AND returned_items=${JSON.stringify(bundle.returnedItems)}::jsonb
   `)
         ).rows[0]?.id;
-  if (typeof snapshotId !== "string") return null;
+
+  if (typeof snapshotId !== "string") {
+    throw replayConflict();
+  }
   await tx.execute(sql`
     UPDATE scratch_runs SET ambient_sources = (
       SELECT jsonb_agg(DISTINCT source ORDER BY source) FROM jsonb_array_elements(

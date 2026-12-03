@@ -413,12 +413,14 @@ it("enforces source_restrictions including cross-project and restricted record g
     selector: "open.md#1",
     sourceVersion: "vOpen",
     content: "open witness",
+    capturedAt: "2026-12-01T01:00:00Z",
   });
   const restrictedByProject = await seedWitness({
     owner: { kind: "project", projectId: projectA.id },
     selector: "proj-c.md#1",
     sourceVersion: "vProjC",
     content: "restricted by project C",
+    capturedAt: "2026-12-01T02:00:00Z",
     restrictions: [
       { kind: "project", projectId: projectA.id },
       { kind: "project", projectId: projectC.id },
@@ -429,10 +431,19 @@ it("enforces source_restrictions including cross-project and restricted record g
     selector: "record.md#1",
     sourceVersion: "vRecord",
     content: "restricted by record grant",
+    capturedAt: "2026-12-01T02:00:00Z",
     restrictions: [
       { kind: "project", projectId: projectA.id },
       { kind: "record", recordId },
     ],
+  });
+  const secondRestrictedProject = await seedWitness({
+    owner: { kind: "project", projectId: projectA.id },
+    selector: "other.md#1",
+    sourceVersion: "vOther",
+    content: "Second observation in project C",
+    capturedAt: "2026-12-01T02:00:00Z",
+    restrictions: [{ kind: "project", projectId: projectC.id }],
   });
 
   const readerVisible = await listKnowledgeWitnesses(
@@ -445,7 +456,7 @@ it("enforces source_restrictions including cross-project and restricted record g
 
   const routeReader = await getWitnessesRoute(
     new NextRequest(
-      `http://localhost/api/knowledge/witnesses?owner=p:${projectA.id}`,
+      `http://localhost/api/knowledge/witnesses?owner=p:${projectA.id}&q=.md%231&limit=1`,
     ),
   );
 
@@ -463,7 +474,12 @@ it("enforces source_restrictions including cross-project and restricted record g
   );
 
   expect(authorizedVisible.map((item) => item.id).sort()).toEqual(
-    [unrestricted.id, restrictedByProject.id, restrictedByRecord.id].sort(),
+    [
+      unrestricted.id,
+      restrictedByProject.id,
+      restrictedByRecord.id,
+      secondRestrictedProject.id,
+    ].sort(),
   );
 });
 

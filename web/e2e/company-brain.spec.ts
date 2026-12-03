@@ -278,10 +278,58 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
         proposalId,
       });
 
-      await page.goto(`/knowledge/reviews?${query}`);
+      const detailPath = `/api/inbox/reviews/brain/${proposalId}`;
+      // Opening the selected review's live stream rechecks authority and replaces the original buttons.
+      const rechecked = page
+        .waitForRequest((request) => {
+          const url = new URL(request.url());
+
+          return (
+            url.pathname === "/api/attention/stream" &&
+            url.searchParams.get("reviewKind") === "brain" &&
+            url.searchParams.get("reviewId") === proposalId
+          );
+        })
+        .then(() =>
+          page.waitForRequest(
+            (request) =>
+              request.method() === "GET" &&
+              new URL(request.url()).pathname === detailPath,
+          ),
+        );
+      const [recheck] = await Promise.all([
+        rechecked,
+        page.goto(`/knowledge/reviews?${query}`),
+      ]);
+      const detail = await recheck.response();
+
+      expect(detail?.ok()).toBe(true);
+      expect(await detail!.json()).toMatchObject({
+        id: proposalId,
+        domainState: "pending",
+        allowed: expect.arrayContaining(["accept"]),
+      });
       const selected = page.getByRole("region", { name: title });
 
-      await selected.getByRole("button", { name: "Accept proposal" }).click();
+      const [settled] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === `${detailPath}/decision`,
+        ),
+        selected.getByRole("button", { name: "Accept proposal" }).click(),
+      ]);
+
+      expect(settled.ok()).toBe(true);
+      expect(await settled.json()).toMatchObject({
+        id: proposalId,
+        domainState: "applied",
+        receiptId: expect.any(String),
+        outcome: {
+          type: "catalog_draft",
+          href: `/projects/${projectSlug}/brain/proposals/${proposalId}/draft`,
+        },
+      });
       await selected
         .getByRole("link", { name: "Unpublished catalog draft" })
         .click();

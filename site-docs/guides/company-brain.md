@@ -3,7 +3,7 @@ title: "Review company and project knowledge"
 description: "Find structured assertions, inspect original evidence, review proposals, and confirm facts under verified permissions."
 ---
 
-Company Brain stores identifiable company and project knowledge. Open **Knowledge** to search assertions and inspect their sources. Company ownership works without a repository, and MAIster manages access apart from ownership. Private agent memory and your personal librarian's memory stay separate.
+Company Brain stores identifiable company and project knowledge. Open **Memory & Knowledge** to search assertions and inspect their sources. Company ownership works without a repository, and MAIster manages access apart from ownership. Private agent memory and your personal librarian's memory stay separate.
 
 ## Prerequisites
 
@@ -32,7 +32,7 @@ A manual Run reads only what both the grant and the launching user permit. A rev
 
 ![Company Brain with search filters and knowledge records](/assets/screens/en/knowledge.png)
 
-Open **Knowledge** and run a text search. Filter by owner, knowledge kind, confirmation state, freshness, or unresolved conflicts. MAIster keeps active filters in the URL across page reloads and browser navigation. Choose **Next page** to load more accessible results.
+Open **Memory & Knowledge** and run a text search. Filter by owner, knowledge kind, confirmation state, freshness, or unresolved conflicts. MAIster keeps active filters in the URL across page reloads and browser navigation. Choose **Next page** to load more accessible results.
 
 Open a record to inspect its stable identity and revision, ownership and visibility, submitting user or agent, originating execution when available, and timestamps. Unknown historical authorship or source applicability stays marked unknown.
 
@@ -49,27 +49,29 @@ A search match or confidence score does not confirm an assertion. Choose **Inspe
 
 ## Propose an addition or correction
 
-Choose **Propose knowledge**, pick the owner, and enter a title, kind, assertion, and basis. You can capture an exact source title and text. That capture saves the submitted bytes and attribution; it does not prove that the assertion is true. If evidence is absent, describe what is missing and note relevant limitations.
+If you have direct editing rights for the owner and record kind, use **Add note** or open the record and choose **Edit**. The dialog stays open while saving. If the request fails, your draft stays available for retry.
+
+Choose **Propose knowledge**, pick the owner, and enter a title, kind, assertion, and basis. Use **Search recent evidence** to find the newest matching witnesses you can read. You can also capture an exact source title and text. That capture saves the submitted bytes and attribution; it does not prove that the assertion is true. If evidence is absent, describe what is missing and note relevant limitations.
 
 For an existing record, choose **Propose correction**. The proposal targets the exact base revision and keeps its original witness references. Check retained limitations and missing-evidence notes before submitting. If another accepted correction advances the record, your base turns stale: inspect the current record and submit a fresh proposal so you preserve a teammate's work.
 
-## Review publication and confirmation separately
+## Publish a proposal and confirm its evidence
 
 Open **Inbox → Knowledge & memory**, or follow the review link from Knowledge, Project Brain, or an agent's Memory tab to view proposals for that source. These optional reviews keep their own counter, and leaving one open lets the Run keep going.
 
-Open a proposal to inspect its changes or evidence. Select one or more rows, then accept or reject them. Knowledge decisions require a reason. Check the outcome of every row. If the source changed, inspect the current revision before deciding again. Accepting a knowledge proposal publishes the record; confirming the assertion takes a second, separate decision.
+Open a proposal to inspect its changes and evidence, then enter a reason. **Accept without confirming** publishes an unconfirmed revision. If you hold both review and confirmation rights and the proposal has an available supporting witness, choose **Accept & Confirm** to publish and confirm that revision in one operation. If the source becomes unavailable before the decision is saved, neither step takes effect. Refresh the proposal and inspect the evidence again.
 
-**Published record** opens the exact accepted revision. **Open current record** resolves the latest head. With confirmation authority, select available supporting witnesses and enter a confirmation reason before choosing **Confirm assertion**. Stale, missing, or unknown source support cannot back a new confirmation. A correction starts unconfirmed even if the previous revision held confirmation.
+**Published record** opens the exact accepted revision. **Open current record** resolves the latest head. With confirmation authority, select available supporting witnesses and enter a confirmation reason before choosing **Confirm assertion**. Stale, missing, or unknown source support cannot back a new confirmation. Choosing **Accept without confirming** for a correction leaves the new revision unconfirmed. Confirmation of the prior revision stays in its history.
 
 Revoking confirmation requires its own decision, a written reason, and a confirmation dialog. Past confirmation history stays tied to its original revision.
 
 ## Review proposals across projects
 
-Open **Knowledge → Awaiting review** and choose an owner and proposal type. **Needs my decision** shows items you can act on. **History** shows finished decisions you still have permission to inspect. A proposal link opens the exact item even when it sits outside the current page.
+Open **Memory & Knowledge → Reviews** and choose an owner and proposal type. **Needs my decision** shows items you can act on. **History** shows finished decisions you still have permission to inspect. A proposal link opens the exact item even when it sits outside the current page.
 
 Inspect the proposed assertion, its base version, and its evidence before deciding. If MAIster reports a conflict, reload the reviewed version; your reason stays in the form. Once the decision succeeds, open the published record or other outcome from its receipt. Use the record's **Revision history** to return to any accessible earlier assertion.
 
-A Project Brain proposal can create a task or an unpublished catalog draft. Accepting a project change proposed from an agent vault records the decision on that proposal. Factual confirmation stays a separate action on a published knowledge revision.
+A Project Brain proposal can create a task or an unpublished catalog draft. Accepting a project change proposed from an agent vault records the decision on that proposal. **Accept & Confirm** applies to structured knowledge proposals.
 
 ## Use evidence in a governed research Flow
 

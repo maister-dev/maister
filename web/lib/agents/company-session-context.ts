@@ -28,7 +28,10 @@ import { scheduledRequestBlock } from "./scheduled-request";
 import { companyReplacementTriggerSource } from "./company-trigger-reservation";
 
 import { resolveAmbientMemoryEnabled } from "@/lib/brain/ambient-config";
-import { assembleAmbientMemoryContext } from "@/lib/brain/ambient-context";
+import {
+  assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+} from "@/lib/brain/ambient-context";
 import { MAX_QUERY_CHARS } from "@/lib/brain/hybrid-search";
 import {
   assertNativeRunKnowledgeInputsInTransaction,
@@ -331,6 +334,7 @@ export async function assembleCompanySpecialistAmbientContext(args: {
   agentId: string;
   userId: string | null;
   brainContext: boolean | null;
+  promptDispatchKey?: string;
   objectiveInput: {
     objective?: string | null;
     expectedOutcome?: string | null;
@@ -338,6 +342,25 @@ export async function assembleCompanySpecialistAmbientContext(args: {
     input?: unknown;
   };
 }): Promise<AmbientMemoryBundle | null> {
+  const queryText = buildCompanyAmbientQuery({
+    objective: args.objectiveInput.objective,
+    expectedOutcome: args.objectiveInput.expectedOutcome,
+    targetIds: args.objectiveInput.targetIds,
+    input: args.objectiveInput.input,
+  });
+
+  const anchor = args.nodeAttemptId
+    ? {
+        surface: "company_flow" as const,
+        companyId: args.companyId,
+        runId: args.runId,
+        nodeAttemptId: args.nodeAttemptId,
+      }
+    : {
+        surface: "company_agent" as const,
+        companyId: args.companyId,
+        runId: args.runId,
+      };
   const policy = await resolveAmbientMemoryEnabled(args.db, {
     projectId: null,
     runOverride: args.brainContext,
@@ -354,15 +377,14 @@ export async function assembleCompanySpecialistAmbientContext(args: {
       "[CompanySessionContext.ambient] ambient memory skipped",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(
+      args.db,
+      anchor,
+      queryText,
+      args.promptDispatchKey,
+    );
     return null;
   }
-
-  const queryText = buildCompanyAmbientQuery({
-    objective: args.objectiveInput.objective,
-    expectedOutcome: args.objectiveInput.expectedOutcome,
-    targetIds: args.objectiveInput.targetIds,
-    input: args.objectiveInput.input,
-  });
 
   if (queryText.length === 0) {
     log.debug(
@@ -375,23 +397,19 @@ export async function assembleCompanySpecialistAmbientContext(args: {
       "[CompanySessionContext.ambient] ambient memory skipped",
     );
 
+    await assertAmbientDeliveryCanBeOmitted(
+      args.db,
+      anchor,
+      queryText,
+      args.promptDispatchKey,
+    );
     return null;
   }
 
   const bundle = await assembleAmbientMemoryContext({
     db: args.db,
-    anchor: args.nodeAttemptId
-      ? {
-          surface: "company_flow",
-          companyId: args.companyId,
-          runId: args.runId,
-          nodeAttemptId: args.nodeAttemptId,
-        }
-      : {
-          surface: "company_agent",
-          companyId: args.companyId,
-          runId: args.runId,
-        },
+    anchor,
+    promptDispatchKey: args.promptDispatchKey,
     actor: {
       type: "agent",
       id: args.agentId,

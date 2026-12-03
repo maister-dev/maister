@@ -178,8 +178,9 @@ export function rankedKnowledgeCte(
   const normalized = normalizeSearchQuery(input.q);
   const tsQuery = buildMultilingualTsQuerySql(normalized);
   const activeLegs: HybridLegName[] = [];
+  const neighborLimit = Math.max(input.limit * 10, 200);
   const noMatches = sql`SELECT NULL::text AS id, 0::float8 AS score WHERE false`;
-  let vectorMatches = noMatches;
+  let vectorMatches = sql`SELECT *, false AS authorized FROM (${noMatches}) empty`;
   let ftsMatches = noMatches;
   let trigramMatches = noMatches;
 
@@ -187,13 +188,50 @@ export function rankedKnowledgeCte(
     activeLegs.push("vector");
     const n = sql.raw(String(embedResult.dimensions));
     const model = sql.raw(`'${embedResult.model.replace(/'/g, "''")}'`);
-    const distance = sql`(e.vector::vector(${n})) <=> ${toVectorLiteral(embedResult.vector)}::vector(${n})`;
+    const queryVector = sql`${toVectorLiteral(embedResult.vector)}::vector(${n})`;
+    const distance = sql`(e.vector::vector(${n})) <=> ${queryVector}`;
+    const fullDistance = sql`(full_scan.vector::vector(${n})) <=> ${queryVector}`;
+
+    // The probe bounds ANN work. Only distinct, current, readable records strictly
+    // inside its distance boundary can establish a complete window. Otherwise
+    // the exact leg keeps denied records, duplicate segments and distance ties
+    // from displacing eligible results before the final LIMIT.
+    const probeSize = neighborLimit * 2 + 1;
+    const probePolicy = knowledgeReadPolicyCte(
+      identity,
+      sql`i.id IN (SELECT id FROM probed_records)`,
+    );
 
     vectorMatches = sql`
-      SELECT i.id, 1 - min(${distance}) AS score
-      FROM brain_embeddings e JOIN brain_items i ON i.id = e.item_id AND i.content_hash = e.content_hash
-      WHERE ${selection} AND e.embedding_model = ${model} AND e.embedding_dimensions = ${n}
-        AND ${distance} <= ${MAX_VECTOR_COSINE_DISTANCE}
+      WITH nearby AS MATERIALIZED (
+        SELECT e.item_id AS id, e.content_hash, ${distance} AS distance
+        FROM brain_embeddings e
+        WHERE e.item_id IS NOT NULL AND e.embedding_model=${model} AND e.embedding_dimensions=${n}
+        ORDER BY ${distance}
+        LIMIT ${probeSize}
+      ), probed_records AS MATERIALIZED (
+        SELECT i.id, min(p.distance) AS distance FROM nearby p
+        JOIN brain_items i ON i.id=p.id AND i.content_hash=p.content_hash
+        WHERE ${selection} AND p.distance<=${MAX_VECTOR_COSINE_DISTANCE}
+        GROUP BY i.id
+      ), authorized_probe AS MATERIALIZED (
+        ${probePolicy} SELECT p.id, p.distance FROM probed_records p JOIN knowledge_readable_records i USING(id)
+      ), complete_window AS (
+        SELECT count(*) >= ${neighborLimit} AS covered FROM authorized_probe
+        WHERE distance < (SELECT max(distance) FROM nearby)
+      )
+      SELECT i.id, 1-min(${distance}) AS score, true AS authorized
+      FROM authorized_probe p JOIN brain_items i USING(id)
+      JOIN brain_embeddings e ON e.item_id=i.id AND e.content_hash=i.content_hash
+      WHERE (SELECT covered FROM complete_window)
+        AND e.embedding_model=${model} AND e.embedding_dimensions=${n}
+      GROUP BY i.id
+      UNION ALL
+      SELECT i.id, 1-min(${fullDistance}) AS score, false AS authorized
+      FROM brain_embeddings full_scan JOIN brain_items i ON i.id=full_scan.item_id AND i.content_hash=full_scan.content_hash
+      WHERE NOT (SELECT covered FROM complete_window) AND ${selection}
+        AND full_scan.embedding_model=${model} AND full_scan.embedding_dimensions=${n}
+        AND ${fullDistance}<=${MAX_VECTOR_COSINE_DISTANCE}
       GROUP BY i.id
     `;
   }
@@ -229,14 +267,18 @@ export function rankedKnowledgeCte(
       fts_matches AS MATERIALIZED (${ftsMatches}),
       trigram_matches AS MATERIALIZED (${trigramMatches}),
       matched_ids AS (
-        SELECT id FROM vector_matches UNION SELECT id FROM fts_matches UNION SELECT id FROM trigram_matches
+        SELECT id FROM vector_matches WHERE NOT authorized UNION SELECT id FROM fts_matches UNION SELECT id FROM trigram_matches
       ),
       eligible AS MATERIALIZED (
         ${policy} SELECT i.id, i.created_at,
           to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
         FROM knowledge_readable_records i
+        UNION
+        SELECT i.id, i.created_at,
+          to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+        FROM vector_matches v JOIN brain_items i USING(id) WHERE v.authorized
       ),
-      vec_leg AS (${rank(sql`vector_matches`)} ORDER BY rnk, id DESC LIMIT ${Math.max(input.limit * 10, 200)}),
+      vec_leg AS (${rank(sql`vector_matches`)} ORDER BY rnk, id DESC LIMIT ${neighborLimit}),
       fts_leg AS (${rank(sql`fts_matches`)}),
       trgm_leg AS (${rank(sql`trigram_matches`)}),
       scored AS (
@@ -292,34 +334,52 @@ export async function searchKnowledge(
   input: KnowledgeSearch,
   spaceRead?: SpaceKnowledgeRead,
 ): Promise<KnowledgePage> {
-  const { page } = await searchKnowledgeWithScores(
-    db,
-    principal,
-    input,
+  const { page } = await readKnowledgeSearchPage(db, principal, input, {
+    kind: "disclosed",
     spaceRead,
-  );
+  });
 
   return page;
 }
 
-/** Internal ambient helper returning normalized RRF scores alongside the public page without altering CBKnowledgeSummary. */
-export async function searchKnowledgeWithScores(
-  db: KnowledgeDatabase,
-  principal: KnowledgePrincipal,
-  input: KnowledgeSearch,
-  spaceRead?: SpaceKnowledgeRead,
-  options?: {
-    embedding: EmbedQueryFallbackResult | null;
-    statementTimeoutMs: number;
-  },
-): Promise<{
+type KnowledgeSearchResult = Readonly<{
   page: KnowledgePage;
   scoresById: ReadonlyMap<string, number>;
   restrictionsById: ReadonlyMap<
     string,
     ReturnType<typeof restrictionsForKnowledgeAccess>
   >;
-}> {
+}>;
+
+type AmbientSearchOptions = Readonly<{
+  embedding: EmbedQueryFallbackResult | null;
+  statementTimeoutMs: number;
+}>;
+
+/** Ambient callers capture only facts selected for the delivered prompt. */
+export function findAmbientKnowledgeCandidates(
+  db: KnowledgeDatabase,
+  principal: Extract<KnowledgePrincipal, { kind: "user" | "execution" }>,
+  input: KnowledgeSearch,
+  options?: AmbientSearchOptions,
+): Promise<KnowledgeSearchResult> {
+  return readKnowledgeSearchPage(db, principal, input, {
+    kind: "candidates",
+    options,
+  });
+}
+
+async function readKnowledgeSearchPage(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: KnowledgeSearch,
+  delivery:
+    | { kind: "disclosed"; spaceRead?: SpaceKnowledgeRead }
+    | { kind: "candidates"; options?: AmbientSearchOptions },
+): Promise<KnowledgeSearchResult> {
+  const spaceRead =
+    delivery.kind === "disclosed" ? delivery.spaceRead : undefined;
+  const options = delivery.kind === "candidates" ? delivery.options : undefined;
   const startedAt = Date.now();
   const parsed = knowledgeSearchSchema.safeParse(input);
 
@@ -541,16 +601,19 @@ export async function searchKnowledgeWithScores(
               })
           : null;
 
-      await recordKnowledgeDisclosure(
-        tx,
-        consumer,
-        restrictionsForKnowledgeAccess(access),
-      );
+      if (delivery.kind === "disclosed") {
+        await recordKnowledgeDisclosure(
+          tx,
+          consumer,
+          restrictionsForKnowledgeAccess(access),
+        );
+      }
       if (spaceRead && selected)
         await recordSpaceKnowledgeRead(tx, spaceRead, selected, disclosed);
       log.debug(
         {
           ownerKind: filters.owner?.kind ?? "all",
+          delivery: delivery.kind,
           hasQuery,
           limit: filters.limit,
           retrievalMode,
