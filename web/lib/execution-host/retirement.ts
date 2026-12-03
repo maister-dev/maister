@@ -8,11 +8,13 @@ import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { executionHosts as defaultExecutionHosts } from "./client";
+import { transportForExecutionHost } from "./default-transport";
 import {
   promptReceiptAcceptance,
   settledPromptReceiptReceivedAt,
 } from "./prompt-receipt-acceptance";
 import { TERMINAL_COMMAND_STATES } from "./types";
+import { hostForAssignment } from "./resolver";
 
 import {
   executionCommands,
@@ -44,6 +46,7 @@ export type CommandProtectedReason =
   | "terminal_evidence_missing"
   | "terminal_event_unacked"
   | "run_retained"
+  | "workspace_lifecycle_evidence"
   | "replay_grace"
   | "host_evidence_missing"
   | "host_refused"
@@ -73,6 +76,7 @@ type Candidate = {
   id: string;
   runId: string;
   executionHostId: string;
+  executionAssignmentId: string;
   kind: string;
   ownerKind: string | null;
   assignmentEpoch: number;
@@ -95,6 +99,7 @@ function retirementCandidates(db: Db) {
       id: executionCommands.id,
       runId: executionCommands.runId,
       executionHostId: executionCommands.executionHostId,
+      executionAssignmentId: executionCommands.executionAssignmentId,
       kind: executionCommands.kind,
       ownerKind: executionCommands.ownerKind,
       assignmentEpoch: executionCommands.assignmentEpoch,
@@ -176,6 +181,8 @@ export function classifyCommandRetirement(
   if (!parkedLibrarian && !isTerminalRunStatus(row.runStatus)) {
     return "run_retained";
   }
+  if (["workspace.prepare", "workspace.materialize", "workspace.run", "workspace.cancel"].includes(row.kind))
+    return "workspace_lifecycle_evidence";
   if (row.completedAt.getTime() + opts.graceMs > opts.now.getTime()) {
     return "replay_grace";
   }
@@ -339,8 +346,6 @@ export async function retireEligibleCommands(
     limit: opts.limit ?? RETIREMENT_BATCH_SIZE,
     ...(opts.after ? { after: opts.after } : {}),
   });
-  const admin = hosts.local();
-
   for (const row of candidates) {
     if (isApplicationStopping()) break;
     summary.examined += 1;
@@ -374,7 +379,12 @@ export async function retireEligibleCommands(
     let ack;
 
     try {
-      ack = await admin.retireCommand(row.id, {
+      const host = await hostForAssignment(
+        db,
+        { id: row.executionAssignmentId, executionHostId: row.executionHostId },
+        { logger: log, transport: hosts.transport },
+      );
+      ack = await transportForExecutionHost(host, hosts.transport).retireCommand(row.id, {
         expectedRequestSha256: row.requestSha256,
         expectedPhase: phase,
         assignmentEpoch: row.assignmentEpoch,

@@ -12,6 +12,7 @@ import pino from "pino";
 import { nodePermissionSourceSchema } from "./flow-permission-source";
 import { getHostById } from "./hosts";
 import { hostForSelection } from "./resolver";
+import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import {
   configuredAdditionalExecutionEndpoints,
   configuredSelectedExecutionEndpoint,
@@ -293,7 +294,7 @@ export async function loadCurrentFlowNodeQuestionSession(
 }
 
 /** Current accepted answers for the correlated Run. Callers order them by first acceptance. */
-function eligibleFlowQuestionAnswers() {
+function eligibleFlowQuestionAnswers(db: Pick<Db, "select">) {
   const primary = configuredSelectedExecutionEndpoint();
   const peerKeys = configuredAdditionalExecutionEndpoints().map(
     ({ hostKey }) => hostKey,
@@ -301,19 +302,24 @@ function eligibleFlowQuestionAnswers() {
   const currentPrimary = primary
     ? sql`AND host.host_key=${primary.hostKey}`
     : sql``;
-  const configuredHost = sql`(
+  const addressableHost = sql`(host.kind='outbound' OR (
     (host.transport->>'role' IS DISTINCT FROM 'secondary' ${currentPrimary})
     OR (host.transport->>'role'='secondary' AND host.host_key=ANY(${sql.param(peerKeys)}::text[]))
+  ))`;
+  const ready = sql`(
+    (host.kind='outbound' AND ${hasActiveDeliveryLease(db, sql`host.id`)})
+    OR (host.kind='local_direct' AND host.readiness='ready')
   )`;
 
   return sql`SELECT q.step_id,q.flow_answer_accepted_at,q.id,prior.execution_host_id,
-        host.readiness='ready' AS host_ready FROM hitl_requests q
+        availability.ready AS host_ready FROM hitl_requests q
     JOIN node_attempts n ON n.id=q.flow_node_attempt_id AND n.run_id=q.run_id
     JOIN users u ON u.id=q.flow_answer_user_id
     JOIN execution_assignments prior ON prior.id=n.action_resume->>'sourceAssignmentId' AND prior.run_id=q.run_id
       AND prior.state='released' AND prior.released_reason='checkpointed'
     JOIN execution_hosts host ON host.id=prior.execution_host_id AND host.retired_at IS NULL
-      AND host.readiness_reason IS DISTINCT FROM 'identity_changed' AND ${configuredHost}
+      AND host.readiness_reason IS DISTINCT FROM 'identity_changed' AND ${addressableHost}
+    CROSS JOIN LATERAL (SELECT ${ready} AS ready) availability
     JOIN execution_commands checkpoint ON checkpoint.id=n.action_resume->>'checkpointCommandId'
       AND checkpoint.kind='session.checkpoint' AND checkpoint.state='succeeded' AND checkpoint.run_id=prior.run_id
       AND checkpoint.execution_assignment_id=prior.id AND checkpoint.assignment_epoch=prior.epoch
@@ -324,7 +330,8 @@ function eligibleFlowQuestionAnswers() {
     WHERE q.run_id=${runs.id} AND q.activation_state='active' AND q.responded_at IS NULL AND q.superseded_at IS NULL
       AND q.flow_answer_accepted_at IS NOT NULL AND n.action_resume->>'kind'='node_question'
       AND n.action_resume->>'questionId'=q.id AND n.status='NeedsInput'
-      AND (host.readiness<>'unavailable' OR greatest(q.flow_answer_accepted_at,host.last_seen_at)
+      AND ((host.kind='local_direct' AND host.readiness<>'unavailable') OR availability.ready
+        OR greatest(q.flow_answer_accepted_at,host.last_seen_at)
         > clock_timestamp()-${needsInputIdleTtlHours()} * interval '1 hour')
       AND NOT EXISTS (SELECT 1 FROM node_attempts newer WHERE newer.run_id=n.run_id AND newer.node_id=n.node_id AND newer.attempt>n.attempt)
       AND u.account_status='active' AND NOT u.must_change_password AND
@@ -337,9 +344,9 @@ function hasCurrentFlowQuestionHead(): SQL {
 }
 
 /** An obsolete or unauthorized node answer cannot occupy the first capacity-queue position. */
-export function currentFlowQuestionResumeEligible() {
+export function currentFlowQuestionResumeEligible(db: Pick<Db, "select">) {
   return sql`(NOT ${hasCurrentFlowQuestionHead()} OR EXISTS (
-    ${eligibleFlowQuestionAnswers()} AND q.step_id=${runs.currentStepId} AND host.readiness='ready'))`;
+    ${eligibleFlowQuestionAnswers(db)} AND q.step_id=${runs.currentStepId} AND availability.ready))`;
 }
 
 /** The scheduler may only reassign a question to the host that acknowledged the source checkpoint. */
@@ -352,19 +359,19 @@ export async function loadFlowQuestionCheckpointHost(
   | { kind: "ready"; host: ExecutionHost }
 > {
   const [source] = (
-    await db.execute<{ execution_host_id: string | null }>(sql`
-    SELECT candidate.execution_host_id FROM runs
-    LEFT JOIN LATERAL (${eligibleFlowQuestionAnswers()}
+    await db.execute<{ execution_host_id: string | null; host_ready: boolean | null }>(sql`
+    SELECT candidate.execution_host_id,candidate.host_ready FROM runs
+    LEFT JOIN LATERAL (${eligibleFlowQuestionAnswers(db)}
       AND q.step_id=${runs.currentStepId} ORDER BY q.flow_answer_accepted_at,q.id LIMIT 1) candidate ON true
     WHERE runs.id=${runId} AND ${hasCurrentFlowQuestionHead()}
   `)
   ).rows;
 
   if (!source) return { kind: "not_flow_question" };
-  if (!source.execution_host_id) return { kind: "blocked" };
+  if (!source.execution_host_id || !source.host_ready) return { kind: "blocked" };
   const host = await getHostById(db, source.execution_host_id);
 
-  if (!host || host.retiredAt || host.readiness !== "ready")
+  if (!host || host.retiredAt)
     return { kind: "blocked" };
 
   return { kind: "ready", host };
@@ -386,7 +393,7 @@ export async function refreshFlowQuestionCheckpointHosts(
     WHERE remote.host_key = ANY(${sql.param(keys)}::text[]) AND remote.retired_at IS NULL
       AND remote.updated_at<clock_timestamp()-interval '10 seconds'
       AND EXISTS (SELECT 1 FROM runs WHERE runs.status='NeedsInputIdle'
-        AND EXISTS (${eligibleFlowQuestionAnswers()} AND host.id=remote.id))
+        AND EXISTS (${eligibleFlowQuestionAnswers(db)} AND host.id=remote.id))
     ORDER BY remote.updated_at,remote.id LIMIT 4
   `);
 
@@ -419,12 +426,12 @@ export async function recoverEligibleFlowQuestionHeads(db: Db): Promise<void> {
     queued: boolean;
   }>(sql`WITH replacements AS (
     SELECT runs.id,candidate.step_id FROM runs
-    LEFT JOIN LATERAL (${eligibleFlowQuestionAnswers()}
-      ORDER BY (host.readiness='ready') DESC,q.flow_answer_accepted_at,q.id LIMIT 1) AS candidate ON true
+    LEFT JOIN LATERAL (${eligibleFlowQuestionAnswers(db)}
+      ORDER BY availability.ready DESC,q.flow_answer_accepted_at,q.id LIMIT 1) AS candidate ON true
     WHERE runs.status='NeedsInputIdle' AND ${hasCurrentFlowQuestionHead()} AND (
       (runs.resume_requested_at IS NOT NULL AND (
-        NOT EXISTS (${eligibleFlowQuestionAnswers()} AND q.step_id=${runs.currentStepId})
-        OR (candidate.host_ready AND NOT ${currentFlowQuestionResumeEligible()})
+        NOT EXISTS (${eligibleFlowQuestionAnswers(db)} AND q.step_id=${runs.currentStepId})
+        OR (candidate.host_ready AND NOT ${currentFlowQuestionResumeEligible(db)})
       ))
       OR (runs.resume_requested_at IS NULL AND candidate.step_id IS NOT NULL)
     )

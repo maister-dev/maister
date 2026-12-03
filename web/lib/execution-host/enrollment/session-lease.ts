@@ -2,6 +2,7 @@ import "server-only";
 
 import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
 import type { Db } from "@/lib/execution-host/db";
+import type { SQLWrapper } from "drizzle-orm";
 
 import { createHash, randomUUID, verify } from "node:crypto";
 
@@ -493,11 +494,8 @@ export type ActiveDeliveryLease = Pick<
   | "successorPublicKey"
 >;
 
-export async function readActiveDeliveryLease(
-  db: Db,
-  hostId: string,
-): Promise<ActiveDeliveryLease | undefined> {
-  const [lease] = await db
+function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrapper) {
+  return db
     .select({
       hostId: executionHostDelivery.hostId,
       sessionId: executionHostDelivery.sessionId,
@@ -537,7 +535,18 @@ export async function readActiveDeliveryLease(
         sql`${executionHostDelivery.expiresAt} > statement_timestamp()`,
       ),
     );
+}
+
+export async function readActiveDeliveryLease(
+  db: Db,
+  hostId: string,
+): Promise<ActiveDeliveryLease | undefined> {
+  const [lease] = await activeDeliveryLeases(db, hostId);
   return lease;
+}
+
+export function hasActiveDeliveryLease(db: Pick<Db, "select">, hostId: SQLWrapper) {
+  return sql`EXISTS (${activeDeliveryLeases(db, hostId)})`;
 }
 
 export async function renewWssAttachment(

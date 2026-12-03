@@ -13,7 +13,7 @@ import { expect, it, vi } from "vitest";
 
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
-import { executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
@@ -28,6 +28,7 @@ import { declareExecutionHostLoss } from "@/lib/execution-host/host-loss";
 import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { hostForAssignment } from "@/lib/execution-host/resolver";
 import { releaseStaleAssignments } from "@/lib/execution-host/recovery";
+import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
 import { readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
@@ -322,6 +323,26 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
       await declareExecutionHostRegistryWriter(tx);
       await tx.update(executionHosts).set({ retiredAt: null }).where(eq(executionHosts.id, registered.host.id));
     })).rejects.toMatchObject({ cause: { code: "23514" } });
+
+    await releaseRun(queued);
+    const retirement = await prepare(peer, "peer-retirement");
+    await vi.waitFor(async () => {
+      await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId: retirement.runId });
+      await advanceAddressedWorkspaceAdmission(db, retirement.runId);
+      expect(await checkoutFor(retirement.runId)).toMatchObject({ workspaceMaterializationGeneration: 1 });
+    }, { timeout: 10_000 });
+    await expect(tryStartRun(retirement.runId, { db })).resolves.toMatchObject({ started: true });
+    const client = await createExecutionHosts({ db }).forAssignment({ id: retirement.assignment.id });
+    const opened = await client.createSession({ stepId: "peer-retirement", executor: { agent: "codex", model: "mock" } });
+    await client.deleteSession(opened.hostSessionId);
+    const teardown = (await listCommandsForRun(db, retirement.runId)).find(({ kind }) => kind === "session.delete");
+    if (!teardown) throw new Error("Missing peer session teardown command");
+    await releaseRun(retirement.runId);
+    await db.update(executionCommands)
+      .set({ completedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000) })
+      .where(eq(executionCommands.id, teardown.id));
+    await retireEligibleCommands({ db });
+    expect(await getCommand(db, teardown.id)).toMatchObject({ retiredAt: expect.any(Date) });
 
     await stopRuntimeEventConsumers();
     vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", undefined);

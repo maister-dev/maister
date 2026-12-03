@@ -1115,7 +1115,7 @@ export async function promoteNextPending(
         and(
           eq(runs.status, "NeedsInputIdle"),
           isNotNull(runs.resumeRequestedAt),
-          currentFlowQuestionResumeEligible(),
+          currentFlowQuestionResumeEligible(tx),
           inArray(runs.runKind, POOL_RUN_KINDS[pool]),
           sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
           queuedRunHasAvailableSlots(),
