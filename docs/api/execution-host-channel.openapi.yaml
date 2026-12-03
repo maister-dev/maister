@@ -402,7 +402,7 @@ paths:
       operationId: stageDHostCurrentSession
       summary: Read active lease using the bound ephemeral key
       security:
-        - MachineProof: []
+        - CurrentSessionProof: []
       responses:
         "200":
           description: Current lease
@@ -996,6 +996,15 @@ components:
         For GET they are [range,etag] with etag from If-Match. Use null for an absent
         range header. A ticket expires after 15 seconds and covers a single
         authenticated range with no redirect.
+    CurrentSessionProof:
+      type: http
+      scheme: bearer
+      bearerFormat: Signed read of a committed activation attempt
+      description: >
+        Send ehc1.<instanceId>.<hostId>.<attemptId>.<nonce>.<timestamp>.<signature>.
+        The successor key for the attempt signs ["maister-execution-host-current-session-v1",
+        "GET",path,instanceId,hostId,attemptId,nonce,timestamp]. Timestamp is a
+        decimal Unix millisecond string within 30 seconds of Web time.
   schemas:
     EventAck:
       type: object
@@ -1963,10 +1972,17 @@ components:
     SessionHandover:
       type: object
       additionalProperties: false
+      description: >
+        Sign the normal authenticate challenge. Include expectedGeneration and
+        previousProof in the canonical activation payload. The previous delivery
+        key signs ["maister-execution-host-handover-v1",instanceId,hostId,
+        previousSessionId,expectedGeneration,offerId,attachmentId,successorPublicKey].
+        Use null for an absent attachmentId.
       required:
         - kind
         - offerId
         - attemptId
+        - challengeId
         - expectedGeneration
         - successorPublicKey
         - signature
@@ -1984,9 +2000,12 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+        challengeId:
+          type: string
+          format: uuid
         expectedGeneration:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         successorPublicKey:
           type: string
           minLength: 1

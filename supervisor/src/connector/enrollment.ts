@@ -57,7 +57,7 @@ const tlsFailures = new Set([
   "CERT_REVOKED",
 ]);
 
-class RetryableEnrollmentError extends Error {}
+export class RetryableEnrollmentError extends Error {}
 export class ConnectorTlsError extends Error {}
 
 export function isConnectorCertificateError(error: unknown): boolean {

@@ -67,6 +67,13 @@ rechecks the original declaration and marks the ticket served before returning
 bytes. The native upload retains its command ID and assignment. The connector
 checks the digest before completing the private upload stream.
 
+A live handover signs the expected generation and replacement offer with the
+previous delivery key. The new lease starts reconciling, while the old receive
+and reply paths lose authority. The successor key can read the committed
+activation if both POST replies are lost. Before retrying an ambiguous
+session command, Web checks the original receipt and rejects contradictory
+identity or digest evidence.
+
 | Observation | Response and retry |
 |---|---|
 | Invalid shape or exceeded size | `400 invalid_frame` or `413 message_too_large`. Fix the request. No effect is accepted. |

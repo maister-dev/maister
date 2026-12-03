@@ -25,7 +25,6 @@ import {
   assertExecutionHostReadOwner,
   validateExecutionHostReadResult,
 } from "./read-authority";
-import { EXECUTION_HOST_READ_WAKE_CHANNEL } from "./wss-read-relay";
 import {
   readHttpsInputOffer,
   readHttpsObjectTransfer,
@@ -40,7 +39,10 @@ import {
   lockPollLease,
 } from "@/lib/execution-host/enrollment/delivery-proof";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import {
+  EXECUTION_HOST_READ_WAKE_CHANNEL,
+  readActiveDeliveryLease,
+} from "@/lib/execution-host/enrollment/session-lease";
 import {
   executionHostEventAckRelaySchema,
   requireEventAcknowledgementAuthority,

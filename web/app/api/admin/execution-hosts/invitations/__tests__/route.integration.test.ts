@@ -3,6 +3,7 @@ import type { ExecutionHostDescriptor } from "../../../../../../../runtime/execu
 import type { ExecutionHostHello } from "../../../../../../../runtime/execution-host-hello";
 import type { SupervisorRelease } from "../../../../../../../supervisor/src/release-manifest";
 import type { RuntimeEventWireEnvelope } from "@/lib/execution-host/runtime-events";
+import type { ExecutionDeliveryHandover } from "../../../../../../../runtime/execution-host-http-proof";
 
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
@@ -22,7 +23,11 @@ import { WebSocket } from "ws";
 import { and, eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
-import { deliveryAuthorization } from "../../../../../../../runtime/execution-host-http-proof";
+import {
+  currentSessionAuthorization,
+  deliveryAuthorization,
+  deliveryHandoverProofBytes,
+} from "../../../../../../../runtime/execution-host-http-proof";
 import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
 import {
   objectDigest,
@@ -51,6 +56,8 @@ import {
 let database: StartedPostgresTestDb;
 let actorId: string;
 const exec = promisify(execFile);
+const verifyCooledReturn =
+  process.env.MAISTER_VERIFY_STAGE_D_WSS_RETURN === "1";
 
 async function connectorFixtureEntry(): Promise<
   Readonly<{
@@ -118,6 +125,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await import("@/app/api/execution-host/v1/credentials/unpair/route");
   const { POST: sessions } =
     await import("@/app/api/execution-host/v1/sessions/route");
+  const { GET: currentSession } =
+    await import("@/app/api/execution-host/v1/sessions/current/route");
   const { POST: receive } =
     await import("@/app/api/execution-host/v1/receive/route");
   const { POST: sendFrames } =
@@ -184,8 +193,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const confirmationStatuses: number[] = [];
     const unpairStatuses: number[] = [];
     const cancellationPostStatuses: number[] = [];
+    const lostActivationReplies: number[] = [];
+    const activationRecoveryStatuses: number[] = [];
     let blockUpgrade = false;
     let blockedUpgrades = 0;
+    let upgradeRestored = false;
+    const wssProbeTimes: number[] = [];
     let emptyReceiveInterposed = false;
     let socketGateway = gateway;
     let objectSockets = 0;
@@ -197,6 +210,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
         void (async () => {
+          if (
+            request.method === "GET" &&
+            request.url === "/api/execution-host/v1/sessions/current"
+          ) {
+            const reply = await currentSession(
+              new Request(origin + request.url, {
+                headers: {
+                  authorization: request.headers.authorization ?? "",
+                },
+              }),
+            );
+            activationRecoveryStatuses.push(reply.status);
+            response.writeHead(reply.status, Object.fromEntries(reply.headers));
+            response.end(await reply.text());
+            return;
+          }
           const transferPath =
             /^\/api\/execution-host\/v1\/transfers\/([a-f0-9-]{36})$/u.exec(
               request.url ?? "",
@@ -312,6 +341,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
               return;
             }
           }
+          if (
+            isSession &&
+            reply.ok &&
+            JSON.parse(body).kind === "handover" &&
+            (await reply.clone().json()).generation === "2"
+          ) {
+            lostActivationReplies.push(reply.status);
+            request.socket.destroy();
+            return;
+          }
           if (isUnpair) {
             unpairStatuses.push(reply.status);
             if (reply.ok && unpairStatuses.length === 1) {
@@ -339,6 +378,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     tls.on("upgrade", (request, socket, head) => {
       if (blockUpgrade) {
         blockedUpgrades++;
+        if (blockedUpgrades === 1) {
+          const html = "<html>Upgrade unavailable</html>";
+          socket.end(
+            `HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: ${Buffer.byteLength(html)}\r\n\r\n${html}`,
+          );
+          return;
+        }
         socket.end(
           "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 22\r\n\r\nUpgrade blocked here.\n",
         );
@@ -348,6 +394,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         request.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL;
       void socketGateway.upgrade(request, socket, head).then(() => {
         if (data) objectSockets++;
+        else if (upgradeRestored) wssProbeTimes.push(performance.now());
       });
     });
     servers.push(tls);
@@ -427,6 +474,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     }> = [];
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
+    let promptReceiptDigest = "0".repeat(64);
+    let promptReceiptReads = 0;
     const hostSessionId = randomUUID();
     let sessionInventoryReads = 0;
     let ownershipWitness = true;
@@ -596,6 +645,28 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         });
         return;
       }
+      if (request.url === `/commands/${promptId}`) {
+        promptReceiptReads++;
+        response.end(
+          JSON.stringify({
+            receiptVersion: 2,
+            commandId: promptId,
+            kind: "session.prompt",
+            hostKey,
+            runId,
+            assignmentId,
+            assignmentEpoch: 1,
+            hostSessionId,
+            requestSchema: "maister.command.request.v2",
+            requestSha256: promptReceiptDigest,
+            phase: "accepted",
+            httpStatus: 202,
+            receivedAt: createdAt.toISOString(),
+            terminal: null,
+          }),
+        );
+        return;
+      }
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(
@@ -718,7 +789,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             location: `/v1/commands/${workloadCommandId}`,
           });
           response.end(
-            JSON.stringify({ commandId: workloadCommandId, state: "accepted" }),
+            JSON.stringify({
+              commandId: workloadCommandId,
+              state: "accepted",
+            }),
           );
         });
         return;
@@ -747,7 +821,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }
       if (request.url === `/v1/commands/${workspaceCommandId}`) {
         response.end(
-          JSON.stringify({ commandId: workspaceCommandId, phase: "completed" }),
+          JSON.stringify({
+            commandId: workspaceCommandId,
+            phase: "completed",
+          }),
         );
         return;
       }
@@ -889,7 +966,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             NODE_USE_ENV_PROXY: "1",
             NODE_EXTRA_CA_CERTS: trusted,
           },
-          timeout: args[0] === "start-connector" ? 45_000 : 30_000,
+          timeout:
+            args[0] === "start-connector"
+              ? verifyCooledReturn
+                ? 420_000
+                : 45_000
+              : 30_000,
         },
       );
       child.child.stdin?.end(
@@ -1527,7 +1609,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     });
     expect(retainedStatusReads).toBe(1);
     await expect(
-      readAddressedWorkspaceDiff(database.db, retained, { base: retainedBase }),
+      readAddressedWorkspaceDiff(database.db, retained, {
+        base: retainedBase,
+      }),
     ).resolves.toEqual({
       generation: 1,
       baseCommit: retainedBase,
@@ -1547,7 +1631,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const pendingPatch = openRuntimeObjectContent(patchRequest);
     void pendingPatch.catch(() => undefined);
     try {
-      await vi.waitFor(() => expect(objectSockets).toBe(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(objectSockets).toBe(1), {
+        timeout: 5000,
+      });
       const cancellationStarted = performance.now();
       await expect(
         requestingGateway.cancelPrompt(receipt.hostId, commandId),
@@ -1847,6 +1933,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       { timeout: 5500 },
     );
     expect(runtimeAcknowledgements).toEqual(["0", "0"]);
+    expect(lostActivationReplies).toEqual([200, 200]);
+    expect(activationRecoveryStatuses).toEqual([200]);
     expect(
       (
         await database.pool.query(
@@ -1925,7 +2013,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(performance.now() - dispatchedAt).toBeLessThan(2000);
     expect(await polled.json()).toEqual({ host: hostKey, probe: "fresh" });
     const fallbackEventId = randomUUID();
-    runtimeEvent = { ...runtimeEvent, sequence: "1", eventId: fallbackEventId };
+    runtimeEvent = {
+      ...runtimeEvent,
+      sequence: "1",
+      eventId: fallbackEventId,
+    };
     await vi.waitFor(
       async () => {
         expect(await readCursor()).toEqual({
@@ -2086,6 +2178,24 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       expect(cancellationPostStatuses).toEqual([204, 204]),
     );
     expect(cancellationFrames).toHaveLength(2);
+    const [retriedPrompt] = await database.db
+      .update(executionCommands)
+      .set({ attempts: 2 })
+      .where(eq(executionCommands.id, promptId))
+      .returning({ requestSha256: executionCommands.requestSha256 });
+    await expect(
+      requestingGateway.startPrompt(receipt.hostId, promptId),
+    ).rejects.toMatchObject({
+      details: { reason: "command_receipt_untrusted" },
+    });
+    if (!retriedPrompt?.requestSha256)
+      throw new Error("The committed prompt has no request digest");
+    promptReceiptDigest = retriedPrompt.requestSha256;
+    await expect(
+      requestingGateway.startPrompt(receipt.hostId, promptId),
+    ).resolves.toEqual({ state: "accepted", commandId: promptId });
+    expect(promptReceiptReads).toBe(2);
+    expect(promptFrames).toEqual([promptEnvelope, promptEnvelope]);
     await vi.waitFor(async () => {
       const heldPoll = await database.pool.query(
         "SELECT poll_nonce FROM execution_host_delivery WHERE host_id=$1",
@@ -2093,6 +2203,47 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       );
       expect(heldPoll.rows[0]?.poll_nonce).toBeTruthy();
     });
+    if (verifyCooledReturn) {
+      upgradeRestored = true;
+      blockUpgrade = false;
+      await vi.waitFor(() => expect(wssProbeTimes).toHaveLength(1), {
+        timeout: 335_000,
+        interval: 250,
+      });
+      expect(await activeLease()).toEqual([
+        { generation: "4", credential_generation: "2", mode: "httpsPoll" },
+      ]);
+      await vi.waitFor(
+        async () => {
+          expect(await activeLease()).toEqual([
+            { generation: "5", credential_generation: "2", mode: "wss" },
+          ]);
+        },
+        { timeout: 55_000, interval: 250 },
+      );
+      expect(wssProbeTimes).toHaveLength(2);
+      expect(wssProbeTimes[1] - wssProbeTimes[0]).toBeGreaterThanOrEqual(
+        30_000,
+      );
+      holdDiagnostics = false;
+      const promoted = await diagnostics(
+        new Request(
+          `${origin}/api/admin/execution-hosts/${receipt.hostId}/diagnostics?refresh=1`,
+        ),
+        {
+          params: Promise.resolve({ id: receipt.hostId }),
+        },
+      );
+      expect(promoted.status).toBe(200);
+      expect(await promoted.json()).toEqual({ host: hostKey, probe: "fresh" });
+      expect(await activeLease()).toEqual([
+        { generation: "5", credential_generation: "2", mode: "wss" },
+      ]);
+      expect(await readCursor()).toEqual({
+        last_contiguous_sequence: "1",
+        last_ack_confirmed_sequence: "1",
+      });
+    }
     expect(JSON.parse((await run(["unpair"], certFile)).stdout)).toEqual({
       kind: "unpaired",
     });
@@ -2133,7 +2284,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     );
     await rm(root, { recursive: true, force: true });
   }
-}, 60_000);
+}, 465_000);
 
 it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed identity", async () => {
   const { POST: issue } = await import("../route");
@@ -2602,13 +2753,18 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       return { wire, attachmentId };
     };
     const successor = generateKeyPairSync("ed25519");
+    const replacement = generateKeyPairSync("ed25519");
     const successorPublicKey = successor.publicKey
+      .export({ type: "spki", format: "der" })
+      .toString("base64url");
+    const replacementPublicKey = replacement.publicKey
       .export({ type: "spki", format: "der" })
       .toString("base64url");
     const activate = async (
       offerId: string,
       attachmentId: string | undefined,
       attemptId: string,
+      handover?: ExecutionDeliveryHandover,
     ) => {
       const offered = await send(challenge, challengePath, {
         instanceId,
@@ -2618,10 +2774,13 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       expect(offered.status).toBe(200);
       const { challengeId, nonce } = await offered.json();
       const body = {
-        kind: "activate",
+        kind: handover ? "handover" : "activate",
         offerId,
         ...(attachmentId ? { attachmentId } : {}),
-        successorPublicKey,
+        successorPublicKey: handover
+          ? replacementPublicKey
+          : successorPublicKey,
+        ...(handover ?? {}),
       };
       const witness = createHash("sha256")
         .update(canonicalCommandJson(body))
@@ -2701,7 +2860,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     }
     const stopPolling = new AbortController();
     const pollNonce = randomUUID();
-    const idle = receive(
+    let idle = receive(
       requestForPoll(
         "receive",
         { ...sessionScope, pollNonce },
@@ -2745,6 +2904,19 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       expect(await duplicate.json()).toMatchObject({
         reason: "receive_already_held",
       });
+      const superseded = idle;
+      idle = receive(
+        requestForPoll(
+          "receive",
+          {
+            ...sessionScope,
+            pollNonce: randomUUID(),
+            previousPollNonce: pollNonce,
+          },
+          stopPolling.signal,
+        ),
+      );
+      expect((await superseded).status).toBe(409);
       const idleReply = await Promise.race([
         idle,
         heartbeat.then(() => {
@@ -2758,21 +2930,62 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       await idle;
       await heartbeat;
     }
-    await database.pool.query(
-      "UPDATE execution_host_delivery SET expires_at=clock_timestamp() WHERE session_id=$1",
-      [sessionScope.sessionId],
-    );
     const freshPlan = await (
       await (
         await makeOffer({ ...offerHello, observationId: randomUUID() })
       )()
     ).json();
-    const activeSocket = await attach(ports[0], freshPlan.offerId);
+    const activeSocket = await attach(ports[1], freshPlan.offerId);
+    const handover = {
+      expectedGeneration: sessionScope.generation,
+      previousProof: sign(
+        null,
+        deliveryHandoverProofBytes({
+          instanceId,
+          hostId: credential.hostId,
+          current: sessionScope,
+          offerId: freshPlan.offerId,
+          attachmentId: activeSocket.attachmentId,
+          successorPublicKey: replacementPublicKey,
+        }),
+        successor.privateKey,
+      ).toString("base64url"),
+    };
+    const forged = await activate(
+      freshPlan.offerId,
+      activeSocket.attachmentId,
+      randomUUID(),
+      {
+        ...handover,
+        previousProof: `${handover.previousProof[0] === "A" ? "B" : "A"}${handover.previousProof.slice(1)}`,
+      },
+    );
+    expect(forged.status).toBe(403);
+    expect(await forged.json()).toMatchObject({
+      reason: "invalid_handover_proof",
+    });
+    const retiredReceive = AbortSignal.timeout(6_000);
+    const heldNonce = randomUUID();
+    const heldPoll = receive(
+      requestForPoll(
+        "receive",
+        { ...sessionScope, pollNonce: heldNonce },
+        retiredReceive,
+      ),
+    );
+    await vi.waitFor(async () => {
+      const result = await database.pool.query<{ poll_nonce: string }>(
+        "select poll_nonce from execution_host_delivery where host_id=$1",
+        [credential.hostId],
+      );
+      expect(result.rows[0]?.poll_nonce).toBe(heldNonce);
+    });
     const attempt = randomUUID();
     const activated = await activate(
       freshPlan.offerId,
       activeSocket.attachmentId,
       attempt,
+      handover,
     );
     expect(activated.status).toBe(200);
     const active = await activated.json();
@@ -2782,12 +2995,55 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       activeMode: "wss",
       negotiatedWireVersion: 1,
     });
+    const { GET: currentSession } =
+      await import("@/app/api/execution-host/v1/sessions/current/route");
+    const recover = (
+      activationAttempt: string,
+      key: typeof replacement.privateKey,
+    ) =>
+      currentSession(
+        new Request(`${origin}/api/execution-host/v1/sessions/current`, {
+          headers: {
+            authorization: currentSessionAuthorization(
+              {
+                instanceId,
+                hostId: credential.hostId,
+                attemptId: activationAttempt,
+              },
+              serverClock + performance.now(),
+              key,
+            ),
+          },
+        }),
+      );
+    expect((await recover(attempt, successor.privateKey)).status).toBe(401);
+    expect((await recover(randomUUID(), replacement.privateKey)).status).toBe(
+      404,
+    );
+    const recovered = await recover(attempt, replacement.privateKey);
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({
+      sessionId: active.sessionId,
+      generation: "3",
+    });
+    expect((await heldPoll).status).toBe(409);
+    expect(
+      (
+        await submit(
+          requestForPoll(
+            "send",
+            { ...sessionScope, frames: [] },
+            retiredReceive,
+          ),
+        )
+      ).status,
+    ).toBe(409);
     const otherOffer = await (
       await (
         await makeOffer({ ...offerHello, bootId: "duplicate-boot" })
       )()
     ).json();
-    const otherSocket = await attach(ports[1], otherOffer.offerId);
+    const otherSocket = await attach(ports[0], otherOffer.offerId);
     const rejected = await activate(
       otherOffer.offerId,
       otherSocket.attachmentId,
@@ -2801,6 +3057,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       freshPlan.offerId,
       activeSocket.attachmentId,
       attempt,
+      handover,
     );
     expect(replay.status).toBe(200);
     expect(await replay.json()).toMatchObject({
@@ -2824,6 +3081,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     const revoked = await revokeNow();
     expect(revoked.status).toBe(200);
     expect(await revoked.json()).toEqual({ revision: "3" });
+    expect((await recover(attempt, replacement.privateKey)).status).toBe(403);
     const revokedAt = performance.now();
     expect((await closed)[0]).toBe(1008);
     expect(performance.now() - revokedAt).toBeLessThan(2000);

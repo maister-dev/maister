@@ -3,13 +3,18 @@ import "server-only";
 import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
 import type { Db } from "@/lib/execution-host/db";
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, verify } from "node:crypto";
 
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
+import {
+  deliveryHandoverProofBytes,
+  readCurrentSessionAuthorization,
+  verifyCurrentSessionAuthorization,
+} from "../../../../runtime/execution-host-http-proof";
 import {
   executionHostCredentials,
   executionHostDelivery,
@@ -26,17 +31,29 @@ import { machineChallengeProofFields, proveMachineCredential } from "./proof";
 import { EnrollmentProblem } from "./redemption";
 
 export const HOST_CHANNEL_LEASE_MS = 15_000;
+export const EXECUTION_HOST_READ_WAKE_CHANNEL =
+  "maister_execution_host_read_relay";
 const heartbeatInterval = 5000;
 export const httpsPollGatewayId = (hostId: string): string =>
   `https-poll:${hostId}`;
-export const sessionActivateInput = z.strictObject({
-  kind: z.literal("activate"),
+const activationFields = {
   offerId: z.uuid(),
   attachmentId: z.uuid().optional(),
   successorPublicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
   ...machineChallengeProofFields,
+};
+export const sessionActivateInput = z.strictObject({
+  kind: z.literal("activate"),
+  ...activationFields,
 });
-type Activation = z.infer<typeof sessionActivateInput>;
+export const sessionHandoverInput = z.strictObject({
+  kind: z.literal("handover"),
+  ...activationFields,
+  expectedGeneration: z.string().regex(/^[1-9][0-9]{0,18}$/u),
+  previousProof: z.string().regex(/^[A-Za-z0-9_-]{86}$/u),
+});
+type Handover = z.infer<typeof sessionHandoverInput>;
+type Activation = z.infer<typeof sessionActivateInput> | Handover;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Delivery = typeof executionHostDelivery.$inferSelect;
 
@@ -55,6 +72,7 @@ async function lockHost(tx: Transaction, hostId: string) {
   const [host] = await tx
     .select({
       hostId: executionHostEnrollments.hostId,
+      instanceId: executionHostEnrollments.instanceId,
       revokedAt: executionHostEnrollments.credentialRevokedAt,
     })
     .from(executionHostEnrollments)
@@ -146,6 +164,94 @@ function activeReply(lease: Delivery, now: Date) {
   };
 }
 
+export async function recoverCurrentDeliverySession(
+  db: Db,
+  authorization: string | null,
+) {
+  const proof = readCurrentSessionAuthorization(authorization);
+  const unauthorized = () =>
+    new EnrollmentProblem(
+      401,
+      "invalid_current_session_proof",
+      "Sign with the delivery key issued for this activation attempt",
+    );
+  if (!proof) throw unauthorized();
+  return db.transaction(async (tx) => {
+    const host = await lockHost(tx, proof.hostId);
+    if (!host || host.instanceId !== proof.instanceId) throw unauthorized();
+    const [lease] = await tx
+      .select()
+      .from(executionHostDelivery)
+      .where(eq(executionHostDelivery.hostId, proof.hostId));
+    if (!lease || lease.attemptId !== proof.attemptId)
+      throw new EnrollmentProblem(
+        404,
+        "delivery_session_not_current",
+        "This activation has no current delivery session",
+      );
+    const now = await databaseNow(tx);
+    const key = decodeMachinePublicKey(lease.successorPublicKey);
+    if (
+      !key ||
+      Math.abs(now.getTime() - Number(proof.timestamp)) > 30_000 ||
+      !verifyCurrentSessionAuthorization(proof, key.key)
+    )
+      throw unauthorized();
+    if (host.revokedAt)
+      throw new EnrollmentProblem(
+        403,
+        "credential_revoked",
+        "This host has been revoked",
+      );
+    if (!(await readActiveDeliveryLease(tx, proof.hostId)))
+      throw new EnrollmentProblem(
+        404,
+        "delivery_session_not_current",
+        "This activation has no current delivery session",
+      );
+    return activeReply(lease, now);
+  });
+}
+
+function requireHandover(
+  scope: MachineCredentialScope,
+  current: Delivery | undefined,
+  input: Handover,
+): void {
+  if (
+    !current ||
+    current.generation.toString() !== input.expectedGeneration ||
+    current.credentialGeneration.toString() !== scope.credentialGeneration
+  )
+    throw leaseConflict(
+      "stale_delivery_generation",
+      "A different delivery generation owns the host",
+    );
+  const key = decodeMachinePublicKey(current.successorPublicKey);
+  const signature = Buffer.from(input.previousProof, "base64url");
+  const bytes = deliveryHandoverProofBytes({
+    instanceId: scope.instanceId,
+    hostId: scope.hostId,
+    current: {
+      sessionId: current.sessionId,
+      generation: input.expectedGeneration,
+    },
+    offerId: input.offerId,
+    attachmentId: input.attachmentId,
+    successorPublicKey: input.successorPublicKey,
+  });
+  if (
+    !key ||
+    signature.toString("base64url") !== input.previousProof ||
+    !verify(null, bytes, key.key, signature)
+  )
+    throw new EnrollmentProblem(
+      403,
+      "invalid_handover_proof",
+      "Sign the replacement offer using the current delivery key",
+    );
+}
+
 export async function activateDeliverySession(
   db: Db,
   scope: MachineCredentialScope,
@@ -165,6 +271,12 @@ export async function activateDeliverySession(
         offerId,
         successorPublicKey,
         ...(attachmentId ? { attachmentId } : {}),
+        ...(input.kind === "handover"
+          ? {
+              expectedGeneration: input.expectedGeneration,
+              previousProof: input.previousProof,
+            }
+          : {}),
       }),
     )
     .digest("hex");
@@ -192,11 +304,13 @@ export async function activateDeliverySession(
         current.credentialGeneration === credential.generation
       )
         return activeReply(current, now);
-      throw leaseConflict(
-        "duplicate_host_connection",
-        "This host already has an active delivery channel",
-      );
+      if (input.kind === "activate")
+        throw leaseConflict(
+          "duplicate_host_connection",
+          "This host already has an active delivery channel",
+        );
     }
+    if (input.kind === "handover") requireHandover(scope, current, input);
     const [offer] = await tx
       .select()
       .from(executionHostSessionOffers)
@@ -298,6 +412,10 @@ export async function activateDeliverySession(
         readinessReason: "reconciling",
       })
       .where(eq(executionHosts.id, scope.hostId));
+    if (current?.mode === "httpsPoll")
+      await tx.execute(
+        sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${current.gatewayId})`,
+      );
     return activeReply(lease, now);
   });
 }

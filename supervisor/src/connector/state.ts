@@ -56,6 +56,25 @@ const stateShape = z.strictObject({
 export type ConnectorState = z.infer<typeof stateShape>;
 export type Enrollment = NonNullable<ConnectorState["enrollment"]>;
 
+const transportPreferenceShape = z.strictObject({
+  version: z.literal(1),
+  instanceId: z.uuid(),
+  hostId: z.string().min(1).max(128),
+  fallback: z
+    .strictObject({
+      observation: z.strictObject({
+        reason: z.literal("upgrade_unavailable_observed"),
+        observedStatus: z.number().int().min(100).max(599).optional(),
+      }),
+      probeAfter: z.number().int().nonnegative(),
+    })
+    .optional(),
+});
+export type ConnectorFallback = NonNullable<
+  z.infer<typeof transportPreferenceShape>["fallback"]
+>;
+type ConnectorFile = "state.json" | "transport.json";
+
 export async function connectorDirectory(): Promise<string> {
   const directory = process.env.MAISTER_CONNECTOR_STATE_DIRECTORY;
   if (!directory || !isAbsolute(directory))
@@ -74,18 +93,18 @@ export async function connectorDirectory(): Promise<string> {
   return directory;
 }
 
-export async function readConnectorState(
+async function readConnectorRecord(
   directory: string,
-): Promise<ConnectorState> {
+  filename: ConnectorFile,
+): Promise<unknown> {
   let handle: FileHandle;
   try {
     handle = await open(
-      join(directory, "state.json"),
+      join(directory, filename),
       constants.O_RDONLY | constants.O_NOFOLLOW,
     );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { version: 1, slots: 1, paused: false };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
   try {
@@ -97,38 +116,79 @@ export async function readConnectorState(
       info.size > 4096
     )
       throw new Error("Connector state must be an owner-only regular file");
-    let value: unknown;
     const contents = await handle.readFile("utf8");
     try {
-      value = JSON.parse(contents);
+      return JSON.parse(contents) as unknown;
     } catch {
       throw new Error(
         "Connector state is malformed. Preserve it for recovery.",
       );
     }
-    const parsed = stateShape.safeParse(value);
-    if (!parsed.success)
-      throw new Error("Connector state is invalid. Preserve it for recovery.");
-    return parsed.data;
   } finally {
     await handle.close();
   }
+}
+
+export async function readConnectorState(
+  directory: string,
+): Promise<ConnectorState> {
+  const value = await readConnectorRecord(directory, "state.json");
+  if (value === undefined) return { version: 1, slots: 1, paused: false };
+  const parsed = stateShape.safeParse(value);
+  if (!parsed.success)
+    throw new Error("Connector state is invalid. Preserve it for recovery.");
+  return parsed.data;
+}
+
+export async function readConnectorFallback(
+  directory: string,
+  identity: Readonly<{ instanceId: string; hostId: string }>,
+): Promise<ConnectorFallback | undefined> {
+  const value = await readConnectorRecord(directory, "transport.json");
+  if (value === undefined) return;
+  const saved = transportPreferenceShape.parse(value);
+  if (
+    saved.instanceId === identity.instanceId &&
+    saved.hostId === identity.hostId
+  )
+    return saved.fallback;
 }
 
 export async function saveConnectorState(
   directory: string,
   state: ConnectorState,
 ): Promise<void> {
+  await writeConnectorRecord(directory, "state.json", state);
+}
+
+export async function saveConnectorFallback(
+  directory: string,
+  identity: Readonly<{ instanceId: string; hostId: string }>,
+  fallback: ConnectorFallback | undefined,
+): Promise<void> {
+  await writeConnectorRecord(directory, "transport.json", {
+    version: 1,
+    instanceId: identity.instanceId,
+    hostId: identity.hostId,
+    fallback,
+  });
+}
+
+async function writeConnectorRecord(
+  directory: string,
+  filename: ConnectorFile,
+  record: unknown,
+): Promise<void> {
   const temp = join(directory, ".state-" + randomUUID());
   try {
     const handle = await open(temp, "wx", 0o600);
     try {
-      await handle.writeFile(JSON.stringify(state) + "\n");
+      await handle.writeFile(JSON.stringify(record) + "\n");
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await rename(temp, join(directory, "state.json"));
+    await rename(temp, join(directory, filename));
     const parent = await open(directory, "r");
     try {
       await parent.sync();

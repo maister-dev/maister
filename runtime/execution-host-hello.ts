@@ -7,6 +7,7 @@ import { canonicalCommandJson } from "./command-json";
 export const executionHostModes = ["wss", "httpsPoll"] as const;
 export type ExecutionHostMode = (typeof executionHostModes)[number];
 export const SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS: readonly number[] = [1];
+export const EXECUTION_HOST_SESSION_OFFER_TTL_MS = 30_000;
 export type ExecutionHostFallback = Readonly<{
   reason: "upgrade_unavailable_observed";
   observedStatus?: number;

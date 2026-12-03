@@ -71,6 +71,7 @@ import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { executionHosts, executionRuntimeObjects } from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
@@ -522,7 +523,9 @@ export function createExecutionHostWssGateway(
 
     renderLedgerControl(request, witness);
     const { target } = witness;
-    const result = await deliverLedgerCommand(hostId, request);
+    const result =
+      (await recoverLedgerReply(hostId, request, witness)) ??
+      (await deliverLedgerCommand(hostId, request));
 
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };
@@ -550,6 +553,85 @@ export function createExecutionHostWssGateway(
     }
 
     return { result, target };
+  }
+
+  async function recoverLedgerReply(
+    hostId: string,
+    request: ExecutionHostLedgerRelay,
+    witness: Awaited<ReturnType<typeof readLedgerCommand>>,
+  ): Promise<ExecutionHostReadResult | undefined> {
+    const { command, hostKey } = witness.owner;
+    // Addressed workspace commands use their separate Stage C receipt and
+    // reconciler before entering this transport with an existing command.
+    if (
+      command.kind.startsWith("workspace.") ||
+      (command.attempts < 2 &&
+        command.transportState !== "unknown" &&
+        command.transportState !== "reconciliation_required")
+    )
+      return;
+    let result: ExecutionHostReadResult;
+    try {
+      result = await read(hostId, {
+        operation: "getCommandReceipt",
+        arguments: [command.id],
+      });
+    } catch (error) {
+      throw unknownCommandOutcome(
+        request.operation,
+        "command_receipt_unavailable",
+        error,
+      );
+    }
+    if (result.status === 404) return;
+    if (result.status !== 200)
+      throw unknownCommandOutcome(
+        request.operation,
+        "command_receipt_unavailable",
+      );
+
+    try {
+      const receipt = readTransportCommandReceipt(result.body);
+      const evidence = receipt.evidenceV2;
+      const expectedDigest =
+        command.requestSha256 ?? command.createIntent?.requestSha256;
+      if (
+        receipt.commandId !== command.id ||
+        receipt.runId !== command.runId ||
+        receipt.kind !== command.kind ||
+        receipt.assignmentEpoch !== command.assignmentEpoch ||
+        (expectedDigest && evidence?.requestSha256 !== expectedDigest) ||
+        (evidence &&
+          (evidence.hostKey !== hostKey ||
+            evidence.assignmentId !== command.executionAssignmentId)) ||
+        (command.kind === "session.prompt" &&
+          evidence?.hostSessionId !== witness.target)
+      )
+        throw new Error(
+          "The retained command receipt identifies a different request or owner",
+        );
+      if (request.operation === "startPrompt" && receipt.phase !== "rejected")
+        return {
+          status: 202,
+          body: { state: "accepted", commandId: receipt.commandId },
+        };
+      if (receipt.phase === "accepted")
+        throw unknownCommandOutcome(
+          request.operation,
+          "command_receipt_pending",
+        );
+      return {
+        status: receipt.httpStatus,
+        body: receipt.httpStatus === 204 ? null : receipt.body,
+      };
+    } catch (error) {
+      if (error instanceof MaisterError) throw error;
+      throw unknownCommandOutcome(
+        request.operation,
+        "command_receipt_untrusted",
+        error,
+      );
+    }
   }
 
   async function cancelPrompt(
@@ -748,7 +830,9 @@ export function createExecutionHostWssGateway(
     let result: ExecutionHostReadResult;
 
     try {
-      if (lease.mode === "httpsPoll")
+      const retained = await recoverLedgerReply(hostId, upload, witness);
+      if (retained) result = retained;
+      else if (lease.mode === "httpsPoll")
         result = await relay.requestObjectUpload(
           hostId,
           lease,

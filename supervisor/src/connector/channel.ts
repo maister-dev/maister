@@ -1,4 +1,5 @@
 import type { MachineCredentialScope } from "../../../runtime/execution-host-enrollment";
+import type { KeyObject } from "node:crypto";
 import type {
   ExecutionHostFallback,
   ExecutionHostHello,
@@ -21,10 +22,16 @@ import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import {
+  currentSessionAuthorization,
+  deliveryHandoverProofBytes,
+  executionHostCurrentSessionPath,
+} from "../../../runtime/execution-host-http-proof";
+import {
   machineCredentialProofBytes,
   machineProofAuthorization,
 } from "../../../runtime/execution-host-enrollment";
 import {
+  EXECUTION_HOST_SESSION_OFFER_TTL_MS,
   executionHostModes,
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
@@ -46,13 +53,20 @@ import {
   ConnectorTlsError,
   isConnectorCertificateError,
   post,
+  readConnectorReply,
   retryCredentialExchange,
+  RetryableEnrollmentError,
   workloadIdentity,
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
 import { runHttpsControlChannel } from "./poll-channel";
 import { bindWorkloadControl } from "./read-dispatch";
-import { connectorDirectory, readConnectorState } from "./state";
+import {
+  connectorDirectory,
+  readConnectorFallback,
+  readConnectorState,
+  saveConnectorFallback,
+} from "./state";
 
 const log = pino({ name: "execution-host-connector" });
 const controlProtocol = "maister.execution-host.v1";
@@ -95,6 +109,8 @@ const authoritativeRefusals = new Set([
   "duplicate_socket_attachment",
 ]);
 const pollHoldDownMs = 5 * 60_000;
+const probeSeparationMs = 30_000;
+const maxProbeBackoffMs = 60 * 60_000;
 const upgradeFailure = z.object({
   reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
 });
@@ -105,8 +121,8 @@ async function signedSessionRequest(
   signingKey: string,
   body: Readonly<Record<string, unknown>>,
   payloadWitness: string,
+  attemptId: string = randomUUID(),
 ): Promise<unknown> {
-  const attemptId = randomUUID();
   const action = "authenticate";
   const key = createPrivateKey({
     key: Buffer.from(signingKey, "base64url"),
@@ -150,6 +166,158 @@ async function signedSessionRequest(
       machineProofAuthorization(scope),
     );
   });
+}
+
+type SocketCandidate = Awaited<ReturnType<typeof preferredSocket>>;
+type ActiveSession = z.infer<typeof activeShape>;
+type DeliverySession = Readonly<{
+  active: ActiveSession;
+  privateKey: KeyObject;
+  credentialGeneration: string;
+}>;
+
+async function recoverActivation(
+  origin: string,
+  scope: MachineCredentialScope,
+  attemptId: string,
+  serverTimeMs: number,
+  key: KeyObject,
+): Promise<unknown> {
+  const response = await fetch(
+    new URL(executionHostCurrentSessionPath, origin),
+    {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+      headers: {
+        authorization: currentSessionAuthorization(
+          { instanceId: scope.instanceId, hostId: scope.hostId, attemptId },
+          serverTimeMs,
+          key,
+        ),
+      },
+    },
+  ).catch((error: unknown) => {
+    if (isConnectorCertificateError(error))
+      throw new ConnectorTlsError(
+        `Current delivery session lookup failed TLS validation for ${origin}`,
+      );
+    throw error;
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new ConnectorRequestError(
+      response.status,
+      "delivery_session_not_current",
+      "sessions/current",
+    );
+  }
+  return readConnectorReply(response);
+}
+
+async function activateConnectorSession(
+  input: Readonly<{
+    origin: string;
+    scope: MachineCredentialScope;
+    credentialKey: string;
+    hostKey: string;
+    mode: ExecutionHostMode;
+    offerId: string;
+    offerExpiresAt: string;
+    connection?: SocketCandidate;
+    previous?: DeliverySession;
+  }>,
+): Promise<DeliverySession> {
+  const {
+    origin,
+    scope,
+    credentialKey,
+    hostKey,
+    mode,
+    offerId,
+    connection,
+    previous,
+  } = input;
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const successorPublicKey = publicKey
+    .export({ type: "spki", format: "der" })
+    .toString("base64url");
+  const base = {
+    offerId,
+    successorPublicKey,
+    ...(connection ? { attachmentId: connection.attachmentId } : {}),
+  };
+  const activation =
+    previous?.credentialGeneration === scope.credentialGeneration
+      ? {
+          kind: "handover",
+          ...base,
+          expectedGeneration: previous.active.generation,
+          previousProof: sign(
+            null,
+            deliveryHandoverProofBytes({
+              ...base,
+              instanceId: scope.instanceId,
+              hostId: scope.hostId,
+              current: previous.active,
+            }),
+            previous.privateKey,
+          ).toString("base64url"),
+        }
+      : { kind: "activate", ...base };
+  const attemptId = randomUUID();
+  const offerClock =
+    Date.parse(input.offerExpiresAt) -
+    EXECUTION_HOST_SESSION_OFFER_TTL_MS -
+    performance.now();
+  const ready = signedSessionRequest(
+    origin,
+    scope,
+    credentialKey,
+    activation,
+    createHash("sha256").update(canonicalCommandJson(activation)).digest("hex"),
+    attemptId,
+  )
+    .catch(async (error: unknown) => {
+      if (!(error instanceof RetryableEnrollmentError)) throw error;
+      log.warn(
+        { hostId: scope.hostId, attemptId },
+        "recovering an unconfirmed delivery activation",
+      );
+      return recoverActivation(
+        origin,
+        scope,
+        attemptId,
+        offerClock + performance.now(),
+        privateKey,
+      );
+    })
+    .then((value) => {
+      const active = activeShape.parse(value);
+      if (active.activeMode !== mode)
+        throw new Error("Session activation changed its transport");
+      return active;
+    });
+  if (connection)
+    bindWorkloadControl(connection.socket, ready, hostKey, {
+      origin,
+      privateKey,
+    });
+  const active = await ready;
+  log.info(
+    {
+      hostId: scope.hostId,
+      sessionId: active.sessionId,
+      generation: active.generation,
+      mode,
+    },
+    "execution host connected",
+  );
+  return {
+    active,
+    privateKey,
+    credentialGeneration: scope.credentialGeneration,
+  };
 }
 
 async function connectSocket(
@@ -273,6 +441,140 @@ async function preferredSocket(
   }
 }
 
+type ReplacementDelivery = Readonly<{
+  delivery: DeliverySession;
+  connection: SocketCandidate;
+}>;
+
+async function pollWithUpgradeProbes(
+  input: Readonly<{
+    active: DeliverySession;
+    origin: string;
+    scope: MachineCredentialScope;
+    credentialKey: string;
+    hostKey: string;
+    earliestProbeAt: number;
+    prepareWss: () => Promise<z.infer<typeof offerShape>>;
+    recordProbeDelay: (probeAfter: number) => Promise<void>;
+    signal: AbortSignal;
+  }>,
+): Promise<ReplacementDelivery | undefined> {
+  const { active: prior, signal, origin, hostKey, prepareWss } = input;
+  const pollingStop = new AbortController();
+  const probeStop = new AbortController();
+  const probeSignal = AbortSignal.any([signal, probeStop.signal]);
+  let activating = false;
+  let replacementChosen = false;
+
+  const poll = runHttpsControlChannel({
+    origin,
+    hostKey,
+    scope: {
+      sessionId: prior.active.sessionId,
+      generation: prior.active.generation,
+    },
+    privateKey: prior.privateKey,
+    serverTime: prior.active.serverTime,
+    heartbeatInterval: prior.active.heartbeatInterval,
+    effectiveOperations: prior.active.effectiveOperations,
+    signal: AbortSignal.any([signal, pollingStop.signal]),
+  }).then(
+    () => ({ kind: "poll" as const, error: undefined }),
+    (error: unknown) => ({ kind: "poll" as const, error }),
+  );
+
+  const probe = (async (): Promise<ReplacementDelivery | undefined> => {
+    let nextProbeAt = Math.max(
+      Date.now() + pollHoldDownMs,
+      input.earliestProbeAt,
+    );
+    let failures = 0;
+    let consecutiveSuccesses = 0;
+    while (!probeSignal.aborted) {
+      await setTimeout(Math.max(0, nextProbeAt - Date.now()), undefined, {
+        signal: probeSignal,
+        ref: false,
+      });
+      let connection: SocketCandidate | undefined;
+      try {
+        const offer = await prepareWss();
+        connection = await preferredSocket(origin, offer.offerId, probeSignal);
+        if (++consecutiveSuccesses >= 2) {
+          activating = true;
+          const delivery = await activateConnectorSession({
+            ...input,
+            mode: "wss",
+            offerId: offer.offerId,
+            offerExpiresAt: offer.expiresAt,
+            previous: prior,
+            connection,
+          });
+          const replacement = { delivery, connection };
+          connection = undefined;
+          return replacement;
+        }
+        nextProbeAt = Date.now() + probeSeparationMs;
+      } catch (error) {
+        if (probeSignal.aborted) return;
+        activating = false;
+        consecutiveSuccesses = 0;
+        failures = Math.min(failures + 1, 8);
+        const delay = Math.min(
+          maxProbeBackoffMs,
+          pollHoldDownMs * 2 ** failures,
+        );
+        nextProbeAt =
+          Date.now() + Math.round(delay * (0.9 + Math.random() * 0.1));
+        log.warn(
+          {
+            hostId: input.scope.hostId,
+            errorType: error instanceof Error ? error.name : "unknown",
+            nextProbeAt,
+          },
+          "WebSocket probe failed while HTTPS polling remained active",
+        );
+      } finally {
+        connection?.socket.terminate();
+      }
+      await input.recordProbeDelay(nextProbeAt);
+    }
+  })().then(
+    (replacement) => ({
+      kind: "probe" as const,
+      replacement,
+      error: undefined,
+    }),
+    (error: unknown) => ({
+      kind: "probe" as const,
+      replacement: undefined,
+      error,
+    }),
+  );
+
+  try {
+    let outcome = await Promise.race([poll, probe]);
+    if (
+      outcome.kind === "poll" &&
+      activating &&
+      outcome.error instanceof ConnectorRequestError &&
+      outcome.error.reason === "stale_delivery_generation"
+    )
+      outcome = await probe;
+    if (outcome.error && !signal.aborted) throw outcome.error;
+    if (outcome.kind === "probe") {
+      replacementChosen = Boolean(outcome.replacement);
+      return outcome.replacement;
+    }
+  } finally {
+    pollingStop.abort();
+    if (!replacementChosen) probeStop.abort();
+    await poll;
+    const abandoned = await probe;
+    if (!replacementChosen && abandoned.replacement)
+      abandoned.replacement.connection.socket.terminate();
+  }
+}
+
 export async function runConnectorChannel(): Promise<void> {
   const directory = await connectorDirectory();
   const stop = new AbortController();
@@ -282,8 +584,7 @@ export async function runConnectorChannel(): Promise<void> {
   const packageRelease = readInstalledSupervisorRelease();
   const daemonEnvironment = await observeProcessEnvironment();
   let failures = 0;
-  let fallback:
-    { observation: ExecutionHostFallback; probeAfter: number } | undefined;
+  let previousDelivery: DeliverySession | undefined;
   try {
     while (!stop.signal.aborted) {
       const state = await readConnectorState(directory);
@@ -294,6 +595,7 @@ export async function runConnectorChannel(): Promise<void> {
         throw new Error(
           "Enroll the connector before starting the outbound service",
         );
+      let fallback = await readConnectorFallback(directory, scope);
       try {
         const workload = await workloadIdentity();
         if (
@@ -354,9 +656,7 @@ export async function runConnectorChannel(): Promise<void> {
           return offer;
         };
         let mode: ExecutionHostMode =
-          fallback && performance.now() < fallback.probeAfter
-            ? "httpsPoll"
-            : "wss";
+          fallback && Date.now() < fallback.probeAfter ? "httpsPoll" : "wss";
         let offer = await prepare(
           mode,
           mode === "httpsPoll" && fallback
@@ -371,7 +671,6 @@ export async function runConnectorChannel(): Promise<void> {
               offer.offerId,
               stop.signal,
             );
-            fallback = undefined;
           } catch (error) {
             if (!(error instanceof WssUpgradeUnavailable)) throw error;
             mode = "httpsPoll";
@@ -383,75 +682,71 @@ export async function runConnectorChannel(): Promise<void> {
             };
             fallback = {
               observation,
-              probeAfter: performance.now() + pollHoldDownMs,
+              probeAfter: Date.now() + pollHoldDownMs,
             };
             offer = await prepare(mode, {
               ...hello,
               transportFallback: observation,
             });
+            await saveConnectorFallback(directory, scope, fallback);
           }
         }
         try {
-          const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-          const activation = {
-            kind: "activate",
-            offerId: offer.offerId,
-            ...(connection ? { attachmentId: connection.attachmentId } : {}),
-            successorPublicKey: publicKey
-              .export({ type: "spki", format: "der" })
-              .toString("base64url"),
-          };
-          const ready = signedSessionRequest(
-            enrollment.origin,
+          const activationContext = {
+            origin: enrollment.origin,
             scope,
-            enrollment.privateKey,
-            activation,
-            createHash("sha256")
-              .update(canonicalCommandJson(activation))
-              .digest("hex"),
-          ).then((value) => {
-            const active = activeShape.parse(value);
-            if (active.activeMode !== mode)
-              throw new Error("Session activation changed its transport");
-            return active;
+            credentialKey: enrollment.privateKey,
+            hostKey: workload.hostKey,
+          };
+          const delivery = await activateConnectorSession({
+            ...activationContext,
+            mode,
+            offerId: offer.offerId,
+            offerExpiresAt: offer.expiresAt,
+            connection,
+            previous: previousDelivery,
           });
-          if (connection)
-            bindWorkloadControl(connection.socket, ready, workload.hostKey, {
-              origin: enrollment.origin,
-              privateKey,
-            });
-          const active = await ready;
-          log.info(
-            {
-              hostId: scope.hostId,
-              sessionId: active.sessionId,
-              generation: active.generation,
-              mode,
-            },
-            "execution host connected",
-          );
+          previousDelivery = delivery;
           failures = 0;
-          if (connection) await connection.closed;
-          else
-            await runHttpsControlChannel({
-              origin: enrollment.origin,
-              hostKey: workload.hostKey,
-              scope: {
-                sessionId: active.sessionId,
-                generation: active.generation,
-              },
-              privateKey,
-              serverTime: active.serverTime,
-              heartbeatInterval: active.heartbeatInterval,
-              effectiveOperations: active.effectiveOperations,
+          if (connection) {
+            if (fallback)
+              await saveConnectorFallback(directory, scope, undefined);
+            await connection.closed;
+          } else {
+            const replacement = await pollWithUpgradeProbes({
+              ...activationContext,
+              active: delivery,
+              earliestProbeAt: fallback?.probeAfter ?? Date.now(),
               signal: stop.signal,
+              prepareWss: () =>
+                prepare("wss", { ...hello, observationId: randomUUID() }),
+              recordProbeDelay: async (probeAfter) => {
+                if (!fallback)
+                  throw new Error(
+                    "The polling session has no persisted fallback observation",
+                  );
+                fallback = { ...fallback, probeAfter };
+                await saveConnectorFallback(directory, scope, fallback);
+              },
             });
+            if (replacement) {
+              connection = replacement.connection;
+              previousDelivery = replacement.delivery;
+              await saveConnectorFallback(directory, scope, undefined);
+              await connection.closed;
+            }
+          }
         } finally {
           connection?.socket.terminate();
         }
       } catch (error) {
         if (stop.signal.aborted) return;
         if (error instanceof ConnectorTlsError) throw error;
+        if (
+          error instanceof ConnectorRequestError &&
+          error.reason === "stale_delivery_generation"
+        )
+          previousDelivery = undefined;
         if (
           error instanceof ConnectorRequestError &&
           (error.status === 426 ||

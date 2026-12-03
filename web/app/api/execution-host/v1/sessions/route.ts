@@ -10,6 +10,7 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import {
   activateDeliverySession,
   sessionActivateInput,
+  sessionHandoverInput,
 } from "@/lib/execution-host/enrollment/session-lease";
 import {
   prepareSessionOffer,
@@ -20,6 +21,7 @@ import { readBoundedJson } from "@/lib/http/bounded-json";
 const sessionInput = z.discriminatedUnion("kind", [
   sessionOfferInput,
   sessionActivateInput,
+  sessionHandoverInput,
 ]);
 
 export async function POST(request: Request): Promise<Response> {
@@ -32,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
         "invalid_session_offer",
         "Provide a signed versioned session offer",
       );
-    if (input.data.kind === "activate")
+    if (input.data.kind !== "offer")
       return enrollmentJson(
         await activateDeliverySession(getDb(), scope, input.data),
         200,

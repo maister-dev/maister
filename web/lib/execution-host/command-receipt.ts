@@ -1,6 +1,34 @@
 import type { CommandReceipt } from "./contracts";
 
+import { z } from "zod";
+
 import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
+import { COMMAND_KINDS } from "../../../runtime/command-kinds";
+
+const legacyReceipt = z.object({
+  commandId: z.guid(),
+  runId: z.string().min(1).max(128),
+  kind: z.enum(COMMAND_KINDS),
+  assignmentEpoch: z.int().min(0),
+  phase: z.enum(["accepted", "completed", "rejected"]),
+  httpStatus: z.int().min(100).max(599),
+  body: z.record(z.string(), z.unknown()),
+  receivedAt: z.iso.datetime({ offset: true }),
+  completedAt: z.iso.datetime({ offset: true }).nullish(),
+  eventId: z.string().nullable(),
+  inflight: z.boolean().optional(),
+});
+
+export function readTransportCommandReceipt(value: unknown): CommandReceipt {
+  if (value && typeof value === "object" && "receiptVersion" in value)
+    return normalizeCommandReceiptV2(value);
+  const receipt = legacyReceipt.parse(value);
+  return {
+    ...receipt,
+    completedAt: receipt.completedAt ?? null,
+    inflight: receipt.inflight === true,
+  };
+}
 
 /** Preserve the complete wire evidence alongside the common internal view. */
 export function normalizeCommandReceiptV2(value: unknown): CommandReceipt {

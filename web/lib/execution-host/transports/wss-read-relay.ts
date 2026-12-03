@@ -29,13 +29,14 @@ import {
   executionHostReadRelays,
 } from "@/lib/db/schema";
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import {
+  EXECUTION_HOST_READ_WAKE_CHANNEL,
+  readActiveDeliveryLease,
+} from "@/lib/execution-host/enrollment/session-lease";
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({ name: "execution-host-read-relay" });
 
-export const EXECUTION_HOST_READ_WAKE_CHANNEL =
-  "maister_execution_host_read_relay";
 const wakeChannel = EXECUTION_HOST_READ_WAKE_CHANNEL;
 const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;

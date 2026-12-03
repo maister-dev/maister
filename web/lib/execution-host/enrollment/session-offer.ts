@@ -11,6 +11,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  EXECUTION_HOST_SESSION_OFFER_TTL_MS,
   executionHostModes,
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
@@ -37,7 +38,6 @@ import {
 } from "@/lib/db/schema";
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
-const offerLifetimeMs = 30_000;
 
 const summary = z
   .string()
@@ -265,7 +265,7 @@ export async function prepareSessionOffer(
       ),
       attachmentId: null,
       gatewayId: null,
-      expiresAt: new Date(now.getTime() + offerLifetimeMs),
+      expiresAt: new Date(now.getTime() + EXECUTION_HOST_SESSION_OFFER_TTL_MS),
     };
     const [stored] = await tx
       .insert(executionHostSessionOffers)

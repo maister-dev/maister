@@ -2,11 +2,7 @@ import type { ExecutionHostRead } from "../../../../runtime/execution-host-reads
 import type { ExecutionHostTransport } from "../contracts";
 import type { createExecutionHostWssGateway } from "./wss-gateway";
 
-import { z } from "zod";
-
-import { COMMAND_KINDS } from "../../../../runtime/command-kinds";
-import { parseCommandReceiptV2 } from "../../../../runtime/command-evidence";
-import { normalizeCommandReceiptV2 } from "../command-receipt";
+import { readTransportCommandReceipt } from "../command-receipt";
 import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
   WorkspaceCommandReceiptSchema,
@@ -42,20 +38,6 @@ type OutboundGateway = Pick<
   | "uploadRuntimeObject"
   | "deleteRuntimeObject"
 >;
-
-const legacyReceipt = z.object({
-  commandId: z.guid(),
-  runId: z.string().min(1).max(128),
-  kind: z.enum(COMMAND_KINDS),
-  assignmentEpoch: z.int().min(0),
-  phase: z.enum(["accepted", "completed", "rejected"]),
-  httpStatus: z.int().min(100).max(599),
-  body: z.record(z.string(), z.unknown()),
-  receivedAt: z.iso.datetime({ offset: true }),
-  completedAt: z.iso.datetime({ offset: true }).nullish(),
-  eventId: z.string().nullable(),
-  inflight: z.boolean().optional(),
-});
 
 export function createOutboundExecutionHostTransport(
   hostId: string,
@@ -196,17 +178,7 @@ export function createOutboundExecutionHostTransport(
           result.body,
           "ACP_PROTOCOL",
         );
-      const body = result.body;
-
-      if (body && typeof body === "object" && "receiptVersion" in body)
-        return normalizeCommandReceiptV2(parseCommandReceiptV2(body));
-      const receipt = legacyReceipt.parse(body);
-
-      return {
-        ...receipt,
-        completedAt: receipt.completedAt ?? null,
-        inflight: receipt.inflight === true,
-      };
+      return readTransportCommandReceipt(result.body);
     },
     async getWorkspaceCommandReceipt(commandId, eventId) {
       const result = await gateway.read(hostId, {
