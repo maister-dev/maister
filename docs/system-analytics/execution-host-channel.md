@@ -42,6 +42,12 @@ The connector proves machine identity with a short-lived Ed25519 proof bound to 
 
 Limit a hello to 32 KiB, a control message to 1 MiB, a held receive response to 32 messages, and a host send batch to 64 messages with a 2 MiB cap per HTTP body or receive response. Admission uses the intersection of negotiated wire version, supported capabilities and active mode. The minimum project profile includes host and runner checks, workspace preparation and reads, the supported session lifecycle, HITL, cancellation, byte ranges, receipts and outbox replay/ACK. Recovery can issue reads, cancellation and HITL during reconciliation. On both modes a bounded transfer of at most 8 MiB per range uses independent buffering and request concurrency. The TLS proxy keeps the next receive deliverable while a range is in progress.
 
+Connectors advertise `delivery.https-poll.ledger.v1` to negotiate ledger
+commands on HTTPS. Older connectors can still negotiate health, capabilities
+and diagnostics on that mode. Both transports reconstruct command arguments
+from the original ledger row. HTTPS connections post correlated replies
+independently of their outstanding receive.
+
 | Observation | Response and retry |
 |---|---|
 | Invalid shape or exceeded size | `400 invalid_frame` or `413 message_too_large`. Fix the request. No effect is accepted. |

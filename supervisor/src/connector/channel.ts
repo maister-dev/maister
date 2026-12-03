@@ -29,7 +29,10 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../runtime/execution-host-hello";
-import { executionHostWssOperations } from "../../../runtime/execution-host-control";
+import {
+  executionHostWssOperations,
+  HTTPS_POLL_LEDGER_CAPABILITY,
+} from "../../../runtime/execution-host-control";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 
 import {
@@ -42,7 +45,7 @@ import {
   workloadIdentity,
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
-import { runHttpsReadChannel } from "./poll-channel";
+import { runHttpsControlChannel } from "./poll-channel";
 import { bindWorkloadControl } from "./read-dispatch";
 import { connectorDirectory, readConnectorState } from "./state";
 
@@ -305,7 +308,10 @@ export async function runConnectorChannel(): Promise<void> {
           bootId: workload.bootId,
           observationId: randomUUID(),
           supportedWireVersions: SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
-          capabilities: executionHostWssOperations,
+          capabilities: [
+            ...executionHostWssOperations,
+            HTTPS_POLL_LEDGER_CAPABILITY,
+          ],
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,
           ...(workload.executionEnvironment
@@ -419,8 +425,9 @@ export async function runConnectorChannel(): Promise<void> {
           failures = 0;
           if (connection) await connection.closed;
           else
-            await runHttpsReadChannel({
+            await runHttpsControlChannel({
               origin: enrollment.origin,
+              hostKey: workload.hostKey,
               scope: {
                 sessionId: active.sessionId,
                 generation: active.generation,

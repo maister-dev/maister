@@ -94,14 +94,7 @@ function workloadReadPath(request: ExecutionHostRead): string {
   }
 }
 
-export function privateRead(
-  request: ExecutionHostRead,
-  connection: AbortSignal,
-): Promise<ExecutionHostReadResult> {
-  return privateControl(request, connection);
-}
-
-function privateControl(
+export function executeWorkloadControl(
   request: JsonControl,
   connection: AbortSignal,
   hostKey?: string,
@@ -420,7 +413,7 @@ export function bindWorkloadControl(
               });
             }
           } else
-            result = await privateControl(
+            result = await executeWorkloadControl(
               command.payload,
               disconnected.signal,
               hostKey,

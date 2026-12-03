@@ -60,7 +60,10 @@ import {
   readLedgerCommand,
   renderLedgerControl,
 } from "./ledger-control";
-import { assertExecutionHostReadOwner } from "./read-authority";
+import {
+  assertExecutionHostReadOwner,
+  validateExecutionHostReadResult,
+} from "./read-authority";
 import { createWssReadRelay } from "./wss-read-relay";
 import { createWssObjectDataGateway } from "./wss-object-data";
 
@@ -73,11 +76,7 @@ import { createOutboundEventTransport } from "@/lib/execution-host/events/outbou
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
 import { readRuntimeObjectMetadata } from "@/lib/execution-host/runtime-object-metadata";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
-import {
-  WorkspaceEvidenceObjectSchema,
-  WorkspacePrepareAcceptanceSchema,
-  WorkspaceStatusSchema,
-} from "@/lib/execution-host/workspace-prepare-schema";
+import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
   attachWssOffer,
   closeWssAttachment,
@@ -89,7 +88,6 @@ import { MaisterError } from "@/lib/errors";
 import { EXECUTION_HOST_WSS_PATH } from "@/lib/server-lifecycle";
 import {
   supervisorErrorToMaister,
-  readScopedSessionInventory,
   UNKNOWN_OUTCOME_TRANSPORT,
 } from "@/lib/supervisor-client";
 
@@ -300,25 +298,6 @@ export function createExecutionHostWssGateway(
           throw new Error(
             "Execution host reply did not match the dispatched operation",
           );
-        if (
-          (waiting.command.payload.operation === "getCommandReceipt" ||
-            waiting.command.payload.operation ===
-              "getWorkspaceCommandReceipt") &&
-          frame.payload.result.status === 200
-        ) {
-          const body = frame.payload.result.body;
-
-          if (
-            !body ||
-            typeof body !== "object" ||
-            !("commandId" in body) ||
-            body.commandId !== waiting.command.payload.arguments[0]
-          ) {
-            throw new Error(
-              "Execution host receipt did not match the requested command",
-            );
-          }
-        }
         const authority = await readActiveDeliveryLease(db, attachment.hostId);
 
         if (pending.get(frame.correlationId) !== waiting) return;
@@ -383,68 +362,7 @@ export function createExecutionHostWssGateway(
     await assertExecutionHostReadOwner(db, lease.hostId, request);
     const result = await dispatchLocal(lease, request);
 
-    if (request.operation === "listSessionsForRun" && result.status === 200) {
-      const body = result.body;
-
-      if (
-        !body ||
-        typeof body !== "object" ||
-        !("version" in body) ||
-        !("records" in body)
-      )
-        throw new MaisterError(
-          "EXECUTOR_UNAVAILABLE",
-          "The supervisor did not attest scoped process inventory",
-          {
-            details: {
-              reason: "session_inventory_unproven",
-              runId: request.arguments[0],
-            },
-          },
-        );
-      readScopedSessionInventory(
-        request.arguments[0],
-        body.version,
-        body.records,
-      );
-      await assertExecutionHostReadOwner(db, lease.hostId, request);
-    }
-    if (request.operation === "getWorkspaceStatus" && result.status === 200) {
-      const status = WorkspaceStatusSchema.safeParse(result.body);
-      const [handle, generation] = request.arguments;
-
-      if (
-        !status.success ||
-        status.data.workspace.handle !== handle ||
-        status.data.workspace.generation !== generation
-      )
-        throw new MaisterError(
-          "ACP_PROTOCOL",
-          "Workspace status identifies a different retained workspace",
-        );
-      await assertExecutionHostReadOwner(db, lease.hostId, request);
-    }
-    if (
-      (request.operation === "getWorkspaceDiff" ||
-        request.operation === "getWorkspaceLog") &&
-      result.status === 200
-    ) {
-      const object = WorkspaceEvidenceObjectSchema.safeParse(result.body);
-
-      if (
-        !object.success ||
-        object.data.generation !== request.arguments[1].generation ||
-        (request.operation === "getWorkspaceLog" &&
-          request.arguments[1].base !== undefined &&
-          (object.data.baseCommit !== request.arguments[1].base ||
-            object.data.headCommit !== request.arguments[1].head))
-      )
-        throw new MaisterError(
-          "ACP_PROTOCOL",
-          "Workspace evidence identifies a different retained workspace generation",
-        );
-      await assertExecutionHostReadOwner(db, lease.hostId, request);
-    }
+    await validateExecutionHostReadResult(db, lease.hostId, request, result);
 
     return result;
   }
@@ -580,18 +498,14 @@ export function createExecutionHostWssGateway(
   ): Promise<ExecutionHostReadResult> {
     const lease = await readActiveDeliveryLease(db, hostId);
 
-    if (
-      !lease ||
-      lease.mode !== "wss" ||
-      !lease.effectiveOperations.includes(request.operation)
-    ) {
+    if (!lease || !lease.effectiveOperations.includes(request.operation)) {
       throw unavailable(
         "execution_host_operation_unavailable",
         "The active transport cannot deliver this command",
       );
     }
     const delivery =
-      lease.gatewayId === gatewayId
+      lease.mode === "wss" && lease.gatewayId === gatewayId
         ? dispatchLedgerCommandLocal(lease, request)
         : relay.request(hostId, lease, request);
 

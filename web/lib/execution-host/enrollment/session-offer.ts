@@ -16,15 +16,20 @@ import {
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../../runtime/execution-host-hello";
 import { executionHostPollReadOperations } from "../../../../runtime/execution-host-reads";
-import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
+import {
+  executionHostPollControlOperations,
+  executionHostWssOperations,
+  HTTPS_POLL_LEDGER_CAPABILITY,
+} from "../../../../runtime/execution-host-control";
+
+import { proveMachineCredential } from "./proof";
+import { EnrollmentProblem } from "./redemption";
+
 import {
   executionHostDelivery,
   executionHostObservations,
   executionHostSessionOffers,
 } from "@/lib/db/schema";
-
-import { proveMachineCredential } from "./proof";
-import { EnrollmentProblem } from "./redemption";
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const offerLifetimeMs = 30_000;
@@ -107,6 +112,7 @@ export async function prepareSessionOffer(
   input: Offer,
 ) {
   const helloDigest = helloOfferDigest(input.mode, input.hello);
+
   return db.transaction(async (tx) => {
     const { host, credential, now } = await proveMachineCredential(tx, scope, {
       action: "authenticate",
@@ -115,6 +121,7 @@ export async function prepareSessionOffer(
       signature: input.signature,
       payloadWitness: helloDigest,
     });
+
     if (credential.state !== "active")
       throw new EnrollmentProblem(
         403,
@@ -122,6 +129,7 @@ export async function prepareSessionOffer(
         "Complete credential rotation before connecting",
       );
     const { hello, mode } = input;
+
     if ((mode === "httpsPoll") !== Boolean(hello.transportFallback))
       throw new EnrollmentProblem(
         400,
@@ -154,6 +162,7 @@ export async function prepareSessionOffer(
           gt(executionHostDelivery.expiresAt, now),
         ),
       );
+
     if (!live) {
       const descriptor: ExecutionHostDescriptor = {
         source: "enrolled",
@@ -175,6 +184,7 @@ export async function prepareSessionOffer(
         descriptor,
         ownerSlots: hello.ownerSlots,
       };
+
       await tx
         .insert(executionHostObservations)
         .values({ hostId: scope.hostId, ...observation })
@@ -203,6 +213,7 @@ export async function prepareSessionOffer(
           eq(executionHostSessionOffers.mode, mode),
         ),
       );
+
     if (
       prior &&
       prior.attemptId === input.attemptId &&
@@ -215,8 +226,15 @@ export async function prepareSessionOffer(
           "session_offer_conflict",
           "The same attempt already offered different capabilities",
         );
+
       return offerResponse(prior);
     }
+    const modeOperations =
+      mode === "wss"
+        ? executionHostWssOperations
+        : hello.capabilities.includes(HTTPS_POLL_LEDGER_CAPABILITY)
+          ? executionHostPollControlOperations
+          : executionHostPollReadOperations;
     const offer = {
       id: randomUUID(),
       credentialGeneration: credential.generation,
@@ -224,10 +242,9 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: (mode === "httpsPoll"
-        ? executionHostPollReadOperations
-        : executionHostWssOperations
-      ).filter((operation) => hello.capabilities.includes(operation)),
+      effectiveOperations: modeOperations.filter((operation) =>
+        hello.capabilities.includes(operation),
+      ),
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + offerLifetimeMs),
@@ -243,10 +260,12 @@ export async function prepareSessionOffer(
         set: offer,
       })
       .returning();
+
     if (!stored)
       throw new Error(
         "Postgres did not return the prepared execution host offer",
       );
+
     return offerResponse(stored);
   });
 }

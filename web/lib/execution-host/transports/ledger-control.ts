@@ -6,8 +6,12 @@ import type {
 
 import { and, eq, gt, inArray } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 
-import { parsePermissionInput } from "../../../../runtime/execution-host-control";
+import {
+  executionHostLedgerOperations,
+  parsePermissionInput,
+} from "../../../../runtime/execution-host-control";
 import { canReconcileWorkspaceCommand } from "../../../../runtime/workspace-prepare";
 
 import {
@@ -29,6 +33,11 @@ import {
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({ name: "execution-host-ledger-control" });
+
+export const executionHostLedgerRelaySchema = z.strictObject({
+  operation: z.enum(executionHostLedgerOperations),
+  arguments: z.tuple([z.guid()]),
+});
 
 function unavailable(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {

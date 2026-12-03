@@ -16,13 +16,12 @@ import { randomUUID } from "node:crypto";
 
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import pino from "pino";
-import { z } from "zod";
 
-import {
-  executionHostControlTimeoutMs,
-  executionHostLedgerOperations,
-} from "../../../../runtime/execution-host-control";
+import { executionHostControlTimeoutMs } from "../../../../runtime/execution-host-control";
 import { readCommand } from "../../../../runtime/execution-host-reads";
+
+import { executionHostLedgerRelaySchema } from "./ledger-control";
+
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
   executionHostEnrollments,
@@ -33,16 +32,14 @@ import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({ name: "execution-host-read-relay" });
+
 export const EXECUTION_HOST_READ_WAKE_CHANNEL =
   "maister_execution_host_read_relay";
 const wakeChannel = EXECUTION_HOST_READ_WAKE_CHANNEL;
 const relayPumpIntervalMs = 1000;
 const maxInFlight = 16;
+
 type ReadRelay = typeof executionHostReadRelays.$inferSelect;
-const ledgerRelaySchema = z.strictObject({
-  operation: z.enum(executionHostLedgerOperations),
-  arguments: z.tuple([z.guid()]),
-});
 
 function refusal(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
@@ -101,6 +98,7 @@ export function createWssReadRelay(
         resolve();
       };
       const deadline = setTimeout(afterWake, 500);
+
       waiters.add(afterWake);
     });
   }
@@ -122,6 +120,7 @@ export function createWssReadRelay(
           ),
         )
         .returning({ id: executionHostReadRelays.id });
+
       if (recorded.length > 0)
         await tx.execute(
           sql`SELECT pg_notify(${wakeChannel}, ${row.requesterGatewayId})`,
@@ -132,16 +131,22 @@ export function createWssReadRelay(
   async function handle(row: ReadRelay): Promise<void> {
     try {
       const lease = await readActiveDeliveryLease(db, row.hostId);
+
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
+
         return;
       }
-      const sessionCommand = ledgerRelaySchema.safeParse(row.request);
+      const sessionCommand = executionHostLedgerRelaySchema.safeParse(
+        row.request,
+      );
+
       if (sessionCommand.success) {
         await report(
           row,
           await input.dispatchLedgerCommandLocal(lease, sessionCommand.data),
         );
+
         return;
       }
       const parsed = readCommand({
@@ -151,6 +156,7 @@ export function createWssReadRelay(
         kind: "command",
         payload: row.request,
       });
+
       await report(row, await input.readLocal(lease, parsed.payload));
     } catch (error) {
       log.warn(
@@ -163,6 +169,7 @@ export function createWssReadRelay(
 
   async function claim(): Promise<void> {
     const limit = maxInFlight - pending.size;
+
     if (limit <= 0) return;
     const rows = await db.transaction(async (tx) => {
       const available = await tx
@@ -181,6 +188,7 @@ export function createWssReadRelay(
         )
         .limit(limit)
         .for("update", { skipLocked: true });
+
       if (available.length > 0)
         await tx
           .update(executionHostReadRelays)
@@ -191,8 +199,10 @@ export function createWssReadRelay(
               available.map((row) => row.id),
             ),
           );
+
       return available;
     });
+
     for (const row of rows) {
       const task = handle(row)
         .catch((error: unknown) =>
@@ -202,6 +212,7 @@ export function createWssReadRelay(
           ),
         )
         .finally(() => pending.delete(task));
+
       pending.add(task);
     }
   }
@@ -222,6 +233,7 @@ export function createWssReadRelay(
 
   async function listen(): Promise<void> {
     const client = input.createListener?.();
+
     if (!client) return;
     const lost = (error?: Error): void => {
       if (listener !== client) return;
@@ -239,6 +251,7 @@ export function createWssReadRelay(
           ),
         );
     };
+
     client.on("error", lost);
     client.on("end", lost);
     client.on("notification", (hint) => {
@@ -281,6 +294,7 @@ export function createWssReadRelay(
     }
     pump();
   }, relayPumpIntervalMs);
+
   timer.unref();
 
   async function readAcrossGateways(
@@ -296,6 +310,7 @@ export function createWssReadRelay(
     const id = randomUUID();
     const duration = executionHostControlTimeoutMs(read.operation);
     const end = performance.now() + duration;
+
     await db.transaction(async (tx) => {
       await tx
         .select({ hostId: executionHostEnrollments.hostId })
@@ -303,12 +318,14 @@ export function createWssReadRelay(
         .where(eq(executionHostEnrollments.hostId, hostId))
         .for("update");
       const current = await readActiveDeliveryLease(tx, hostId);
+
       if (!matches(current, scope) || current.gatewayId !== scope.gatewayId)
         throw refusal(
           "execution_host_lease_changed",
           "Execution host authority changed before dispatch",
         );
       const now = await databaseNow(tx);
+
       await tx.execute(sql`
         DELETE FROM execution_host_read_relays WHERE id IN (
           SELECT id FROM execution_host_read_relays WHERE expires_at <= ${now}
@@ -325,6 +342,7 @@ export function createWssReadRelay(
           ),
         )
         .limit(maxInFlight);
+
       if (live.length >= maxInFlight)
         throw refusal(
           "execution_host_read_pressure",
@@ -360,6 +378,7 @@ export function createWssReadRelay(
               eq(executionHostReadRelays.requesterGatewayId, gatewayId),
             ),
           );
+
         if (!row || row.state === "failed")
           throw refusal(
             "execution_host_relay_unavailable",
@@ -367,6 +386,7 @@ export function createWssReadRelay(
           );
         if (row.state === "done" && row.result) {
           const current = await readActiveDeliveryLease(db, hostId);
+
           if (matches(current, scope) && current.gatewayId === scope.gatewayId)
             return row.result;
           throw refusal(
@@ -400,7 +420,9 @@ export function createWssReadRelay(
     const active = readAcrossGateways(hostId, scope, read).finally(() =>
       requests.delete(active),
     );
+
     requests.add(active);
+
     return active;
   }
 
@@ -411,6 +433,7 @@ export function createWssReadRelay(
       for (const notify of subscribers) notify();
     clearInterval(timer);
     const connected = listener;
+
     listener = undefined;
     await connected?.end();
     await startingListener;
@@ -420,12 +443,15 @@ export function createWssReadRelay(
   }
   function subscribeReceive(gateway: string, notify: () => void): () => void {
     const watchers = receiveWaiters.get(gateway) ?? new Set<() => void>();
+
     watchers.add(notify);
     receiveWaiters.set(gateway, watchers);
+
     return () => {
       watchers.delete(notify);
       if (watchers.size === 0) receiveWaiters.delete(gateway);
     };
   }
+
   return { request, shutdown, subscribeReceive };
 }

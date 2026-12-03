@@ -533,6 +533,15 @@ export const executionHostWssOperations = [
   "uploadRuntimeObject",
 ] as const;
 
+export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
+
+export const executionHostPollControlOperations = [
+  ...executionHostReadOperations.filter(
+    (operation) => operation !== "streamRuntimeEvents",
+  ),
+  ...executionHostLedgerOperations,
+] as const;
+
 export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
 ): number {

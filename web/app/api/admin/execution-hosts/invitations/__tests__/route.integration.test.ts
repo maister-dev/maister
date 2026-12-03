@@ -1,5 +1,6 @@
 import type { Server, Socket } from "node:net";
 import type { ExecutionHostDescriptor } from "../../../../../../../runtime/execution-host-descriptor";
+import type { ExecutionHostHello } from "../../../../../../../runtime/execution-host-hello";
 import type { SupervisorRelease } from "../../../../../../../supervisor/src/release-manifest";
 
 import { execFile } from "node:child_process";
@@ -177,6 +178,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const redemptionStatuses: number[] = [];
     const confirmationStatuses: number[] = [];
     const unpairStatuses: number[] = [];
+    const cancellationPostStatuses: number[] = [];
     let blockUpgrade = false;
     let blockedUpgrades = 0;
     let socketGateway = gateway;
@@ -243,6 +245,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           if (isUnpair) {
             unpairStatuses.push(reply.status);
             if (reply.ok && unpairStatuses.length === 1) {
+              request.socket.destroy();
+              return;
+            }
+          }
+          if (
+            isSend &&
+            JSON.parse(body).frames[0]?.payload?.operation === "cancelPrompt"
+          ) {
+            cancellationPostStatuses.push(reply.status);
+            if (reply.status === 204 && cancellationPostStatuses.length === 1) {
               request.socket.destroy();
               return;
             }
@@ -1337,7 +1349,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       inputDigest: inputSha256,
     };
     await database.db.transaction(async (tx) => {
-      await tx.execute(sql`update runs set status='Running' where id=${prepareRunId}`);
+      await tx.execute(
+        sql`update runs set status='Running' where id=${prepareRunId}`,
+      );
       await tx
         .update(executionCommands)
         .set({
@@ -1837,6 +1851,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       { params: Promise.resolve({ id: receipt.hostId }) },
     );
     await heldDiagnostic;
+    const fallbackCancellationAt = performance.now();
+    const fallbackClient = await enrolledClients.forRun(runId);
+    await expect(fallbackClient.cancelPrompt(hostSessionId)).resolves.toEqual({
+      cancelled: true,
+    });
+    expect(performance.now() - fallbackCancellationAt).toBeLessThan(2000);
+    expect(cancellationFrames).toHaveLength(2);
+    await expect(
+      requestingGateway.deliverInput(receipt.hostId, permissionCommandId),
+    ).resolves.toEqual({ ok: true, replayed: true });
+    expect(inputFrames).toHaveLength(2);
+    expect(inputFrames[1]).toEqual(inputFrames[0]);
+    await vi.waitFor(() =>
+      expect(cancellationPostStatuses).toEqual([204, 204]),
+    );
+    expect(cancellationFrames).toHaveLength(2);
     await vi.waitFor(async () => {
       const heldPoll = await database.pool.query(
         "SELECT poll_nonce FROM execution_host_delivery WHERE host_id=$1",
@@ -2187,7 +2217,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
   ).toEqual([{ generation: "1", closed: true }]);
   const { POST: offerSession } =
     await import("@/app/api/execution-host/v1/sessions/route");
-  const offerHello = {
+  const offerHello: ExecutionHostHello = {
     helloVersion: 1,
     instanceId,
     hostKey,
@@ -2216,7 +2246,10 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       substrate: "OpenStack VM",
     },
   };
-  async function makeOffer(hello: typeof offerHello) {
+  async function makeOffer(
+    hello: typeof offerHello,
+    mode: "wss" | "httpsPoll" = "wss",
+  ) {
     const attemptId = randomUUID();
     const action = "authenticate";
     const response = await send(challenge, challengePath, {
@@ -2226,7 +2259,6 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     });
     expect(response.status).toBe(200);
     const { challengeId, nonce } = await response.json();
-    const mode = "wss";
     const witness = createHash("sha256")
       .update(canonicalCommandJson({ mode, hello }))
       .digest("hex");
@@ -2278,6 +2310,22 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
   expect(await incompatible.json()).toMatchObject({
     reason: "incompatible_wire_version",
     supportedWireVersions: [1],
+  });
+  const legacyPollOffer = await (
+    await makeOffer(
+      {
+        ...offerHello,
+        observationId: randomUUID(),
+        capabilities: ["health", "cancelPrompt"],
+        transportFallback: { reason: "upgrade_unavailable_observed", observedStatus: 403 },
+      },
+      "httpsPoll",
+    )
+  )();
+  expect(legacyPollOffer.status).toBe(200);
+  expect(await legacyPollOffer.json()).toMatchObject({
+    mode: "httpsPoll",
+    effectiveOperations: ["health"],
   });
   const offer = await makeOffer(offerHello);
   const prepared = await offer();

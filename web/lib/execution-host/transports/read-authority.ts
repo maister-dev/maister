@@ -1,5 +1,8 @@
 import type { Db } from "../db";
-import type { ExecutionHostRead } from "../../../../runtime/execution-host-reads";
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadResult,
+} from "../../../../runtime/execution-host-reads";
 
 import { and, eq, gt, isNull } from "drizzle-orm";
 import pino from "pino";
@@ -10,6 +13,11 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { readScopedSessionInventory } from "@/lib/supervisor-client";
+import {
+  WorkspaceEvidenceObjectSchema,
+  WorkspaceStatusSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
 
 const log = pino({ name: "execution-host-read-authority" });
 
@@ -17,6 +25,25 @@ function unavailable(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
     details: { reason },
   });
+}
+
+export function assertReceiptReplyIdentity(
+  commandId: string,
+  result: ExecutionHostReadResult,
+): void {
+  if (result.status !== 200) return;
+  const body = result.body;
+
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("commandId" in body) ||
+    body.commandId !== commandId
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "The execution host receipt does not match the requested command",
+    );
 }
 
 export async function assertExecutionHostReadOwner(
@@ -107,5 +134,80 @@ export async function assertExecutionHostReadOwner(
       "execution_host_command_not_owned",
       "The requested command has no delivery attempt on this execution host",
     );
+  }
+}
+
+export async function validateExecutionHostReadResult(
+  db: Db,
+  hostId: string,
+  request: ExecutionHostRead,
+  result: ExecutionHostReadResult,
+): Promise<void> {
+  if (
+    request.operation === "getCommandReceipt" ||
+    request.operation === "getWorkspaceCommandReceipt"
+  )
+    assertReceiptReplyIdentity(request.arguments[0], result);
+  if (request.operation === "listSessionsForRun" && result.status === 200) {
+    const body = result.body;
+
+    if (
+      !body ||
+      typeof body !== "object" ||
+      !("version" in body) ||
+      !("records" in body)
+    )
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The supervisor did not attest scoped process inventory",
+        {
+          details: {
+            reason: "session_inventory_unproven",
+            runId: request.arguments[0],
+          },
+        },
+      );
+    readScopedSessionInventory(
+      request.arguments[0],
+      body.version,
+      body.records,
+    );
+    await assertExecutionHostReadOwner(db, hostId, request);
+  }
+  if (request.operation === "getWorkspaceStatus" && result.status === 200) {
+    const status = WorkspaceStatusSchema.safeParse(result.body);
+    const [handle, generation] = request.arguments;
+
+    if (
+      !status.success ||
+      status.data.workspace.handle !== handle ||
+      status.data.workspace.generation !== generation
+    )
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "Workspace status identifies a different retained workspace",
+      );
+    await assertExecutionHostReadOwner(db, hostId, request);
+  }
+  if (
+    (request.operation === "getWorkspaceDiff" ||
+      request.operation === "getWorkspaceLog") &&
+    result.status === 200
+  ) {
+    const object = WorkspaceEvidenceObjectSchema.safeParse(result.body);
+
+    if (
+      !object.success ||
+      object.data.generation !== request.arguments[1].generation ||
+      (request.operation === "getWorkspaceLog" &&
+        request.arguments[1].base !== undefined &&
+        (object.data.baseCommit !== request.arguments[1].base ||
+          object.data.headCommit !== request.arguments[1].head))
+    )
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "Workspace evidence identifies a different retained workspace generation",
+      );
+    await assertExecutionHostReadOwner(db, hostId, request);
   }
 }

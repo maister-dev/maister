@@ -3,10 +3,8 @@ import type {
   DeliveryRequest,
   ExecutionDeliveryScope,
 } from "../../../runtime/execution-host-http-proof";
-import type {
-  ExecutionHostReadReply,
-  ExecutionHostReadResult,
-} from "../../../runtime/execution-host-reads";
+import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import type { ExecutionHostControlReply } from "../../../runtime/execution-host-control";
 
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
@@ -18,14 +16,17 @@ import {
   deliveryAuthorization,
   deliveryRequestPaths,
 } from "../../../runtime/execution-host-http-proof";
-import { readCommand } from "../../../runtime/execution-host-reads";
+import {
+  executionHostLedgerOperations,
+  readWssCommand,
+} from "../../../runtime/execution-host-control";
 
 import {
   ConnectorRequestError,
   ConnectorTlsError,
   isConnectorCertificateError,
 } from "./enrollment";
-import { privateRead } from "./read-dispatch";
+import { executeWorkloadControl } from "./read-dispatch";
 
 const log = pino({ name: "execution-host-https-poll" });
 const maxBatchBytes = 2 * 1024 * 1024;
@@ -64,9 +65,10 @@ async function bodyWithinLimit(response: Response): Promise<unknown> {
   }
 }
 
-export async function runHttpsReadChannel(
+export async function runHttpsControlChannel(
   input: Readonly<{
     origin: string;
+    hostKey: string;
     scope: ExecutionDeliveryScope;
     privateKey: KeyObject;
     serverTime: string;
@@ -136,7 +138,7 @@ export async function runHttpsReadChannel(
   }
 
   async function send(
-    frames: readonly ExecutionHostReadReply[],
+    frames: readonly ExecutionHostControlReply[],
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -171,17 +173,29 @@ export async function runHttpsReadChannel(
   })().catch(streamFailure);
 
   async function execute(frame: unknown): Promise<void> {
-    const command = readCommand(frame);
+    const command = readWssCommand(frame);
     if (
       command.sessionId !== scope.sessionId ||
       command.generation !== scope.generation ||
-      !input.effectiveOperations.includes(command.payload.operation)
+      !input.effectiveOperations.includes(command.payload.operation) ||
+      command.payload.operation === "openRuntimeObjectContent" ||
+      command.payload.operation === "uploadRuntimeObject"
     )
-      throw new Error("HTTPS read escaped the negotiated session");
+      throw new Error("HTTPS command escaped the negotiated session");
     let result: ExecutionHostReadResult;
     try {
-      result = await privateRead(command.payload, signal);
+      result = await executeWorkloadControl(
+        command.payload,
+        signal,
+        input.hostKey,
+      );
     } catch (error) {
+      if (
+        executionHostLedgerOperations.some(
+          (operation) => operation === command.payload.operation,
+        )
+      )
+        throw error;
       log.warn(
         {
           operation: command.payload.operation,
