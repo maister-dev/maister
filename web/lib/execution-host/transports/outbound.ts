@@ -29,6 +29,7 @@ type OutboundGateway = Pick<
   | "createSession"
   | "startPrompt"
   | "cancelPrompt"
+  | "checkpointSession"
   | "deliverInput"
   | "deleteSession"
   | "retireCommand"
@@ -262,6 +263,8 @@ export function createOutboundExecutionHostTransport(
       gateway.startPrompt(hostId, envelope.command.id),
     cancelPrompt: (_sessionId, envelope) =>
       gateway.cancelPrompt(hostId, envelope.command.id),
+    checkpointSession: (_sessionId, envelope) =>
+      gateway.checkpointSession(hostId, envelope.command.id),
     deliverInput: (_sessionId, envelope) =>
       gateway.deliverInput(hostId, envelope.command.id),
     deleteSession: (_sessionId, envelope) =>
@@ -304,6 +307,5 @@ export function createOutboundExecutionHostTransport(
     observeWaitWorkspaceHead: unsupported("observeWaitWorkspaceHead"),
     workspacePublication: unsupported("workspacePublication"),
     steer: unsupported("steer"),
-    checkpointSession: unsupported("checkpointSession"),
   };
 }

@@ -228,7 +228,7 @@ export async function markHostReadiness(
 }
 
 export async function retireHost(
-  tx: Db,
+  tx: Pick<Db, "execute" | "update">,
   id: string,
   now: Date = new Date(),
   logger: Logger = defaultLog,

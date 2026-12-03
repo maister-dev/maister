@@ -307,14 +307,23 @@ function workloadRequest(request: JsonControl): {
         body: JSON.stringify(envelope),
       };
     }
-    case "cancelPrompt":
-    case "deliverInput":
     case "startPrompt": {
+      const [target, envelope] = request.arguments;
+      // Web dispatches its frozen v2 request with the target in the channel's
+      // positional argument. Restore that field for native event and receipt digests.
+      return {
+        path: `/sessions/${encodeURIComponent(target)}/prompts`,
+        body: JSON.stringify({ requestVersion: 2, ...envelope, target: { hostSessionId: target } }),
+      };
+    }
+    case "cancelPrompt":
+    case "checkpointSession":
+    case "deliverInput": {
       const [target, envelope] = request.arguments;
       const action = {
         cancelPrompt: "cancel",
+        checkpointSession: "checkpoint",
         deliverInput: "input",
-        startPrompt: "prompts",
       }[request.operation];
 
       return {

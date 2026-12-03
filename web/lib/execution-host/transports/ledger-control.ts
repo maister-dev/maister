@@ -49,6 +49,7 @@ function unavailable(reason: string, message: string): MaisterError {
 
 const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
+  checkpointSession: "session.checkpoint",
   createSession: "session.create",
   deleteSession: "session.delete",
   deliverInput: "session.input",
@@ -400,6 +401,12 @@ export function renderLedgerControl(
           payload: {},
         },
       ],
+    };
+
+  if (request.operation === "checkpointSession")
+    return {
+      operation: "checkpointSession",
+      arguments: [target, { command: { ...identity, kind: "session.checkpoint" }, fence, payload: {} }],
     };
 
   throw new Error(

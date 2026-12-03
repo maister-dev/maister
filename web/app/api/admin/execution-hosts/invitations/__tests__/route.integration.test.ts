@@ -575,6 +575,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     };
     let retainedStatusReads = 0;
     const cancellationFrames: unknown[] = [];
+    const checkpointFrames: unknown[] = [];
     const createFrames: unknown[] = [];
     const facadeOriginFrames: Array<string | string[] | undefined> = [];
     const workspaceFrames: unknown[] = [];
@@ -1011,6 +1012,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           response.end(
             JSON.stringify({ commandId: promptReplyId, state: "accepted" }),
           );
+        });
+        return;
+      }
+      if (request.method === "POST" && request.url === `/sessions/${hostSessionId}/checkpoint`) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          checkpointFrames.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          response.writeHead(200);
+          response.end(JSON.stringify({ sessionId: hostSessionId, alreadyCheckpointed: false, monotonicId: 2 }));
         });
         return;
       }
@@ -1854,6 +1865,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         cancelled: true,
       });
       expect(performance.now() - cancellationStarted).toBeLessThan(2000);
+      await expect(client.checkpoint(hostSessionId)).resolves.toEqual({
+        sessionId: hostSessionId, alreadyCheckpointed: false, monotonicId: 2,
+      });
       const cancellations = await database.db
         .select()
         .from(executionCommands)
@@ -2011,7 +2025,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await expect(
       requestingGateway.startPrompt(receipt.hostId, promptId),
     ).resolves.toEqual({ state: "accepted", commandId: promptId });
-    expect(promptFrames).toEqual([promptEnvelope, promptEnvelope]);
+    const addressedPrompt = {
+      requestVersion: 2,
+      ...promptEnvelope,
+      target: { hostSessionId },
+    };
+    expect(promptFrames).toEqual([addressedPrompt, addressedPrompt]);
     await expect(
       requestingGateway.read(receipt.hostId, {
         operation: "getCommandReceipt",
@@ -2335,6 +2354,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       expect(performance.now() - fallbackInputAt).toBeLessThan(2000);
       expect(inputFrames).toHaveLength(2);
       expect(inputFrames[1]).toEqual(inputFrames[0]);
+      await expect(fallbackClient.checkpoint(hostSessionId)).resolves.toEqual({
+        sessionId: hostSessionId, alreadyCheckpointed: false, monotonicId: 2,
+      });
+      expect(checkpointFrames).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+        command: expect.objectContaining({ kind: "session.checkpoint" }), fence: promptEnvelope.fence, payload: {},
+      })));
+      expect(checkpointFrames[0]).not.toEqual(checkpointFrames[1]);
     } finally {
       releaseObject.resolve();
     }
@@ -2432,7 +2458,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       requestingGateway.startPrompt(receipt.hostId, promptId),
     ).resolves.toEqual({ state: "accepted", commandId: promptId });
     expect(promptReceiptReads).toBe(2);
-    expect(promptFrames).toEqual([promptEnvelope, promptEnvelope]);
+    expect(promptFrames).toEqual([addressedPrompt, addressedPrompt]);
     await vi.waitFor(async () => {
       const heldPoll = await database.pool.query(
         "SELECT poll_nonce FROM execution_host_delivery WHERE host_id=$1",

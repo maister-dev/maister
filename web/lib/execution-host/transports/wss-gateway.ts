@@ -695,6 +695,18 @@ export function createExecutionHostWssGateway(
     );
   }
 
+  async function checkpointSession(hostId: string, commandId: string) {
+    const { result, target } = await sendLedgerCommand(hostId, {
+      operation: "checkpointSession", arguments: [commandId],
+    });
+    const body = z.strictObject({
+      sessionId: z.string(), alreadyCheckpointed: z.boolean(), monotonicId: z.int().nonnegative(),
+    }).safeParse(result.body);
+    if (result.status !== 200 || !body.success || body.data.sessionId !== target)
+      throw unknownCommandOutcome("checkpointSession", "invalid_checkpoint_reply");
+    return body.data;
+  }
+
   async function retireCommand(
     hostId: string,
     commandId: string,
@@ -1412,6 +1424,7 @@ export function createExecutionHostWssGateway(
     openObject,
     cancelPrompt,
     deleteSession,
+    checkpointSession,
     retireCommand,
     reserveRuntimeObject,
     deleteRuntimeObject,

@@ -185,6 +185,8 @@
       "profile": "control",
       "direction": "webToHost",
       "direct": "createLocalDirectTransport.checkpointSession",
+      "wss": "gateway.checkpointSession",
+      "httpsPoll": "gateway.checkpointSession",
       "authority": "assignment",
       "owner": "run_fences and command_receipts",
       "deadlineMs": 30000,

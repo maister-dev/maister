@@ -8,7 +8,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
 import {
   executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
-  executionHostProjectReadiness, executionHosts, platformAcpRunners, projects, taskLaunchHostReservations,
+  executionHostProjectReadiness, executionHosts, flowRevisions, platformAcpRunners, projects, taskLaunchHostReservations,
   taskLaunchIntents,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -24,7 +24,12 @@ import { usesHostWorkspacePreparation } from "./workspace-preparation";
 type Intent = typeof taskLaunchIntents.$inferSelect;
 type Request = typeof taskLaunchRequests.$inferSelect;
 type Reservation = typeof taskLaunchHostReservations.$inferSelect;
-type PlacementDemand = Readonly<{ projectId: string; runnerIds: readonly string[]; intentId?: string }>;
+type PlacementDemand = Readonly<{
+  projectId: string;
+  runnerIds: readonly string[];
+  intentId?: string;
+  flowRevisionId?: string;
+}>;
 type Candidate = Readonly<{
   hostId: string;
   occupied: number;
@@ -72,6 +77,14 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
   if (missingProjectRunOperations(lease.effectiveOperations).length)
     return { reason: "host_transport_operations_unavailable" } as const;
+  if (!lease.effectiveOperations.includes("checkpointSession")) {
+    const [flow] = demand.flowRevisionId ? await db.select({ needsCheckpoint: sql<boolean>`exists (
+      SELECT 1 FROM jsonb_array_elements(${flowRevisions.manifest}->'nodes') node
+      WHERE node->>'type' IN ('ai_coding','judge','orchestrator')
+    )` }).from(flowRevisions).where(eq(flowRevisions.id, demand.flowRevisionId)) : [];
+    if (!flow || flow.needsCheckpoint)
+      return { reason: "host_transport_operations_unavailable" } as const;
+  }
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
     .from(executionHostEnrollments).innerJoin(executionHostObservations,
       eq(executionHostObservations.hostId, executionHostEnrollments.hostId))
@@ -105,7 +118,11 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
 }
 
 function taskDemand(intent: Intent): PlacementDemand {
-  return { projectId: intent.projectId, intentId: intent.id, runnerIds: intent.settingsSnapshot.sessions.map(({ runnerId }) => runnerId) };
+  return {
+    projectId: intent.projectId, intentId: intent.id,
+    runnerIds: intent.settingsSnapshot.sessions.map(({ runnerId }) => runnerId),
+    flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
+  };
 }
 
 async function candidateFor(db: Db, demand: PlacementDemand, hostId: string, firstEffect?: Reservation): Promise<Selection> {

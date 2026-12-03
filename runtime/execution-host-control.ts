@@ -41,7 +41,8 @@ type FencedCommandKind =
   | "session.create"
   | "session.delete"
   | "session.input"
-  | "session.prompt";
+  | "session.prompt"
+  | "session.checkpoint";
 type FencedCommandEnvelope<Kind extends FencedCommandKind, Payload> = Readonly<{
   command: Readonly<{ id: string; kind: Kind; issuedAt: string }>;
   fence: Readonly<{
@@ -107,7 +108,7 @@ function parseFencedCommand<Kind extends FencedCommandKind>(
 }
 
 function parseEmptySessionControl<
-  Kind extends "session.cancel" | "session.delete",
+  Kind extends "session.cancel" | "session.delete" | "session.checkpoint",
 >(
   value: unknown,
   kind: Kind,
@@ -234,6 +235,10 @@ type DeleteSessionControl = Readonly<{
     target: string,
     envelope: FencedCommandEnvelope<"session.delete", Record<string, never>>,
   ];
+}>;
+type CheckpointSessionControl = Readonly<{
+  operation: "checkpointSession";
+  arguments: [target: string, envelope: FencedCommandEnvelope<"session.checkpoint", Record<string, never>>];
 }>;
 type StartPromptControl = Readonly<{
   operation: "startPrompt";
@@ -472,6 +477,7 @@ function readWorkspaceCancellation(
 
 export const executionHostLedgerOperations = [
   "cancelPrompt",
+  "checkpointSession",
   "createSession",
   "deleteSession",
   "deliverInput",
@@ -503,6 +509,7 @@ export type ExecutionHostControl =
   | ExecutionHostRead
   | ExecutionHostBindingControl
   | CancelPromptControl
+  | CheckpointSessionControl
   | CreateSessionControl
   | DeleteSessionControl
   | DeliverInputControl
@@ -621,7 +628,7 @@ export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
 ): number {
   if (operation === "createSession") return 30_000;
-  if (operation === "deleteSession") return 30_000;
+  if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
   if (operation === "probeProjectFacade") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
@@ -926,6 +933,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   }
   if (
     payload?.operation !== "cancelPrompt" &&
+    payload?.operation !== "checkpointSession" &&
     payload?.operation !== "deleteSession" &&
     payload?.operation !== "startPrompt" &&
     payload?.operation !== "deliverInput"
@@ -976,6 +984,15 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
             args[0],
             parseEmptySessionControl(args[1], "session.delete"),
           ],
+        },
+      };
+    case "checkpointSession":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [args[0], parseEmptySessionControl(args[1], "session.checkpoint")],
         },
       };
     case "startPrompt":
