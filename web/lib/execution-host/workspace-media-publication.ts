@@ -5,6 +5,7 @@ import type { Db, ExecutionDbTransaction } from "./db";
 import type { MediaPublication } from "./media-publication-evidence";
 
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "../../../runtime/recording-media";
 
 import { bindMediaPublicationSeal } from "./media-publication-evidence";
 import {
@@ -74,7 +75,26 @@ export async function settleWorkspaceMedia(
   const bytes = Buffer.from(content.bytes);
   const profile = passiveMediaProfile(path, bytes);
   if (profile) await validatePassiveMedia(bytes, profile);
-  const verifiedMediaType = profile ?? "application/octet-stream";
+  const recordingType = recordingMediaTypeForPath(path);
+  const recordingRequired = sourceWitness.visualEvidence &&
+    typeof sourceWitness.visualEvidence === "object" &&
+    "role" in sourceWitness.visualEvidence && sourceWitness.visualEvidence.role === "recording";
+  let verifiedMediaType: string = profile ?? "application/octet-stream";
+  if (recordingRequired && !recordingType)
+    throw new MaisterError("CONFIG", "The named recording output requires WebM or MP4", {
+      details: { reason: "invalid_media" },
+    });
+  if (recordingType) {
+    try {
+      validateRecording(bytes, recordingType);
+      verifiedMediaType = recordingType;
+    } catch (error) {
+      if (!(error instanceof InvalidRecording)) throw error;
+      if (recordingRequired) throw new MaisterError("PRECONDITION", error.message, {
+        details: { reason: "invalid_media" },
+      });
+    }
+  }
   const { generation, sha256, sizeBytes } = object;
 
   return db.transaction(async (tx) => {

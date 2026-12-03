@@ -11157,6 +11157,39 @@ paths:
         "409": { description: Intent already bound to a different manifest. }
         "422": { description: Invalid manifest. }
 
+  /api/v1/ext/runs/{runId}/recordings:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: publishScopedRunRecording
+      summary: Seal a chunked WebM with the originating Run producer
+      x-required-scope: run_attachment:publish
+      security:
+        - projectToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [intentKey, name, sha256, chunks]
+              properties:
+                intentKey: { type: string, minLength: 1, maxLength: 128 }
+                name: { type: string, maxLength: 165, description: A basename ending in .webm. }
+                sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                chunks:
+                  type: array
+                  minItems: 3
+                  maxItems: 63
+                  uniqueItems: true
+                  description: Ordered sealed output IDs from the exact Run. Nonterminal members are exactly 4 MiB.
+                  items: { type: string, format: uuid }
+      responses:
+        "200": { description: "Replayed recordingId, sha256, sizeBytes and manifestDigest." }
+        "201": { description: "Published recordingId, sha256, sizeBytes and manifestDigest." }
+        "409": { description: Changed intent or the assembly budget is occupied. }
+        "422": { description: "Invalid media, declared seal or limits." }
 components:
   securitySchemes:
     projectToken:

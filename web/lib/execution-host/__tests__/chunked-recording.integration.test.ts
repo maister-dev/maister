@@ -1,0 +1,266 @@
+import type { Db } from "../db";
+
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { open, rename } from "node:fs/promises";
+import { createServer } from "node:http";
+
+import { CreateBucketCommand, DeleteBucketCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectVersionsCommand,
+  PutBucketVersioningCommand, S3Client } from "@aws-sdk/client-s3";
+import { chromium } from "@playwright/test";
+import { and, eq } from "drizzle-orm";
+import { expect, it, onTestFinished, vi } from "vitest";
+
+import { RECORDING_CHUNK_BYTES } from "../../../../runtime/recording-media";
+import { openHostState } from "../../../../supervisor/src/host-state";
+import { mediaSharedLocations, projectMembers, recordingChunks, users } from "@/lib/db/schema";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { startRealSupervisor, useRealSupervisorUrl } from "@/test-support/real-supervisor";
+import { mintAssignment } from "../assignments";
+import { chunkedRecordingDeclaration, publishChunkedRecording, streamChunkedRecording } from "../chunked-recordings";
+import { createExecutionHosts } from "../client";
+import { defaultTransport } from "../default-transport";
+import { ingestRuntimeEvent } from "../events/ingest";
+import { projectCanonicalRuntimeObjects } from "../events/runtime-object-projector";
+import { bindMediaPublicationSeal, reserveMediaPublication } from "../media-publication-evidence";
+import { ensureLocalExecutionHost, resetRegistrarStateForTests } from "../registrar";
+import { primeResolverForTests, resetResolverForTests } from "../resolver";
+import { publishRuntimeObject } from "../runtime-objects";
+import { reconcileSharedMediaLocations } from "../shared-media-locations";
+
+const recordingFixture = process.env.MAISTER_R3_LARGE_RECORDING;
+const sharedEndpoint = process.env.MAISTER_R3_S3_QUALIFICATION_URL;
+
+async function configureStorage(endpoint: string) {
+  const bucket = `r3-chunked-${randomUUID()}`;
+  const region = "us-east-1";
+  const credentials = { accessKeyId: "fixture-root", secretAccessKey: "maister-r3-local-fixture-secret" };
+  const admin = new S3Client({ endpoint, region, forcePathStyle: true, credentials });
+  await admin.send(new CreateBucketCommand({ Bucket: bucket }));
+  onTestFinished(async () => {
+    const versions = await admin.send(new ListObjectVersionsCommand({ Bucket: bucket }));
+    const Objects = [...(versions.Versions ?? []), ...(versions.DeleteMarkers ?? [])]
+      .map(({ Key, VersionId }) => ({ Key, VersionId }));
+    if (Objects.length) {
+      const deleted = await admin.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects } }));
+      expect(deleted.Errors ?? []).toEqual([]);
+    }
+    await admin.send(new DeleteBucketCommand({ Bucket: bucket }));
+    admin.destroy();
+  });
+  await admin.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: "Enabled" } }));
+  const reference = { accessKeyIdEnv: "R3_FIXTURE_S3_ID", secretAccessKeyEnv: "R3_FIXTURE_S3_SECRET" };
+  const env = {
+    MAISTER_MEDIA_STORAGE_PROFILES: JSON.stringify({ version: 1, profiles: [{
+      id: "recordings", backend: "s3", endpoint, bucket, region, prefix: "recordings", forcePathStyle: true,
+      credentials: { managerRead: reference, managerRetire: reference, supervisorWrite: reference },
+    }] }),
+    MAISTER_MEDIA_DEFAULT_SHARED_PROFILE: "recordings",
+    MAISTER_MEDIA_S3_ALLOW_HTTP_LOCAL: "1",
+    R3_FIXTURE_S3_ID: credentials.accessKeyId,
+    R3_FIXTURE_S3_SECRET: credentials.secretAccessKey,
+  };
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+  return { env, retire: (key: string, versionId: string) => admin.send(new DeleteObjectCommand({
+    Bucket: bucket, Key: key, VersionId: versionId,
+  })) };
+}
+
+it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies seeks and cancellation over %s", { timeout: 180_000 }, async (storage, context) => {
+  if (!recordingFixture || (storage === "s3" && !sharedEndpoint)) context.skip();
+  if (!recordingFixture) throw new Error("Missing recording fixture");
+  const source = await open(recordingFixture, "r");
+  onTestFinished(() => source.close());
+  const { size } = await source.stat();
+  expect(size).toBeGreaterThan(25 * 1024 * 1024);
+  vi.stubEnv("MAISTER_CHUNKED_RECORDING_MAX_MIB", String(Math.ceil(size / 1024 / 1024)));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const sharedStore = storage === "s3" && sharedEndpoint ? await configureStorage(sharedEndpoint) : undefined;
+  const database = await startMainPostgresTestDb({ databaseName: "r3_recording_chunks" });
+  onTestFinished(() => database.stop());
+  const db = database.db as unknown as Db;
+  const supervisor = await startRealSupervisor({ env: sharedStore?.env });
+  const restore = useRealSupervisorUrl(supervisor.url);
+  resetRegistrarStateForTests();
+  resetResolverForTests();
+  onTestFinished(async () => { restore(); resetResolverForTests(); resetRegistrarStateForTests(); await supervisor.stop(); });
+  const transport = defaultTransport();
+  const registration = await ensureLocalExecutionHost({ db, transport });
+  if (registration.status !== "registered") throw new Error("Recording qualification supervisor did not register");
+  primeResolverForTests(registration.host);
+  const project = await seedProjectRow(database.db);
+  const runId = await seedRun(database.db, { projectId: project.id, runKind: "flow" });
+  const userId = randomUUID();
+  await db.insert(users).values({ id: userId, email: "large-recording@example.test", accountStatus: "active" });
+  await db.insert(projectMembers).values({ id: randomUUID(), projectId: project.id, userId, role: "member" });
+  const assignment = await db.transaction((tx) => mintAssignment(tx, {
+    runId, hostId: registration.host.id, reason: "launch",
+  }));
+  const client = await createExecutionHosts({ db, transport }).forAssignment(assignment);
+  const chunks = [];
+  let removeSecondChunk: (() => Promise<unknown>) | undefined;
+  const hash = createHash("sha256");
+  let cursor: string | undefined;
+  for (let offset = 0; offset < size; offset += RECORDING_CHUNK_BYTES) {
+    const chunk = Buffer.alloc(Math.min(size - offset, RECORDING_CHUNK_BYTES));
+    expect((await source.read(chunk, 0, chunk.length, offset)).bytesRead).toBe(chunk.length);
+    const sha256 = createHash("sha256").update(chunk).digest("hex");
+    hash.update(chunk);
+    const name = `segment-${offset}.bin`;
+    const intent = await reserveMediaPublication(db, {
+      runId, producerScope: "recorded-output", intentKey: name, requestDigest: sha256,
+      source: { kind: "named_output", attemptId: randomUUID(), outputName: name, displayName: name },
+    });
+    await publishRuntimeObject({ client, objectId: intent.reservedObjectId, kind: "generated_artifact",
+      logicalName: name, mimeType: "application/octet-stream", retentionClass: "run", bytes: chunk });
+    for await (const event of transport.streamRuntimeEvents({ afterSequence: cursor, signal: AbortSignal.timeout(5000) })) {
+      await ingestRuntimeEvent({ db, executionHostId: registration.host.id, envelope: event });
+      cursor = event.sequence;
+      await projectCanonicalRuntimeObjects({ db, runId });
+      if (event.eventType === "runtime_object.available") break;
+    }
+    await db.transaction((tx) => bindMediaPublicationSeal(tx, intent, {
+      generation: 1, sha256, sizeBytes: BigInt(chunk.length), verifiedMediaType: "application/octet-stream",
+    }));
+    if (storage === "s3") {
+      await reconcileSharedMediaLocations(db);
+      const shared = await db.query.mediaSharedLocations.findFirst({ where: and(
+        eq(mediaSharedLocations.publicationId, intent.id), eq(mediaSharedLocations.state, "available"),
+      ) });
+      expect(shared?.versionId).toEqual(expect.any(String));
+      if (chunks.length === 1 && shared?.versionId && sharedStore)
+        removeSecondChunk = () => sharedStore.retire(`recordings/v1/${shared.objectId}/${shared.generation}`, shared.versionId!);
+    } else if (chunks.length === 1) {
+      const state = openHostState({ stateDir: supervisor.stateDir, pinnedKey: registration.host.hostKey });
+      const file = state.getRuntimeObject(intent.reservedObjectId)?.privatePath;
+      state.close();
+      if (!file) throw new Error("Qualified object had no sealed file");
+      removeSecondChunk = () => rename(file, `${file}.missing`);
+    }
+    chunks.push(intent.id);
+  }
+  const declaration = chunkedRecordingDeclaration.parse({ intentKey: "large-capture", name: "large-demo.webm",
+    sha256: hash.digest("hex"), chunks });
+  await expect(publishChunkedRecording(db, runId, { ...declaration, sha256: "0".repeat(64) },
+    authorizeRunMediaReader(runId, userId), AbortSignal.timeout(60000))).rejects.toMatchObject({
+    details: { reason: "invalid_media" },
+  });
+  const { recording } = await publishChunkedRecording(db, runId, declaration, authorizeRunMediaReader(runId, userId),
+    AbortSignal.timeout(60000));
+  expect(recording).toMatchObject({ sizeBytes: size, sha256: declaration.sha256 });
+  if (storage === "s3") await supervisor.stop();
+  const requestRecording = (headers: HeadersInit = {}, original = false) => streamChunkedRecording(db,
+    new Request("http://localhost/demo.webm", { headers }), runId, recording.id, userId, original);
+
+  const started = performance.now();
+  const edge = await requestRecording({ Range: `bytes=${RECORDING_CHUNK_BYTES - 2}-${RECORDING_CHUNK_BYTES + 8}` });
+  expect(edge.status).toBe(206);
+  const expected = Buffer.alloc(11);
+  await source.read(expected, 0, expected.length, RECORDING_CHUNK_BYTES - 2);
+  expect(Buffer.from(await edge.arrayBuffer())).toEqual(expected);
+  const rangeMs = Math.round(performance.now() - started);
+  const before = process.memoryUsage().arrayBuffers;
+  const twoReviewers = await Promise.all([0.65, 0.23].map(async (fraction) => {
+    const offset = Math.floor(size * fraction);
+    const response = await requestRecording({ Range: `bytes=${offset}-${offset + 65535}` });
+    expect(response.status).toBe(206);
+    const comparison = Buffer.alloc(65536);
+    await source.read(comparison, 0, comparison.length, offset);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(comparison);
+  }));
+  expect(twoReviewers).toHaveLength(2);
+  const concurrentBufferGrowth = Math.max(0, process.memoryUsage().arrayBuffers - before);
+  const openEnded = await requestRecording({ Range: "bytes=1000-" });
+  const consumer = openEnded.body!.getReader();
+  expect((await consumer.read()).value?.length).toBe(RECORDING_CHUNK_BYTES - 1000);
+  await consumer.cancel();
+  const suffix = await requestRecording({ Range: "bytes=-128" }, true);
+  expect(suffix.status).toBe(206);
+  expect(suffix.headers.get("content-disposition")).toContain("attachment");
+  expect((await suffix.arrayBuffer()).byteLength).toBe(128);
+  expect((await requestRecording({ Range: `bytes=${size}-` })).status).toBe(416);
+
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      if (incoming.url !== "/demo.webm") {
+        outgoing.writeHead(200, { "Content-Type": "text/html" });
+        outgoing.end('<video controls preload="metadata" src="/demo.webm"></video>');
+        return;
+      }
+      const signal = new AbortController();
+      outgoing.once("close", () => signal.abort());
+      const response = await streamChunkedRecording(db, new Request("http://localhost/demo.webm", {
+        signal: signal.signal, headers: incoming.headers.range ? { Range: incoming.headers.range } : {},
+      }), runId, recording.id, userId, false);
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+      const body = response.body?.getReader();
+      if (body) try {
+        for (;;) {
+          const result = await body.read();
+          if (result.done || signal.signal.aborted) break;
+          if (!outgoing.write(result.value)) await once(outgoing, "drain", { signal: signal.signal });
+        }
+      } finally {
+        await body.cancel();
+      }
+      outgoing.end();
+    } catch (error) {
+      outgoing.destroy(error as Error);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Large recording listener is unavailable");
+  const browser = await chromium.launch();
+  onTestFinished(() => browser.close());
+  const coldTimes: number[] = [], seekTimes: number[] = [];
+  for (let visit = 0; visit < 5; visit++) {
+    const page = await browser.newPage();
+    const start = performance.now();
+    await page.goto(`http://127.0.0.1:${address.port}`);
+    const player = page.locator("video");
+    await player.evaluate(async (element) => {
+      const video = element as HTMLVideoElement;
+      video.muted = true;
+      await video.play();
+    });
+    await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(0.08);
+    coldTimes.push(Math.round(performance.now() - start));
+    for (const fraction of [0.8, 0.25, 0.57]) {
+      const seek = performance.now();
+      await player.evaluate(async (element, value) => {
+        const video = element as HTMLVideoElement;
+        video.pause();
+        const settled = new Promise<void>((resolve) => video.addEventListener("seeked", () => resolve(), { once: true }));
+        video.currentTime = video.duration * value;
+        await settled;
+      }, fraction);
+      seekTimes.push(Math.round(performance.now() - seek));
+      expect(await player.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(1);
+    }
+    await page.close();
+  }
+  function summary(timings: number[]) {
+    const ordered = timings.sort((a, b) => a - b);
+    return { samples: ordered.length, p50: ordered[Math.ceil(ordered.length * 0.50) - 1],
+      p95: ordered[Math.ceil(ordered.length * 0.95) - 1] };
+  }
+  process.stderr.write(JSON.stringify({ sizeBytes: size, chunks: chunks.length, rangeMs, firstFrameMs: summary(coldTimes),
+    seekMs: summary(seekTimes), browser: browser.version(), storage, concurrentBufferGrowth }) + "\n");
+  await browser.close();
+  if (!removeSecondChunk) throw new Error("Corruption fixture is unavailable");
+  const interrupted = await requestRecording({ Range: `bytes=0-${RECORDING_CHUNK_BYTES + 8}` });
+  const accepted = interrupted.body!.getReader();
+  expect((await accepted.read()).value?.length).toBe(RECORDING_CHUNK_BYTES);
+  await removeSecondChunk();
+  await expect(accepted.read()).rejects.toThrow();
+  const remaining = await requestRecording({ Range: "bytes=0-31" });
+  expect(remaining.status).toBe(206);
+  expect((await remaining.arrayBuffer()).byteLength).toBe(32);
+  await db.delete(recordingChunks).where(eq(recordingChunks.recordingId, recording.id));
+  await expect(requestRecording()).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+});

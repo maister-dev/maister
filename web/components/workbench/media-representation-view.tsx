@@ -10,6 +10,7 @@ import { isDelimitedMediaType } from "../../../runtime/passive-media-profile";
 import { Button } from "@/components/ui/button";
 import { MediaDataView } from "@/components/workbench/media-data-view";
 import { PdfReviewView } from "@/components/workbench/pdf-review-view";
+import { RecordingView } from "@/components/workbench/recording-view";
 
 export function MediaRepresentationView({
   src,
@@ -60,6 +61,8 @@ export function MediaRepresentationView({
     );
   if (mediaType === "application/pdf")
     return <PdfReviewView key={src} src={src} label={label} />;
+  if (mediaType === "video/webm" || mediaType === "video/mp4")
+    return <RecordingView key={src} src={src} label={label} />;
   if (mediaType === "image/png" || mediaType === "image/jpeg")
     return (
       <div className="grid min-w-0 gap-2">

@@ -2,13 +2,17 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
+import { createHash } from "node:crypto";
+
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { isLiteralRepositoryPath } from "../../../../../../../runtime/repository-path";
 import { isPdfReviewCandidate } from "../../../../../../../runtime/passive-media-profile";
+import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "../../../../../../../runtime/recording-media";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
+import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
@@ -124,6 +128,19 @@ export async function GET(
         ),
       );
       if (isPdfReviewCandidate(path)) return pdfMediaPreviewResponse(bytes, request);
+      const recording = recordingMediaTypeForPath(path);
+      if (recording) {
+        try {
+          validateRecording(bytes, recording);
+        } catch (error) {
+          if (!(error instanceof InvalidRecording)) throw error;
+          return privateJson({ message: error.message, details: { reason: "invalid_media" } }, 422);
+        }
+        return recordingRepresentation(request, bytes, recording, {
+          generation: workspace.workspaceGeneration ?? 1,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        });
+      }
       const profile = passiveMediaProfile(path, bytes);
       if (!profile)
         return privateJson(

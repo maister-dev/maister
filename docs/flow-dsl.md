@@ -1523,6 +1523,15 @@ The Run gallery uses the matching pair to compare sealed files. A named
 publication is available for review as soon as it seals. The Flow evaluates
 its declared artifact and gate through their existing validity rules.
 
+For Playwright demonstrations and failure recordings, close each recording
+context before publishing its declared output. Keep the finalized file at
+its declared worktree path and submit its `named_output` attachment while
+the attempt is still active. Use a separate intent for each clip. Wait for
+the sealed receipt before reporting the test command's original exit status.
+An absent or truncated recording remains unavailable; recording publication
+does not change the gate result. The [visual review contract](system-analytics/media-review.md)
+defines the pilot formats and the separate chunked WebM profile.
+
 **`input.requires[]`.** A node's `input` block declares the typed artifacts it
 consumes. Each entry is **either** a bare artifact id (string) — referencing an
 `output.produces[].id` — **or** an object `{ artifact, kind }` that additionally

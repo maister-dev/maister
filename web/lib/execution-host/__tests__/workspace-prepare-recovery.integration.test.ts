@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { chromium } from "@playwright/test";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
@@ -174,7 +175,7 @@ it.each([
   { probe: "node --version", probeExit: 0 },
   { probe: "exit 42", probeExit: 42 },
 ])(
-  "IT-MP-02 IT-MP-03 IT-MRV-02 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -1281,6 +1282,9 @@ async function assertAddressedRequirement({
       resolvedRevision: commit, manifestDigest: "b".repeat(64), schemaVersion: 1,
       manifest: { nodes: [{ id: nodeId, output: { produces: [
         { id: "source", path: "input.txt", visual_evidence: { role: "report" } },
+        ...["demo", "failed", "incomplete"].map((id) => ({
+          id, path: `${id}.webm`, visual_evidence: { role: "recording" },
+        })),
       ] } }] },
       installedPath: installed, packageStatus: "Installed", setupStatus: "not_required",
     });
@@ -1297,8 +1301,8 @@ async function assertAddressedRequirement({
     const { GET: scopedStatus } = await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
     const scopedUrl = web.origin + `/api/v1/ext/runs/${runId}/attachments`;
     const headers = { authorization: `Bearer ${credential.secret}`, "content-type": "application/json" };
-    const named = (name = "source") => scopedPublish(new Request(scopedUrl, { method: "POST", headers,
-      body: JSON.stringify({ intentKey: "named-source", name: "Declared source", source: { kind: "named_output", name } }),
+    const named = (name = "source", intentKey = `named-${name}`) => scopedPublish(new Request(scopedUrl, { method: "POST", headers,
+      body: JSON.stringify({ intentKey, name: `Declared ${name}`, source: { kind: "named_output", name } }),
     }), { params: Promise.resolve({ runId }) });
     expect((await named("unlisted")).status).toBe(404);
     const pending = await named();
@@ -1320,6 +1324,56 @@ async function assertAddressedRequirement({
       eq(artifactInstances.nodeAttemptId, namedAttemptId),
     )).toEqual([]);
     expect(await (await named()).json()).toEqual(namedReceipt);
+    if (process.env.MAISTER_R3_RECORDING_PRODUCER === "1") {
+      const browser = await chromium.launch();
+      const paths = ["demo", "failed", "incomplete"].map((name) => join(checkedOut.path, `${name}.webm`));
+      try {
+        expect((await named("incomplete")).status).toBe(404);
+        for (const name of ["demo", "failed"] as const) {
+          const context = await browser.newContext({
+            viewport: { width: 320, height: 240 },
+            recordVideo: { dir: installed, size: { width: 320, height: 240 } },
+          });
+          const page = await context.newPage();
+          const clip = page.video();
+          if (!clip) throw new Error("Playwright did not start the declared clip");
+          await page.setContent("<button>Ship layout</button>");
+          if (name === "demo") await page.getByRole("button", { name: "Ship layout" }).click();
+          else await expect(page.getByRole("button", { name: "Missing state" }).click({ timeout: 300 })).rejects.toThrow();
+          await context.close();
+          const bytes = await readFile(await clip.path());
+          await writeFile(join(checkedOut.path, `${name}.webm`), bytes);
+          if (name === "failed") await writeFile(paths[2], bytes.subarray(0, -1));
+          const admitted = await named(name);
+          expect(admitted.status, await admitted.clone().text()).toBe(202);
+          await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport, owner: "fixture",
+            maxEvents: 1, signal: AbortSignal.timeout(15_000) });
+          await projectCanonicalRuntimeObjects({ db, runId });
+          const response = await scopedStatus(new Request(`${scopedUrl}/intents/named-${name}`, { headers }),
+            { params: Promise.resolve({ runId, intentKey: `named-${name}` }) });
+          expect(response.status, await response.clone().text()).toBe(200);
+          const receipt = await response.json();
+          const [sealed] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, receipt.attachmentId));
+          expect(sealed).toMatchObject({ verifiedMediaType: "video/webm",
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+            sourceWitness: { attemptId: namedAttemptId, outputName: name, visualEvidence: { role: "recording" } },
+          });
+        }
+        const invalidIntent = "named-truncated-clip";
+        const truncated = await named("incomplete", invalidIntent);
+        expect(truncated.status, await truncated.clone().text()).toBe(202);
+        await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport, owner: "fixture",
+          maxEvents: 1, signal: AbortSignal.timeout(15_000) });
+        await projectCanonicalRuntimeObjects({ db, runId });
+        const refused = await scopedStatus(new Request(`${scopedUrl}/intents/${invalidIntent}`, { headers }),
+          { params: Promise.resolve({ runId, intentKey: invalidIntent }) });
+        expect(refused.status, await refused.clone().text()).toBe(422);
+        expect(await db.select().from(gateResults).where(eq(gateResults.nodeAttemptId, namedAttemptId))).toEqual([]);
+      } finally {
+        await browser.close();
+        await Promise.all(paths.map((path) => rm(path, { force: true })));
+      }
+    }
     await db.delete(nodeAttempts).where(eq(nodeAttempts.id, namedAttemptId));
     await db.update(runs).set({ status: "Pending", currentStepId: null, flowRevisionId: null }).where(eq(runs.id, runId));
     await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, host.id));
@@ -1372,7 +1426,8 @@ async function assertAddressedRequirement({
      WHERE execution_host_id = $1 AND state = 'active'`,
     [host.id],
   );
-  expect(confirmed.rows).toEqual([{ confirmed: probeExit === 0 ? "11" : "9" }]);
+  const recordingEvents = probeExit === 0 && process.env.MAISTER_R3_RECORDING_PRODUCER === "1" ? 3 : 0;
+  expect(confirmed.rows).toEqual([{ confirmed: String((probeExit === 0 ? 11 : 9) + recordingEvents) }]);
   await projectExecutionEvents({
     db,
     projector: canonicalLifecycleProjector,

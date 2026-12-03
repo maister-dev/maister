@@ -15,6 +15,8 @@ import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-discl
 import { mediaPublications } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { mediaPreviewResponse, pdfMediaPreviewResponse, validatePassiveMedia } from "@/lib/execution-host/media-representation";
+import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
+import { isRecordingMediaType } from "../../../runtime/recording-media";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { lockPersonalMediaGrant, PERSONAL_MEDIA_READ_SCOPE } from "./human-hitl-authority";
@@ -81,7 +83,8 @@ export async function respondPersonalRunAttachment(
       }],
     });
   const type = previewType.safeParse(publication.mediaType);
-  if (representation === "preview" && !type.success && !isPdfReviewCandidate(publication.name))
+  const recording = isRecordingMediaType(publication.mediaType) ? publication.mediaType : null;
+  if (representation === "preview" && !type.success && !recording && !isPdfReviewCandidate(publication.name))
     return privateJson({ message: "Representation is unavailable", details: { reason: "unsupported_representation" } }, 415);
   const { content } = await readRuntimeObjectContent({
     db, runId, objectId: publication.objectId, signal: request.signal,
@@ -89,7 +92,9 @@ export async function respondPersonalRunAttachment(
   const response = representation === "original" ? new Response(new Uint8Array(content.bytes), {
     headers: { ...safeDownloadHeaders({ fileName: publication.name, mediaClass: "opaque" }),
       "Content-Digest": objectDigest(publication.sha256), Vary: "Authorization" },
-  }) : type.success
+  }) : recording
+    ? recordingRepresentation(request, content.bytes, recording, publication)
+    : type.success
     ? mediaPreviewResponse(await validatePassiveMedia(Buffer.from(content.bytes), type.data))
     : await pdfMediaPreviewResponse(Buffer.from(content.bytes), request);
   await db.transaction(publication.authorize);

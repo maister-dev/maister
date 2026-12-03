@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { objectDigest } from "../../../../../../../../../runtime/object-integrity";
 import { isPdfReviewCandidate } from "../../../../../../../../../runtime/passive-media-profile";
+import { isRecordingMediaType } from "../../../../../../../../../runtime/recording-media";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { requireActiveSession } from "@/lib/authz";
@@ -15,6 +16,7 @@ import {
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
 import { readPublishedRunMedia } from "@/lib/services/workspace-media";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 
@@ -76,6 +78,13 @@ export async function GET(
       });
     }
     const type = passiveType.safeParse(publication.mediaType);
+    if (kind === "preview" && isRecordingMediaType(publication.mediaType)) {
+      const { object, content } = await readRuntimeObjectContent({ db, runId, objectId: publication.objectId, signal: request.signal });
+      await db.transaction(publication.authorize);
+      return recordingRepresentation(request, content.bytes, publication.mediaType, {
+        generation: object.generation, sha256: publication.sha256,
+      });
+    }
     if (kind === "preview" && isPdfReviewCandidate(publication.name)) {
       const { content } = await readRuntimeObjectContent({ db, runId, objectId: publication.objectId, signal: request.signal });
       const response = await pdfMediaPreviewResponse(Buffer.from(content.bytes), request);

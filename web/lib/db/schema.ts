@@ -16900,6 +16900,41 @@ export const webPreviewSessions = pgTable("web_preview_sessions", {
     and (${t.accessDigest} is null or ${t.accessDigest} ~ '^[a-f0-9]{64}$')`),
 }));
 
+export const chunkedRecordings = pgTable("chunked_recordings", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  intentKey: text("intent_key").notNull(),
+  name: text("name").notNull(),
+  generation: integer("generation").default(1).notNull(),
+  sha256: text("sha256").notNull(),
+  manifestDigest: text("manifest_digest").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  intent: unique("chunked_recordings_run_intent_uq").on(t.runId, t.intentKey),
+  owner: unique("chunked_recordings_run_id_uq").on(t.runId, t.id),
+  shape: check("chunked_recordings_seal_check", sql`${t.generation} = 1 and ${t.sizeBytes} > 8388608
+    and ${t.sizeBytes} <= 262144000 and ${t.sha256} ~ '^[a-f0-9]{64}$' and ${t.manifestDigest} ~ '^[a-f0-9]{64}$'`),
+}));
+
+export const recordingChunks = pgTable("recording_chunks", {
+  runId: text("run_id").notNull(),
+  recordingId: text("recording_id").notNull(),
+  ordinal: integer("ordinal").notNull(),
+  publicationId: text("publication_id").notNull(),
+  generation: integer("generation").notNull(),
+  sha256: text("sha256").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+}, (t) => ({
+  key: primaryKey({ columns: [t.recordingId, t.ordinal] }),
+  recording: foreignKey({ name: "recording_chunks_recording_fk", columns: [t.runId, t.recordingId],
+    foreignColumns: [chunkedRecordings.runId, chunkedRecordings.id] }).onDelete("cascade"),
+  source: foreignKey({ name: "recording_chunks_publication_fk", columns: [t.runId, t.publicationId],
+    foreignColumns: [mediaPublications.runId, mediaPublications.id] }).onDelete("cascade"),
+  shape: check("recording_chunks_seal_check", sql`${t.ordinal} between 0 and 63 and ${t.generation} > 0
+    and ${t.sizeBytes} between 1 and 4194304 and ${t.sha256} ~ '^[a-f0-9]{64}$'`),
+}));
+
 export const hitlMediaUses = pgTable(
   "hitl_media_uses",
   {

@@ -2063,7 +2063,11 @@ primary, then retires any superseded shared version. Preserve the catalog
 and bucket versions together in a backup. Keep the prior profile configured
 until its pending copies and retirement obligations settle.
 
-### Isolated Web previews
+### Recordings and isolated Web previews
+
+`MAISTER_CHUNKED_RECORDING_MAX_MIB` sets the admitted large WebM limit between
+9 and 147 MiB. The default is 25 MiB. Raise it within that ceiling after
+measuring your supervisor and storage path. MP4 uses the bounded 8 MiB pilot.
 
 `MAISTER_PREVIEW_ORIGIN_BASE` declares the isolated HTTPS public suffix
 origin. Configure wildcard DNS and TLS for its immediate subdomains. Each

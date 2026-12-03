@@ -1,6 +1,7 @@
 import "server-only";
 
 import { isPdfReviewCandidate } from "../../../../../../../../runtime/passive-media-profile";
+import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "../../../../../../../../runtime/recording-media";
 
 import { and, eq } from "drizzle-orm";
 
@@ -16,6 +17,7 @@ import {
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
 import { authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
+import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
 import {
   getRuntimeObjectForRun,
   readRuntimeObjectContent,
@@ -44,7 +46,8 @@ export async function GET(
     const loaded = await getRuntimeObjectForRun({ db, runId, objectId });
     if (!loaded) return privateJson({ message: "not found" }, 404);
     await authorizeRuntimeObjectContentActor(loaded, user.id);
-    if (request.headers.has("range"))
+    const recording = recordingMediaTypeForPath(loaded.object.logicalName);
+    if (request.headers.has("range") && !recording)
       return privateJson(
         { message: "The selected preview does not support ranges" },
         416,
@@ -52,7 +55,7 @@ export async function GET(
     if (request.method === "HEAD") {
       const candidate = isPdfReviewCandidate(loaded.object.logicalName)
         ? "application/pdf"
-        : passiveMediaProfile(loaded.object.logicalName, Buffer.alloc(0));
+        : recording ?? passiveMediaProfile(loaded.object.logicalName, Buffer.alloc(0));
 
       return candidate
         ? new Response(null, { headers: {
@@ -70,6 +73,16 @@ export async function GET(
       signal: request.signal,
     });
     const bytes = Buffer.from(content.bytes);
+    if (recording && loaded.object.sha256) {
+      try {
+        validateRecording(bytes, recording);
+      } catch (error) {
+        if (!(error instanceof InvalidRecording)) throw error;
+        return privateJson({ message: error.message, details: { reason: "invalid_media" } }, 422);
+      }
+      await authorizeRuntimeObjectContentActor(loaded, user.id);
+      return recordingRepresentation(request, bytes, recording, { generation: loaded.object.generation, sha256: loaded.object.sha256 });
+    }
     if (isPdfReviewCandidate(loaded.object.logicalName)) {
       const response = await pdfMediaPreviewResponse(bytes, request);
       await authorizeRuntimeObjectContentActor(loaded, user.id);

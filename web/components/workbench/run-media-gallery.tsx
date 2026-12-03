@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { MediaRepresentationView } from "@/components/workbench/media-representation-view";
 import { ImageFeedbackPanel } from "@/components/workbench/image-feedback-panel";
 import { WebPreviewGallery } from "@/components/workbench/web-preview-gallery";
+import { RecordingGallery } from "@/components/workbench/recording-gallery";
 import { visualEvidence } from "@/lib/media-review/visual-evidence";
 
 const responseSchema = z.strictObject({
@@ -107,6 +108,7 @@ export function RunMediaGallery({
       {open ? (
         <div className="mt-2 grid min-w-0 gap-3">
           <WebPreviewGallery key={runId} runId={runId} />
+          <RecordingGallery runId={runId} />
           {failed ? (
             <p role="status" className="text-sm text-mute">
               {t("unavailable")}

@@ -121,7 +121,7 @@ export function ResultPayload({
     return () => controller.abort();
   }, [generic, source]);
   if (generic && mediaType === undefined) return <p className="text-sm text-mute" role="status">{t("mediaLoading")}</p>;
-  if (generic && mediaType && ["image/png", "image/jpeg", "text/html", "application/json"].includes(mediaType))
+  if (generic && mediaType && ["image/png", "image/jpeg", "text/html", "application/json", "video/webm", "video/mp4"].includes(mediaType))
     return (
       <div className="grid min-w-0 gap-2">
         <MediaRepresentationView src={source} mediaType={mediaType} label={item.label} />

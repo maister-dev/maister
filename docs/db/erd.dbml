@@ -930,6 +930,24 @@ table capability_records {
   }
 }
 
+table chunked_recordings {
+  id text [pk, not null]
+  run_id text [not null]
+  intent_key text [not null]
+  name text [not null]
+  generation integer [not null, default: 1]
+  sha256 text [not null]
+  manifest_digest text [not null]
+  size_bytes integer [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'chunked_recordings_run_intent_uq', unique]
+    (run_id, id) [name: 'chunked_recordings_run_id_uq', unique]
+
+  }
+}
+
 table companies {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   installation_singleton boolean [not null, default: true]
@@ -3429,6 +3447,23 @@ table push_subscriptions {
   indexes {
     (owner_user_id, endpoint) [name: 'push_subscriptions_owner_endpoint_key', unique]
     owner_user_id [name: 'push_subscriptions_owner_idx']
+  }
+}
+
+table recording_chunks {
+  run_id text [not null]
+  recording_id text [not null]
+  ordinal integer [not null]
+  publication_id text [not null]
+  generation integer [not null]
+  sha256 text [not null]
+  size_bytes integer [not null]
+
+  indexes {
+    (recording_id, ordinal) [pk]
+
+
+
   }
 }
 
@@ -6770,6 +6805,8 @@ ref capability_imports_package_install_id_package_installs_id_fk: capability_imp
 
 ref capability_records_project_id_projects_id_fk: capability_records.project_id > projects.id [delete: cascade, update: no action]
 
+ref chunked_recordings_run_id_runs_id_fk: chunked_recordings.run_id > runs.id [delete: cascade, update: no action]
+
 ref company_flow_binding_revisions_head_fk: company_flow_binding_revisions.binding_id > company_flow_bindings.id [delete: restrict, update: no action]
 
 ref company_flow_bindings_company_id_companies_id_fk: company_flow_bindings.company_id > companies.id [delete: restrict, update: no action]
@@ -7285,6 +7322,10 @@ ref projects_default_execution_host_id_execution_hosts_id_fk: projects.default_e
 ref projects_sync_runner_id_platform_acp_runners_id_fk: projects.sync_runner_id > platform_acp_runners.id [delete: set null, update: no action]
 
 ref push_subscriptions_owner_user_id_users_id_fk: push_subscriptions.owner_user_id > users.id [delete: cascade, update: no action]
+
+ref recording_chunks_recording_fk: recording_chunks.(run_id, recording_id) > chunked_recordings.(run_id, id) [delete: cascade, update: no action]
+
+ref recording_chunks_publication_fk: recording_chunks.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
 
 ref repo_delivery_rollups_project_id_projects_id_fk: repo_delivery_rollups.project_id > projects.id [delete: cascade, update: no action]
 

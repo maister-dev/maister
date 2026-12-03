@@ -30407,7 +30407,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: 'external/operations.openapi.yaml#/components/schemas/RunWebPreviewDeclaration' }
+            schema: { $ref: '#/components/schemas/RunWebPreviewDeclaration' }
       responses:
         "200": { description: Existing bundleId and manifestDigest for this intent. }
         "201": { description: New bundleId and manifestDigest. }
@@ -30452,6 +30452,61 @@ paths:
       responses:
         "204": { description: Session revoked. }
         "404": { description: Session unavailable. }
+  /api/runs/{runId}/recordings:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listRunChunkedRecordings
+      summary: List Run recording metadata
+      responses:
+        "200":
+          description: Up to 50 recording IDs, names and byte counts under current access.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [id, name, sizeBytes]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        sizeBytes: { type: integer, minimum: 8388609, maximum: 262144000 }
+  /api/runs/{runId}/recordings/{recordingId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: recordingId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [original] } }
+      - { name: Range, in: header, schema: { type: string } }
+      - { name: If-Range, in: header, schema: { type: string } }
+    get:
+      operationId: streamRunChunkedRecording
+      summary: Stream verified WebM bytes or download the original
+      responses:
+        "200":
+          description: Complete representation. The original adds attachment disposition.
+          content:
+            video/webm: { schema: { type: string, format: binary } }
+        "206":
+          description: Verified bytes for a satisfiable single range, with Content-Range.
+          content:
+            video/webm: { schema: { type: string, format: binary } }
+        "404": { description: Recording unavailable. }
+        "416": { description: "Invalid or unsatisfiable range, with bytes */total in Content-Range." }
+        "503": { description: Streaming capacity unavailable. }
+    head:
+      operationId: inspectRunChunkedRecording
+      summary: Check the authorized recording headers without streaming its bytes
+      responses:
+        "200": { description: Headers for the complete recording. }
+        "206": { description: Headers for a satisfiable range. }
+        "404": { description: Recording unavailable. }
+        "416": { description: Invalid or unsatisfiable range. }
 components:
   securitySchemes:
     cbHelperCredential:
@@ -31318,6 +31373,30 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    RunWebPreviewDeclaration:
+      type: object
+      additionalProperties: false
+      required: [intentKey, label, profile, entryPath, members]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+        label: { type: string, minLength: 1, maxLength: 128 }
+        profile: { type: string, enum: [static, interactive] }
+        entryPath: { type: string, maxLength: 512, description: Relative HTML entry present in the members. }
+        members:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: Each exact named publication belongs to the originating Run.
+          items:
+            type: object
+            additionalProperties: false
+            required: [path, attachmentId]
+            properties:
+              path:
+                type: string
+                maxLength: 512
+                pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,95})*$'
+              attachmentId: { type: string, format: uuid }
     R3FieldUploadInput:
       type: object
       additionalProperties: false

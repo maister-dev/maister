@@ -51,6 +51,8 @@
     "pageUnavailable": "PDF preview is unavailable. Download the original to open it.",
     "zoom": "Zoom percentage",
     "transparentBackground": "Show transparency grid",
+    "recordingUnavailable": "This recording cannot be played in your browser. You can download the original.",
+    "playbackSpeed": "Playback speed",
     "truncated": "This preview shows the beginning of the file. Download it to read all values.",
     "tooLarge": "This file exceeds the limits for structured viewing.",
     "malformed": "This file cannot be displayed as structured data."

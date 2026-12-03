@@ -1,6 +1,6 @@
 # Visual file review
 
-**Status:** Designed. Release gates and primary evidence are tracked in [R3 traceability](r3-files-media-traceability.md).
+**Status:** Implemented for the qualified profiles in [R3 traceability](r3-files-media-traceability.md).
 
 ## Purpose
 
@@ -27,6 +27,44 @@ metadata-free rendition. The response carries the digest of that rendition.
 JSON and text are bounded UTF-8. Standalone HTML uses the Product sanitizer
 under a sandboxed content policy. The existing artifact download serves the
 original bytes and their original digest, with the existing 200 and 206 policy.
+
+### Recording publication and range reads
+
+For the first recording profile a Flow's named output declares the
+`recording` evidence role. A Playwright producer awaits browser-context
+closure, copies the resulting complete recording to the declared path and
+publishes it while its current attempt still has producer authority. The same
+finalization runs when the demonstration fails. The producer preserves the
+failure verdict and treats missing or partial recording data as a publication
+failure independent of that verdict.
+
+The pilot accepts complete WebM VP8/VP9 and MP4 AVC recordings up to 8 MiB.
+Validate the closed container and matching track metadata before making the
+video representation available. Browser decoding and codec support remain
+local to the viewer. The authorized route serves the original video as a
+distinct inline representation with a strong validator, correct byte
+intervals, no caching and no content before opening the card. Unknown
+codecs use the original forced download.
+
+Large WebM uses an immutable manifest with an ordered list of sealed named
+outputs and the SHA-256 of the complete recording. Ingestion verifies each
+4 MiB member, stream-hashes the whole recording, validates the container
+and commits the manifest in one transaction. Each single-range response
+verifies only its touched members and emits verified bytes under backpressure.
+Storage migration preserves the logical member identity and uses the
+current verified provider version. Lost members fail the stream at the
+first unverified slice. Cancellation releases a transfer slot after its
+pending read settles.
+
+The local profile qualified a 153,225,818-byte VP9 recording on addressed
+filesystem and versioned S3-compatible storage. Five fresh browser visits
+on each backend measured first playback at p50/p95 of 222/222 ms and
+282/305 ms, respectively. Fifteen in-session seeks measured 636/1,447 ms
+and 646/1,577 ms. The 11-byte cross-boundary seek verified 8 MiB in each
+backend. The provider read ran after the producing supervisor stopped.
+The installed cap defaults to 25 MiB; the qualified configurable ceiling is
+147 MiB. Audio-only assets, posters and timecode annotations remain optional
+viewer increments.
 
 ## Expectations
 

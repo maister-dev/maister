@@ -32,10 +32,10 @@ All rows are Planned until the named primary test passes at the documented bound
 | MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Implemented |
 | MRV-05 | V/M · [Visual file review](media-review.md#expectations) | T15, T25 | E2E-MRV-05 · review browser and original Scratch/review recipient | Planned |
 | MRV-06 | V · [Visual file review](media-review.md#expectations) | T16 | IT-MRV-06 · Flow evidence/gate DB | Implemented |
-| MRV-07 | M · [Visual file review](media-review.md#expectations) | T24 | E2E-MRV-07 · real browser context and named producer | Planned |
-| MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek | Planned |
-| MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Planned |
-| EDGE-MRV-01 | M · [Visual file review](media-review.md#edge-cases) | T26, T27 | IT-EDGE-MRV-01 · Host/provider cancel and integrity fault | Planned |
+| MRV-07 | M · [Visual file review](media-review.md#expectations) | T24 | QL-MRV-07 · real browser context and named producer | Implemented |
+| MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek | Implemented |
+| MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Implemented |
+| EDGE-MRV-01 | M · [Visual file review](media-review.md#edge-cases) | T26, T27 | IT-EDGE-MRV-01 · Host/provider cancel and integrity fault | Implemented |
 | PVE-01 | F/B · [Preview environments](preview-environments.md#expectations) | T07, T28 | E2E-PVE-01 · Product artifact review browser | Implemented |
 | PVE-02 | B · [Preview environments](preview-environments.md#expectations) | T28, T29, T30 | E2E-PVE-02 · Gateway with real published report | Implemented |
 | PVE-03 | B · [Preview environments](preview-environments.md#expectations) | T29, T30 | E2E-PVE-03 · Gateway, two browser sessions and two origins | Implemented |

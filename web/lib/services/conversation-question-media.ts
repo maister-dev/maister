@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { objectDigest, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 import { isPdfReviewCandidate } from "../../../runtime/passive-media-profile";
+import { isRecordingMediaType } from "../../../runtime/recording-media";
 
 import { privateJson } from "@/lib/api/private-json";
 import { executionRuntimeObjects, hitlMediaUses, mediaPublications, mediaQuestionSubjects, productArtifactRevisions, runs } from "@/lib/db/schema";
@@ -17,6 +18,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { deterministicRuntimeObjectId, publishRuntimeObject, readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { mediaPreviewResponse, pdfMediaPreviewResponse, validatePassiveMedia } from "@/lib/execution-host/media-representation";
+import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { authorizeRunMediaReader } from "./workspace-media";
 import { pinStructuredAskAuthorMedia } from "./structured-ask-media";
@@ -286,15 +288,19 @@ export async function serveConversationQuestionAttachment(
   if (tail.length !== 2 || resource !== "representations" || (kind !== "original" && kind !== "preview"))
     return privateJson({ message: "not found" }, 404);
   const type = previewType.safeParse(publication.verifiedMediaType);
-  if (kind === "preview" && !type.success && !isPdfReviewCandidate(name))
+  const recording = publication.verifiedMediaType && isRecordingMediaType(publication.verifiedMediaType)
+    ? publication.verifiedMediaType : null;
+  if (kind === "preview" && !type.success && !recording && !isPdfReviewCandidate(name))
     return privateJson({ message: "Representation is unavailable", details: { reason: "unsupported_representation" } }, 415);
-  const { content } = await readRuntimeObjectContent({
+  const { object, content } = await readRuntimeObjectContent({
     db, runId, objectId: publication.objectId, signal: request.signal,
   });
   const response = kind === "original" ? new Response(new Uint8Array(content.bytes), {
     headers: { ...safeDownloadHeaders({ fileName: name, mediaClass: "opaque" }),
       "Content-Digest": objectDigest(publication.sha256), Vary: "Cookie, Authorization" },
-  }) : type.success
+  }) : recording
+    ? recordingRepresentation(request, content.bytes, recording, { generation: object.generation, sha256: publication.sha256 })
+    : type.success
     ? mediaPreviewResponse(await validatePassiveMedia(Buffer.from(content.bytes), type.data))
     : await pdfMediaPreviewResponse(Buffer.from(content.bytes), request);
   await db.transaction(async (tx) => {
