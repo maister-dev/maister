@@ -171,7 +171,7 @@ Before projecting history, recheck source and owner access. Withhold restricted 
 
 ## Linked artifacts
 
-[Structured Ask v1](structured-ask.md) · [HITL](hitl.md) · [Scratch](scratch-runs.md) · [External operations](../api/external/operations.openapi.yaml) · [Web](../api/web.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-233](../decisions/adr-233.md)
+[Structured Ask v1](structured-ask.md) · [HITL](hitl.md) · [Scratch](scratch-runs.md) · [External operations](../api/external/operations.openapi.yaml) · [Web](../api/web.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-237](../decisions/adr-237.md)
 
 ### Admission and version discovery
 

@@ -45,6 +45,7 @@ import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const {
@@ -89,7 +90,7 @@ type ScratchAttachmentRow = {
   mimeType: string | null;
   byteSize: number | null;
   sha256: string | null;
-  sourceProvenance?: (typeof scratchAttachments.$inferSelect)["sourceProvenance"];
+  sourceProvenance?: (typeof schemaModule.scratchAttachments.$inferSelect)["sourceProvenance"];
   createdAt: Date | string;
 };
 type PendingHitlRow = {
@@ -211,6 +212,24 @@ function publicAttachment(row: ScratchAttachmentRow) {
     ...(row.sourceProvenance ? { livePreviewCapture: { viewport: row.sourceProvenance.viewport } } : {}),
     createdAt: row.createdAt,
   };
+}
+
+async function visibleAttachments(
+  runId: string,
+  userId: string,
+  rows: readonly ScratchAttachmentRow[],
+): Promise<readonly ScratchAttachmentRow[]> {
+  if (rows.some((row) => row.sourceProvenance)) {
+    try {
+      await getDb().transaction(authorizeRunMediaReader(runId, userId));
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
+      if (!isMaisterError(error) || error.details?.reason !== "resource_unavailable")
+        throw error;
+      return rows.filter((row) => !row.sourceProvenance);
+    }
+  }
+  return rows;
 }
 
 function publicHitlSchema(row: PendingHitlRow): unknown {
@@ -535,6 +554,7 @@ export async function GET(
       throw error;
     }
     const auth = run.projectId ? await authorizeProjectRead() : null;
+    const attachments = await visibleAttachments(runId, sessionUser.id, transcript.attachments);
     const createdByUserId = auth
       ? auth.createdByUserId
       : (run.createdByUserId ?? scratch.createdByUserId ?? null);
@@ -605,7 +625,7 @@ export async function GET(
       ...(transcript.page
         ? { messagePage: { ...transcript.page, activeAsk } }
         : {}),
-      attachments: transcript.attachments.map(publicAttachment),
+      attachments: attachments.map(publicAttachment),
       terminalCause,
       capabilityProfile: publicCapabilityProfile(profileRows[0]),
       pendingHitl: pendingHitl

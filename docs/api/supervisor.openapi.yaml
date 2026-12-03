@@ -3747,7 +3747,7 @@ paths:
           maxLength: 256
     post:
       summary: Seal authorized worktree capture
-      description: The manager sends an assignment-fenced command under ADR-233. The command ID is the
+      description: The manager sends an assignment-fenced command under ADR-237. The command ID is the
         reserved runtime object ID. Repeating the command returns its original seal. The host captures
         exactly the selected witness or returns stale_witness.
       requestBody:

@@ -83,8 +83,9 @@ the reviewer and enters the Run’s Scratch draft on confirmation. Scratch
 verifies a short-lived receipt against the submitted PNG, Run and reviewer.
 The native attachment row retains the frame, browser session, lease,
 viewport and SHA-256 with the accepted message. The reader rechecks current
-Scratch ownership and repository access before exposing the exact PNG and
-after retrieving its bytes.
+Scratch ownership and repository access before exposing capture metadata or
+the exact PNG, and again after retrieving its bytes. A read grant for the
+conversation alone does not expose capture entries.
 
 ## Expectations
 
@@ -103,4 +104,4 @@ after retrieving its bytes.
 
 ## Linked artifacts
 
-[Product workspace](product-workspace.md) · [Execution hosts](execution-hosts.md) · [Workspace configuration](project-config-persistence.md) · [Supervisor](../api/supervisor.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-233](../decisions/adr-233.md)
+[Product workspace](product-workspace.md) · [Execution hosts](execution-hosts.md) · [Workspace configuration](project-config-persistence.md) · [Supervisor](../api/supervisor.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-237](../decisions/adr-237.md)

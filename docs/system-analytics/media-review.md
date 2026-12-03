@@ -91,7 +91,7 @@ annotations remain optional viewer increments.
 
 ## Linked artifacts
 
-[Workbench](../screens/runs/workbench.md) · [Product workspace](product-workspace.md) · [Review comments](review-comments.md) · [Artifacts](artifacts.md) · [Traceability](r3-files-media-traceability.md) · [ADR-233](../decisions/adr-233.md)
+[Workbench](../screens/runs/workbench.md) · [Product workspace](product-workspace.md) · [Review comments](review-comments.md) · [Artifacts](artifacts.md) · [Traceability](r3-files-media-traceability.md) · [ADR-237](../decisions/adr-237.md)
 
 ### First release viewer and upload limits
 

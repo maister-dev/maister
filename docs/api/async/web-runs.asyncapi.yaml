@@ -43,7 +43,7 @@ servers:
     url: http://localhost:3000
     protocol: http
     description: Local Next.js server.
-x-adr-233-designed-media: An existing HITL wake will prompt a fresh authorized projection. The transcript and decision-history readers omit protected media IDs and labels. Staging changes stay in the authorized draft route.
+x-adr-237-designed-media: An existing HITL wake will prompt a fresh authorized projection. The transcript and decision-history readers omit protected media IDs and labels. Staging changes stay in the authorized draft route.
 
 channels:
   /api/runs/{runId}/stream:

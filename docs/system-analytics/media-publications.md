@@ -100,4 +100,4 @@ is independent of the Product HTML grant. A personal credential cannot use it.
 
 ## Linked artifacts
 
-[Runtime object lifecycle](execution-runtime-objects.md) · [Workspace owner](workspaces.md) · [Artifacts](artifacts.md) · [Supervisor](../api/supervisor.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-233](../decisions/adr-233.md)
+[Runtime object lifecycle](execution-runtime-objects.md) · [Workspace owner](workspaces.md) · [Artifacts](artifacts.md) · [Supervisor](../api/supervisor.openapi.yaml) · [Traceability](r3-files-media-traceability.md) · [ADR-237](../decisions/adr-237.md)

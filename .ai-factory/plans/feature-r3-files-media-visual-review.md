@@ -409,7 +409,7 @@ Each task names its primary code or documentation owner. New modules belong besi
 
 ### F · publish, capture and preview
 
-T04 evidence on Node 24.22.3. The populated PostgreSQL predecessor first refused the ledger operation because the table did not exist. Migration `0435_r3_media_publications` preserved the prior object and enabled a pending publication. The focused Web integration run passed 14 cases across upgrade and retention, including both lock orderings and active-stage expiry. The focused host integration run passed 24 cases on SQLite v23. The existing real-supervisor runtime-object lifecycle suite passed 25 cases against the new Web schema. The migration journal and Web typecheck passed. These are local fixtures.
+T04 evidence on Node 24.22.3. The populated PostgreSQL predecessor first refused the ledger operation because the table did not exist. The media-publications migration (now `0443_r3_media_publications`) preserved the prior object and enabled a pending publication. The focused Web integration run passed 14 cases across upgrade and retention, including both lock orderings and active-stage expiry. The focused host integration run passed 24 cases on SQLite v23. The existing real-supervisor runtime-object lifecycle suite passed 25 cases against the new Web schema. The migration journal and Web typecheck passed. These are local fixtures.
 
 - [x] **T04. Add additive storage and receipt bindings.** After T02–T03, implement Run publications, immutable seal pins, source/use associations, staged claims, grace/hold references and uniquely keyed intents in `web/lib/db/` and `web/lib/execution-host/{runtime-object-evidence,runtime-object-holds,runtime-object-retention}.ts`. Share the deletion guard with direct Scratch compensation. Prove migration parity for fresh/populated PostgreSQL and supervisor SQLite, including receipts on restart and forward-only rollback compatibility. Own the two-connection hold/GC interleaving, write-once seal and SQL/snapshot/journal/ERD checks. T08 exercises competing native answer claims. Diagnostics: transition, hold reason, counts.
 - [x] **T05. Wire declarations and source resolution.** After T01,T04, extend validation, generated ask schemas, MCP producer dispatch, package binding and capability negotiation. In `web/lib/services/structured-ask-references.ts` and `web/lib/runs/external-worktree.ts`, project both header and field references including literal unchanged files; keep native v1 patch/hunk behavior. Use T06’s publisher for the integrated named-output path; T05 can exercise a presealed publication. A missing named upstream publication fails before opening the question. Exercise wrong project, withheld Brain revision, dirty witness, older engine/client/host. Diagnostics: resolution kind and safe refusal.
@@ -684,15 +684,15 @@ The TLS rehearsal requires Nginx, OpenSSL and the Playwright Chromium fixture. R
 
 | Tasks | Checkpoint | Scope |
 | --- | --- | --- |
-| T01–T03 | `46949aec2` | Question ownership, upload and preview contracts |
-| T04–T07 | `990f102c5` | Publish and preview sealed workspace evidence |
-| T08–T12 | `a3d4403e0` | Visual questions and file answers in project Runs |
-| T13–T16 | `6513ace8e` | File inspection and revision-pinned visual feedback |
-| T17–T19 | `d30b4f9e5` | Media for additional native owners and personal clients |
-| T20–T23 | `cdbd04cfb` | Verified shared storage and migration |
-| T24–T27 | `4ca39d172` | Finalized recordings and verified byte ranges |
-| T28–T30 | `e2e41da0c` | Immutable web bundles on isolated browser sites |
-| T31–T35 | `7f4d62329`, `e09601433` | Managed application sessions, keyboard access and exact-frame capture |
+| T01–T03 | `b6ebc2cf6` | Question ownership, upload and preview contracts |
+| T04–T07 | `1220360c2` | Publish and preview sealed workspace evidence |
+| T08–T12 | `51b185a17` | Visual questions and file answers in project Runs |
+| T13–T16 | `fa4648936` | File inspection and revision-pinned visual feedback |
+| T17–T19 | `dc0dc9cd8` | Media for additional native owners and personal clients |
+| T20–T23 | `92a55286b` | Verified shared storage and migration |
+| T24–T27 | `cdf5d92e9` | Finalized recordings and verified byte ranges |
+| T28–T30 | `8502a1ec0` | Immutable web bundles on isolated browser sites |
+| T31–T35 | `e0d2036df`, `4a052720c` | Managed application sessions, keyboard access and exact-frame capture |
 
 ## Release boundary and handoff
 

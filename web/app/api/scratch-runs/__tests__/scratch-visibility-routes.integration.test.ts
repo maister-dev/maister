@@ -910,6 +910,34 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
       userId: tempAuthorId,
       name: "Temp Private Scratch",
     });
+    const captureId = randomUUID();
+    const viewport = { width: 800, height: 600 };
+    const sha256 = "a".repeat(64);
+    await db.insert(schema.scratchAttachments).values({
+      id: captureId,
+      runId,
+      kind: "uploaded_file",
+      value: randomUUID(),
+      fileName: "layout.png",
+      mimeType: "image/png",
+      sha256,
+      sourceProvenance: {
+        kind: "live_preview_frame",
+        leaseId: randomUUID(),
+        sessionId: randomUUID(),
+        frameId: randomUUID(),
+        viewport,
+        sha256,
+      },
+    });
+    const readDetail = () => routes.detailGet(
+      jsonReq(`/api/scratch-runs/${runId}`, "GET"), runCtx(runId),
+    );
+    const beforeDemotion = await readDetail();
+    expect(beforeDemotion.status).toBe(200);
+    expect(await beforeDemotion.json()).toMatchObject({
+      attachments: [{ id: captureId, livePreviewCapture: { viewport } }],
+    });
 
     // Demote to viewer -> EDGE-VIS-03
     await db
@@ -923,14 +951,9 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
       );
 
     sessionState.userId = tempAuthorId;
-    expect(
-      (
-        await routes.detailGet(
-          jsonReq(`/api/scratch-runs/${runId}`, "GET"),
-          runCtx(runId),
-        )
-      ).status,
-    ).toBe(200);
+    const afterDemotion = await readDetail();
+    expect(afterDemotion.status).toBe(200);
+    expect(await afterDemotion.json()).toMatchObject({ attachments: [] });
     expect(
       (
         await routes.commandsGet(

@@ -7,8 +7,8 @@ import { seedActiveUser } from "@/test-support/librarian-seed";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 
-it("IT-EDGE-MP-01 preserves accepted v1 answers and Git threads across the additive R3 upgrade", async () => {
-  const predecessor = "0434_r1_scratch_question_owner";
+it("IT-EDGE-MP-01 preserves accepted v1 answers, Scratch visibility and Git threads across the R3 upgrade", async () => {
+  const predecessor = "0442_scratch_ambient_sources";
   const database = await startMainPostgresTestDbUpTo(
     { databaseName: "r3_media_upgrade" },
     predecessor,
@@ -24,8 +24,8 @@ it("IT-EDGE-MP-01 preserves accepted v1 answers and Git threads across the addit
     const userId = await seedActiveUser(db);
     const base = "d".repeat(40);
     await pool.query(
-      `INSERT INTO scratch_runs(run_id,project_id,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id)
-       VALUES($1,$2,'Review the layout','main',$3,'Review',$4)`,
+      `INSERT INTO scratch_runs(run_id,project_id,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id,visibility)
+       VALUES($1,$2,'Review the layout','main',$3,'Review',$4,'project')`,
       [runId, projectId, base, userId],
     );
     await pool.query(
@@ -79,6 +79,11 @@ it("IT-EDGE-MP-01 preserves accepted v1 answers and Git threads across the addit
       [runId],
     );
     expect(workspaces).toEqual([{ base_commit: base }]);
+    const { rows: scratch } = await pool.query(
+      "SELECT visibility FROM scratch_runs WHERE run_id=$1",
+      [runId],
+    );
+    expect(scratch).toEqual([{ visibility: "project" }]);
   } finally {
     await database.stop();
   }

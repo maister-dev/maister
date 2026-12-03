@@ -11160,7 +11160,7 @@ paths:
 
   /api/runs/{runId}/hitl/{hitlRequestId}/respond:
     post:
-      x-adr-233-designed-example: {"response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}}}
+      x-adr-237-designed-example: {"response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}}}
       tags: [hitl]
       summary: Deliver an HITL response (permission / form / human / decision)
       description: |
@@ -29071,7 +29071,7 @@ paths:
         '404': { $ref: '#/components/responses/R3MediaError404' }
     post:
       summary: Publish Run material
-      description: Designed in ADR-233. A native session producer needs publish authority on the selected
+      description: Designed in ADR-237. A native session producer needs publish authority on the selected
         Run and source.
       requestBody:
         required: true
@@ -29253,7 +29253,7 @@ paths:
           maxLength: 256
     get:
       summary: Read publication intent
-      description: Designed in ADR-233. Current native owner and original source authority apply.
+      description: Designed in ADR-237. Current native owner and original source authority apply.
       responses:
         "200":
           description: Immutable publication or exact replay.
@@ -29337,7 +29337,7 @@ paths:
           maxLength: 256
     get:
       summary: Read attachment metadata
-      description: Designed in ADR-233. Current native owner and original source authority apply.
+      description: Designed in ADR-237. Current native owner and original source authority apply.
       responses:
         "200":
           description: Authorized available representations.
@@ -29621,7 +29621,7 @@ paths:
           $ref: "#/components/responses/R3MediaError503"
     post:
       summary: Reserve a field upload
-      description: Only the authorized responder on an open request can reserve or replace the draft. Implemented for browser project Scratch under ADR-233.
+      description: Only the authorized responder on an open request can reserve or replace the draft. Implemented for browser project Scratch under ADR-237.
       requestBody:
         required: true
         content:
@@ -29779,7 +29779,7 @@ paths:
           maxLength: 256
     get:
       summary: Read an upload intent
-      description: Designed in ADR-233. Only the authorized responder who created the intent can read its state.
+      description: Designed in ADR-237. Only the authorized responder who created the intent can read its state.
       responses:
         "200":
           description: Current authorized upload stage.
@@ -29828,7 +29828,7 @@ paths:
           $ref: "#/components/responses/R3MediaError503"
     delete:
       summary: Abandon an unclaimed upload
-      description: Designed in ADR-233. An old revision leaves a successor draft intact.
+      description: Designed in ADR-237. An old revision leaves a successor draft intact.
       parameters:
         - name: expectedDraftVersion
           in: query
@@ -29883,7 +29883,7 @@ paths:
           maxLength: 256
     put:
       summary: Seal a field upload
-      description: Verify the current reservation, declared length, digest and field media type before sealing. Implemented for browser project Scratch under ADR-233.
+      description: Verify the current reservation, declared length, digest and field media type before sealing. Implemented for browser project Scratch under ADR-237.
       requestBody:
         required: true
         content:
@@ -30015,7 +30015,7 @@ paths:
           maxLength: 256
     get:
       summary: Inspect the witnessed worktree side
-      description: Designed in ADR-233. The selected supervisor checks the witness without publishing a
+      description: Designed in ADR-237. The selected supervisor checks the witness without publishing a
         retained capture.
       parameters:
         - name: path

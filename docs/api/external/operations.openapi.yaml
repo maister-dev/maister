@@ -272,7 +272,7 @@ paths:
                     - { $ref: "#/components/schemas/StructuredAsk" }
   /api/v1/ext/flow-node/human-asks:
     post:
-      x-adr-233-designed-example: {"requestKey":"checkout-1","question":"Ship this layout?","schema":{"kind":"structured_ask","version":2,"sections":[{"title":"Checkout","questions":[{"id":"correction","type":"image","label":"Attach a correction","required":false}]}]}}
+      x-adr-237-designed-example: {"requestKey":"checkout-1","question":"Ship this layout?","schema":{"kind":"structured_ask","version":2,"sections":[{"title":"Checkout","questions":[{"id":"correction","type":"image","label":"Attach a correction","required":false}]}]}}
       operationId: createFlowAttemptQuestion
       summary: Request human input for the current appointed Flow node
       description: >-
@@ -10541,7 +10541,7 @@ paths:
                   reason: host_unavailable
   /api/v1/ext/scratch/human-asks:
     post:
-      x-adr-233-designed-example: {"requestKey":"checkout-1","question":"Ship this layout?","schema":{"kind":"structured_ask","version":2,"sections":[{"title":"Checkout","questions":[{"id":"correction","type":"image","label":"Attach a correction","required":false}]}]}}
+      x-adr-237-designed-example: {"requestKey":"checkout-1","question":"Ship this layout?","schema":{"kind":"structured_ask","version":2,"sections":[{"title":"Checkout","questions":[{"id":"correction","type":"image","label":"Attach a correction","required":false}]}]}}
       operationId: extCreateScratchHumanAsk
       summary: Ask from the credential-bound Scratch prompt
       security:
@@ -10909,7 +10909,7 @@ paths:
           maxLength: 256
     get:
       summary: Read the producer publication intent
-      description: Designed in ADR-233. Current native owner and original source authority apply.
+      description: Designed in ADR-237. Current native owner and original source authority apply.
       responses:
         "200":
           description: Immutable publication or exact replay.
