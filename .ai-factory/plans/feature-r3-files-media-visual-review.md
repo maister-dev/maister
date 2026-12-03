@@ -655,6 +655,18 @@ The last product change is `e09601433`. Subsequent changes isolate browser fixtu
 
 The package type checks, API and event contract validators, populated database upgrade, ERD check and full documentation validator passed. The release sections above record the real adapter, configured provider and preview evidence for their respective profiles.
 
+### Deployment qualification preflight on 2026-12-03
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Public MAIster Web origin | Passed | `app.imaister.dev` resolved in DNS. An SNI and hostname-verified connection negotiated TLS 1.3 using a Let's Encrypt certificate that includes `app.imaister.dev` and expires on 2027-02-02 UTC. `GET /login` returned HTTP 200 with certificate verification enabled. |
+| Public preview ingress and browser isolation | Open | The separate preview suffix and its deployed ingress were unavailable for this preflight. The Web certificate covers the Web origin. Qualify the preview profile using two issued session hostnames on the configured suffix. |
+| Two physical supervisor machines | Open | The available fixture ran two addressed Linux supervisors on one machine with disjoint roots and service identities. A separate deployment pair and an authorized partition window are required for physical-machine qualification. |
+
+For the preview receipt, record the deployed revision, wildcard DNS resolution and browser-trusted certificate for both issued hostnames. Verify successful exchange and bundle loading through the public ingress, isolated browser site and cookie state, and rejection of a replayed or revoked grant. Omit tickets and cookies from the record. See [preview configuration](../../docs/configuration.md#recordings-and-isolated-web-previews).
+
+For the physical-host receipt, record independent machine identities, the deployed revision, both stable supervisor keys and their boot IDs. Run a sealed-media journey on each selected host with private workspace and runtime roots. Partition B from Web, verify A still completes, and restore B with its original state. Compare the pre- and post-recovery receipts, including one canonical replay and the same retained digest. Record cleanup of the disposable test workload. See the [two-supervisor pilot](../../docs/deployment.md#local-two-supervisor-pilot).
+
 ## Commit Plan
 
 | Tasks | Checkpoint | Scope |
