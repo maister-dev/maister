@@ -75,6 +75,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "sendWorkspacePreparation",
       "sendWorkspaceMaterialization",
       "reserveRuntimeObject",
+      "deleteRuntimeObject",
       "getWorkspaceCommandReceipt",
       "getWorkspaceStatus",
       "getWorkspaceDiff",
@@ -369,6 +370,18 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       head: commit,
       commits: [{ commit, subject: "fixture" }],
       nextCursor: null,
+    });
+    const cleanup = envelope("runtime_object.delete", preparation.owner, {
+      generation: 1,
+    });
+    const deleteObject = {
+      operation: "deleteRuntimeObject",
+      arguments: [objectId, cleanup],
+    };
+    expect(await invoke(deleteObject)).toEqual({ status: 204, body: null });
+    expect(await invoke(deleteObject)).toEqual({ status: 204, body: null });
+    expect(host.hostState.getRuntimeObject(objectId)).toMatchObject({
+      state: "deleted",
     });
     expect(await invoke(create)).toMatchObject({
       status: 201,

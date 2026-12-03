@@ -121,6 +121,7 @@ const ledgerCommandKinds = {
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
   reserveRuntimeObject: "runtime_object.reserve",
+  deleteRuntimeObject: "runtime_object.delete",
   uploadRuntimeObject: "runtime_object.upload",
 } as const;
 
@@ -677,7 +678,8 @@ export function createExecutionHostWssGateway(
     }
     if (
       request.operation === "reserveRuntimeObject" ||
-      request.operation === "uploadRuntimeObject"
+      request.operation === "uploadRuntimeObject" ||
+      request.operation === "deleteRuntimeObject"
     ) {
       const [declaration] = target
         ? await db
@@ -700,6 +702,18 @@ export function createExecutionHostWssGateway(
             )
         : [];
       const payload = owner.command.payload;
+      if (request.operation === "deleteRuntimeObject") {
+        if (
+          !declaration ||
+          declaration.generation !== payload.generation ||
+          (declaration.state !== "deleting" && declaration.state !== "deleted")
+        )
+          throw unavailable(
+            "execution_host_object_not_owned",
+            "The object has no matching deletion claim",
+          );
+        return { owner, target };
+      }
       const expiresAt =
         typeof payload.expiresAt === "string"
           ? Date.parse(payload.expiresAt)
@@ -833,6 +847,32 @@ export function createExecutionHostWssGateway(
           },
         ],
       });
+    if (request.operation === "deleteRuntimeObject") {
+      const generation = command.payload.generation;
+      if (
+        typeof generation !== "number" ||
+        !Number.isSafeInteger(generation) ||
+        generation < 1
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "The recorded runtime object generation is invalid",
+          {
+            details: { reason: "runtime_object_integrity_mismatch" },
+          },
+        );
+      return dispatchLocal(current, {
+        operation: request.operation,
+        arguments: [
+          target,
+          {
+            command: { ...identity, kind: "runtime_object.delete" },
+            fence,
+            payload: { generation },
+          },
+        ],
+      });
+    }
     if (request.operation === "deliverInput") {
       return dispatchLocal(current, {
         operation: "deliverInput",
@@ -1072,6 +1112,21 @@ export function createExecutionHostWssGateway(
         "invalid_object_reservation_reply",
       );
     return metadata;
+  }
+
+  async function deleteRuntimeObject(
+    hostId: string,
+    commandId: string,
+  ): Promise<void> {
+    const { result } = await sendLedgerCommand(hostId, {
+      operation: "deleteRuntimeObject",
+      arguments: [commandId],
+    });
+    if (result.status !== 204 || result.body !== null)
+      throw unknownCommandOutcome(
+        "deleteRuntimeObject",
+        "invalid_object_delete_reply",
+      );
   }
 
   async function uploadRuntimeObject(
@@ -1514,6 +1569,7 @@ export function createExecutionHostWssGateway(
     deleteSession,
     retireCommand,
     reserveRuntimeObject,
+    deleteRuntimeObject,
     uploadRuntimeObject,
     createSession,
     deliverInput,

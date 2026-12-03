@@ -240,7 +240,7 @@ async function listHosts(db: AdminStatusDb): Promise<AdminExecutionHostRow[]> {
         'createSession', 'startPrompt', 'deliverInput', 'cancelPrompt', 'getCommandReceipt',
         'deleteSession', 'listSessionsForRun', 'retireCommand',
         'getWorkspaceCommandReceipt', 'getWorkspaceDiff',
-        'reserveRuntimeObject', 'uploadRuntimeObject', 'openRuntimeObjectContent',
+        'reserveRuntimeObject', 'uploadRuntimeObject', 'deleteRuntimeObject', 'openRuntimeObjectContent',
         'streamRuntimeEvents', 'acknowledgeRuntimeEvents']) IS TRUE AS supports_run,
       d.mode, d.session_id, e.store_id, o.descriptor, o.observed_at,
       CASE WHEN o.owner_slots IS NOT NULL THEN least(o.owner_slots, e.slot_ceiling) END AS total_slots,

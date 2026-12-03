@@ -321,6 +321,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const materializationFrames: unknown[] = [];
     const reservationId = randomUUID();
     const uploadId = randomUUID();
+    const deleteObjectId = randomUUID();
     const reservation = {
       ...materialization.objects[0],
       kind: "capability_profile" as const,
@@ -331,6 +332,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       retentionClass: "run" as const,
     };
     const reservationFrames: unknown[] = [];
+    const objectDeletionFrames: unknown[] = [];
     const uploads: Array<{
       command: string | string[] | undefined;
       digest: string | string[] | undefined;
@@ -527,6 +529,20 @@ it("recovers headless enrollment and rotation across certificate refusal and los
               deletedAt: null,
             }),
           );
+        });
+        return;
+      }
+      if (
+        request.method === "DELETE" &&
+        request.url === `/runtime-objects/${reservation.objectId}`
+      ) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          objectDeletionFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.writeHead(204).end();
         });
         return;
       }
@@ -1192,6 +1208,20 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         createdAt,
       });
       await tx.insert(executionCommands).values({
+        id: deleteObjectId,
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "runtime_object.delete",
+        targetSessionId: reservation.objectId,
+        state: "delivering",
+        payload: { generation: 1 },
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
+      await tx.insert(executionCommands).values({
         id: materializeId,
         runId: prepareRunId,
         executionAssignmentId: preparationAssignmentId,
@@ -1368,6 +1398,40 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       },
     ]);
     expect(objectSockets).toBe(4);
+    await expect(
+      requestingGateway.deleteRuntimeObject(receipt.hostId, deleteObjectId),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_object_not_owned" },
+    });
+    expect(objectDeletionFrames).toEqual([]);
+    await database.db
+      .update(executionRuntimeObjects)
+      .set({
+        state: "deleting",
+        sizeBytes: BigInt(inputBytes.byteLength),
+        sha256: inputSha256,
+        sealedAt: createdAt,
+      })
+      .where(eq(executionRuntimeObjects.id, reservation.objectId));
+    await expect(
+      requestingGateway.deleteRuntimeObject(receipt.hostId, deleteObjectId),
+    ).resolves.toBeUndefined();
+    expect(objectDeletionFrames).toEqual([
+      {
+        command: {
+          id: deleteObjectId,
+          kind: "runtime_object.delete",
+          issuedAt: createdAt.toISOString(),
+        },
+        fence: {
+          hostKey,
+          assignmentId: preparationAssignmentId,
+          assignmentEpoch: 1,
+          runId: prepareRunId,
+        },
+        payload: { generation: 1 },
+      },
+    ]);
     expect(workspaceFrames).toEqual([
       {
         workspaceProtocol: 1,

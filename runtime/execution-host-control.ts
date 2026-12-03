@@ -23,6 +23,7 @@ import {
 } from "./execution-host-reads";
 
 type FencedCommandKind =
+  | "runtime_object.delete"
   | "runtime_object.reserve"
   | "runtime_object.upload"
   | "session.cancel"
@@ -269,6 +270,16 @@ type ReserveRuntimeObjectControl = Readonly<{
     FencedCommandEnvelope<"runtime_object.reserve", Record<string, unknown>>,
   ];
 }>;
+type DeleteRuntimeObjectControl = Readonly<{
+  operation: "deleteRuntimeObject";
+  arguments: [
+    objectId: string,
+    envelope: FencedCommandEnvelope<
+      "runtime_object.delete",
+      { generation: number }
+    >,
+  ];
+}>;
 export type CommandRetirementProof = Readonly<{
   expectedRequestSha256: string | null;
   expectedPhase: "completed" | "rejected";
@@ -377,6 +388,7 @@ export const executionHostLedgerOperations = [
   "sendWorkspacePreparation",
   "sendWorkspaceMaterialization",
   "reserveRuntimeObject",
+  "deleteRuntimeObject",
   "retireCommand",
 ] as const;
 export type ExecutionHostLedgerOperation =
@@ -394,6 +406,7 @@ export type ExecutionHostControl =
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
   | ReserveRuntimeObjectControl
+  | DeleteRuntimeObjectControl
   | RetireCommandControl
   | UploadRuntimeObjectControl
   | StartPromptControl
@@ -443,6 +456,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
   if (operation === "reserveRuntimeObject") return 10_000;
+  if (operation === "deleteRuntimeObject") return 30_000;
   if (operation === "retireCommand") return 10_000;
   return 5_000;
 }
@@ -450,6 +464,39 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "deleteRuntimeObject") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !executionHostCommandIdPattern.test(args[0])
+    )
+      throw new Error(
+        "Invalid execution-host runtime object deletion arguments",
+      );
+    const envelope = parseFencedCommand(args[1], "runtime_object.delete");
+    const deletion = exactRecord(envelope.payload, ["generation"]);
+    if (
+      typeof deletion?.generation !== "number" ||
+      !Number.isSafeInteger(deletion.generation) ||
+      deletion.generation < 1
+    )
+      throw new Error(
+        "Invalid execution-host runtime object deletion generation",
+      );
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "deleteRuntimeObject",
+        arguments: [
+          args[0],
+          { ...envelope, payload: { generation: deletion.generation } },
+        ],
+      },
+    };
+  }
   if (payload?.operation === "retireCommand") {
     const args = payload.arguments;
     if (
