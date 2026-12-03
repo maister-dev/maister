@@ -20,6 +20,7 @@ import {
   executionHostPollControlOperations,
   executionHostWssOperations,
   HTTPS_POLL_LEDGER_CAPABILITY,
+  HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../../runtime/execution-host-control";
 
 import { proveMachineCredential } from "./proof";
@@ -233,7 +234,12 @@ export async function prepareSessionOffer(
       mode === "wss"
         ? executionHostWssOperations
         : hello.capabilities.includes(HTTPS_POLL_LEDGER_CAPABILITY)
-          ? executionHostPollControlOperations
+          ? [
+              ...executionHostPollControlOperations,
+              ...(hello.capabilities.includes(HTTPS_POLL_EVENTS_CAPABILITY)
+                ? (["streamRuntimeEvents", "acknowledgeRuntimeEvents"] as const)
+                : []),
+            ]
           : executionHostPollReadOperations;
     const offer = {
       id: randomUUID(),

@@ -48,6 +48,11 @@ and diagnostics on that mode. Both transports reconstruct command arguments
 from the original ledger row. HTTPS connections post correlated replies
 independently of their outstanding receive.
 
+The additional `delivery.https-poll.events.v1` capability enables outbox pages
+and cumulative ACKs. The consumer resumes at the persisted contiguous cursor.
+Each relayed ACK checks the current consumer claim and committed watermark
+before dispatch and again before accepting the correlated confirmation.
+
 | Observation | Response and retry |
 |---|---|
 | Invalid shape or exceeded size | `400 invalid_frame` or `413 message_too_large`. Fix the request. No effect is accepted. |

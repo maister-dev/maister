@@ -505,8 +505,15 @@ export type ExecutionHostLedgerRelay = Readonly<{
   operation: ExecutionHostLedgerOperation;
   arguments: [commandId: string];
 }>;
+export type ExecutionHostEventControl = Extract<
+  ExecutionHostControl,
+  { operation: "streamRuntimeEvents" | "acknowledgeRuntimeEvents" }
+>;
+export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
+  claimOwner: string;
+};
 export type ExecutionHostRelayOperation =
-  ExecutionHostRead | ExecutionHostLedgerRelay;
+  ExecutionHostRead | ExecutionHostLedgerRelay | ExecutionHostEventAckRelay;
 export type ExecutionHostControlCommand = Readonly<{
   kind: "command";
   sessionId: string;
@@ -534,6 +541,7 @@ export const executionHostWssOperations = [
 ] as const;
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
+export const HTTPS_POLL_EVENTS_CAPABILITY = "delivery.https-poll.events.v1";
 
 export const executionHostPollControlOperations = [
   ...executionHostReadOperations.filter(

@@ -33,6 +33,10 @@ export type ApplicationLifecycle = Readonly<{
     gatewayId: string,
     wake: () => void,
   ) => () => void;
+  ensureHttpsEventConsumer?: (
+    hostId: string,
+    sessionId: string,
+  ) => Promise<void>;
 }>;
 
 // Next bundles instrumentation separately from the production server entrypoint.

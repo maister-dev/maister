@@ -71,7 +71,9 @@ export type RuntimeEventConsumerTransport = Pick<
   "streamRuntimeEvents"
 > & {
   acknowledgeRuntimeEvents(
-    watermark: Parameters<ExecutionHostTransport["acknowledgeRuntimeEvents"]>[0],
+    watermark: Parameters<
+      ExecutionHostTransport["acknowledgeRuntimeEvents"]
+    >[0],
     claim: { owner: string },
   ): ReturnType<ExecutionHostTransport["acknowledgeRuntimeEvents"]>;
 };
@@ -581,8 +583,10 @@ export function startRuntimeEventConsumer(input: {
   if (existing) {
     // A live entry used to be proof enough, so a loop that could never make
     // progress again was never replaced and every re-activation was a no-op.
-    if (existing.sessionId === input.delivery?.sessionId &&
-        !runtimeEventConsumerStalled(existing, Date.now()))
+    if (
+      existing.sessionId === input.delivery?.sessionId &&
+      !runtimeEventConsumerStalled(existing, Date.now())
+    )
       return () => existing.controller.abort();
     (input.logger ?? defaultLog).warn(
       {
@@ -638,6 +642,13 @@ export function startRuntimeEventConsumer(input: {
           summary.reconnectRequired ? "reconnect" : "progress",
         );
       } catch (error) {
+        if (
+          input.delivery &&
+          error instanceof MaisterError &&
+          (error.details?.reason === "stale_generation" ||
+            error.details?.reason === "execution_host_gateway_draining")
+        )
+          break;
         logger.warn(
           {
             hostId: input.executionHostId,

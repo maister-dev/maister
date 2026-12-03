@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "../db";
 import type { ActiveDeliveryLease } from "../enrollment/session-lease";
-import type { ExecutionHostControl } from "../../../../runtime/execution-host-control";
+import type { ExecutionHostEventControl } from "../../../../runtime/execution-host-control";
 import type { ExecutionHostReadResult } from "../../../../runtime/execution-host-reads";
 import type { RuntimeEventConsumerTransport } from "./consumer";
 
@@ -25,6 +25,21 @@ const eventPage = z.strictObject({
 const acknowledgement = z.strictObject({
   streamId: z.guid(),
   acknowledgedThrough: z.string().refine(isRuntimeEventWatermark),
+});
+
+export const executionHostEventAckRelaySchema = z.strictObject({
+  operation: z.literal("acknowledgeRuntimeEvents"),
+  arguments: z.tuple([
+    z.strictObject({
+      streamId: z.guid(),
+      throughSequence: z.string().refine(isRuntimeEventWatermark),
+    }),
+  ]),
+  claimOwner: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Za-z0-9._:-]+$/u),
 });
 
 export async function requireEventDeliveryLease(
@@ -65,12 +80,43 @@ function requireSuccess(result: ExecutionHostReadResult): unknown {
   return result.body;
 }
 
+export async function requireEventAcknowledgementAuthority(
+  db: Db,
+  hostId: string,
+  watermark: { streamId: string; throughSequence: string },
+  claimOwner: string,
+): Promise<void> {
+  const [owned] = await db
+    .select({ id: executionEventStreams.id })
+    .from(executionEventStreams)
+    .where(
+      and(
+        eq(executionEventStreams.executionHostId, hostId),
+        eq(executionEventStreams.streamId, watermark.streamId),
+        eq(executionEventStreams.state, "active"),
+        eq(executionEventStreams.claimOwner, claimOwner),
+        sql`${executionEventStreams.claimExpiresAt} > statement_timestamp()`,
+        eq(
+          executionEventStreams.lastContiguousSequence,
+          BigInt(watermark.throughSequence),
+        ),
+      ),
+    );
+  if (!owned)
+    throw new MaisterError(
+      "CONFLICT",
+      "The current consumer must commit the contiguous watermark before acknowledging it",
+      { details: { reason: "event_ack_authority" } },
+    );
+}
+
 export function createOutboundEventTransport(input: {
   db: Db;
   lease: ActiveDeliveryLease;
   hostKey: string;
   request: (
-    operation: ExecutionHostControl,
+    operation: ExecutionHostEventControl,
+    claimOwner?: string,
   ) => Promise<ExecutionHostReadResult>;
 }): RuntimeEventConsumerTransport {
   const { db, lease } = input;
@@ -115,36 +161,21 @@ export function createOutboundEventTransport(input: {
     },
     async acknowledgeRuntimeEvents(watermark, claim) {
       await requireEventDeliveryLease(db, lease);
-      const [owned] = await db
-        .select({ id: executionEventStreams.id })
-        .from(executionEventStreams)
-        .where(
-          and(
-            eq(executionEventStreams.executionHostId, lease.hostId),
-            eq(executionEventStreams.streamId, watermark.streamId),
-            eq(executionEventStreams.state, "active"),
-            eq(executionEventStreams.claimOwner, claim.owner),
-            sql`${executionEventStreams.claimExpiresAt} > statement_timestamp()`,
-            eq(
-              executionEventStreams.lastContiguousSequence,
-              BigInt(watermark.throughSequence),
-            ),
-          ),
-        );
-      if (!owned)
-        throw new MaisterError(
-          "CONFLICT",
-          "The current consumer must commit the contiguous watermark before acknowledging it",
-          {
-            details: { reason: "event_ack_authority" },
-          },
-        );
+      await requireEventAcknowledgementAuthority(
+        db,
+        lease.hostId,
+        watermark,
+        claim.owner,
+      );
       return acknowledgement.parse(
         requireSuccess(
-          await input.request({
-            operation: "acknowledgeRuntimeEvents",
-            arguments: [watermark],
-          }),
+          await input.request(
+            {
+              operation: "acknowledgeRuntimeEvents",
+              arguments: [watermark],
+            },
+            claim.owner,
+          ),
         ),
       );
     },

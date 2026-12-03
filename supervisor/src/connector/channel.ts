@@ -32,6 +32,7 @@ import {
 import {
   executionHostWssOperations,
   HTTPS_POLL_LEDGER_CAPABILITY,
+  HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../runtime/execution-host-control";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 
@@ -311,6 +312,7 @@ export async function runConnectorChannel(): Promise<void> {
           capabilities: [
             ...executionHostWssOperations,
             HTTPS_POLL_LEDGER_CAPABILITY,
+            HTTPS_POLL_EVENTS_CAPABILITY,
           ],
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,

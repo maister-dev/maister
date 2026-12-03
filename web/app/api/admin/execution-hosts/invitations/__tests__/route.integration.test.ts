@@ -2,6 +2,7 @@ import type { Server, Socket } from "node:net";
 import type { ExecutionHostDescriptor } from "../../../../../../../runtime/execution-host-descriptor";
 import type { ExecutionHostHello } from "../../../../../../../runtime/execution-host-hello";
 import type { SupervisorRelease } from "../../../../../../../supervisor/src/release-manifest";
+import type { RuntimeEventWireEnvelope } from "@/lib/execution-host/runtime-events";
 
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
@@ -310,7 +311,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const streamId = randomUUID();
     const fixtureBootId = randomUUID();
     const eventId = randomUUID();
-    let runtimeEvent: object | undefined;
+    let runtimeEvent: RuntimeEventWireEnvelope | undefined;
     const runtimeAcknowledgements: string[] = [];
     const commandId = randomUUID();
     const deleteId = randomUUID();
@@ -427,12 +428,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }
       if (request.url?.startsWith("/runtime-events/page?")) {
         const cursor = new URL(request.url, origin).searchParams;
+        const after = cursor.get("afterSequence");
+        const pendingEvent = () =>
+          runtimeEvent &&
+          (after === null || BigInt(runtimeEvent.sequence) > BigInt(after))
+            ? [runtimeEvent]
+            : [];
         const publish = (): void => {
-          const events =
-            !cursor.has("afterSequence") && runtimeEvent ? [runtimeEvent] : [];
-          response.end(JSON.stringify({ streamId, events }));
+          response.end(JSON.stringify({ streamId, events: pendingEvent() }));
         };
-        if (!cursor.has("afterSequence") && runtimeEvent) publish();
+        if (pendingEvent().length > 0) publish();
         else {
           const wake = setTimeout(publish, 300);
           response.once("close", () => clearTimeout(wake));
@@ -918,6 +923,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       readExecutionHost: requestingGateway.read,
       openExecutionHostObject: gateway.openObject,
       subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
+      ensureHttpsEventConsumer: requestingGateway.ensureHttpsEventConsumer,
     });
     const probe = await diagnostics(
       new Request(
@@ -1840,6 +1846,28 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(polled.status).toBe(200);
     expect(performance.now() - dispatchedAt).toBeLessThan(2000);
     expect(await polled.json()).toEqual({ host: hostKey, probe: "fresh" });
+    const fallbackEventId = randomUUID();
+    runtimeEvent = { ...runtimeEvent, sequence: "1", eventId: fallbackEventId };
+    await vi.waitFor(
+      async () => {
+        expect(await readCursor()).toEqual({
+          last_contiguous_sequence: "1",
+          last_ack_confirmed_sequence: "1",
+        });
+      },
+      { timeout: 5000 },
+    );
+    expect(runtimeAcknowledgements.filter((value) => value === "1")).toEqual([
+      "1",
+    ]);
+    expect(
+      (
+        await database.pool.query(
+          "select id from execution_events where id=$1",
+          [fallbackEventId],
+        )
+      ).rows,
+    ).toHaveLength(1);
     holdDiagnostics = true;
     const heldRead = diagnostics(
       new Request(
@@ -2317,7 +2345,10 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
         ...offerHello,
         observationId: randomUUID(),
         capabilities: ["health", "cancelPrompt"],
-        transportFallback: { reason: "upgrade_unavailable_observed", observedStatus: 403 },
+        transportFallback: {
+          reason: "upgrade_unavailable_observed",
+          observedStatus: 403,
+        },
       },
       "httpsPoll",
     )

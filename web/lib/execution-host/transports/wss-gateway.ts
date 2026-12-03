@@ -931,6 +931,47 @@ export function createExecutionHostWssGateway(
     createListener,
   });
 
+  async function ensureHttpsEventConsumer(
+    hostId: string,
+    sessionId: string,
+  ): Promise<void> {
+    if (draining) return;
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      lease.mode !== "httpsPoll" ||
+      lease.sessionId !== sessionId ||
+      !lease.effectiveOperations.includes("streamRuntimeEvents") ||
+      !lease.effectiveOperations.includes("acknowledgeRuntimeEvents")
+    )
+      return;
+    const [host] = await db
+      .select({ hostKey: executionHosts.hostKey })
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostId));
+    if (!host || draining) return;
+    startRuntimeEventConsumer({
+      db,
+      executionHostId: hostId,
+      delivery: lease,
+      transport: createOutboundEventTransport({
+        db,
+        lease,
+        hostKey: host.hostKey,
+        request: (operation, claimOwner) => {
+          if (operation.operation === "streamRuntimeEvents")
+            return relay.request(hostId, lease, operation);
+          if (!claimOwner)
+            throw unavailable(
+              "event_ack_authority",
+              "The runtime event ACK requires the current consumer",
+            );
+          return relay.request(hostId, lease, { ...operation, claimOwner });
+        },
+      }),
+    });
+  }
+
   async function read(
     hostId: string,
     request: ExecutionHostRead,
@@ -1197,5 +1238,6 @@ export function createExecutionHostWssGateway(
       ),
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
+    ensureHttpsEventConsumer,
   };
 }

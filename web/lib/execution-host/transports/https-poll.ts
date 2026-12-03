@@ -37,6 +37,10 @@ import {
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import {
+  executionHostEventAckRelaySchema,
+  requireEventAcknowledgementAuthority,
+} from "@/lib/execution-host/events/outbound-delivery";
+import {
   applicationLifecycle,
   isApplicationStopping,
 } from "@/lib/server-lifecycle";
@@ -118,6 +122,10 @@ export async function receiveHttpsFrames(
   );
 
   try {
+    await applicationLifecycle()?.ensureHttpsEventConsumer?.(
+      target.hostId,
+      input.sessionId,
+    );
     const expires = performance.now() + holdMs;
 
     for (;;) {
@@ -163,10 +171,18 @@ export async function receiveHttpsFrames(
               const ledger = executionHostLedgerRelaySchema.safeParse(
                 row.request,
               );
+              const eventAck = executionHostEventAckRelaySchema.safeParse(
+                row.request,
+              );
               const control = ledger.success
                 ? await readLedgerControl(tx, lease.hostId, ledger.data)
-                : readCommand({ ...frameContext, payload: row.request })
-                    .payload;
+                : eventAck.success
+                  ? {
+                      operation: eventAck.data.operation,
+                      arguments: eventAck.data.arguments,
+                    }
+                  : readCommand({ ...frameContext, payload: row.request })
+                      .payload;
 
               if (!lease.effectiveOperations.includes(control.operation))
                 throw new EnrollmentProblem(
@@ -174,12 +190,23 @@ export async function receiveHttpsFrames(
                   "delivery_operation_unavailable",
                   "The operation is outside the active profile",
                 );
-              if (!ledger.success)
+              if (eventAck.success) {
+                await requireEventAcknowledgementAuthority(
+                  tx,
+                  lease.hostId,
+                  eventAck.data.arguments[0],
+                  eventAck.data.claimOwner,
+                );
+              } else if (
+                !ledger.success &&
+                control.operation !== "streamRuntimeEvents"
+              ) {
                 await assertExecutionHostReadOwner(
                   tx,
                   lease.hostId,
                   readCommand({ ...frameContext, payload: control }).payload,
                 );
+              }
               const command = readWssCommand({
                 ...frameContext,
                 payload: control,
@@ -329,7 +356,19 @@ export async function acceptHttpsFrames(
         .where(matching);
 
       if (!relay) continue;
-      if (!executionHostLedgerRelaySchema.safeParse(relay.request).success) {
+      const eventAck = executionHostEventAckRelaySchema.safeParse(
+        relay.request,
+      );
+      if (eventAck.success) {
+        await requireEventAcknowledgementAuthority(
+          tx,
+          lease.hostId,
+          eventAck.data.arguments[0],
+          eventAck.data.claimOwner,
+        );
+      } else if (
+        !executionHostLedgerRelaySchema.safeParse(relay.request).success
+      ) {
         const read = readCommand({
           kind: "command",
           sessionId: reply.sessionId,
