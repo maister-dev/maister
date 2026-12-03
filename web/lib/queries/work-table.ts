@@ -47,6 +47,7 @@ import {
   type ProgressNodeAttempt,
 } from "@/lib/queries/board-progress";
 import { visibleFlowNodeQuestion } from "@/lib/queries/hitl";
+import { latestWorkRunOrder } from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensByTaskIds } from "@/lib/runs/cost-rollups";
@@ -152,15 +153,6 @@ const DESK_WORK_ROWS = 12;
 const inFlightStatuses = RUN_STATUS_VALUES.filter((status) =>
   isWorkInFlight(workStageForRun(status, false)),
 );
-
-// A Run can have multiple workspace records after orphan reconciliation.
-const latestWorkRunOrder = [
-  runs.taskId,
-  desc(runs.startedAt),
-  desc(runs.id),
-  desc(isNull(workspaces.removedAt)),
-  workspaces.id,
-];
 
 function compareWorkActivity(
   a: Pick<WorkTableRow, "lastActivityAt" | "keyRef">,

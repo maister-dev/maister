@@ -399,6 +399,57 @@ async function anyFlightCard(projectId: string, runId: string) {
   return undefined;
 }
 
+it("counts Flow history but returns only the latest workspace-backed Run per card", async () => {
+  const { projectId, runId } = await seedReviewRun({});
+  const { pool } = testDatabase;
+
+  // Run 24 ties the Review by start time with a lower ID, 25 has no workspace,
+  // and 26 is a newer scratch Run with a workspace.
+  await pool.query(
+    `INSERT INTO runs(id, project_id, task_id, flow_id, flow_version, run_kind, status, started_at)
+     SELECT '0' || r.id || '/' || n, r.project_id, r.task_id, r.flow_id, r.flow_version,
+            CASE WHEN n = 26 THEN 'scratch' ELSE 'flow' END, 'Failed',
+            r.started_at + (n - 24) * interval '1 hour'
+     FROM runs r CROSS JOIN generate_series(1, 26) n WHERE r.id = $1`,
+    [runId],
+  );
+  await pool.query(
+    `INSERT INTO workspaces(id, project_id, run_id, branch, worktree_path, parent_repo_path)
+     SELECT id, project_id, id, 'history', '/tmp/' || id, '/tmp'
+     FROM runs WHERE project_id = $1 AND id <> $2 AND id <> '0' || $2 || '/25'`,
+    [projectId, runId],
+  );
+  await pool.query(
+    "UPDATE workspaces SET removed_at = now(), removal_kind = 'discard' WHERE run_id = $1",
+    [runId],
+  );
+  await db.insert(fullSchema.workspaces).values({
+    id: randomUUID(),
+    projectId,
+    runId,
+    branch: "review",
+    worktreePath: `/tmp/${runId}`,
+    parentRepoPath: "/tmp",
+    prNumber: 17,
+  });
+  const queries = vi.spyOn(pool, "query");
+
+  onTestFinished(() => queries.mockRestore());
+  const board = await getBoardData(projectId);
+
+  expect(board.columns.OnReview.flight).toMatchObject([
+    { runId, agent: "claude", runStatus: "Review", runCount: 26, prNumber: 17 },
+  ]);
+  expect(queries).toHaveBeenCalled();
+  // This project has one task and one attempt on its selected Run. Returning
+  // all historical Run IDs to count them also violates this bound.
+  for (const result of queries.mock.results) {
+    expect(await result.value).toMatchObject({
+      rowCount: expect.toBeOneOf([0, 1]),
+    });
+  }
+});
+
 async function seedGraphProgressRun(opts: {
   runStatus: "Running" | "NeedsInput" | "Crashed";
   currentStepId: string | null;
@@ -1199,6 +1250,13 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
     const { projectId, taskKey, parentTaskId, childWithRunId, childNoRunId } =
       await seedDecomposition();
 
+    // Child summaries include workspace-less Flows. Equal starts use Run ID.
+    await testDatabase.pool.query(
+      `INSERT INTO runs(id, task_id, project_id, status, flow_version, started_at)
+       SELECT 'z' || id, task_id, project_id, 'Review', flow_version, started_at
+       FROM runs WHERE task_id = $1`,
+      [childWithRunId],
+    );
     const board = await getBoardData(projectId);
     const parent = board.columns.Backlog.backlog.find(
       (c) => c.taskId === parentTaskId,
@@ -1212,7 +1270,7 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
 
     expect(withRun?.keyRef).toBe(`${taskKey}-2`);
     expect(withRun?.title).toBe("child with run");
-    expect(withRun?.latestRunStatus).toBe("Running");
+    expect(withRun?.latestRunStatus).toBe("Review");
 
     expect(noRun?.keyRef).toBe(`${taskKey}-3`);
     expect(noRun?.latestRunStatus).toBeNull();

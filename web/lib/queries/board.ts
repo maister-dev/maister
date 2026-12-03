@@ -39,6 +39,7 @@ import {
   presenceForRows,
   type WorkbenchLifecycleAction,
 } from "@/lib/queries/portfolio";
+import { latestWorkRunOrder } from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import {
@@ -358,7 +359,10 @@ function emptyColumn(column: BoardColumn): BoardColumnData {
   return { column, backlog: [], flight: [], total: 0 };
 }
 
-const boardReadLog = pino({ name: "board-query", level: process.env.LOG_LEVEL ?? "info" });
+const boardReadLog = pino({
+  name: "board-query",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export async function getBoardTaskCount(projectId: string): Promise<number> {
   const [row] = await db()
@@ -493,18 +497,16 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
 
   if (childTaskIds.length > 0) {
     const childRunRows = await client
-      .select({
+      .selectDistinctOn([runs.taskId], {
         taskId: runs.taskId,
         status: runs.status,
-        startedAt: runs.startedAt,
       })
       .from(runs)
       .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, childTaskIds)))
-      .orderBy(desc(runs.startedAt));
+      .orderBy(runs.taskId, desc(runs.startedAt), desc(runs.id));
 
     for (const row of childRunRows) {
-      if (!row.taskId || childLatestStatus.has(row.taskId)) continue;
-      childLatestStatus.set(row.taskId, row.status);
+      if (row.taskId) childLatestStatus.set(row.taskId, row.status);
     }
   }
 
@@ -552,23 +554,30 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
     ]),
   );
 
+  const boardFlows = and(
+    eq(runs.runKind, "flow"),
+    inArray(runs.taskId, taskIds),
+  );
   const runCountRows = await client
-    .select({
-      taskId: runs.taskId,
-      runId: runs.id,
+    .select({ taskId: runs.taskId, runCount: count() })
+    .from(runs)
+    .where(boardFlows)
+    .groupBy(runs.taskId);
+  const runCountByTask = new Map(
+    runCountRows.map((r) => [r.taskId, r.runCount]),
+  );
+
+  // Select keys first so session lookups run once per card, including on retry-heavy boards.
+  const latest = client
+    .selectDistinctOn([runs.taskId], {
+      runId: workspaces.runId,
+      workspaceId: workspaces.id,
     })
     .from(runs)
-    .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, taskIds)));
-  const runCountByTask = new Map<string, number>();
-
-  for (const row of runCountRows) {
-    if (!row.taskId) {
-      continue;
-    }
-
-    runCountByTask.set(row.taskId, (runCountByTask.get(row.taskId) ?? 0) + 1);
-  }
-
+    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+    .where(boardFlows)
+    .orderBy(...latestWorkRunOrder)
+    .as("latest");
   const runRows = await client
     .select({
       runId: runs.id,
@@ -592,24 +601,12 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
       promotionLane: workspaces.promotionLane,
       promotionState: workspaces.promotionState,
     })
-    .from(runs)
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, taskIds)))
-    .orderBy(desc(runs.startedAt));
+    .from(latest)
+    .innerJoin(runs, eq(runs.id, latest.runId))
+    .innerJoin(workspaces, eq(workspaces.id, latest.workspaceId));
 
-  const latestRunByTask = new Map<string, (typeof runRows)[number]>();
-
-  for (const row of runRows) {
-    if (!row.taskId) {
-      continue;
-    }
-
-    if (!latestRunByTask.has(row.taskId)) {
-      latestRunByTask.set(row.taskId, row);
-    }
-  }
-
-  const latestRunIds = [...latestRunByTask.values()].map((r) => r.runId);
+  const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
+  const latestRunIds = runRows.map((r) => r.runId);
   const openBlockingClarificationsByTask =
     await countOpenBlockingClarificationsByTask(
       taskRows.map((task) => task.taskId),
@@ -728,7 +725,8 @@ export async function getBoardData(projectId: string): Promise<BoardData> {
     archivedBranch: row.archivedBranch,
     claimOwnerUserId: null,
     viewerUserId: null,
-    worktreePresent: row.worktreePath !== null && presence.get(row.worktreePath) === true,
+    worktreePresent:
+      row.worktreePath !== null && presence.get(row.worktreePath) === true,
     publishedBranch: row.publishedBranch,
     prUrl: row.prUrl,
     prState: row.prState ?? null,
