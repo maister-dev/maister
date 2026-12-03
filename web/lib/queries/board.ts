@@ -266,6 +266,7 @@ export interface BoardRelationCandidate {
 export interface BoardData {
   columns: Record<BoardColumn, BoardColumnData>;
   relationCandidates: BoardRelationCandidate[];
+  usesProjectHostPlacement: boolean;
   totalTasks: number;
   inProd: number;
   backlog: number;
@@ -435,6 +436,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       board: {
         columns,
         relationCandidates: [],
+        usesProjectHostPlacement: false,
         totalTasks: 0,
         inProd: 0,
         backlog: 0,
@@ -462,7 +464,11 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
   );
 
   const [projectKeyRow] = await client
-    .select({ taskKey: projects.taskKey })
+    .select({
+      taskKey: projects.taskKey,
+      autoPlacement: projects.executionHostAutoPlacement,
+      pinnedHostId: projects.defaultExecutionHostId,
+    })
     .from(projects)
     .where(eq(projects.id, projectId));
   const projectTaskKey = projectKeyRow?.taskKey ?? "";
@@ -936,6 +942,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     board: {
       columns,
       relationCandidates,
+      usesProjectHostPlacement: Boolean(projectKeyRow?.autoPlacement || projectKeyRow?.pinnedHostId),
       totalTasks: taskRows.length,
       inProd: columns.InProduction.total,
       backlog: columns.Backlog.total,

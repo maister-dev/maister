@@ -4,14 +4,15 @@ import type { ReactElement } from "react";
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 
-export function ExecutionHostActions({ id, hostKey, label, revision, draining }: {
-  id: string; hostKey: string; label: string; revision: string; draining: boolean;
+export function ExecutionHostActions({ id, revision, draining, copy }: {
+  id: string;
+  revision: string;
+  draining: boolean;
+  copy: Readonly<Record<"drain" | "resume" | "revoke" | "confirmRevoke" | "confirm" | "back" | "actionFailed", string>>;
 }): ReactElement {
-  const t = useTranslations("adminExecutionHost.hosts");
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -41,21 +42,21 @@ export function ExecutionHostActions({ id, hostKey, label, revision, draining }:
 
   return <div className="mt-2 flex flex-wrap gap-1.5">
     {confirm ? <>
-      <p className="w-full text-xs" role="status">{t("confirmRevoke", { label, hostKey })}</p>
-      <Button ref={confirmRevoke} type="button" disabled={busy} onClick={() => void change("revoke")}>{t("confirm")}</Button>
+      <p className="w-full text-xs" role="status">{copy.confirmRevoke}</p>
+      <Button ref={confirmRevoke} type="button" disabled={busy} onClick={() => void change("revoke")}>{copy.confirm}</Button>
       <Button type="button" disabled={busy} onClick={() => {
         setConfirm(false);
         requestAnimationFrame(() => revoke.current?.focus());
-      }}>{t("back")}</Button>
+      }}>{copy.back}</Button>
     </> : <>
       <Button type="button" disabled={busy} onClick={() => void change(draining ? "resume" : "drain")}>
-        {t(draining ? "resume" : "drain")}
+        {draining ? copy.resume : copy.drain}
       </Button>
       <Button ref={revoke} type="button" disabled={busy} onClick={() => {
         setConfirm(true);
         requestAnimationFrame(() => confirmRevoke.current?.focus());
-      }}>{t("revoke")}</Button>
+      }}>{copy.revoke}</Button>
     </>}
-    {failure ? <p className="w-full text-xs text-danger" role="alert">{t("actionFailed")}</p> : null}
+    {failure ? <p className="w-full text-xs text-danger" role="alert">{copy.actionFailed}</p> : null}
   </div>;
 }

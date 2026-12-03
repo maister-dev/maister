@@ -262,6 +262,7 @@ test("host inventory shows an offline supervisor's last build and fallback trans
   context,
 }) => {
   const hostId = randomUUID();
+  const hostKey = `eh_${hostId}`;
   const olderHosts = Array.from({ length: 22 }, () => randomUUID());
   const build = `e2e-${randomUUID()}`;
   const descriptor = {
@@ -297,7 +298,7 @@ test("host inventory shows an offline supervisor's last build and fallback trans
     await client.query(
       `INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
         VALUES ($1,$2,'NAT supervisor','outbound','{"kind":"outbound"}')`,
-      [hostId, `eh_${hostId}`],
+      [hostId, hostKey],
     );
     await client.query(
       `INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
@@ -355,6 +356,13 @@ test("host inventory shows an offline supervisor's last build and fallback trans
     ).toBeVisible();
     await expect(row.getByText("Слоты: 0 / 2")).toBeVisible();
     await expect(row.getByText("Среда выполнения задач")).toBeVisible();
+    const revoke = row.getByRole("button", { name: "Отозвать доступ" });
+    await revoke.focus();
+    await revoke.press("Enter");
+    await expect(row.getByRole("status")).toContainText(hostKey);
+    await expect(row.getByRole("button", { name: "Подтвердить отзыв" })).toBeFocused();
+    await row.getByRole("button", { name: "Назад" }).press("Enter");
+    await expect(revoke).toBeFocused();
     const upgradedBuild = `${build}-updated`;
     await withStageDHostFixtureTransaction(async (client) => {
       await client.query("UPDATE execution_host_observations SET descriptor=$2,observed_at=now() WHERE host_id=$1", [

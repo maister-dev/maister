@@ -323,8 +323,17 @@ function HostsPanel({
                     </div>
                     {host.outbound?.ownerLabel ? <div className="mt-1 text-xs text-mute">{host.outbound.ownerLabel}</div> : null}
                     {host.outbound && host.outbound.connectionReason !== "revoked" ? (
-                      <ExecutionHostActions id={host.id} hostKey={host.hostKey} label={host.displayName}
-                        revision={host.outbound.revision} draining={host.outbound.connectionReason === "draining"} />
+                      <ExecutionHostActions id={host.id}
+                        revision={host.outbound.revision} draining={host.outbound.connectionReason === "draining"}
+                        copy={{
+                          drain: t("hosts.drain"),
+                          resume: t("hosts.resume"),
+                          revoke: t("hosts.revoke"),
+                          confirmRevoke: t("hosts.confirmRevoke", { label: host.displayName, hostKey: host.hostKey }),
+                          confirm: t("hosts.confirm"),
+                          back: t("hosts.back"),
+                          actionFailed: t("hosts.actionFailed"),
+                        }} />
                     ) : null}
                     <details className="mt-2 max-w-[320px] text-[11px] text-mute">
                       <summary className="cursor-pointer font-sans font-semibold">
