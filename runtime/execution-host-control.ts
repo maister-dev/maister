@@ -3,8 +3,10 @@ import type {
   ExecutionHostReadResult,
 } from "./execution-host-reads";
 import type { WorkspaceAssignmentOwner } from "./workspace-prepare";
+import type { ObjectDataCommand } from "./execution-host-object-transfer";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
+import { readObjectDataArguments } from "./execution-host-object-transfer";
 import { isWorkspaceAssignmentOwner } from "./workspace-prepare";
 import {
   controlContext,
@@ -292,6 +294,7 @@ export type ExecutionHostControl =
   | DeliverInputControl
   | PrepareWorkspaceControl
   | StartPromptControl
+  | ObjectDataCommand
   | RuntimeEventAckControl;
 export type ExecutionHostLedgerRelay = Readonly<{
   operation: ExecutionHostLedgerOperation;
@@ -321,6 +324,7 @@ export const executionHostWssOperations = [
   ...executionHostReadOperations,
   ...executionHostLedgerOperations,
   "acknowledgeRuntimeEvents",
+  "openRuntimeObjectContent",
 ] as const;
 
 export function executionHostControlTimeoutMs(
@@ -328,6 +332,7 @@ export function executionHostControlTimeoutMs(
 ): number {
   if (operation === "createSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
+  if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "getWorkspaceDiff") return 10_000;
   return 5_000;
 }
@@ -335,6 +340,15 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "openRuntimeObjectContent")
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: readObjectDataArguments(payload.arguments),
+      },
+    };
   if (payload?.operation === "sendWorkspacePreparation") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1)
@@ -436,7 +450,8 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const { payload: body, ...context } = controlContext(value, "reply");
   const payload = exactRecord(body, ["operation", "result"]);
   const operation =
-    payload?.operation === "acknowledgeRuntimeEvents"
+    payload?.operation === "acknowledgeRuntimeEvents" ||
+    payload?.operation === "openRuntimeObjectContent"
       ? payload.operation
       : executionHostLedgerOperations.find(
           (name) => name === payload?.operation,

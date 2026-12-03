@@ -16,6 +16,14 @@ Operational agent semantics are **Implemented** in the [operational lifecycle](o
 [result contract](operational-agent-results.md) and [definition contract](operational-agents.md).
 They preserve this domain's existing code-delivery behavior.
 
+An enrolled host with the WSS object-read capability sends a retained object
+range on a secondary socket. Web authorizes the opaque object ID against the
+Run and serves the transfer from the Web process that owns the host's delivery
+lease. The socket requires a single-use ticket signed by the active attachment.
+Web verifies the response and spools it before sending bytes to the caller.
+The command channel stays available while the separate byte stream is active.
+See the [WSS frames contract](../api/async/execution-host-channel.asyncapi.yaml).
+
 ## Domain entities
 
 - `execution_runtime_objects` is the manager catalog of object ID, association,

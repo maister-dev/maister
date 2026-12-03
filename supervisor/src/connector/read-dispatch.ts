@@ -1,5 +1,10 @@
 import type { WebSocket } from "ws";
 import type {
+  ObjectDataCommand,
+  ObjectTransferOffer,
+} from "../../../runtime/execution-host-object-transfer";
+import type { ObjectDataConnector } from "./object-data";
+import type {
   ExecutionHostControl,
   ExecutionHostControlReply,
 } from "../../../runtime/execution-host-control";
@@ -24,10 +29,14 @@ import {
   executionHostLedgerOperations,
   readWssCommand,
 } from "../../../runtime/execution-host-control";
+import { readObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
+
+import { prepareObjectSend } from "./object-data";
 
 const log = pino({ name: "execution-host-read-dispatch" });
 const maxReads = 16;
 const maxBodyBytes = HOST_CONTROL_MAX_BYTES - 4096;
+type JsonControl = Exclude<ExecutionHostControl, ObjectDataCommand>;
 
 function workloadReadPath(request: ExecutionHostRead): string {
   switch (request.operation) {
@@ -77,7 +86,7 @@ export function privateRead(
 }
 
 function privateControl(
-  request: ExecutionHostControl,
+  request: JsonControl,
   connection: AbortSignal,
   hostKey?: string,
 ): Promise<ExecutionHostReadResult> {
@@ -178,7 +187,7 @@ function privateControl(
   });
 }
 
-function workloadRequest(request: ExecutionHostControl): {
+function workloadRequest(request: JsonControl): {
   path: string;
   body?: string;
 } {
@@ -225,14 +234,42 @@ export function bindWorkloadControl(
     }>
   >,
   hostKey: string,
+  objectData?: ObjectDataConnector,
 ): void {
   const inFlight = new Map<string, string>();
+  const offers = new Map<string, ObjectTransferOffer>();
   const disconnected = new AbortController();
   socket.once("close", () => disconnected.abort());
   socket.on("message", (data, binary) => {
     void (async () => {
       if (binary) throw new Error("Execution control requires JSON text");
-      const command = readWssCommand(decodeControlJson(data));
+      const frame = decodeControlJson(data);
+      if (
+        frame &&
+        typeof frame === "object" &&
+        "kind" in frame &&
+        frame.kind === "transfer"
+      ) {
+        const offer = readObjectTransferOffer(frame);
+        const lease = await ready;
+        if (
+          !objectData ||
+          offer.sessionId !== lease.sessionId ||
+          offer.generation !== lease.generation ||
+          !lease.effectiveOperations.includes(offer.payload.operation) ||
+          offers.has(offer.correlationId) ||
+          offers.size >= 2
+        )
+          throw new Error("Object transfer offer is outside the active scope");
+        offers.set(offer.correlationId, offer);
+        const cleanup = setTimeout(
+          () => offers.delete(offer.correlationId),
+          15_000,
+        );
+        cleanup.unref();
+        return;
+      }
+      const command = readWssCommand(frame);
       const digest = createHash("sha256")
         .update(JSON.stringify(command))
         .digest("hex");
@@ -251,6 +288,7 @@ export function bindWorkloadControl(
       if (inFlight.size >= maxReads)
         throw new Error("Too many execution host reads");
       inFlight.set(command.correlationId, digest);
+      let transfer: Awaited<ReturnType<typeof prepareObjectSend>> | undefined;
       try {
         const lease = await ready;
         if (
@@ -261,11 +299,25 @@ export function bindWorkloadControl(
           throw new Error("Execution host read is outside the active scope");
         let result: ExecutionHostReadResult;
         try {
-          result = await privateControl(
-            command.payload,
-            disconnected.signal,
-            hostKey,
-          );
+          if (command.payload.operation === "openRuntimeObjectContent") {
+            const offer = offers.get(command.correlationId);
+            if (!offer || !objectData)
+              throw new Error("Missing matching data ticket");
+            offers.delete(command.correlationId);
+            transfer = await prepareObjectSend({
+              command: command.payload,
+              offer,
+              connector: objectData,
+              hostKey,
+              connection: disconnected.signal,
+            });
+            result = transfer.result;
+          } else
+            result = await privateControl(
+              command.payload,
+              disconnected.signal,
+              hostKey,
+            );
         } catch (error) {
           if (
             executionHostLedgerOperations.some(
@@ -314,7 +366,18 @@ export function bindWorkloadControl(
             ),
           );
         }
+        if (transfer)
+          await transfer.pump().catch((error: unknown) => {
+            log.warn(
+              {
+                correlationId: command.correlationId,
+                errorType: error instanceof Error ? error.name : "unknown",
+              },
+              "object data transfer interrupted",
+            );
+          });
       } finally {
+        transfer?.abort();
         inFlight.delete(command.correlationId);
       }
     })().catch((error: unknown) => {

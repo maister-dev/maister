@@ -402,7 +402,10 @@ export async function runConnectorChannel(): Promise<void> {
             return active;
           });
           if (connection)
-            bindWorkloadControl(connection.socket, ready, workload.hostKey);
+            bindWorkloadControl(connection.socket, ready, workload.hostKey, {
+              origin: enrollment.origin,
+              privateKey,
+            });
           const active = await ready;
           log.info(
             {

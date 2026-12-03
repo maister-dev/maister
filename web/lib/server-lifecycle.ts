@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import type { RuntimeObjectContentStream } from "@/lib/execution-host/contracts";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -19,6 +20,11 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     request: ExecutionHostRead,
   ) => Promise<ExecutionHostReadResult>;
+  openExecutionHostObject?: (
+    hostId: string,
+    objectId: string,
+    opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+  ) => Promise<RuntimeObjectContentStream>;
   cancelExecutionHostPrompt?: (
     hostId: string,
     commandId: string,

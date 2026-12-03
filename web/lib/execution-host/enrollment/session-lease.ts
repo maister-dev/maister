@@ -372,6 +372,7 @@ export type ActiveDeliveryLease = Pick<
   | "effectiveOperations"
   | "gatewayId"
   | "mode"
+  | "successorPublicKey"
 >;
 
 export async function readActiveDeliveryLease(
@@ -386,6 +387,7 @@ export async function readActiveDeliveryLease(
       attachmentId: executionHostDelivery.attachmentId,
       gatewayId: executionHostDelivery.gatewayId,
       mode: executionHostDelivery.mode,
+      successorPublicKey: executionHostDelivery.successorPublicKey,
       effectiveOperations: executionHostDelivery.effectiveOperations,
     })
     .from(executionHostDelivery)

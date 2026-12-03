@@ -539,7 +539,7 @@
           },
           "length": {
             "type": "integer",
-            "minimum": 1,
+              "minimum": 0,
             "maximum": 8388608
           },
           "offset": {

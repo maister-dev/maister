@@ -11,7 +11,14 @@ defaultContentType: application/json
 channels:
   /api/execution-host/v1/channel:
     description: Web perspective. Negotiate and activate separately before command delivery. The subordinate
-      data socket is ticket scoped and carries no commands.
+      data socket is ticket scoped. A host that receives an openRuntimeObjectContent offer opens this
+      same path with the maister.execution-host.data.v1 subprotocol and an Authorization bearer
+      of eob1.<transferId>.<base64url Ed25519 signature>. The active attachment's successor key
+      signs the method, path, subprotocol and ticket identity, including the session, generation,
+      correlation, direction, range, representation digest and expiry. Each ticket is single-use,
+      expires after 15 seconds and permits up to 8 MiB in binary frames of at most 64 KiB. The
+      corresponding command reply on the control channel carries the status, Range and integrity
+      headers. An empty object uses the same authenticated socket with zero byte frames.
     publish:
       operationId: stageDWebReceives
       message:
@@ -459,7 +466,7 @@ components:
                 - toWeb
             length:
               type: integer
-              minimum: 1
+              minimum: 0
               maximum: 8388608
             offset:
               type: string

@@ -30,6 +30,7 @@ import { openSharedMediaContent } from "./shared-media-locations";
 
 import { executionHosts, executionRuntimeObjects, mediaPublications, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
 
@@ -400,6 +401,27 @@ async function openCatalogueObject(
       signal: input.signal,
     });
 
+    if (outbound) {
+      try {
+        const current = await getRuntimeObjectForRun(input);
+        if (
+          !current ||
+          current.object.state !== "available" ||
+          current.object.executionHostId !== loaded.object.executionHostId ||
+          current.object.generation !== loaded.object.generation ||
+          current.object.sizeBytes !== loaded.object.sizeBytes ||
+          current.object.sha256 !== loaded.object.sha256
+        )
+          throw new MaisterError(
+            "CONFLICT",
+            "The runtime object catalogue changed during transfer",
+            { details: { reason: "runtime_object_changed", runId: input.runId } },
+          );
+      } catch (error) {
+        await verified.body.cancel();
+        throw error;
+      }
+    }
     return { object: loaded.object, content: verified };
   } catch (error) {
     if (
@@ -418,18 +440,18 @@ async function openCatalogueObject(
 function defaultRuntimeObjectTransport(
   host: ExecutionHost,
 ): ExecutionHostTransport {
-  if (host.kind !== "local_direct") {
-    throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
-      "runtime object host transport is not installed",
-      {
-        details: {
-          reason: "runtime_object_transport_unsupported",
-          executionHostId: host.id,
-        },
+  if (host.kind === "outbound") {
+    return {
+      ...transportForExecutionHost(host),
+      async openRuntimeObjectContent(id, options) {
+        const open = applicationLifecycle()?.openExecutionHostObject;
+        if (!open)
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
+            details: { reason: "host_channel_unavailable", executionHostId: host.id },
+          });
+        return open(host.id, id, options);
       },
-    );
+    };
   }
-
   return transportForExecutionHost(host);
 }

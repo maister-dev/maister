@@ -295,6 +295,7 @@ export async function registerNodeRuntime(): Promise<void> {
   registerApplicationLifecycle({
     upgradeExecutionHost: executionHostGateway.upgrade,
     readExecutionHost: executionHostGateway.read,
+    openExecutionHostObject: executionHostGateway.openObject,
     cancelExecutionHostPrompt: executionHostGateway.cancelPrompt,
     createExecutionHostSession: executionHostGateway.createSession,
     startExecutionHostPrompt: executionHostGateway.startPrompt,

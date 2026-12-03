@@ -19,7 +19,16 @@ import { WebSocket } from "ws";
 import { eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
-import { executionCommands, workspaces } from "@/lib/db/schema";
+import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
+import {
+  objectDigest,
+  objectEtag,
+} from "../../../../../../../runtime/object-integrity";
+import {
+  executionCommands,
+  executionRuntimeObjects,
+  workspaces,
+} from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { storePromptRequest } from "@/lib/execution-host/command-request";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
@@ -171,6 +180,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     let blockUpgrade = false;
     let blockedUpgrades = 0;
     let socketGateway = gateway;
+    let objectSockets = 0;
+    let corruptObject = false;
+    const releaseObject = Promise.withResolvers<void>();
     const tls = httpsServer(
       { cert: await readFile(certFile), key: await readFile(keyFile) },
       (request, response) => {
@@ -250,7 +262,11 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         );
         return;
       }
-      void socketGateway.upgrade(request, socket, head);
+      const data =
+        request.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL;
+      void socketGateway.upgrade(request, socket, head).then(() => {
+        if (data) objectSockets++;
+      });
     });
     servers.push(tls);
     const tlsPort = await listenLoopback(tls);
@@ -294,7 +310,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       "ws_" + randomUUID().replaceAll("-", ""),
     );
     const retainedBase = "1".repeat(40);
-    const retainedDiff = { objectId: randomUUID(), sha256: "d".repeat(64) };
+    const patchBytes = Buffer.from("retained diff fixture\n".repeat(8192));
+    const patchRange = { start: 21, end: 100_001 };
+    const selectedPatch = patchBytes.subarray(
+      patchRange.start,
+      patchRange.end + 1,
+    );
+    const retainedDiff = {
+      objectId: randomUUID(),
+      sha256: createHash("sha256").update(patchBytes).digest("hex"),
+    };
     let retainedStatusReads = 0;
     const cancellationFrames: unknown[] = [];
     const createFrames: unknown[] = [];
@@ -367,6 +392,27 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             }),
           );
         });
+        return;
+      }
+      if (
+        request.url === `/runtime-objects/${retainedDiff.objectId}/content` &&
+        request.headers.range === `bytes=${patchRange.start}-${patchRange.end}`
+      ) {
+        response.writeHead(206, {
+          "Content-Length": selectedPatch.length,
+          "Content-Range": `bytes ${patchRange.start}-${patchRange.end}/${patchBytes.length}`,
+          "Content-Digest": objectDigest(
+            createHash("sha256").update(selectedPatch).digest("hex"),
+          ),
+          "Repr-Digest": objectDigest(retainedDiff.sha256),
+          ETag: objectEtag(1, retainedDiff.sha256),
+        });
+        const bytes = Buffer.from(selectedPatch);
+        if (corruptObject) bytes[0] ^= 0xff;
+        response.write(bytes.subarray(0, 4096));
+        void releaseObject.promise.then(() =>
+          response.end(bytes.subarray(4096)),
+        );
         return;
       }
       if (request.url?.startsWith("/commands/")) {
@@ -625,6 +671,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       quiesce: () => {},
       drain: requestingGateway.shutdown,
       readExecutionHost: requestingGateway.read,
+      openExecutionHostObject: gateway.openObject,
       subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
     });
     const probe = await diagnostics(
@@ -728,6 +775,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       await tx.execute(
         sql`update runs set execution_assignment_id=${preparationAssignmentId} where id=${prepareRunId}`,
       );
+      await tx.insert(executionRuntimeObjects).values({
+        id: retainedDiff.objectId,
+        runId: retainedRunId,
+        executionHostId: receipt.hostId,
+        executionAssignmentId: retainedAssignmentId,
+        assignmentEpoch: 1,
+        kind: "diagnostic",
+        logicalName: "workspace-diff.patch",
+        mimeType: "text/x-diff",
+        sizeBytes: BigInt(patchBytes.length),
+        sha256: retainedDiff.sha256,
+        generation: 1,
+        retentionClass: "run",
+        state: "available",
+        sealedAt: createdAt,
+      });
       await tx.insert(workspaces).values({
         id: workspaceId,
         runId: prepareRunId,
@@ -867,6 +930,51 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       baseCommit: retainedBase,
       object: retainedDiff,
     });
+    const { openRuntimeObjectContent } =
+      await import("@/lib/execution-host/runtime-objects");
+    const patchRequest = {
+      db: database.db,
+      runId: retainedRunId,
+      objectId: retainedDiff.objectId,
+      range: patchRange,
+    };
+    const pendingPatch = openRuntimeObjectContent(patchRequest);
+    void pendingPatch.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(objectSockets).toBe(1), { timeout: 5000 });
+      const cancellationStarted = performance.now();
+      await expect(
+        requestingGateway.cancelPrompt(receipt.hostId, commandId),
+      ).rejects.toMatchObject({
+        details: { reason: "execution_host_command_not_owned" },
+      });
+      expect(cancellationFrames).toEqual([]);
+      await expect(
+        requestingGateway.cancelPrompt(receipt.hostId, cancellationId),
+      ).resolves.toEqual({ cancelled: true });
+      expect(cancellationFrames).toEqual([
+        {
+          command: {
+            id: cancellationId,
+            kind: "session.cancel",
+            issuedAt: expect.any(String),
+          },
+          fence: { hostKey, assignmentId, assignmentEpoch: 1, runId },
+          payload: {},
+        },
+      ]);
+      expect(performance.now() - cancellationStarted).toBeLessThan(2000);
+    } finally {
+      releaseObject.resolve();
+    }
+    const openedPatch = await pendingPatch;
+    expect(
+      Buffer.from(await new Response(openedPatch.content.body).arrayBuffer()),
+    ).toEqual(selectedPatch);
+    corruptObject = true;
+    await expect(openRuntimeObjectContent(patchRequest)).rejects.toMatchObject({
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
     expect(workspaceFrames).toEqual([
       {
         workspaceProtocol: 1,
@@ -936,26 +1044,6 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       body: { commandId, phase: "completed" },
     });
     expect(receiptReads).toBe(1);
-    await expect(
-      requestingGateway.cancelPrompt(receipt.hostId, commandId),
-    ).rejects.toMatchObject({
-      details: { reason: "execution_host_command_not_owned" },
-    });
-    expect(cancellationFrames).toEqual([]);
-    await expect(
-      requestingGateway.cancelPrompt(receipt.hostId, cancellationId),
-    ).resolves.toEqual({ cancelled: true });
-    expect(cancellationFrames).toEqual([
-      {
-        command: {
-          id: cancellationId,
-          kind: "session.cancel",
-          issuedAt: expect.any(String),
-        },
-        fence: { hostKey, assignmentId, assignmentEpoch: 1, runId },
-        payload: {},
-      },
-    ]);
     runtimeEvent = {
       envelopeVersion: 1,
       eventId,

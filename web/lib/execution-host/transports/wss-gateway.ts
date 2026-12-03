@@ -7,6 +7,8 @@ import type {
 } from "@/lib/execution-host/enrollment/session-lease";
 import type { Client } from "pg";
 import type { InputDeliveryResult } from "@/lib/execution-host/contracts";
+import type { RuntimeObjectContentStream } from "@/lib/execution-host/contracts";
+import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
 import type {
   CreateSessionResult,
   PromptAccepted,
@@ -28,6 +30,7 @@ import { STATUS_CODES } from "node:http";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
+import { z } from "zod";
 
 import {
   decodeControlJson,
@@ -40,11 +43,18 @@ import {
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
+import { OBJECT_DATA_PROTOCOL } from "../../../../runtime/execution-host-object-transfer";
+import {
+  MAX_OBJECT_RESPONSE_BYTES,
+  objectDigest,
+  objectEtag,
+} from "../../../../runtime/object-integrity";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
   executionAssignments,
   executionCommands,
   executionHosts,
+  executionRuntimeObjects,
   workspaces,
 } from "@/lib/db/schema";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
@@ -53,6 +63,7 @@ import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
+import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
 import { retainedWorkspacePrepareRequest } from "@/lib/execution-host/workspace-prepare-delivery";
 import {
   WorkspaceEvidenceObjectSchema,
@@ -74,12 +85,20 @@ import {
 } from "@/lib/supervisor-client";
 
 import { createWssReadRelay } from "./wss-read-relay";
+import { createWssObjectDataGateway } from "./wss-object-data";
 
 const log = pino({ name: "execution-host-wss-gateway" });
 const maxSockets = 256;
 const maxReadsPerSocket = 16;
 const controlProtocol = "maister.execution-host.v1";
 const attachmentHeader = "X-Maister-Attachment-Id";
+const objectResponseHeaders = z.strictObject({
+  contentRange: z.string().max(128).nullable(),
+  contentLength: z.int().min(0).max(MAX_OBJECT_RESPONSE_BYTES),
+  contentDigest: z.string().max(128),
+  reprDigest: z.string().max(128),
+  etag: z.string().max(128),
+});
 const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
   createSession: "session.create",
@@ -117,6 +136,7 @@ export function createExecutionHostWssGateway(
   createListener?: () => Client,
 ) {
   const gatewayId = randomUUID();
+  const objectData = createWssObjectDataGateway(db);
   const handshakes = new WeakMap<IncomingMessage, WssAttachment>();
   const connections = new Set<Duplex>();
   const readers = new Map<
@@ -388,6 +408,7 @@ export function createExecutionHostWssGateway(
       );
     });
     socket.once("close", () => {
+      objectData.cancelAttachment(attachment.attachmentId);
       stopEvents?.();
       readers.delete(attachment.attachmentId);
       for (const read of pending.values()) {
@@ -443,6 +464,7 @@ export function createExecutionHostWssGateway(
   async function dispatchLocal(
     lease: ActiveDeliveryLease,
     request: ExecutionHostControl,
+    transfer?: ObjectTransferOffer,
   ): Promise<ExecutionHostReadResult> {
     if (draining)
       throw unavailable(
@@ -474,7 +496,7 @@ export function createExecutionHostWssGateway(
         "execution_host_read_pressure",
         "The host has too many pending reads",
       );
-    const correlationId = randomUUID();
+    const correlationId = transfer?.correlationId ?? randomUUID();
     const command = readWssCommand({
       kind: "command",
       sessionId: lease.sessionId,
@@ -500,7 +522,7 @@ export function createExecutionHostWssGateway(
         );
       }, executionHostControlTimeoutMs(request.operation));
       reader.pending.set(correlationId, { command, resolve, reject, deadline });
-      reader.socket.send(encoded, (error) => {
+      const sendError = (error?: Error): void => {
         if (!error || !reader.pending.delete(correlationId)) return;
         clearTimeout(deadline);
         reject(
@@ -509,7 +531,9 @@ export function createExecutionHostWssGateway(
             "Execution host read could not be delivered",
           ),
         );
-      });
+      };
+      if (transfer) reader.socket.send(JSON.stringify(transfer), sendError);
+      reader.socket.send(encoded, sendError);
     });
   }
 
@@ -905,6 +929,124 @@ export function createExecutionHostWssGateway(
       : relay.request(hostId, lease, request);
   }
 
+  async function openObject(
+    hostId: string,
+    objectId: string,
+    opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+  ): Promise<RuntimeObjectContentStream> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      lease.mode !== "wss" ||
+      lease.gatewayId !== gatewayId ||
+      !lease.effectiveOperations.includes("openRuntimeObjectContent")
+    )
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The Web socket owner cannot serve this object transfer",
+      );
+    const [object] = await db
+      .select({
+        generation: executionRuntimeObjects.generation,
+        sizeBytes: executionRuntimeObjects.sizeBytes,
+        sha256: executionRuntimeObjects.sha256,
+      })
+      .from(executionRuntimeObjects)
+      .where(
+        and(
+          eq(executionRuntimeObjects.id, objectId),
+          eq(executionRuntimeObjects.executionHostId, hostId),
+          eq(executionRuntimeObjects.state, "available"),
+        ),
+      );
+    if (!object || object.sizeBytes === null || !object.sha256)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The host has no available runtime object",
+        {
+          details: { reason: "runtime_object_missing", objectId },
+        },
+      );
+    const size = Number(object.sizeBytes);
+    const start = opts.range?.start ?? 0;
+    const end = opts.range?.end ?? size - 1;
+    const length = end - start + 1;
+    if (
+      !Number.isSafeInteger(size) ||
+      start < 0 ||
+      end >= size ||
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      length < 0 ||
+      length > MAX_OBJECT_RESPONSE_BYTES ||
+      (opts.range && length === 0)
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "The runtime object range exceeds the transfer window",
+        {
+          details: { reason: "invalid_runtime_object_range" },
+        },
+      );
+    const reprDigest = objectDigest(object.sha256);
+    const etag = objectEtag(object.generation, object.sha256);
+    if (length === 0) {
+      if (
+        reprDigest !==
+        objectDigest(
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        )
+      )
+        throw runtimeObjectResponseIntegrityError();
+      opts.signal?.throwIfAborted();
+      return {
+        body: new ReadableStream({ start: (controller) => controller.close() }),
+        contentLength: 0,
+        contentRange: null,
+        contentDigest: reprDigest,
+        reprDigest,
+        etag,
+      };
+    }
+    const ticket = objectData.offerRead(lease, {
+      start,
+      length,
+      sha256: object.sha256,
+      signal: opts.signal,
+    });
+    try {
+      const result = await dispatchLocal(
+        lease,
+        {
+          operation: "openRuntimeObjectContent",
+          arguments: [objectId, opts.range ? { start, end } : null],
+        },
+        ticket.offer,
+      );
+      if (result.status !== (opts.range ? 206 : 200))
+        throw supervisorErrorToMaister(
+          result.status,
+          result.body,
+          "ACP_PROTOCOL",
+        );
+      const parsed = objectResponseHeaders.safeParse(result.body);
+      if (
+        !parsed.success ||
+        parsed.data.contentLength !== length ||
+        parsed.data.reprDigest !== reprDigest ||
+        parsed.data.etag !== etag ||
+        parsed.data.contentRange !==
+          (opts.range ? `bytes ${start}-${end}/${size}` : null)
+      )
+        throw runtimeObjectResponseIntegrityError();
+      const body = await ticket.body;
+      return { body, ...parsed.data };
+    } catch (error) {
+      ticket.cancel();
+      throw error;
+    }
+  }
+
   async function upgrade(
     request: IncomingMessage,
     socket: Duplex,
@@ -925,17 +1067,23 @@ export function createExecutionHostWssGateway(
     });
     socket.once("close", () => connections.delete(socket));
     try {
-      if (
-        request.method !== "GET" ||
-        request.url !== EXECUTION_HOST_WSS_PATH ||
-        request.headers["sec-websocket-protocol"] !== controlProtocol
-      ) {
+      if (request.method !== "GET" || request.url !== EXECUTION_HOST_WSS_PATH) {
         throw new EnrollmentProblem(
           400,
           "invalid_upgrade",
           "Request the execution-host v1 control subprotocol",
         );
       }
+      if (request.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) {
+        await objectData.upgrade(request, socket, head);
+        return;
+      }
+      if (request.headers["sec-websocket-protocol"] !== controlProtocol)
+        throw new EnrollmentProblem(
+          400,
+          "invalid_upgrade",
+          "Request an execution-host v1 subprotocol",
+        );
       const match = /^Bearer eho1\.([a-f0-9-]{36})$/u.exec(
         request.headers.authorization ?? "",
       );
@@ -963,6 +1111,7 @@ export function createExecutionHostWssGateway(
 
   async function closeGateway(): Promise<void> {
     draining = true;
+    const dataClosed = objectData.close();
     const closed = new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
@@ -972,7 +1121,7 @@ export function createExecutionHostWssGateway(
       for (const socket of connections) socket.destroy();
     }, 1000);
     try {
-      await closed;
+      await Promise.all([closed, dataClosed]);
       await Promise.all(cleanups);
       await relay.shutdown();
     } finally {
@@ -984,6 +1133,7 @@ export function createExecutionHostWssGateway(
     upgrade,
     shutdown: () => (shutdownPromise ??= closeGateway()),
     read,
+    openObject,
     cancelPrompt,
     createSession,
     deliverInput,
