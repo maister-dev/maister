@@ -12,6 +12,21 @@ An invitation records the issuer, instance, owner, secret digest, expiry and red
 
 Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0438](../../web/lib/db/migrations/0438_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0439](../../web/lib/db/migrations/0439_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
 
+SQLite v25 adds `host_project_bindings`. The private workload service applies
+each project and repository revision atomically. The same revision, action and
+digest return a replay acknowledgement. Removal replaces its locator with a tombstone that
+blocks an earlier or identical install. Direct TCP retains operator-managed
+source configuration. The enrolled workload listener gets sources from the
+SQLite registry and runs Git with its service account's native configuration.
+
+PostgreSQL migration [0448](../../web/lib/db/migrations/0448_stage_d_binding_ack.sql)
+records the last acknowledged action and delivery generation on each grant.
+Both delivery modes rederive the source from current project authority.
+Web compares the host's acknowledgement with the current grant, action, digest
+and active delivery generation before updating the grant. Withdrawal retains
+the earlier application timestamp and records when the current lease acknowledged
+the removal through its generation and action.
+
 ## State machine
 
 An invitation moves from issued to redeemed, expired or cancelled. Only the original redemption key can recover a committed exchange. A credential moves from active to revoked through an optional pending successor. An offered host becomes usable after project approval, host acknowledgement and scoped runner verification.

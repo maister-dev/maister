@@ -1,0 +1,83 @@
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
+import { isWorkspaceSourceRef } from "./workspace-prepare";
+
+export function approvedGitLocator(value: string | null): string | null {
+  if (!value || value.length > 4096 || /[\s\\]/u.test(value)) return null;
+  const url = URL.parse(value);
+  if (
+    !url ||
+    (url.protocol !== "https:" && url.protocol !== "ssh:") ||
+    !url.hostname ||
+    url.pathname.length < 2 ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.username &&
+      (url.protocol !== "ssh:" ||
+        !/^[a-z_][a-z0-9_-]{0,63}$/iu.test(url.username)))
+  )
+    return null;
+  return url.href;
+}
+
+const id = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const scope = ["kind", "projectId", "repositoryId", "revision", "digest"];
+
+export type ProjectBindingUpdate = Readonly<{
+  projectId: string;
+  repositoryId: string;
+  revision: string;
+  digest: string;
+}> & (
+  | Readonly<{ kind: "remove" }>
+  | Readonly<{
+      kind: "install";
+      sourceRevision: string;
+      locator: string;
+      ref: string;
+    }>
+);
+export type ProjectBindingOutcome = "applied" | "replayed" | "stale" | "conflict";
+
+export function readProjectBindingUpdate(value: unknown): ProjectBindingUpdate {
+  const removal = exactRecord(value, scope);
+  const record = removal ?? exactRecord(value, [
+    ...scope, "sourceRevision", "locator", "ref",
+  ]);
+  if (
+    !record ||
+    typeof record.projectId !== "string" ||
+    !id.test(record.projectId) ||
+    typeof record.repositoryId !== "string" ||
+    !id.test(record.repositoryId) ||
+    !isRuntimeEventWatermark(record.revision) ||
+    record.revision === "0" ||
+    typeof record.digest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.digest)
+  )
+    throw new Error("Invalid execution-host project binding revision");
+  const binding = {
+    projectId: record.projectId,
+    repositoryId: record.repositoryId,
+    revision: record.revision,
+    digest: record.digest,
+  };
+  if (removal && record.kind === "remove") return { kind: "remove", ...binding };
+  if (
+    record.kind !== "install" ||
+    !isRuntimeEventWatermark(record.sourceRevision) ||
+    typeof record.locator !== "string" ||
+    approvedGitLocator(record.locator) !== record.locator ||
+    typeof record.ref !== "string" ||
+    record.ref.length > 512 ||
+    !isWorkspaceSourceRef(record.ref)
+  )
+    throw new Error("Invalid execution-host project binding source");
+  return {
+    kind: "install",
+    ...binding,
+    sourceRevision: record.sourceRevision,
+    locator: record.locator,
+    ref: record.ref,
+  };
+}

@@ -1,4 +1,8 @@
 import type { Logger } from "pino";
+import type {
+  ProjectBindingOutcome,
+  ProjectBindingUpdate,
+} from "../../runtime/execution-host-project-binding";
 
 import { randomUUID } from "node:crypto";
 import {
@@ -131,7 +135,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 24;
+export const HOST_STATE_SCHEMA_VERSION = 25;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -477,6 +481,9 @@ export type HostState = {
   readonly hostKey: string;
   readonly bootId: string;
   readonly storeId: string;
+  applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
+  getProjectRepository(repositoryId: string): string | undefined;
+  countProjectRepositories(): number;
   // Realpath of the state dir (null in memory): path checks against it must
   // compare realpaths, or a symlinked dir (macOS /tmp) slips past them.
   readonly stateDirReal: string | null;
@@ -817,8 +824,23 @@ CREATE TABLE IF NOT EXISTS host_channel_state (
 ) STRICT;
 `;
 
+const HOST_PROJECT_BINDING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS host_project_bindings (
+  repository_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  digest TEXT NOT NULL CHECK (length(digest) = 64),
+  source_revision TEXT,
+  locator TEXT,
+  ref TEXT,
+  CHECK ((source_revision IS NULL AND locator IS NULL AND ref IS NULL)
+      OR (source_revision IS NOT NULL AND locator IS NOT NULL AND ref IS NOT NULL))
+) STRICT;
+`;
+
 const SCHEMA = `
 ${HOST_CHANNEL_SCHEMA}
+${HOST_PROJECT_BINDING_SCHEMA}
 CREATE TABLE IF NOT EXISTS host_identity (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   host_key TEXT NOT NULL,
@@ -1223,6 +1245,7 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
   if (version >= 22) required.push("workspace_execution_state", "workspace_workload_cancel_fences");
   if (version >= 23) required.push("session_process_run_idx");
   if (version >= 24) required.push("host_channel_state");
+  if (version >= 25) required.push("host_project_bindings");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
     name === "workspace_root_identities",
@@ -1303,6 +1326,61 @@ function applySchema(
   if (userVersion < 23) db.exec(MIGRATE_V22_TO_V23);
   if (userVersion < 24) {
     db.exec(`BEGIN IMMEDIATE; ${HOST_CHANNEL_SCHEMA} PRAGMA user_version = 24; COMMIT;`);
+  }
+  if (userVersion < 25) {
+    db.exec(`BEGIN IMMEDIATE; ${HOST_PROJECT_BINDING_SCHEMA} PRAGMA user_version = 25; COMMIT;`);
+  }
+}
+
+type StoredProjectBinding = {
+  project_id: string;
+  revision: string;
+  digest: string;
+  source_revision: string | null;
+  locator: string | null;
+  ref: string | null;
+};
+
+function applyHostProjectBinding(
+  db: DatabaseSync,
+  update: ProjectBindingUpdate,
+): ProjectBindingOutcome {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const current = db.prepare(`
+      SELECT project_id, CAST(revision AS TEXT) AS revision, digest, source_revision, locator, ref
+      FROM host_project_bindings WHERE repository_id = ?
+    `).get(update.repositoryId) as StoredProjectBinding | undefined;
+    const revision = BigInt(update.revision);
+    const sourceRevision = update.kind === "install" ? update.sourceRevision : null;
+    const locator = update.kind === "install" ? update.locator : null;
+    const ref = update.kind === "install" ? update.ref : null;
+    if (current) {
+      if (current.project_id !== update.projectId) return "conflict";
+      const currentRevision = BigInt(current.revision);
+      if (currentRevision > revision) return "stale";
+      if (currentRevision === revision) {
+        if (current.digest !== update.digest) return "conflict";
+        if (current.locator === null && locator !== null) return "stale";
+        if (current.locator === locator)
+          return current.source_revision === sourceRevision && current.ref === ref
+            ? "replayed"
+            : "conflict";
+        if (locator !== null) return "conflict";
+      }
+    }
+    db.prepare(`
+      INSERT INTO host_project_bindings
+        (repository_id, project_id, revision, digest, source_revision, locator, ref)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (repository_id) DO UPDATE SET
+        revision = excluded.revision, digest = excluded.digest,
+        source_revision = excluded.source_revision, locator = excluded.locator, ref = excluded.ref
+    `).run(update.repositoryId, update.projectId, revision, update.digest, sourceRevision, locator, ref);
+    db.exec("COMMIT");
+    return "applied";
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
   }
 }
 
@@ -1918,6 +1996,21 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     bootId,
     storeId,
     stateDirReal,
+    applyProjectBinding(update) {
+      return storage.write(() => applyHostProjectBinding(db, update));
+    },
+    getProjectRepository(repositoryId) {
+      const row = db.prepare(
+        "SELECT locator FROM host_project_bindings WHERE repository_id = ? AND locator IS NOT NULL",
+      ).get(repositoryId) as { locator: string } | undefined;
+      return row?.locator;
+    },
+    countProjectRepositories() {
+      const row = db.prepare(
+        "SELECT count(*) AS count FROM host_project_bindings WHERE locator IS NOT NULL",
+      ).get() as { count: number };
+      return row.count;
+    },
     runtimeFileBudget() {
       return runtimeFileBudgetSnapshot(db);
     },

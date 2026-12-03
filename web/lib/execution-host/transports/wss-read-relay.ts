@@ -4,6 +4,7 @@ import type { Client } from "pg";
 import type { Db } from "@/lib/execution-host/db";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import type {
+  ExecutionHostBindingRelay,
   ExecutionHostRelayOperation,
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
@@ -124,6 +125,10 @@ export function createWssReadRelay(
       lease: ActiveDeliveryLease,
       request: ExecutionHostLedgerRelay,
     ) => Promise<ExecutionHostReadResult>;
+    dispatchBindingLocal: (
+      lease: ActiveDeliveryLease,
+      request: ExecutionHostBindingRelay,
+    ) => Promise<ExecutionHostReadResult>;
     dispatchObjectReadLocal: (
       lease: ActiveDeliveryLease,
       request: ObjectDataCommand,
@@ -199,6 +204,10 @@ export function createWssReadRelay(
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
 
+        return;
+      }
+      if (row.request.operation === "applyProjectBinding") {
+        await report(row, await input.dispatchBindingLocal(lease, row.request));
         return;
       }
       if (row.request.operation === "openRuntimeObjectContent") {

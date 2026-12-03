@@ -101,6 +101,7 @@ import {
   WorkspaceRepositoryId,
   WorkspaceSourceQuery,
 } from "./workspace-source";
+import type { WorkspaceSources } from "./workspace-source";
 import { verifyWorkspaceSourcePin } from "./prepare-owned-workspace";
 import { registerWorkspacePreparation } from "./workspace-prepare-api";
 import { registerLivePreviewApi } from "./live-preview-api";
@@ -264,6 +265,7 @@ export type RegisterRoutesOptions = {
   logger: Logger;
   runtimeRoot: string;
   softwareRelease?: string;
+  workspaceSources?: WorkspaceSources;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
   steerTimeoutMs?: number;
@@ -2140,7 +2142,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     });
   });
 
-  const workspaceSources = configuredWorkspaceSources();
+  const workspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
   registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
     app, state: hostState, registry: workspaces, objects: runtimeObjects, events: runtimeEvents, runtimeRoot,

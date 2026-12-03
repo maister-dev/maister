@@ -3263,6 +3263,13 @@
       "when": 1796372860364,
       "tag": "0469_stage_d_https_input_transfer",
       "breakpoints": true
+    },
+    {
+      "idx": 470,
+      "version": "7",
+      "when": 1796372860365,
+      "tag": "0470_stage_d_binding_ack",
+      "breakpoints": true
     }
   ]
 }

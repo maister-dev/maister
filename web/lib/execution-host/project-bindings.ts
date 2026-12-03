@@ -7,6 +7,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
+import { approvedGitLocator } from "../../../runtime/execution-host-project-binding";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
@@ -62,7 +63,7 @@ type HostBinding = {
   offer_id: string | null;
   grant_revision: string | null;
   binding_digest: string | null;
-  applied_at: Date | null;
+  applied_at: string | null;
 };
 type BindingRevision = {
   kind: "offer" | "grant";
@@ -137,7 +138,7 @@ function readProjectBindings(
       sql`
     SELECT host.id AS host_id, host.display_name, (enrollment.owner_user_id IS NOT NULL) AS personal,
       offer.revision::text AS offer_id, grant_row.revision::text AS grant_revision,
-      grant_row.binding_digest, grant_row.applied_at
+      grant_row.binding_digest, grant_row.applied_at::text AS applied_at
     FROM execution_host_enrollments enrollment
     JOIN execution_hosts host ON host.id = enrollment.host_id
     LEFT JOIN execution_host_project_offers offer ON offer.host_id = host.id
@@ -154,25 +155,9 @@ function readProjectBindings(
     .then(({ rows }) => rows);
 }
 
-function approvedGitLocator(value: string | null): string | null {
-  if (!value || value.length > 4096 || /[\s\\]/u.test(value)) return null;
-  const url = URL.parse(value);
-  if (
-    !url ||
-    (url.protocol !== "https:" && url.protocol !== "ssh:") ||
-    !url.hostname ||
-    url.pathname === "/" ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (url.username &&
-      (url.protocol !== "ssh:" || !/^[a-z_][a-z0-9_-]{0,63}$/iu.test(url.username)))
-  )
-    return null;
-  return url.href;
-}
-
-function projectSource(project: Project) {
+export function projectSource(
+  project: Pick<Project, "id" | "repoUrl" | "mainBranch" | "configExportRevision">,
+) {
   const locator = approvedGitLocator(project.repoUrl);
   const branch = `refs/heads/${project.mainBranch}`;
   return {
@@ -184,8 +169,8 @@ function projectSource(project: Project) {
   };
 }
 
-function bindingDigest(
-  project: Project,
+export function bindingDigest(
+  project: Parameters<typeof projectSource>[0],
   hostId: string,
   offerId: string | null,
 ): string {
@@ -217,7 +202,7 @@ function projectBindingSettings(
       row.offer_id,
       row.grant_revision,
       row.binding_digest,
-      row.applied_at?.toISOString() ?? null,
+      row.applied_at,
     ]),
   });
   const bindings = rows.slice(0, 100).map((row) => ({
@@ -227,7 +212,7 @@ function projectBindingSettings(
     repositoryId: source.repositoryId,
     sourceRevision: source.sourceRevision,
     grantRevision: row.grant_revision,
-    appliedAt: row.applied_at?.toISOString() ?? null,
+    appliedAt: row.applied_at === null ? null : new Date(row.applied_at).toISOString(),
     state:
       row.grant_revision === null
         ? "offered"

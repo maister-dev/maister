@@ -25,6 +25,11 @@ import type {
   ExecutionHostLedgerOperation,
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
+import {
+  acknowledgeBinding,
+  bindingControl,
+  pendingBindings,
+} from "../project-binding-delivery";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -136,6 +141,7 @@ export function createExecutionHostWssGateway(
   createListener?: () => Client,
 ) {
   const gatewayId = randomUUID();
+  const reconcilingBindings = new Set<string>();
   const objectData = createWssObjectDataGateway(db);
   const handshakes = new WeakMap<IncomingMessage, WssAttachment>();
   const connections = new Set<Duplex>();
@@ -198,12 +204,13 @@ export function createExecutionHostWssGateway(
 
             return;
           }
-          if (status !== "active" || draining || eventsBound) return;
+          if (status !== "active" || draining) return;
           const lease = await readActiveDeliveryLease(db, attachment.hostId);
 
+          if (!lease || lease.attachmentId !== attachment.attachmentId) return;
+          reconcileBindings(lease);
           if (
-            !lease ||
-            lease.attachmentId !== attachment.attachmentId ||
+            eventsBound ||
             !lease.effectiveOperations.includes("streamRuntimeEvents") ||
             !lease.effectiveOperations.includes("acknowledgeRuntimeEvents")
           )
@@ -1031,6 +1038,8 @@ export function createExecutionHostWssGateway(
     gatewayId,
     readLocal,
     dispatchLedgerCommandLocal,
+    dispatchBindingLocal: async (lease, request) =>
+      dispatchLocal(lease, await bindingControl(db, lease.hostId, request)),
     dispatchObjectReadLocal: async (lease, request) => {
       const current = await revalidateLedgerLease(lease);
       return openObjectOnLease(current, request.arguments[0], {
@@ -1044,6 +1053,37 @@ export function createExecutionHostWssGateway(
     },
     createListener,
   });
+
+  function reconcileBindings(lease: ActiveDeliveryLease): void {
+    if (
+      draining ||
+      !lease.effectiveOperations.includes("applyProjectBinding") ||
+      reconcilingBindings.has(lease.hostId) ||
+      reconcilingBindings.size >= 8
+    ) return;
+    reconcilingBindings.add(lease.hostId);
+    void (async () => {
+      for (const request of await pendingBindings(db, lease)) {
+        if (draining) return;
+        const result = lease.mode === "wss"
+          ? await dispatchLocal(lease, await bindingControl(db, lease.hostId, request))
+          : await relay.request(lease.hostId, lease, request);
+        await acknowledgeBinding(db, lease, request, result);
+      }
+    })().catch((error: unknown) => {
+      log.warn(
+        { hostId: lease.hostId, ...queryErrorDiagnostics(error) },
+        "execution host project binding reconciliation deferred",
+      );
+    }).finally(() => reconcilingBindings.delete(lease.hostId));
+  }
+
+  async function reconcileHttpsBindings(hostId: string, sessionId: string): Promise<void> {
+    if (draining) return;
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (lease?.mode === "httpsPoll" && lease.sessionId === sessionId)
+      reconcileBindings(lease);
+  }
 
   async function ensureHttpsEventConsumer(
     hostId: string,
@@ -1393,5 +1433,6 @@ export function createExecutionHostWssGateway(
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
     ensureHttpsEventConsumer,
+    reconcileHttpsBindings,
   };
 }

@@ -2078,11 +2078,14 @@ table execution_host_project_grants {
   source_revision text [not null]
   binding_digest text [not null]
   applied_at "timestamp with time zone"
+  binding_ack_generation bigint
+  binding_ack_action text
   revoked_at "timestamp with time zone"
 
   indexes {
     (host_id, project_id, revision) [pk]
     (project_id, host_id) [name: 'execution_host_project_grants_current_uq', unique]
+
 
 
   }

@@ -1,5 +1,6 @@
 import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
+import { registerWorkloadProjectBindings } from "./workload-project-bindings";
 
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
@@ -95,6 +96,7 @@ export function buildRegisterRoutesOptions(deps: {
   runtimeRoot: string;
   killGraceMs: number;
   softwareRelease?: string;
+  workspaceSources?: RegisterRoutesOptions["workspaceSources"];
   // ADR-166: the execution-host state store + the realpath'd adoption roots,
   // both derived once here — registerRoutes has no fallback for either.
   hostState: HostState;
@@ -113,6 +115,7 @@ export function buildRegisterRoutesOptions(deps: {
     runtimeRoot: deps.runtimeRoot,
     killGraceMs: deps.killGraceMs,
     softwareRelease: deps.softwareRelease,
+    workspaceSources: deps.workspaceSources,
     ...(deps.producerPauseMaxMs === undefined
       ? {}
       : { producerPauseMaxMs: deps.producerPauseMaxMs }),
@@ -308,6 +311,9 @@ export async function start(
       workspaceRoots,
       producerPauseMaxMs: testProducerPauseMaxMs(),
       softwareRelease: release?.release,
+      workspaceSources: listener.kind === "workload"
+        ? registerWorkloadProjectBindings(app, hostState)
+        : undefined,
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,
       observeStandOperation: standTransport?.observe,

@@ -413,7 +413,7 @@ function refusal(code: string, reason: string, message: string) {
 }
 
 function getSource(
-  sources: ReadonlyMap<string, string>,
+  sources: Pick<ReadonlyMap<string, string>, "get">,
   directories: ReadonlyMap<string, string>,
   request: WorkspacePrepareRequest,
 ): string | null {
@@ -450,7 +450,7 @@ export function registerWorkspacePreparation(args: {
   objects: RuntimeObjectRegistry;
   events: RuntimeEventPublisher;
   runtimeRoot: string;
-  sources: ReadonlyMap<string, string>;
+  sources: Pick<ReadonlyMap<string, string>, "get">;
   logger: Logger;
 }): void {
   const {

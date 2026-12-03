@@ -159,6 +159,7 @@ components:
                 - listSessions
                 - listSessionsForRun
                 - acknowledgeRuntimeEvents
+                - applyProjectBinding
                 - readRuntimeEventSpan
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
@@ -245,6 +246,7 @@ components:
                 - listSessions
                 - listSessionsForRun
                 - acknowledgeRuntimeEvents
+                - applyProjectBinding
                 - readRuntimeEventSpan
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt

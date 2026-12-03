@@ -529,7 +529,7 @@ export async function materializeWorkspaceInputs(args: {
   state: HostState;
   objects: RuntimeObjectRegistry;
   runtimeRoot: string;
-  sources: ReadonlyMap<string, string>;
+  sources: Pick<ReadonlyMap<string, string>, "get">;
   assertOwner: () => void;
 }): Promise<MaterializedWorkspaceInputs> {
   const { handle, request, state, objects, runtimeRoot, sources, assertOwner } =

@@ -37,6 +37,7 @@ export type ApplicationLifecycle = Readonly<{
     hostId: string,
     sessionId: string,
   ) => Promise<void>;
+  reconcileHttpsBindings?: (hostId: string, sessionId: string) => Promise<void>;
 }>;
 
 // Next bundles instrumentation separately from the production server entrypoint.

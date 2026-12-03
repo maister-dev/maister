@@ -35,7 +35,9 @@ import {
 } from "../../../../../../../runtime/object-integrity";
 import {
   executionCommands,
+  executionHostProjectGrants,
   executionRuntimeObjects,
+  projects,
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -507,6 +509,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const workspaceFrames: unknown[] = [];
     const inputFrames: unknown[] = [];
     const promptFrames: unknown[] = [];
+    const bindingFrames: Array<{ kind: string; projectId: string; locator?: string }> = [];
     let promptReplyId = randomUUID();
     let receiptReads = 0;
     const workloadSocket = join(root, "host.sock");
@@ -526,6 +529,19 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         );
         return;
       }
+      if (request.url === "/_workload/project-bindings") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          bindingFrames.push(input);
+          const { kind, projectId, repositoryId, revision, digest } = input;
+          response.end(JSON.stringify({
+            action: kind, outcome: "applied", projectId, repositoryId, revision, digest,
+          }));
+        });
+        return;
+      }
       if (request.url === "/diagnostics?refresh=1") {
         if (holdDiagnostics) {
           response.once("close", diagnosticClosed);
@@ -535,7 +551,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         response.end(JSON.stringify({ host: hostKey, probe: "fresh" }));
         return;
       }
-      if (request.url === `/sessions?runId=${runId}`) {
+      if (request.url?.startsWith("/sessions?runId=") && request.url === `/sessions?runId=${runId}`) {
         sessionInventoryReads++;
         if (ownershipWitness)
           response.setHeader("X-Maister-Session-Ownership-Version", "1");
@@ -1082,6 +1098,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       openExecutionHostObject: requestingGateway.openObject,
       subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
       ensureHttpsEventConsumer: requestingGateway.ensureHttpsEventConsumer,
+      reconcileHttpsBindings: requestingGateway.reconcileHttpsBindings,
     });
     const probe = await diagnostics(
       new Request(
@@ -1096,6 +1113,43 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(await probe.json()).toEqual({ host: hostKey, probe: "fresh" });
 
     const project = await seedProjectRow(database.db);
+    const { GET: readBindings, PATCH: changeBinding } =
+      await import("@/app/api/projects/[slug]/settings/execution-host/v2/route");
+    const projectUrl = `${origin}/api/projects/${project.slug}/settings/execution-host/v2`;
+    const projectParams = { params: Promise.resolve({ slug: project.slug }) };
+    const locator = "https://git.example.test/stage-d/bound.git";
+    await database.db.update(projects).set({ repoUrl: locator }).where(eq(projects.id, project.id));
+    async function changeTestBinding(update: unknown): Promise<void> {
+      const version = await readBindings(new Request(projectUrl), projectParams);
+      const etag = version.headers.get("etag");
+      if (!etag) throw new Error("The project binding response has no revision");
+      expect((await changeBinding(
+        new Request(projectUrl, {
+          method: "PATCH",
+          headers: { origin, "if-match": etag, "content-type": "application/json" },
+          body: JSON.stringify(update),
+        }),
+        projectParams,
+      )).status).toBe(200);
+    }
+    async function expectBindingAck(action: string) {
+      await expect.poll(async () => {
+        const [current] = await database.db.select().from(executionHostProjectGrants)
+          .where(and(
+            eq(executionHostProjectGrants.hostId, receipt.hostId),
+            eq(executionHostProjectGrants.projectId, project.id),
+          ));
+        return current?.bindingAckAction;
+      }, { timeout: 8_000, interval: 200 }).toBe(action);
+    }
+    await changeTestBinding({
+      kind: "approveBinding",
+      binding: { hostId: receipt.hostId, repositoryId: project.id, sourceRevision: "0" },
+    });
+    await expectBindingAck("install");
+    expect(bindingFrames).toContainEqual(expect.objectContaining({
+      kind: "install", projectId: project.id, locator,
+    }));
     const runId = await seedRun(database.db, { projectId: project.id });
     const prepareRunId = await seedRun(database.db, {
       projectId: project.id,
@@ -2015,6 +2069,15 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(emptyReceiveInterposed).toBe(true);
     expect(performance.now() - dispatchedAt).toBeLessThan(2000);
     expect(await polled.json()).toEqual({ host: hostKey, probe: "fresh" });
+    await changeTestBinding({
+      kind: "removeBinding",
+      hostId: receipt.hostId,
+      grantRevision: "1",
+    });
+    await expectBindingAck("remove");
+    expect(bindingFrames).toContainEqual(expect.objectContaining({
+      kind: "remove", projectId: project.id,
+    }));
     const fallbackEventId = randomUUID();
     runtimeEvent = {
       ...runtimeEvent,

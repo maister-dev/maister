@@ -14,9 +14,11 @@ import type {
   HttpsObjectUploadRelay,
   ObjectDataCommand,
 } from "./execution-host-object-transfer";
+import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import { readObjectDataArguments } from "./execution-host-object-transfer";
+import { readProjectBindingUpdate } from "./execution-host-project-binding";
 import {
   isWorkspaceAssignmentOwner,
   WORKSPACE_WORKLOAD_KINDS,
@@ -489,8 +491,17 @@ type RuntimeEventAckControl = Readonly<{
   operation: "acknowledgeRuntimeEvents";
   arguments: [watermark: { streamId: string; throughSequence: string }];
 }>;
+export type ExecutionHostBindingControl = Readonly<{
+  operation: "applyProjectBinding";
+  arguments: [update: ProjectBindingUpdate];
+}>;
+export type ExecutionHostBindingRelay = Readonly<{
+  operation: "applyProjectBinding";
+  arguments: [projectId: string, revision: string];
+}>;
 export type ExecutionHostControl =
   | ExecutionHostRead
+  | ExecutionHostBindingControl
   | CancelPromptControl
   | CreateSessionControl
   | DeleteSessionControl
@@ -519,6 +530,7 @@ export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
 };
 export type ExecutionHostRelayOperation =
   | ExecutionHostRead
+  | ExecutionHostBindingRelay
   | ExecutionHostLedgerRelay
   | ExecutionHostEventAckRelay
   | HttpsObjectReadRelay
@@ -546,6 +558,7 @@ export const executionHostWssOperations = [
   ...executionHostLedgerOperations,
   "acknowledgeRuntimeEvents",
   "openRuntimeObjectContent",
+  "applyProjectBinding",
 ] as const;
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
@@ -576,6 +589,7 @@ export const requiredProjectRunOperations = [
   "openRuntimeObjectContent",
   "streamRuntimeEvents",
   "acknowledgeRuntimeEvents",
+  "applyProjectBinding",
 ] as const satisfies readonly (typeof executionHostWssOperations)[number][];
 
 export type ProjectRunOperation = (typeof requiredProjectRunOperations)[number];
@@ -597,6 +611,7 @@ export const executionHostPollControlOperations = [
   ...executionHostLedgerOperations.filter(
     (operation) => operation !== "uploadRuntimeObject",
   ),
+  "applyProjectBinding",
 ] as const;
 
 export function executionHostControlTimeoutMs(
@@ -624,6 +639,18 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "applyProjectBinding") {
+    if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid execution-host project binding arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "applyProjectBinding",
+        arguments: [readProjectBindingUpdate(payload.arguments[0])],
+      },
+    };
+  }
   if (payload?.operation === "sendWorkspaceWorkload") {
     const args = payload.arguments;
     if (
@@ -962,6 +989,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const payload = exactRecord(body, ["operation", "result"]);
   const operation =
     payload?.operation === "acknowledgeRuntimeEvents" ||
+    payload?.operation === "applyProjectBinding" ||
     payload?.operation === "openRuntimeObjectContent" ||
     payload?.operation === "uploadRuntimeObject"
       ? payload.operation

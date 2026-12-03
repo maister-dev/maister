@@ -302,6 +302,7 @@ export async function registerNodeRuntime(): Promise<void> {
     openExecutionHostObject: executionHostGateway.openObject,
     subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
     ensureHttpsEventConsumer: executionHostGateway.ensureHttpsEventConsumer,
+    reconcileHttpsBindings: executionHostGateway.reconcileHttpsBindings,
     quiesce: () => {
       // Stop and join workers and direct HTTP applications concurrently. Keep
       // their results while HTTP drains: an unconfirmed release must fail

@@ -44,6 +44,7 @@ export const WorkspaceRefListingQuery = z
   })
   .strict();
 export const WorkspaceRepositoryId = OpaqueId;
+export type WorkspaceSources = Pick<ReadonlyMap<string, string>, "get" | "size">;
 
 export async function executeWorkspaceGit(
   args: readonly string[],

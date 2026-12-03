@@ -148,7 +148,7 @@ export async function materializeWorkspaceContextInputs(
     runtimeRoot: string;
     manifestDigest: string;
     contexts: readonly WorkspaceContextInput[];
-    sources: ReadonlyMap<string, string>;
+    sources: Pick<ReadonlyMap<string, string>, "get">;
     assertOwner: () => void;
   }>,
 ): Promise<void> {

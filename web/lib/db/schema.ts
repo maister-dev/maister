@@ -3572,6 +3572,8 @@ export const executionHostProjectGrants = pgTable(
     sourceRevision: text("source_revision").notNull(),
     bindingDigest: text("binding_digest").notNull(),
     appliedAt: timestamp("applied_at", { withTimezone: true }),
+    bindingAckGeneration: bigint("binding_ack_generation", { mode: "bigint" }),
+    bindingAckAction: text("binding_ack_action", { enum: ["install", "remove"] }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (t) => ({
@@ -3584,6 +3586,11 @@ export const executionHostProjectGrants = pgTable(
       foreignColumns: [executionHostProjectOffers.hostId, executionHostProjectOffers.projectId, executionHostProjectOffers.revision],
     }).onDelete("restrict"),
     shape: check("execution_host_project_grants_shape_ck", sql`${t.revision} > 0 AND ${t.bindingDigest} ~ '^[a-f0-9]{64}$'`),
+    bindingAck: check("execution_host_project_grants_binding_ack_ck", sql`
+      (${t.bindingAckGeneration} IS NULL AND ${t.bindingAckAction} IS NULL)
+      OR (${t.bindingAckGeneration} IS NOT NULL AND ${t.bindingAckGeneration} > 0
+        AND ${t.bindingAckAction} IS NOT NULL AND ${t.bindingAckAction} IN ('install', 'remove'))
+    `),
   }),
 );
 

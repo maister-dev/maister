@@ -29,6 +29,7 @@ import {
   readHttpsInputOffer,
   readHttpsObjectTransfer,
 } from "./https-object-data";
+import { bindingControl } from "../project-binding-delivery";
 
 import {
   executionHostDelivery,
@@ -135,11 +136,16 @@ export async function receiveHttpsFrames(
       input.sessionId,
     );
     const expires = performance.now() + holdMs;
+    let nextBindingCheck = 0;
 
     for (;;) {
       assertAcceptingRequests();
       signal.throwIfAborted();
       const seenVersion = version;
+      if (performance.now() >= nextBindingCheck) {
+        nextBindingCheck = performance.now() + 1_000;
+        await applicationLifecycle()?.reconcileHttpsBindings?.(target.hostId, input.sessionId);
+      }
       const frames = await db.transaction(
         async (tx): Promise<DeliveryFrame[]> => {
           const { lease } = await lockPollLease(tx, input);
@@ -200,8 +206,9 @@ export async function receiveHttpsFrames(
                         operation: eventAck.data.operation,
                         arguments: eventAck.data.arguments,
                       }
-                    : readCommand({ ...frameContext, payload: row.request })
-                        .payload;
+                    : row.request.operation === "applyProjectBinding"
+                      ? await bindingControl(tx, lease.hostId, row.request)
+                      : readCommand({ ...frameContext, payload: row.request }).payload;
 
               if (!lease.effectiveOperations.includes(control.operation))
                 throw new EnrollmentProblem(
@@ -219,6 +226,7 @@ export async function receiveHttpsFrames(
               } else if (
                 !ledger.success &&
                 !transfer &&
+                control.operation !== "applyProjectBinding" &&
                 control.operation !== "streamRuntimeEvents"
               ) {
                 await assertExecutionHostReadOwner(
@@ -412,6 +420,7 @@ export async function acceptHttpsFrames(
           eventAck.data.claimOwner,
         );
       } else if (
+        relay.request.operation !== "applyProjectBinding" &&
         !executionHostLedgerRelaySchema.safeParse(relay.request).success
       ) {
         const read = readCommand({

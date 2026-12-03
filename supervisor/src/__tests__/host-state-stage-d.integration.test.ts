@@ -47,7 +47,7 @@ it("upgrades a main-line host store and reopens the same identity and assignment
     existing.close();
     using predecessor = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
     predecessor.exec(
-      "DROP TABLE IF EXISTS host_channel_state; PRAGMA user_version=23;",
+      "DROP TABLE IF EXISTS host_channel_state; DROP TABLE IF EXISTS host_project_bindings; PRAGMA user_version=23;",
     );
 
     const upgraded = openHostState({ stateDir });
@@ -73,10 +73,59 @@ it("upgrades a main-line host store and reopens the same identity and assignment
     reopened.close();
 
     expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 24,
+      user_version: 25,
     });
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("installs and tombstones current approved sources without reviving withdrawn revisions", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "maister-stage-d-bindings-"));
+  try {
+    const original = openHostState({ stateDir });
+    const storeId = original.storeId;
+    original.close();
+    using predecessor = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    predecessor.exec("DROP TABLE IF EXISTS host_project_bindings; PRAGMA user_version=24;");
+
+    const binding = {
+      kind: "install",
+      projectId: "project-a",
+      repositoryId: "project-a",
+      sourceRevision: "2",
+      revision: "1",
+      digest: "a".repeat(64),
+      locator: "https://git.example.test/team/main.git",
+      ref: "refs/heads/main",
+    } as const;
+    const host = openHostState({ stateDir });
+    expect(host.storeId).toBe(storeId);
+    expect(host.applyProjectBinding(binding)).toBe("applied");
+    expect(host.applyProjectBinding(binding)).toBe("replayed");
+    expect(host.applyProjectBinding({ ...binding, digest: "b".repeat(64) })).toBe("conflict");
+    expect(host.getProjectRepository("project-a")).toBe(binding.locator);
+    host.close();
+
+    const resumed = openHostState({ stateDir });
+    expect(resumed.getProjectRepository("project-a")).toBe(binding.locator);
+    const withdrawal = {
+      kind: "remove",
+      projectId: binding.projectId,
+      repositoryId: binding.repositoryId,
+      revision: binding.revision,
+      digest: binding.digest,
+    } as const;
+    expect(resumed.applyProjectBinding(withdrawal)).toBe("applied");
+    expect(resumed.applyProjectBinding(withdrawal)).toBe("replayed");
+    expect(resumed.getProjectRepository("project-a")).toBeUndefined();
+    expect(resumed.applyProjectBinding(binding)).toBe("stale");
+    expect(resumed.applyProjectBinding({ ...binding, revision: "2" })).toBe("applied");
+    expect(resumed.applyProjectBinding(withdrawal)).toBe("stale");
+    expect(resumed.getProjectRepository("project-a")).toBe(binding.locator);
+    resumed.close();
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
   }
 });
 

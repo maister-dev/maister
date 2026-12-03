@@ -219,6 +219,11 @@ function workloadRequest(request: JsonControl): {
   receiptLocation?: string;
 } {
   switch (request.operation) {
+    case "applyProjectBinding":
+      return {
+        path: "/_workload/project-bindings",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "deleteRuntimeObject": {
       const [id, envelope] = request.arguments;
       return {
