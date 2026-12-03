@@ -306,6 +306,9 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const retirementFrames: unknown[] = [];
     const workspaceCommandId = randomUUID();
     const materializeId = randomUUID();
+    const workspaceWorkloadId = randomUUID();
+    const workspaceCancelId = randomUUID();
+    const workspaceEffectFrames: unknown[] = [];
     const materializedHandle = asExecutionWorkspaceId(
       "ws_" + randomUUID().replaceAll("-", ""),
     );
@@ -506,19 +509,21 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
-        response.end(JSON.stringify({
-          commandId,
-          runId,
-          assignmentEpoch: 1,
-          kind: "session.create",
-          phase: "completed",
-          httpStatus: 201,
-          body: { sessionId: hostSessionId },
-          receivedAt: createdAt.toISOString(),
-          completedAt: createdAt.toISOString(),
-          eventId: null,
-          inflight: false,
-        }));
+        response.end(
+          JSON.stringify({
+            commandId,
+            runId,
+            assignmentEpoch: 1,
+            kind: "session.create",
+            phase: "completed",
+            httpStatus: 201,
+            body: { sessionId: hostSessionId },
+            receivedAt: createdAt.toISOString(),
+            completedAt: createdAt.toISOString(),
+            eventId: null,
+            inflight: false,
+          }),
+        );
         return;
       }
       if (request.method === "POST" && request.url === "/runtime-objects") {
@@ -598,6 +603,29 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           });
           response.end(
             JSON.stringify({ commandId: materializeId, state: "accepted" }),
+          );
+        });
+        return;
+      }
+      const workloadPath = `/v1/workspaces/${materializedHandle}/commands`;
+      const workloadCommandId =
+        request.url === workloadPath
+          ? workspaceWorkloadId
+          : request.url === `${workloadPath}/${workspaceWorkloadId}/cancel`
+            ? workspaceCancelId
+            : undefined;
+      if (request.method === "POST" && workloadCommandId) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          workspaceEffectFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.writeHead(202, {
+            location: `/v1/commands/${workloadCommandId}`,
+          });
+          response.end(
+            JSON.stringify({ commandId: workloadCommandId, state: "accepted" }),
           );
         });
         return;
@@ -1301,6 +1329,80 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         payload: materialization,
       },
     ]);
+    const workloadPayload = {
+      generation: 1,
+      workload: "check",
+      declarationId: "fixture-check",
+      inputGeneration: 1,
+      inputDigest: inputSha256,
+    };
+    await database.db.transaction(async (tx) => {
+      await tx.execute(sql`update runs set status='Running' where id=${prepareRunId}`);
+      await tx
+        .update(executionCommands)
+        .set({
+          state: "succeeded",
+          completedAt: createdAt,
+          result: {
+            generation: 1,
+            inputGeneration: 1,
+            manifestDigest: inputSha256,
+          },
+        })
+        .where(eq(executionCommands.id, materializeId));
+      await tx
+        .update(workspaces)
+        .set({ workspaceMaterializationGeneration: 1 })
+        .where(eq(workspaces.id, workspaceId));
+      const scoped = {
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        targetSessionId: materializedHandle,
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      };
+      await tx.insert(executionCommands).values({
+        ...scoped,
+        id: workspaceWorkloadId,
+        kind: "workspace.run",
+        state: "accepted",
+        payload: workloadPayload,
+      });
+      await tx.insert(executionCommands).values({
+        ...scoped,
+        id: workspaceCancelId,
+        kind: "workspace.cancel",
+        state: "delivering",
+        payload: { generation: 1, targetCommandId: workspaceWorkloadId },
+      });
+    });
+    await expect(
+      requestingGateway.sendWorkspaceWorkload(
+        receipt.hostId,
+        workspaceWorkloadId,
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      requestingGateway.cancelWorkspaceWorkload(
+        receipt.hostId,
+        workspaceCancelId,
+      ),
+    ).resolves.toBeUndefined();
+    expect(workspaceEffectFrames).toMatchObject([
+      {
+        command: { id: workspaceWorkloadId, kind: "workspace.run" },
+        payload: workloadPayload,
+        owner: { assignmentId: preparationAssignmentId, assignmentEpoch: 1 },
+      },
+      {
+        command: { id: workspaceCancelId, kind: "workspace.cancel" },
+        payload: { generation: 1 },
+        owner: { assignmentId: preparationAssignmentId, assignmentEpoch: 1 },
+      },
+    ]);
     await expect(
       requestingGateway.read(receipt.hostId, {
         operation: "getWorkspaceStatus",
@@ -1357,12 +1459,22 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       });
       expect(cancellationFrames).toEqual([]);
       const client = await enrolledClients.forRun(runId);
-      await expect(client.cancelPrompt(hostSessionId)).resolves.toEqual({ cancelled: true });
+      await expect(client.cancelPrompt(hostSessionId)).resolves.toEqual({
+        cancelled: true,
+      });
       expect(performance.now() - cancellationStarted).toBeLessThan(2000);
-      const cancellations = await database.db.select()
+      const cancellations = await database.db
+        .select()
         .from(executionCommands)
-        .where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "session.cancel")));
-      expect(cancellations).toMatchObject([{ state: "succeeded", targetSessionId: hostSessionId, attempts: 1 }]);
+        .where(
+          and(
+            eq(executionCommands.runId, runId),
+            eq(executionCommands.kind, "session.cancel"),
+          ),
+        );
+      expect(cancellations).toMatchObject([
+        { state: "succeeded", targetSessionId: hostSessionId, attempts: 1 },
+      ]);
       expect(cancellationFrames).toEqual([
         {
           command: {
@@ -1514,8 +1626,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     });
     expect(receiptReads).toBe(0);
     const { admin: enrolledRun } = await enrolledClients.executionFor(runId);
-    await expect(enrolledRun.getCommandReceipt(commandId)).resolves.toMatchObject({
-      commandId, runId, kind: "session.create", phase: "completed",
+    await expect(
+      enrolledRun.getCommandReceipt(commandId),
+    ).resolves.toMatchObject({
+      commandId,
+      runId,
+      kind: "session.create",
+      phase: "completed",
       body: { sessionId: hostSessionId },
     });
     expect(receiptReads).toBe(1);

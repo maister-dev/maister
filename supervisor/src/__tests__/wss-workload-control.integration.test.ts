@@ -13,6 +13,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { readWssReply } from "../../../runtime/execution-host-control";
 import { decodeControlJson } from "../../../runtime/execution-host-reads";
 import { objectDigest } from "../../../runtime/object-integrity";
+import { WORKSPACE_WORKLOAD_FILE } from "../../../runtime/workspace-prepare";
 import { bindWorkloadControl } from "../connector/read-dispatch";
 
 import {
@@ -74,6 +75,8 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "getCommandReceipt",
       "sendWorkspacePreparation",
       "sendWorkspaceMaterialization",
+      "sendWorkspaceWorkload",
+      "cancelWorkspaceWorkload",
       "reserveRuntimeObject",
       "deleteRuntimeObject",
       "getWorkspaceCommandReceipt",
@@ -227,52 +230,79 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     };
     const { handle, generation } = prepared.result.workspace;
     const [preparation] = prepare.arguments;
-    const manifest = JSON.stringify({
-      version: 1,
-      workspaceInputDigest: preparation.payload.inputDigest,
-      files: [],
-    });
-    const objectId = randomUUID();
-    const sha256 = createHash("sha256").update(manifest).digest("hex");
-    const reserve = envelope("runtime_object.reserve", preparation.owner, {
-      objectId,
-      sha256,
-      kind: "capability_profile",
-      logicalName: "workspace-inputs.json",
-      mimeType: "application/json",
-      sizeBytes: Buffer.byteLength(manifest),
-      generation: 1,
-      retentionClass: "run",
-    });
-    const reserveInput = {
-      operation: "reserveRuntimeObject",
-      arguments: [reserve],
-    };
-    const reserved = await invoke(reserveInput);
-    expect(reserved).toMatchObject({
-      status: 201,
-      body: { objectId, state: "pending" },
-    });
-    expect(await invoke(reserveInput)).toEqual(reserved);
-    const upload = await fetch(
-      `${host.url}/runtime-objects/${objectId}/content`,
-      {
-        method: "PUT",
-        headers: {
-          "content-type": "application/octet-stream",
-          "content-digest": objectDigest(sha256),
-          "x-maister-command-id": randomUUID(),
-          "x-maister-command-issued-at": new Date().toISOString(),
-          "x-maister-assignment-id": preparation.owner.assignmentId,
-          "x-maister-assignment-epoch": "1",
-          "x-maister-object-generation": "1",
-          "x-maister-sha256": sha256,
+    async function sealInput(
+      content: string,
+      kind: "capability_profile" | "capability_instructions",
+      logicalName: string,
+    ) {
+      const objectId = randomUUID();
+      const sha256 = createHash("sha256").update(content).digest("hex");
+      const reserve = envelope("runtime_object.reserve", preparation.owner, {
+        objectId,
+        sha256,
+        kind,
+        logicalName,
+        mimeType: "application/json",
+        sizeBytes: Buffer.byteLength(content),
+        generation: 1,
+        retentionClass: "run",
+      });
+      const reserveInput = {
+        operation: "reserveRuntimeObject",
+        arguments: [reserve],
+      };
+      const reserved = await invoke(reserveInput);
+      expect(reserved).toMatchObject({
+        status: 201,
+        body: { objectId, state: "pending" },
+      });
+      const upload = await fetch(
+        `${host.url}/runtime-objects/${objectId}/content`,
+        {
+          method: "PUT",
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-digest": objectDigest(sha256),
+            "x-maister-command-id": randomUUID(),
+            "x-maister-command-issued-at": new Date().toISOString(),
+            "x-maister-assignment-id": preparation.owner.assignmentId,
+            "x-maister-assignment-epoch": "1",
+            "x-maister-object-generation": "1",
+            "x-maister-sha256": sha256,
+          },
+          body: content,
         },
-        body: manifest,
-      },
+      );
+      expect(upload.status).toBe(200);
+      await upload.body?.cancel();
+      return { object: { objectId, sha256 }, reserveInput, reserved };
+    }
+    const declaration = await sealInput(
+      JSON.stringify([
+        {
+          id: "bounded-workload",
+          workload: "check",
+          command: "sleep 15",
+          timeoutMs: 20_000,
+        },
+      ]),
+      "capability_instructions",
+      WORKSPACE_WORKLOAD_FILE,
     );
-    expect(upload.status).toBe(200);
-    await upload.body?.cancel();
+    const {
+      object: { objectId, sha256 },
+      reserveInput,
+      reserved,
+    } = await sealInput(
+      JSON.stringify({
+        version: 1,
+        workspaceInputDigest: preparation.payload.inputDigest,
+        files: [{ path: WORKSPACE_WORKLOAD_FILE, ...declaration.object }],
+      }),
+      "capability_profile",
+      "workspace-inputs.json",
+    );
+    expect(await invoke(reserveInput)).toEqual(reserved);
     const materializationId = randomUUID();
     const materialization = {
       operation: "sendWorkspaceMaterialization",
@@ -289,7 +319,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
           payload: {
             generation,
             manifestDigest: sha256,
-            objects: [{ objectId, sha256 }],
+            objects: [{ objectId, sha256 }, declaration.object],
           },
         },
       ],
@@ -309,6 +339,71 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
         body: {
           phase: "completed",
           result: { generation, manifestDigest: sha256 },
+        },
+      });
+    });
+    const workloadId = randomUUID();
+    const workload = {
+      operation: "sendWorkspaceWorkload",
+      arguments: [
+        handle,
+        {
+          workspaceProtocol: 1,
+          command: {
+            id: workloadId,
+            kind: "workspace.run",
+            issuedAt: new Date().toISOString(),
+          },
+          owner: preparation.owner,
+          payload: {
+            generation,
+            workload: "check",
+            declarationId: "bounded-workload",
+            inputGeneration: 1,
+            inputDigest: sha256,
+          },
+        },
+      ],
+    };
+    expect(await invoke(workload)).toMatchObject({
+      status: 202,
+      body: { commandId: workloadId },
+    });
+    await vi.waitFor(() =>
+      expect(host.hostState.getReceipt(workloadId)?.body).toMatchObject({
+        workspaceProcess: { group: expect.any(Number) },
+      }),
+    );
+    const workloadCancelId = randomUUID();
+    expect(
+      await invoke({
+        operation: "cancelWorkspaceWorkload",
+        arguments: [
+          handle,
+          workloadId,
+          {
+            workspaceProtocol: 1,
+            command: {
+              id: workloadCancelId,
+              kind: "workspace.cancel",
+              issuedAt: new Date().toISOString(),
+            },
+            owner: preparation.owner,
+            payload: { generation },
+          },
+        ],
+      }),
+    ).toMatchObject({ status: 202, body: { commandId: workloadCancelId } });
+    await vi.waitFor(async () => {
+      const result = await invoke({
+        operation: "getWorkspaceCommandReceipt",
+        arguments: [workloadCancelId],
+      });
+      expect(result).toMatchObject({
+        status: 200,
+        body: {
+          phase: "completed",
+          result: { targetCommandId: workloadId, quiescence: "proved" },
         },
       });
     });

@@ -112,6 +112,7 @@ function privateControl(
   const {
     path,
     body,
+    receiptLocation,
     method = body === undefined ? "GET" : "POST",
   } = workloadRequest(request);
   const responseLimit =
@@ -164,15 +165,9 @@ function privateControl(
           }
           try {
             if (
-              (request.operation === "sendWorkspacePreparation" ||
-                request.operation === "sendWorkspaceMaterialization") &&
+              receiptLocation !== undefined &&
               status === 202 &&
-              response.headers.location !==
-                `/v1/commands/${
-                  request.operation === "sendWorkspacePreparation"
-                    ? request.arguments[0].command.id
-                    : request.arguments[1].command.id
-                }`
+              response.headers.location !== receiptLocation
             ) {
               reject(
                 new Error(
@@ -228,6 +223,7 @@ function workloadRequest(request: JsonControl): {
   path: string;
   body?: string;
   method?: "DELETE";
+  receiptLocation?: string;
 } {
   switch (request.operation) {
     case "deleteRuntimeObject": {
@@ -251,16 +247,30 @@ function workloadRequest(request: JsonControl): {
         body: JSON.stringify(request.arguments[0]),
       };
     case "sendWorkspacePreparation":
-      return {
-        path: "/v1/workspaces/prepare",
-        body: JSON.stringify(request.arguments[0]),
-      };
+      return addressedWorkspaceRequest(
+        "/v1/workspaces/prepare",
+        request.arguments[0],
+      );
     case "sendWorkspaceMaterialization": {
       const [handle, materialize] = request.arguments;
-      return {
-        path: `/v1/workspaces/${encodeURIComponent(handle)}/materialization`,
-        body: JSON.stringify(materialize),
-      };
+      return addressedWorkspaceRequest(
+        `/v1/workspaces/${encodeURIComponent(handle)}/materialization`,
+        materialize,
+      );
+    }
+    case "sendWorkspaceWorkload": {
+      const [handle, command] = request.arguments;
+      return addressedWorkspaceRequest(
+        `/v1/workspaces/${encodeURIComponent(handle)}/commands`,
+        command,
+      );
+    }
+    case "cancelWorkspaceWorkload": {
+      const [handle, target, command] = request.arguments;
+      return addressedWorkspaceRequest(
+        `/v1/workspaces/${encodeURIComponent(handle)}/commands/${encodeURIComponent(target)}/cancel`,
+        command,
+      );
     }
     case "acknowledgeRuntimeEvents":
       return {
@@ -295,6 +305,17 @@ function workloadRequest(request: JsonControl): {
     default:
       return { path: workloadReadPath(request) };
   }
+}
+
+function addressedWorkspaceRequest(
+  path: string,
+  request: Readonly<{ command: Readonly<{ id: string }> }>,
+): { path: string; body: string; receiptLocation: string } {
+  return {
+    path,
+    body: JSON.stringify(request),
+    receiptLocation: `/v1/commands/${request.command.id}`,
+  };
 }
 
 export function bindWorkloadControl(

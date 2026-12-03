@@ -4,14 +4,19 @@ import type {
 } from "./execution-host-reads";
 import type {
   WorkspaceAssignmentOwner,
+  WorkspaceCancelWorkloadRequest,
   WorkspaceInputObject,
   WorkspaceMaterializeRequest,
+  WorkspaceWorkloadRequest,
 } from "./workspace-prepare";
 import type { ObjectDataCommand } from "./execution-host-object-transfer";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import { readObjectDataArguments } from "./execution-host-object-transfer";
-import { isWorkspaceAssignmentOwner } from "./workspace-prepare";
+import {
+  isWorkspaceAssignmentOwner,
+  WORKSPACE_WORKLOAD_KINDS,
+} from "./workspace-prepare";
 import {
   controlContext,
   executionHostCommandIdPattern,
@@ -263,6 +268,18 @@ type MaterializeWorkspaceControl = Readonly<{
   operation: "sendWorkspaceMaterialization";
   arguments: [handle: string, request: WorkspaceMaterializeRequest];
 }>;
+type RunWorkspaceControl = Readonly<{
+  operation: "sendWorkspaceWorkload";
+  arguments: [handle: string, request: WorkspaceWorkloadRequest];
+}>;
+type CancelWorkspaceControl = Readonly<{
+  operation: "cancelWorkspaceWorkload";
+  arguments: [
+    handle: string,
+    targetCommandId: string,
+    request: WorkspaceCancelWorkloadRequest,
+  ];
+}>;
 
 type ReserveRuntimeObjectControl = Readonly<{
   operation: "reserveRuntimeObject";
@@ -306,7 +323,11 @@ export type UploadRuntimeObjectControl = Readonly<{
 }>;
 
 function parseWorkspaceCommand<
-  Kind extends "workspace.prepare" | "workspace.materialize",
+  Kind extends
+    | "workspace.prepare"
+    | "workspace.materialize"
+    | "workspace.run"
+    | "workspace.cancel",
 >(input: unknown, kind: Kind) {
   const request = exactRecord(input, [
     "workspaceProtocol",
@@ -334,7 +355,7 @@ function parseWorkspaceCommand<
     workspaceProtocol: 1 as const,
     command: { id: command.id, kind, issuedAt: command.issuedAt },
     owner: request.owner,
-    payload: { ...payload },
+    payload: { ...(payload as Record<string, unknown>) },
   };
 }
 
@@ -357,17 +378,7 @@ function parseMaterialization(input: unknown): WorkspaceMaterializeRequest {
   )
     throw new Error("Invalid execution-host workspace input manifest");
   const objects: WorkspaceInputObject[] = payload.objects.map(
-    (value: unknown) => {
-      const object = exactRecord(value, ["objectId", "sha256"]);
-      if (
-        typeof object?.objectId !== "string" ||
-        !executionHostCommandIdPattern.test(object.objectId) ||
-        typeof object.sha256 !== "string" ||
-        !/^[a-f0-9]{64}$/u.test(object.sha256)
-      )
-        throw new Error("Invalid execution-host workspace input object");
-      return { objectId: object.objectId, sha256: object.sha256 };
-    },
+    readWorkspaceInputObject,
   );
   return {
     ...request,
@@ -379,6 +390,80 @@ function parseMaterialization(input: unknown): WorkspaceMaterializeRequest {
   };
 }
 
+function readWorkspaceInputObject(value: unknown): WorkspaceInputObject {
+  const object = exactRecord(value, ["objectId", "sha256"]);
+  if (
+    typeof object?.objectId !== "string" ||
+    !executionHostCommandIdPattern.test(object.objectId) ||
+    typeof object.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(object.sha256)
+  )
+    throw new Error("Invalid execution-host workspace input object");
+  return { objectId: object.objectId, sha256: object.sha256 };
+}
+
+function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
+  const request = parseWorkspaceCommand(input, "workspace.run");
+  const payload = request.payload;
+  const workload = WORKSPACE_WORKLOAD_KINDS.find(
+    (name) => name === payload.workload,
+  );
+  if (
+    Object.keys(payload).some(
+      (key) =>
+        ![
+          "generation",
+          "workload",
+          "declarationId",
+          "inputGeneration",
+          "inputDigest",
+          "templateContext",
+        ].includes(key),
+    ) ||
+    typeof payload.generation !== "number" ||
+    !Number.isSafeInteger(payload.generation) ||
+    payload.generation < 1 ||
+    typeof payload.inputGeneration !== "number" ||
+    !Number.isSafeInteger(payload.inputGeneration) ||
+    payload.inputGeneration < 1 ||
+    typeof payload.declarationId !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(payload.declarationId) ||
+    typeof payload.inputDigest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(payload.inputDigest) ||
+    !workload
+  )
+    throw new Error("Invalid execution-host workspace workload");
+  const templateContext =
+    payload.templateContext === undefined
+      ? undefined
+      : readWorkspaceInputObject(payload.templateContext);
+  return {
+    ...request,
+    payload: {
+      generation: payload.generation,
+      inputGeneration: payload.inputGeneration,
+      declarationId: payload.declarationId,
+      inputDigest: payload.inputDigest,
+      workload,
+      ...(templateContext ? { templateContext } : {}),
+    },
+  };
+}
+
+function readWorkspaceCancellation(
+  value: unknown,
+): WorkspaceCancelWorkloadRequest {
+  const request = parseWorkspaceCommand(value, "workspace.cancel");
+  const payload = exactRecord(request.payload, ["generation"]);
+  if (
+    typeof payload?.generation !== "number" ||
+    !Number.isSafeInteger(payload.generation) ||
+    payload.generation < 1
+  )
+    throw new Error("Invalid execution-host workspace cancellation generation");
+  return { ...request, payload: { generation: payload.generation } };
+}
+
 export const executionHostLedgerOperations = [
   "cancelPrompt",
   "createSession",
@@ -387,6 +472,8 @@ export const executionHostLedgerOperations = [
   "startPrompt",
   "sendWorkspacePreparation",
   "sendWorkspaceMaterialization",
+  "sendWorkspaceWorkload",
+  "cancelWorkspaceWorkload",
   "reserveRuntimeObject",
   "deleteRuntimeObject",
   "retireCommand",
@@ -405,6 +492,8 @@ export type ExecutionHostControl =
   | DeliverInputControl
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
+  | RunWorkspaceControl
+  | CancelWorkspaceControl
   | ReserveRuntimeObjectControl
   | DeleteRuntimeObjectControl
   | RetireCommandControl
@@ -455,6 +544,11 @@ export function executionHostControlTimeoutMs(
   if (operation === "getWorkspaceDiff") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
+  if (
+    operation === "sendWorkspaceWorkload" ||
+    operation === "cancelWorkspaceWorkload"
+  )
+    return 10_000;
   if (operation === "reserveRuntimeObject") return 10_000;
   if (operation === "deleteRuntimeObject") return 30_000;
   if (operation === "retireCommand") return 10_000;
@@ -464,6 +558,46 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "sendWorkspaceWorkload") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+    )
+      throw new Error("Invalid execution-host workspace workload arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], readWorkspaceWorkload(args[1])],
+      },
+    };
+  }
+  if (payload?.operation === "cancelWorkspaceWorkload") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 3 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0]) ||
+      typeof args[1] !== "string" ||
+      !executionHostCommandIdPattern.test(args[1])
+    )
+      throw new Error(
+        "Invalid execution-host workspace cancellation arguments",
+      );
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], args[1], readWorkspaceCancellation(args[2])],
+      },
+    };
+  }
   if (payload?.operation === "deleteRuntimeObject") {
     const args = payload.arguments;
     if (

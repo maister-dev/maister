@@ -33,7 +33,7 @@ import type {
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
@@ -55,6 +55,7 @@ import {
   objectDigest,
   objectEtag,
 } from "../../../../runtime/object-integrity";
+import { canReconcileWorkspaceCommand } from "../../../../runtime/workspace-prepare";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
   executionAssignments,
@@ -74,8 +75,10 @@ import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtim
 import { readRuntimeObjectMetadata } from "@/lib/execution-host/runtime-object-metadata";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
+  retainedWorkspaceCancellation,
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
+  retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import {
   WorkspaceEvidenceObjectSchema,
@@ -120,6 +123,8 @@ const ledgerCommandKinds = {
   startPrompt: "session.prompt",
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
+  sendWorkspaceWorkload: "workspace.run",
+  cancelWorkspaceWorkload: "workspace.cancel",
   reserveRuntimeObject: "runtime_object.reserve",
   deleteRuntimeObject: "runtime_object.delete",
   uploadRuntimeObject: "runtime_object.upload",
@@ -647,7 +652,9 @@ export function createExecutionHostWssGateway(
           eq(executionCommands.id, commandId),
           eq(executionCommands.executionHostId, hostId),
           eq(executionCommands.kind, kind),
-          eq(executionCommands.state, "delivering"),
+          canReconcileWorkspaceCommand(kind)
+            ? inArray(executionCommands.state, ["delivering", "accepted"])
+            : eq(executionCommands.state, "delivering"),
           gt(executionCommands.attempts, 0),
         ),
       );
@@ -664,7 +671,9 @@ export function createExecutionHostWssGateway(
       (!target &&
         request.operation !== "createSession" &&
         request.operation !== "sendWorkspacePreparation") ||
-      (request.operation === "sendWorkspaceMaterialization" &&
+      ((request.operation === "sendWorkspaceMaterialization" ||
+        request.operation === "sendWorkspaceWorkload" ||
+        request.operation === "cancelWorkspaceWorkload") &&
         target !== owner.workspaceId)
     ) {
       log.debug(
@@ -815,6 +824,18 @@ export function createExecutionHostWssGateway(
           retainedWorkspaceMaterializeRequest(command, hostKey),
         ],
       });
+    if (request.operation === "sendWorkspaceWorkload")
+      return dispatchLocal(current, {
+        operation: request.operation,
+        arguments: [target, retainedWorkspaceWorkloadRequest(command, hostKey)],
+      });
+    if (request.operation === "cancelWorkspaceWorkload") {
+      const cancel = retainedWorkspaceCancellation(command, hostKey);
+      return dispatchLocal(current, {
+        operation: request.operation,
+        arguments: [target, cancel.targetCommandId, cancel.request],
+      });
+    }
     if (request.operation === "startPrompt") {
       const {
         command: identity,
@@ -968,6 +989,10 @@ export function createExecutionHostWssGateway(
       retainedWorkspacePrepareRequest(owner.command, owner.hostKey);
     if (request.operation === "sendWorkspaceMaterialization")
       retainedWorkspaceMaterializeRequest(owner.command, owner.hostKey);
+    if (request.operation === "sendWorkspaceWorkload")
+      retainedWorkspaceWorkloadRequest(owner.command, owner.hostKey);
+    if (request.operation === "cancelWorkspaceWorkload")
+      retainedWorkspaceCancellation(owner.command, owner.hostKey);
     const result = await deliverLedgerCommand(hostId, request);
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };
@@ -1325,7 +1350,11 @@ export function createExecutionHostWssGateway(
   async function sendAddressedWorkspaceCommand(
     hostId: string,
     commandId: string,
-    operation: "sendWorkspacePreparation" | "sendWorkspaceMaterialization",
+    operation:
+      | "sendWorkspacePreparation"
+      | "sendWorkspaceMaterialization"
+      | "sendWorkspaceWorkload"
+      | "cancelWorkspaceWorkload",
   ): Promise<void> {
     const { result } = await sendLedgerCommand(hostId, {
       operation,
@@ -1584,6 +1613,14 @@ export function createExecutionHostWssGateway(
         hostId,
         commandId,
         "sendWorkspaceMaterialization",
+      ),
+    sendWorkspaceWorkload: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceWorkload"),
+    cancelWorkspaceWorkload: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(
+        hostId,
+        commandId,
+        "cancelWorkspaceWorkload",
       ),
     startPrompt,
     subscribeReceive: relay.subscribeReceive,
