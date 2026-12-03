@@ -276,7 +276,7 @@ try {
   )).rows[0];
 
   const busyRuns: string[] = [];
-  let upgradingPeer: { artifact: InstalledHost; label: string; connection: Awaited<ReturnType<typeof startEnrolledHost>> } | undefined;
+  let firstPeerHost: { artifact: InstalledHost; label: string; connection: Awaited<ReturnType<typeof startEnrolledHost>> } | undefined;
   let pinnedWait: { page: Page; requestId: string; hostId: string } | undefined;
   const launchStatus = async (viewer: Page, requestId: string): Promise<unknown> => {
     const response = await viewer.request.get(`/api/task-launch-intents/${requestId}`, {
@@ -300,8 +300,7 @@ try {
       assert(peerLease);
       await approveInstalledHost(page, projectId, peerLease.host_id, origin);
       assigned.push({ label, hostId: peerLease.host_id });
-      if (index === 0 && values["previous-release-dir"])
-        upgradingPeer = { artifact: peer, label, connection };
+      if (index === 0) firstPeerHost = { artifact: peer, label, connection };
     }
     const ungranted = await seedUngrantedProjectTask(database, installed.fixture);
     for (const peer of assigned) {
@@ -341,6 +340,27 @@ try {
       });
     }
   }
+  const runningCommand = async (runId: string) => (await database.pool.query<{
+    id: string; execution_assignment_id: string; assignment_epoch: number; state: string;
+    process_outcome: string | null; quiescence: string | null;
+  }>(
+    `SELECT id, execution_assignment_id, assignment_epoch, state,
+       result->>'processOutcome' AS process_outcome, result->>'quiescence' AS quiescence
+     FROM execution_commands WHERE run_id=$1 AND kind='workspace.run'`, [runId],
+  )).rows;
+  const partitionedRun = firstPeerHost ? busyRuns[0] : undefined;
+  const beforePartition = firstPeerHost ? await readHostLease(firstPeerHost.artifact.hostKey) : undefined;
+  const acceptedBeforePartition = partitionedRun ? await runningCommand(partitionedRun) : [];
+  if (firstPeerHost && beforePartition) {
+    assert.equal(acceptedBeforePartition.length, 1);
+    assert.equal(acceptedBeforePartition[0].state, "accepted");
+    await stop(firstPeerHost.connection.connector);
+    const key = firstPeerHost.artifact.hostKey;
+    await expect.poll(() => readHostLease(key), { timeout: 15_000 }).toBeUndefined();
+    const offlineRow = settings.getByRole("row").filter({ hasText: firstPeerHost.label });
+    await expect(offlineRow.getByText("Offline", { exact: true })).toBeVisible();
+    await expect(offlineRow.getByText("Slots: 1 / 1", { exact: true })).toBeVisible();
+  }
   const { connectorEnvironment, connectorArgs } = await startEnrolledHost("Replica-owned supervisor", installed);
   const readLease = () => readHostLease(hostKey);
   await expect.poll(readLease, { timeout: 15_000 }).toBeDefined();
@@ -369,6 +389,19 @@ try {
   )).rows;
   assert.equal(busyOwners.length, busyRuns.length, "Both original hosts must remain busy when the third host finishes");
   assert(busyOwners.every((owner) => owner.execution_host_id !== lease.host_id));
+  let partitionRecoveryMode: "wss" | "httpsPoll" | undefined;
+  if (firstPeerHost && beforePartition && partitionedRun) {
+    const { artifact, connection } = firstPeerHost;
+    partitionRecoveryMode = values["previous-release-dir"] ? "wss" : "httpsPoll";
+    denyUpgrade = partitionRecoveryMode === "httpsPoll";
+    connection.connector = startConnector(connection.connectorArgs, connection.connectorEnvironment);
+    await expect.poll(() => readHostLease(artifact.hostKey), { timeout: 15_000 }).toMatchObject({
+      host_id: beforePartition.host_id, generation: String(BigInt(beforePartition.generation) + 1n),
+      boot_id: beforePartition.boot_id, store_id: beforePartition.store_id, mode: partitionRecoveryMode,
+    });
+    denyUpgrade = false;
+    assert.deepEqual(await runningCommand(partitionedRun), acceptedBeforePartition);
+  }
   const stopBusyRun = async (id: string): Promise<void> => {
     const stopped = await page.request.post(`/api/runs/${id}/stop`, { headers: { origin } });
     assert.equal(stopped.status(), 200, await stopped.text());
@@ -379,11 +412,14 @@ try {
     assert(matching);
     await stopBusyRun(matching.id);
     releasedSlotRunId = await verifyInstalledRun(pinnedWait.page, database, pinnedWait.requestId, pinnedWait.hostId);
+    await expect.poll(() => runningCommand(matching.id)).toEqual([
+      expect.objectContaining({ id: acceptedBeforePartition[0].id, state: "succeeded", process_outcome: "cancelled", quiescence: "proved" }),
+    ]);
     await pinnedWait.page.context().close();
   }
   let upgradedHost: Record<string, string> | undefined;
-  if (upgradingPeer && installed && projectId && releasedSlotRunId) {
-    const { artifact, label, connection } = upgradingPeer;
+  if (values["previous-release-dir"] && firstPeerHost && installed && projectId && releasedSlotRunId) {
+    const { artifact, label, connection } = firstPeerHost;
     const before = await readHostLease(artifact.hostKey);
     assert(before && connection.workloadProcess);
     assert.notEqual(artifact.manifest.buildId, installed.manifest.buildId);
@@ -470,6 +506,7 @@ try {
     tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true,
     controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
     ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
+    ...(partitionedRun ? { partitionedRun, retainedCommandId: acceptedBeforePartition[0].id, partitionRecoveryMode } : {}),
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   }));

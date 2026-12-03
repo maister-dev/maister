@@ -673,6 +673,8 @@ jobs:
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
             --release-dir /opt/maister-supervisor/current 2>&1 | tee stage-d-installed-run.log
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
+            --release-dir /opt/maister-supervisor/current --third-host 2>&1 | tee -a stage-d-installed-run.log
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
             --release-dir /opt/maister-supervisor/current --third-host \
             --previous-release-dir "$MAISTER_STAGE_D_PREVIOUS_RELEASE" 2>&1 | tee -a stage-d-installed-run.log
       - uses: actions/upload-artifact@v7.0.2
