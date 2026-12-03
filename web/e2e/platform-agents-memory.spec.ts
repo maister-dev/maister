@@ -1,53 +1,54 @@
 import { randomUUID } from "node:crypto";
 
-import { expect, test } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 
-async function seedMemoryVault(): Promise<{
-  slug: string;
-  agentId: string;
-  href: string;
-}> {
-  const projectId = randomUUID();
-  const slug = `vault-${projectId.slice(0, 8)}`;
-  const agentId = `fixture:${slug}`;
-  const href = `/projects/${slug}/agents/${encodeURIComponent(agentId)}?tab=memory`;
+type VaultLocation = Readonly<{ slug: string; agentId: string; href: string }>;
 
-  await withE2EDb(async (pool) => {
-    await pool.query(
-      "INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING",
-    );
-    await pool.query(
-      "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES ($1,$2,'Vault E2E',$3,$4)",
-      [
-        projectId,
-        slug,
-        `/tmp/${slug}`,
-        `MV${projectId.slice(0, 7).toUpperCase()}`,
-      ],
-    );
-    await pool.query(
-      `INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path)
+const test = base.extend<{ vaultLocation: VaultLocation }>({
+  vaultLocation: async ({}, provide) => {
+    const projectId = randomUUID();
+    const slug = `vault-${projectId.slice(0, 8)}`;
+    const agentId = `fixture:${slug}`;
+
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        "INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING",
+      );
+      await pool.query(
+        "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES ($1,$2,'Vault E2E',$3,$4)",
+        [
+          projectId,
+          slug,
+          `/tmp/${slug}`,
+          `MV${projectId.slice(0, 7).toUpperCase()}`,
+        ],
+      );
+      await pool.query(
+        `INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path)
        VALUES ($1,'fixture','v1','git','Vault keeper','Vault fixture','none','session','[]','read_only','/unused/keeper.md')`,
-      [agentId],
-    );
-    await pool.query(
-      "INSERT INTO agent_project_links(id,project_id,agent_id,memory_enabled) VALUES ($1,$2,$3,true)",
-      [randomUUID(), projectId, agentId],
-    );
-  });
-
-  return { slug, agentId, href };
-}
+        [agentId],
+      );
+      await pool.query(
+        "INSERT INTO agent_project_links(id,project_id,agent_id,memory_enabled) VALUES ($1,$2,$3,true)",
+        [randomUUID(), projectId, agentId],
+      );
+    });
+    await provide({
+      slug,
+      agentId,
+      href: `/projects/${slug}/agents/${encodeURIComponent(agentId)}?tab=memory`,
+    });
+  },
+});
 
 test("AV-17 edits Markdown through Memory and restores a revision on a narrow screen", async ({
   page,
   context,
   baseURL,
+  vaultLocation: { slug, agentId, href },
 }) => {
-  const { slug, agentId, href } = await seedMemoryVault();
-
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
   ]);
@@ -153,10 +154,9 @@ test("C13 keeps independent vault index pages across both Memory entries", async
   page,
   context,
   baseURL,
+  vaultLocation: { slug, agentId, href },
 }) => {
   test.slow();
-  const { slug, agentId, href } = await seedMemoryVault();
-
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
   ]);

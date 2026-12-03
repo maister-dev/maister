@@ -324,6 +324,7 @@ export type E2EFixtures = {
     prReopen: E2EProjectFixture;
     workbenchGit: E2EWorkbenchGitFixture;
     board: E2EProjectFixture;
+    productBoardDeferral: E2EProjectFixture;
     productArtifactReview: E2EProjectFixture;
     scratch: E2EProjectFixture;
     scratchDetail: { scratchRunId: string };

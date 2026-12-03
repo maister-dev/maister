@@ -3,10 +3,11 @@ import type { Locator, Page, Request } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { test } from "./_seed/isolated-admin";
 
 type HistoryFixture = {
   agentRunId: string;

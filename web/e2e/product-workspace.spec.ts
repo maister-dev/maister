@@ -341,7 +341,7 @@ test("PW-03 starts a task discussion with its project context and retains the dr
 test("PW-06 defers the native board until explicitly opened @product-browser", async ({
   page,
 }) => {
-  const { projectId, projectSlug } = loadFixtures().byKey.board;
+  const { projectId, projectSlug } = loadFixtures().byKey.productBoardDeferral;
   const invocation = invocationFromEnvironment();
 
   if (!invocation)
@@ -498,7 +498,7 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
       "Could not load the task board.",
     );
     await expect(
-      page.getByRole("heading", { name: "E2E Acceptance Board" }),
+      page.getByRole("heading", { name: "E2E Product Board Deferral" }),
     ).toBeVisible();
     expect(await readCount()).toBe(previous + 1);
     await panel.getByRole("button", { name: "Retry" }).click();
