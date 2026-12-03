@@ -212,6 +212,11 @@ function workloadRequest(request: JsonControl): {
   method?: "DELETE";
 } {
   switch (request.operation) {
+    case "reserveRuntimeObject":
+      return {
+        path: "/runtime-objects",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "sendWorkspacePreparation":
       return {
         path: "/v1/workspaces/prepare",

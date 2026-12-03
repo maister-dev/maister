@@ -22,16 +22,14 @@ import {
   readReply,
 } from "./execution-host-reads";
 
-type SessionControlKind =
+type FencedCommandKind =
+  | "runtime_object.reserve"
   | "session.cancel"
   | "session.create"
   | "session.delete"
   | "session.input"
   | "session.prompt";
-type SessionControlEnvelope<
-  Kind extends SessionControlKind,
-  Payload,
-> = Readonly<{
+type FencedCommandEnvelope<Kind extends FencedCommandKind, Payload> = Readonly<{
   command: Readonly<{ id: string; kind: Kind; issuedAt: string }>;
   fence: Readonly<{
     hostKey: string;
@@ -50,7 +48,7 @@ type StartPromptPayload = Readonly<{
   readOnlyTurn?: unknown;
 }>;
 
-function parseSessionControl<Kind extends SessionControlKind>(
+function parseFencedCommand<Kind extends FencedCommandKind>(
   value: unknown,
   kind: Kind,
 ) {
@@ -81,7 +79,7 @@ function parseSessionControl<Kind extends SessionControlKind>(
     typeof fence.runId !== "string" ||
     !/^[A-Za-z0-9_-]{1,128}$/u.test(fence.runId)
   ) {
-    throw new Error("Invalid execution-host session control envelope");
+    throw new Error("Invalid execution-host command envelope");
   }
   return {
     command: { kind, id: command.id, issuedAt: command.issuedAt },
@@ -100,8 +98,8 @@ function parseEmptySessionControl<
 >(
   value: unknown,
   kind: Kind,
-): SessionControlEnvelope<Kind, Record<string, never>> {
-  const envelope = parseSessionControl(value, kind);
+): FencedCommandEnvelope<Kind, Record<string, never>> {
+  const envelope = parseFencedCommand(value, kind);
   if (!exactRecord(envelope.payload, []))
     throw new Error("Invalid execution-host teardown payload");
   return { ...envelope, payload: {} };
@@ -109,8 +107,8 @@ function parseEmptySessionControl<
 
 function parseStartPrompt(
   value: unknown,
-): SessionControlEnvelope<"session.prompt", StartPromptPayload> {
-  const envelope = parseSessionControl(value, "session.prompt");
+): FencedCommandEnvelope<"session.prompt", StartPromptPayload> {
+  const envelope = parseFencedCommand(value, "session.prompt");
   const payload = envelope.payload;
   if (
     !payload ||
@@ -143,8 +141,8 @@ function parseStartPrompt(
 
 function parseSessionCreate(
   value: unknown,
-): SessionControlEnvelope<"session.create", Record<string, unknown>> {
-  const envelope = parseSessionControl(value, "session.create");
+): FencedCommandEnvelope<"session.create", Record<string, unknown>> {
+  const envelope = parseFencedCommand(value, "session.create");
   const payload = envelope.payload;
   if (
     !payload ||
@@ -214,34 +212,34 @@ type CancelPromptControl = Readonly<{
   operation: "cancelPrompt";
   arguments: [
     target: string,
-    envelope: SessionControlEnvelope<"session.cancel", Record<string, never>>,
+    envelope: FencedCommandEnvelope<"session.cancel", Record<string, never>>,
   ];
 }>;
 type DeleteSessionControl = Readonly<{
   operation: "deleteSession";
   arguments: [
     target: string,
-    envelope: SessionControlEnvelope<"session.delete", Record<string, never>>,
+    envelope: FencedCommandEnvelope<"session.delete", Record<string, never>>,
   ];
 }>;
 type StartPromptControl = Readonly<{
   operation: "startPrompt";
   arguments: [
     target: string,
-    envelope: SessionControlEnvelope<"session.prompt", StartPromptPayload>,
+    envelope: FencedCommandEnvelope<"session.prompt", StartPromptPayload>,
   ];
 }>;
 type CreateSessionControl = Readonly<{
   operation: "createSession";
   arguments: [
-    envelope: SessionControlEnvelope<"session.create", Record<string, unknown>>,
+    envelope: FencedCommandEnvelope<"session.create", Record<string, unknown>>,
   ];
 }>;
 type DeliverInputControl = Readonly<{
   operation: "deliverInput";
   arguments: [
     target: string,
-    envelope: SessionControlEnvelope<
+    envelope: FencedCommandEnvelope<
       "session.input",
       ExecutionHostPermissionInput
     >,
@@ -262,6 +260,13 @@ type PrepareWorkspaceControl = Readonly<{
 type MaterializeWorkspaceControl = Readonly<{
   operation: "sendWorkspaceMaterialization";
   arguments: [handle: string, request: WorkspaceMaterializeRequest];
+}>;
+
+type ReserveRuntimeObjectControl = Readonly<{
+  operation: "reserveRuntimeObject";
+  arguments: [
+    FencedCommandEnvelope<"runtime_object.reserve", Record<string, unknown>>,
+  ];
 }>;
 
 function parseWorkspaceCommand<
@@ -346,6 +351,7 @@ export const executionHostLedgerOperations = [
   "startPrompt",
   "sendWorkspacePreparation",
   "sendWorkspaceMaterialization",
+  "reserveRuntimeObject",
 ] as const;
 export type ExecutionHostLedgerOperation =
   (typeof executionHostLedgerOperations)[number];
@@ -361,6 +367,7 @@ export type ExecutionHostControl =
   | DeliverInputControl
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
+  | ReserveRuntimeObjectControl
   | StartPromptControl
   | ObjectDataCommand
   | RuntimeEventAckControl;
@@ -405,12 +412,39 @@ export function executionHostControlTimeoutMs(
   if (operation === "getWorkspaceDiff") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
+  if (operation === "reserveRuntimeObject") return 10_000;
   return 5_000;
 }
 
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "reserveRuntimeObject") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error(
+        "Invalid execution-host runtime object reservation arguments",
+      );
+    const envelope = parseFencedCommand(args[0], "runtime_object.reserve");
+    const declaration = envelope.payload;
+    if (
+      !declaration ||
+      typeof declaration !== "object" ||
+      Array.isArray(declaration) ||
+      !("objectId" in declaration) ||
+      typeof declaration.objectId !== "string" ||
+      !executionHostCommandIdPattern.test(declaration.objectId)
+    )
+      throw new Error("Invalid execution-host runtime object declaration");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [{ ...envelope, payload: { ...declaration } }],
+      },
+    };
+  }
   if (payload?.operation === "openRuntimeObjectContent")
     return {
       ...context,
@@ -509,7 +543,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   )
     throw new Error("Invalid execution-host session control arguments");
   if (payload.operation === "deliverInput") {
-    const envelope = parseSessionControl(args[1], "session.input");
+    const envelope = parseFencedCommand(args[1], "session.input");
     return {
       ...context,
       kind: "command",

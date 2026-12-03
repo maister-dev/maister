@@ -314,6 +314,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       objects: [{ objectId: randomUUID(), sha256: "a".repeat(64) }],
     };
     const materializationFrames: unknown[] = [];
+    const reservationId = randomUUID();
+    const reservation = {
+      ...materialization.objects[0],
+      kind: "capability_profile" as const,
+      logicalName: "workspace-inputs.json",
+      mimeType: "application/json",
+      sizeBytes: 100,
+      generation: 1,
+      retentionClass: "run" as const,
+    };
+    const reservationFrames: unknown[] = [];
     const cancellationId = randomUUID();
     const permissionCommandId = randomUUID();
     const promptId = randomUUID();
@@ -449,6 +460,28 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       if (request.url?.startsWith("/commands/")) {
         receiptReads++;
         response.end(JSON.stringify({ commandId, phase: "completed" }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/runtime-objects") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          reservationFrames.push(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          response.writeHead(201).end(
+            JSON.stringify({
+              ...reservation,
+              state: "pending",
+              sizeBytes: null,
+              sha256: null,
+              createdAt: new Date().toISOString(),
+              sealedAt: null,
+              expiresAt: null,
+              deletedAt: null,
+            }),
+          );
+        });
         return;
       }
       if (
@@ -1002,9 +1035,39 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         set execution_workspace_id=${materializedHandle}
         where id=${preparationAssignmentId}
       `);
-      await tx.update(workspaces)
+      await tx
+        .update(workspaces)
         .set({ executionWorkspaceId: materializedHandle })
         .where(eq(workspaces.id, workspaceId));
+      await tx.insert(executionRuntimeObjects).values({
+        id: reservation.objectId,
+        runId: prepareRunId,
+        executionHostId: receipt.hostId,
+        executionAssignmentId: preparationAssignmentId,
+        assignmentEpoch: 1,
+        kind: reservation.kind,
+        logicalName: reservation.logicalName,
+        mimeType: reservation.mimeType,
+        declaredSizeBytes: BigInt(reservation.sizeBytes),
+        declaredSha256: reservation.sha256,
+        generation: reservation.generation,
+        retentionClass: reservation.retentionClass,
+        state: "pending",
+      });
+      await tx.insert(executionCommands).values({
+        id: reservationId,
+        runId: prepareRunId,
+        executionAssignmentId: preparationAssignmentId,
+        executionHostId: receipt.hostId,
+        assignmentEpoch: 1,
+        kind: "runtime_object.reserve",
+        targetSessionId: reservation.objectId,
+        state: "delivering",
+        payload: reservation,
+        attempts: 1,
+        maxAttempts: 2,
+        createdAt,
+      });
       await tx.insert(executionCommands).values({
         id: materializeId,
         runId: prepareRunId,
@@ -1020,6 +1083,28 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         createdAt,
       });
     });
+    await expect(
+      requestingGateway.reserveRuntimeObject(receipt.hostId, reservationId),
+    ).resolves.toMatchObject({
+      objectId: reservation.objectId,
+      state: "pending",
+    });
+    expect(reservationFrames).toEqual([
+      {
+        command: {
+          id: reservationId,
+          kind: "runtime_object.reserve",
+          issuedAt: createdAt.toISOString(),
+        },
+        fence: {
+          hostKey,
+          assignmentId: preparationAssignmentId,
+          assignmentEpoch: 1,
+          runId: prepareRunId,
+        },
+        payload: reservation,
+      },
+    ]);
     await expect(
       requestingGateway.sendWorkspaceMaterialization(
         receipt.hostId,

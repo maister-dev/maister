@@ -10,6 +10,7 @@ import type {
   DeleteSessionOutcome,
   InputDeliveryResult,
   RuntimeObjectContentStream,
+  RuntimeObjectMetadata,
 } from "@/lib/execution-host/contracts";
 import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
 import type {
@@ -68,6 +69,7 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
+import { readRuntimeObjectMetadata } from "@/lib/execution-host/runtime-object-metadata";
 import {
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
@@ -114,6 +116,7 @@ const ledgerCommandKinds = {
   startPrompt: "session.prompt",
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
+  reserveRuntimeObject: "runtime_object.reserve",
 } as const;
 
 type PendingRead = {
@@ -619,6 +622,50 @@ export function createExecutionHostWssGateway(
         "The command has no admissible assignment on this host",
       );
     }
+    if (request.operation === "reserveRuntimeObject") {
+      const [declaration] = target
+        ? await db
+            .select()
+            .from(executionRuntimeObjects)
+            .where(
+              and(
+                eq(executionRuntimeObjects.id, target),
+                eq(executionRuntimeObjects.runId, owner.command.runId),
+                eq(executionRuntimeObjects.executionHostId, hostId),
+                eq(
+                  executionRuntimeObjects.executionAssignmentId,
+                  owner.command.executionAssignmentId,
+                ),
+                eq(
+                  executionRuntimeObjects.assignmentEpoch,
+                  owner.command.assignmentEpoch,
+                ),
+              ),
+            )
+        : [];
+      const payload = owner.command.payload;
+      const expiresAt =
+        typeof payload.expiresAt === "string"
+          ? Date.parse(payload.expiresAt)
+          : null;
+      if (
+        !declaration ||
+        payload.objectId !== target ||
+        declaration.generation !== payload.generation ||
+        declaration.declaredSha256 !== payload.sha256 ||
+        Number(declaration.declaredSizeBytes ?? -1n) !== payload.sizeBytes ||
+        declaration.kind !== payload.kind ||
+        declaration.logicalName !== payload.logicalName ||
+        declaration.mimeType !== payload.mimeType ||
+        declaration.retentionClass !== payload.retentionClass ||
+        (declaration.expiresAt?.getTime() ?? null) !== expiresAt ||
+        (declaration.state !== "pending" && declaration.state !== "available")
+      )
+        throw unavailable(
+          "execution_host_object_not_owned",
+          "The object reservation has no matching catalogue declaration",
+        );
+    }
     return { owner, target };
   }
 
@@ -703,6 +750,17 @@ export function createExecutionHostWssGateway(
       id: command.id,
       issuedAt: command.createdAt.toISOString(),
     };
+    if (request.operation === "reserveRuntimeObject")
+      return dispatchLocal(current, {
+        operation: request.operation,
+        arguments: [
+          {
+            command: { ...identity, kind: "runtime_object.reserve" },
+            fence,
+            payload: command.payload,
+          },
+        ],
+      });
     if (request.operation === "deliverInput") {
       return dispatchLocal(current, {
         operation: "deliverInput",
@@ -863,6 +921,32 @@ export function createExecutionHostWssGateway(
       "deleteSession",
       "invalid_session_delete_reply",
     );
+  }
+
+  async function reserveRuntimeObject(
+    hostId: string,
+    commandId: string,
+  ): Promise<RuntimeObjectMetadata> {
+    const { result, target } = await sendLedgerCommand(hostId, {
+      operation: "reserveRuntimeObject",
+      arguments: [commandId],
+    });
+    let metadata: RuntimeObjectMetadata;
+    try {
+      metadata = readRuntimeObjectMetadata(result.body);
+    } catch (error) {
+      throw unknownCommandOutcome("reserveRuntimeObject", "invalid_object_reservation_reply", error);
+    }
+    if (
+      result.status !== 201 ||
+      metadata.objectId !== target ||
+      (metadata.state !== "pending" && metadata.state !== "available")
+    )
+      throw unknownCommandOutcome(
+        "reserveRuntimeObject",
+        "invalid_object_reservation_reply",
+      );
+    return metadata;
   }
 
   async function startPrompt(
@@ -1196,6 +1280,7 @@ export function createExecutionHostWssGateway(
     openObject,
     cancelPrompt,
     deleteSession,
+    reserveRuntimeObject,
     createSession,
     deliverInput,
     sendWorkspacePreparation: (hostId: string, commandId: string) =>

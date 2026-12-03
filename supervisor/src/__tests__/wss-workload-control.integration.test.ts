@@ -20,7 +20,6 @@ import {
   cleanupRuntimeRoot,
   createEnvelope,
   envelope,
-  postJson,
   waitFor,
 } from "./_fixtures/boot-host";
 
@@ -73,6 +72,7 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
       "getCommandReceipt",
       "sendWorkspacePreparation",
       "sendWorkspaceMaterialization",
+      "reserveRuntimeObject",
       "getWorkspaceCommandReceipt",
       "getWorkspaceStatus",
       "getWorkspaceDiff",
@@ -231,20 +231,26 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     });
     const objectId = randomUUID();
     const sha256 = createHash("sha256").update(manifest).digest("hex");
-    const reserve = await postJson(
-      `${host.url}/runtime-objects`,
-      envelope("runtime_object.reserve", preparation.owner, {
-        objectId,
-        sha256,
-        kind: "capability_profile",
-        logicalName: "workspace-inputs.json",
-        mimeType: "application/json",
-        sizeBytes: Buffer.byteLength(manifest),
-        generation: 1,
-        retentionClass: "run",
-      }),
-    );
-    expect(reserve.status).toBe(201);
+    const reserve = envelope("runtime_object.reserve", preparation.owner, {
+      objectId,
+      sha256,
+      kind: "capability_profile",
+      logicalName: "workspace-inputs.json",
+      mimeType: "application/json",
+      sizeBytes: Buffer.byteLength(manifest),
+      generation: 1,
+      retentionClass: "run",
+    });
+    const reserveInput = {
+      operation: "reserveRuntimeObject",
+      arguments: [reserve],
+    };
+    const reserved = await invoke(reserveInput);
+    expect(reserved).toMatchObject({
+      status: 201,
+      body: { objectId, state: "pending" },
+    });
+    expect(await invoke(reserveInput)).toEqual(reserved);
     const upload = await fetch(
       `${host.url}/runtime-objects/${objectId}/content`,
       {
