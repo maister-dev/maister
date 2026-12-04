@@ -41,6 +41,7 @@ import {
 } from "@/lib/scheduler/jobs";
 import { durableWorkersHealth } from "@/lib/workers/health";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
+import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { InvalidKeysetCursorError, parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 
 const defaultLogger = pino({
@@ -344,12 +345,17 @@ export function readHostInventoryCursor(raw: string | string[] | undefined, user
   return cursor.data;
 }
 
-export async function readInventoryRevision(db: AdminStatusDb): Promise<string> {
-  const { rows: [value] } = await db.execute<{ revision: string }>(sql`
-    SELECT revision::text AS revision FROM execution_host_inventory_revision WHERE id='singleton'
+export async function readInventoryInvalidation(db: AdminStatusDb): Promise<Readonly<{ revision: string; presence: string }>> {
+  const { rows: [value] } = await db.execute<{ revision: string; presence: string }>(sql`
+    SELECT revision::text AS revision, (
+      SELECT md5(coalesce(jsonb_agg(host.id ORDER BY host.id)::text, '[]'))
+      FROM execution_hosts host
+      WHERE host.kind='outbound' AND host.retired_at IS NULL AND ${hasActiveDeliveryLease(db, sql`host.id`)}
+    ) AS presence
+    FROM execution_host_inventory_revision WHERE id='singleton'
   `);
   if (!value) throw new MaisterError("PRECONDITION", "Execution host inventory has no revision");
-  return value.revision;
+  return value;
 }
 
 export async function readAdminHostInventory(db: AdminStatusDb, userId: string | undefined, after?: HostPageCursor, limit = HOST_LIMIT): Promise<InventoryPage> {

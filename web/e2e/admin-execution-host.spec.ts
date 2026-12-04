@@ -395,8 +395,8 @@ test("a personal host owner offers and withdraws offline project access through 
   const label = `Personal supervisor ${hostId}`;
   const source = "https://git.example.test/stage-d/personal-offer.git";
   const renamedSource = "https://git.example.test/stage-d/personal-offer-v2.git";
-  const original = await withE2EDb(async (pool) => (await pool.query<{ name: string; repo_url: string | null }>(
-    "SELECT name,repo_url FROM projects WHERE id=$1", [project.projectId],
+  const original = await withE2EDb(async (pool) => (await pool.query<{ name: string; repo_url: string | null; main_branch: string }>(
+    "SELECT name,repo_url,main_branch FROM projects WHERE id=$1", [project.projectId],
   )).rows[0]);
   if (!original) throw new Error("Missing project fixture for personal execution host");
   const remoteNames = (await git(project.repoPath, "remote")).split("\n");
@@ -411,44 +411,55 @@ test("a personal host owner offers and withdraws offline project access through 
     await client.query("UPDATE projects SET repo_url=$1 WHERE id=$2", [source, project.projectId]);
   });
   const projectSettings = `/projects/${project.projectSlug}?tab=settings`;
+  const ownerPage = await page.context().newPage();
   async function selectProject(): Promise<void> {
-    const settings = page.getByRole("heading", { name: "Personal execution hosts" }).locator("..");
+    const settings = ownerPage.getByRole("heading", { name: "Personal execution hosts" }).locator("..");
     await settings.getByRole("button", { name: /\bProject$/u }).click();
-    await page.getByRole("option", { name: original.name, exact: true }).click();
+    await ownerPage.getByRole("option", { name: original.name, exact: true }).click();
   }
   try {
     await page.goto(projectSettings);
+    const hostSettings = page.getByRole("region", { name: "Execution hosts", exact: true });
     await expect(page.getByRole("button", { name: "Default placement" })).toBeVisible();
     await expect(page.getByText(label, { exact: true })).toHaveCount(0);
-    await page.goto("/settings");
+    await ownerPage.goto("/settings");
     await selectProject();
-    await page.getByRole("button", { name: "Offer to project" }).click();
-    await expect(page.getByRole("button", { name: "Withdraw offer" })).toBeVisible();
+    await ownerPage.getByRole("button", { name: "Offer to project" }).click();
+    await expect(ownerPage.getByRole("button", { name: "Withdraw offer" })).toBeVisible();
 
-    await page.goto(projectSettings);
     const row = page.getByRole("listitem").filter({ hasText: label });
-    await row.getByRole("button", { name: "Approve repository access" }).click();
+    await expect(hostSettings.getByText(source, { exact: true })).toBeVisible();
+    const approval = row.getByRole("button", { name: "Approve repository access" });
+    await approval.focus();
+    await approval.press("Enter");
     await expect(row.getByText("Approved · waiting for the supervisor to apply the binding", { exact: true })).toBeVisible();
     await git(project.repoPath, "remote", "set-url", "origin", renamedSource);
     await withStageDHostFixtureTransaction(async (client) => {
-      await client.query("UPDATE projects SET repo_url=$1 WHERE id=$2", [renamedSource, project.projectId]);
+      await client.query("UPDATE projects SET repo_url=$1, main_branch='supervisor-approved' WHERE id=$2", [renamedSource, project.projectId]);
     });
-    await page.reload();
     await expect(row.getByText("The repository changed and needs a new approval")).toBeVisible();
-    await row.getByRole("button", { name: "Approve current repository revision" }).click();
-    await expect(row.getByText("Approved · waiting for the supervisor to apply the binding", { exact: true })).toBeVisible();
+    await expect(hostSettings.getByText(renamedSource, { exact: true })).toBeVisible();
+    await expect(hostSettings.getByText("refs/heads/supervisor-approved", { exact: true })).toBeVisible();
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: page.url() }]);
+    await page.reload();
+    const russianSettings = page.getByRole("region", { name: "Хосты выполнения", exact: true });
+    await expect(russianSettings.getByText(renamedSource, { exact: true })).toBeVisible();
+    await expect(russianSettings.getByText("refs/heads/supervisor-approved", { exact: true })).toBeVisible();
+    const reapprove = row.getByRole("button", { name: "Одобрить текущую ревизию репозитория" });
+    await reapprove.focus();
+    await reapprove.press("Enter");
+    await expect(row.getByText("Доступ разрешён · ожидается подтверждение супервизора", { exact: true })).toBeVisible();
 
-    await page.goto("/settings");
-    await selectProject();
-    await page.getByRole("button", { name: "Withdraw offer" }).click();
-    await expect(page.getByText("The offer and its project access were withdrawn.")).toBeVisible();
-    await page.goto(projectSettings);
+    await ownerPage.getByRole("button", { name: "Withdraw offer" }).click();
+    await expect(ownerPage.getByText("The offer and its project access were withdrawn.")).toBeVisible();
     await expect(row).toHaveCount(0);
   } finally {
+    await ownerPage.close();
     if (originalOrigin) await git(project.repoPath, "remote", "set-url", "origin", originalOrigin);
     else await git(project.repoPath, "remote", "remove", "origin");
     await withStageDHostFixtureTransaction(async (client) => {
-      await client.query("UPDATE projects SET repo_url=$1 WHERE id=$2", [original.repo_url, project.projectId]);
+      await client.query("UPDATE projects SET repo_url=$1, main_branch=$2 WHERE id=$3",
+        [original.repo_url, original.main_branch, project.projectId]);
       await client.query("DELETE FROM execution_host_project_grants WHERE host_id=$1", [hostId]);
       await client.query("DELETE FROM execution_host_project_offers WHERE host_id=$1", [hostId]);
       await client.query("DELETE FROM execution_host_enrollments WHERE host_id=$1", [hostId]);
@@ -485,25 +496,29 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
   const page = await loginAs(browser, user);
 
   try {
+    const streamPath = "**/api/admin/execution-hosts/stream";
+    await page.route(streamPath, (route) => route.abort("failed"));
     const allowed = await page.goto("/admin/execution-host");
 
     expect(allowed?.status()).toBe(200);
     await expect(
       page.getByRole("heading", { name: "Execution host", level: 1 }),
     ).toBeVisible();
+    await expect(page.getByText("Live updates are disconnected. The last observed host information is shown.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Hosts" })).toBeVisible();
 
     await withE2EDb(async (pool) => {
       await pool.query("UPDATE users SET role = 'member' WHERE id = $1", [
         user.id,
       ]);
     });
-    const denied = await gotoAcrossRewrite(page, "/admin/execution-host");
-
-    expect(denied?.status()).toBe(403);
-    await expect(
-      page.getByRole("heading", { name: "Admin access required" }),
-    ).toBeVisible();
+    const denied = page.waitForResponse((response) => new URL(response.url()).pathname ===
+      "/api/admin/execution-hosts/stream" && response.status() === 403, { timeout: 15_000 });
+    await page.unroute(streamPath);
+    await page.getByRole("button", { name: "Reconnect inventory" }).click();
+    await denied;
     await expect(page.getByRole("heading", { name: "Hosts" })).toHaveCount(0);
+    expect((await page.request.get("/api/admin/execution-hosts?limit=1")).status()).toBe(403);
   } finally {
     await page.context().close();
     await withE2EDb(async (pool) => {

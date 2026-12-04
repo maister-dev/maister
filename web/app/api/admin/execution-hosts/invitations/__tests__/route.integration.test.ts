@@ -4,6 +4,7 @@ import type { ExecutionHostHello } from "../../../../../../../runtime/execution-
 import type { ExecutionHostRead } from "../../../../../../../runtime/execution-host-reads";
 import type { SupervisorRelease } from "../../../../../../../supervisor/src/release-manifest";
 import type { RuntimeEventWireEnvelope } from "@/lib/execution-host/runtime-events";
+import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionDeliveryHandover } from "../../../../../../../runtime/execution-host-http-proof";
 
 import { execFile } from "node:child_process";
@@ -63,6 +64,9 @@ import {
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
+import { mintAssignment } from "@/lib/execution-host/assignments";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -206,6 +210,46 @@ it("pages a scoped execution host inventory and closes its live projection on ad
     actorId = otherAdmin;
   }
 }, 15_000);
+
+it("IT-EDGE-HBI-02 invalidates quiet lease expiry without releasing the occupied slot", async () => {
+  const { GET: list } = await import("../../route");
+  const { GET: stream } = await import("../../stream/route");
+  actorId = randomUUID();
+  await database.pool.query("INSERT INTO users (id,email,role,account_status) VALUES ($1,$2,'admin','active')",
+    [actorId, `${actorId}@test.local`]);
+  const project = await seedProjectRow(database.db);
+  await database.db.update(projects).set({ repoUrl: "https://git.example.test/expiry.git" }).where(eq(projects.id, project.id));
+  const runnerId = randomUUID();
+  await database.db.insert(platformAcpRunners).values({
+    id: runnerId, adapter: "codex", capabilityAgent: "codex", model: "fixture", provider: { kind: "openai" },
+  });
+  const host = await seedReadyProjectSupervisor(database.db, { projectId: project.id, adminId: actorId, runnerId, slots: 1 });
+  const runId = await seedRun(database.db, { projectId: project.id, status: "Running" });
+  await database.db.transaction(async (tx) => {
+    await mintAssignment(tx, { runId, hostId: host.hostId, reason: "launch" });
+    expect(await reserveRunHostCapacity(tx as unknown as Db, runId)).toBeNull();
+  });
+  await database.pool.query("UPDATE execution_host_delivery SET expires_at=statement_timestamp()+interval '3 seconds' WHERE host_id=$1",
+    [host.hostId]);
+  const url = "https://maister.test/api/admin/execution-hosts";
+  const find = async () => (await (await list(new Request(`${url}?limit=100`))).json()).hosts
+    .find(({ id }: { id: string }) => id === host.hostId);
+  const open = await stream(new Request(`${url}/stream`, { signal: AbortSignal.timeout(7_000) }));
+  const reader = open.body?.getReader();
+  if (!reader) throw new Error("The inventory stream is unavailable");
+  try {
+    const before = await find();
+    expect(before).toMatchObject({ outbound: { connected: true, occupiedSlots: 1, observedAt: host.now.toISOString() } });
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toContain("executionHostInventoryChanged");
+    expect(decoder.decode((await reader.read()).value)).toContain("presence_changed");
+    expect(await find()).toMatchObject({ outbound: {
+      connected: false, occupiedSlots: 1, observedAt: before.outbound.observedAt, descriptor: before.outbound.descriptor,
+    } });
+  } finally {
+    await reader.cancel();
+  }
+}, 13_000);
 
 it("IT-HCH-02 recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
   const connector = await connectorFixtureEntry();
@@ -1449,6 +1493,10 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
         { kind: "pinned", executionHostId: receipt.hostId })).resolves.toMatchObject({ hostId: receipt.hostId });
     } finally {
       for (const [name, value] of priorDirectSettings) vi.stubEnv(name, value);
+      await database.db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx.execute(sql`DELETE FROM execution_hosts WHERE id=${directId}`);
+      });
     }
     // IT-EDGE-HPL-08 exercises named interactive demand with no task or default using that runner.
     const scratchRunnerId = `stage-d-scratch-${randomUUID()}`;

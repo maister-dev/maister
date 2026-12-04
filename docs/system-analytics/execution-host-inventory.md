@@ -20,6 +20,10 @@ Read the release manifest from the installed artifact and negotiate wire and cap
 
 The admin page now reads the authenticated descriptor and delivery lease next to the original registry row. The lease is connected while it is current, unexpired and backed by an active credential and owner. Last contact follows the newest manager, observation or lease timestamp. The descriptor keeps its own observation timestamp. Credential revocation retains both timestamps and the last observed descriptor. An active read-only transport shows that required Run operations are unavailable.
 
+A lease that expires without a database write invalidates the open inventory when its effective presence changes. The signal leaves the observed descriptor, last observation and occupied debits intact. Reconnection refreshes the authorized snapshot. A failed stream handshake triggers a scoped snapshot request, which removes privileged details on 401 or 403. A temporary network failure labels the retained inventory with its last-observed status.
+
+Project consent shows the credential-free Git locator, tracked ref and source revision before approval. A project with a manager-local or missing remote links to its Git settings. Approvals, removals and default policy writes compare one ETag that covers all project hosts. Signed paging binds the cursor to its project, viewer and settings or launch scope. The open settings panel follows project-scoped invalidations for offers, applied bindings and readiness.
+
 The displayed enrolled capacity uses the lower of the owner limit and any admin ceiling. Occupancy combines assignment reservations that still hold execution risk with provisional launch reservations. The signed connector reports the daemon environment and the private workload reports the execution environment. The existing direct registry version remains available for older supervisors. The admin page subscribes to authorized inventory revisions after rendering the first page. On reconnect it refetches current rows, and on administrator demotion it clears the inventory and closes the subscription.
 
 ## Expectations

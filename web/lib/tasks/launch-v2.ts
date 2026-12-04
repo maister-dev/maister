@@ -19,6 +19,7 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { eligibleDirectHostIds, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "@/lib/execution-host/project-host-cursor";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { assertScheduledTaskLaunchClaim, scheduledTaskLaunchWitness } from "@/lib/scheduled-launches/launch-authority";
@@ -214,7 +215,11 @@ export async function taskLaunchV2Preview(
 }
 
 /** Project-authorized labels for a launch picker. No credential or connection facts are exposed. */
-export async function projectEnrolledLaunchChoices(db: Db, project: PlacementProject) {
+export async function projectEnrolledLaunchChoices(
+  db: Db, project: Pick<PlacementProject, "id" | "executionHostSourceRevision">, actorId: string, url?: string,
+) {
+  const scope = { actorId, projectId: project.id, audience: "launch" as const };
+  const after = url ? readProjectHostCursor(url, scope) : undefined;
   const { rows } = await db.execute<{ id: string; displayName: string }>(sql`
     SELECT host.id, host.display_name AS "displayName"
     FROM execution_host_project_grants scope
@@ -228,9 +233,12 @@ export async function projectEnrolledLaunchChoices(db: Db, project: PlacementPro
       AND scope.revoked_at IS NULL AND host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
       AND (enrollment.owner_user_id IS NULL OR (owner.account_status = 'active'
         AND offer.revision IS NOT NULL AND offer.withdrawn_at IS NULL))
-    ORDER BY host.display_name, host.id LIMIT 100
+      ${after ? sql`AND (host.display_name, host.id) > (${after.displayName}, ${after.id})` : sql``}
+    ORDER BY host.display_name, host.id LIMIT ${projectHostPageLimit + 1}
   `);
-  return rows;
+  const hosts = rows.slice(0, projectHostPageLimit);
+  const last = hosts.at(-1);
+  return { hosts, nextCursor: last && rows.length > hosts.length ? signProjectHostCursor(scope, last) : null };
 }
 
 function storedPlacement(row: LaunchEnvelope): TaskLaunchPlacementPolicy {

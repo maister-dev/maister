@@ -56,3 +56,4 @@ components:
           enum:
             - cursor_expired
             - scope_changed
+            - presence_changed

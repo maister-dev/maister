@@ -1,6 +1,6 @@
-import { resolveProject } from "@/lib/api/project-route-helpers";
+import type { ProjectBindingRouteContext } from "./authority";
+
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
-import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -12,27 +12,19 @@ import {
   assertInteractiveLaunchOrigin,
   readInteractiveLaunchPreview,
 } from "@/lib/tasks/launch-http";
+import { projectBindingRouteAuthority } from "./authority";
 
-type Context = { params: Promise<{ slug: string }> };
 const route = "/api/projects/{slug}/settings/execution-host/v2";
-
-async function authority(params: Context["params"], request: Request) {
-  if (request.headers.has("authorization"))
-    throw new MaisterError("UNAUTHORIZED", "Session authorization is required");
-  const actor = await requireActiveSession();
-  const { slug } = await params;
-  const project = await resolveProject(slug);
-  return { projectId: project.id, actorId: actor.id };
-}
 
 export async function GET(
   request: Request,
-  { params }: Context,
+  { params }: ProjectBindingRouteContext,
 ): Promise<Response> {
   try {
     const { body, etag } = await getProjectBindingSettings(
       getDb(),
-      await authority(params, request),
+      await projectBindingRouteAuthority(params, request),
+      request.url,
     );
     const response = privateJson(body);
     response.headers.set("ETag", etag);
@@ -43,10 +35,10 @@ export async function GET(
 }
 export async function PATCH(
   request: Request,
-  { params }: Context,
+  { params }: ProjectBindingRouteContext,
 ): Promise<Response> {
   try {
-    const actor = await authority(params, request);
+    const actor = await projectBindingRouteAuthority(params, request);
     assertInteractiveLaunchOrigin(request);
     const mutation = projectBindingMutation.safeParse(
       await readInteractiveLaunchPreview(request),

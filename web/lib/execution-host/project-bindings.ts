@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ProjectDefaultRunnerReadiness } from "../../../runtime/execution-host-project-binding";
 
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -16,6 +16,7 @@ import {
 import {
   executionHostEnrollments,
   executionHostProjectGrants,
+  executionHosts,
   projects,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -25,6 +26,7 @@ import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { databaseNow } from "./enrollment/invitations";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { eligibleDirectHostIds } from "./project-preference";
+import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "./project-host-cursor";
 
 const log = pino({ name: "project-execution-host-bindings" });
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
@@ -182,7 +184,7 @@ function readProjectBindings(
     LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
     WHERE host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
       AND (enrollment.owner_user_id IS NULL OR (offer.revision IS NOT NULL AND owner.account_status = 'active'))
-    ORDER BY host.id
+    ORDER BY host.id COLLATE "C"
   `,
     )
     .then(({ rows }) => rows);
@@ -226,6 +228,7 @@ function projectBindingSettings(
   project: Project,
   rows: readonly HostBinding[],
   revisions: readonly BindingRevision[],
+  displayRows: readonly HostBinding[] = [],
 ) {
   const source = projectSource(project);
   const placement = project.executionHostAutoPlacement
@@ -248,7 +251,7 @@ function projectBindingSettings(
       row.applied_at,
     ]),
   });
-  const bindings = rows.slice(0, 100).map((row) => {
+  const bindings = displayRows.map((row) => {
     const state = row.grant_revision === null
         ? "offered"
         : row.binding_digest !==
@@ -269,8 +272,11 @@ function projectBindingSettings(
       defaultRunnerReadiness: bindingReadiness(row, state),
     };
   });
+  const sourceReason = !source.origin ? "portable_source_required" as const : !source.branch ? "invalid_source_branch" as const : null;
+  const sourceDetails = { repositoryId: source.repositoryId, sourceRevision: source.sourceRevision,
+    locator: source.origin ? source.locator : null, branch: source.branch, reason: sourceReason };
   return {
-    body: { placement, preferenceRevision, eligibilityRevision, bindings },
+    body: { placement, preferenceRevision, eligibilityRevision, bindings, source: sourceDetails },
     etag: `"${preferenceRevision}:${eligibilityRevision}"`,
   };
 }
@@ -278,6 +284,7 @@ function projectBindingSettings(
 export async function getProjectBindingSettings(
   db: Db,
   { projectId, actorId }: Authority,
+  url?: string,
 ) {
   return db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
@@ -289,13 +296,31 @@ export async function getProjectBindingSettings(
         "settings_revision_mismatch",
         "Project host settings changed",
       );
-    return projectBindingSettings(
-      project,
-      await readProjectBindings(tx, projectId),
-      await readBindingRevisions(tx, projectId),
-    );
+    const scope = { projectId, actorId, audience: "settings" as const };
+    const after = url ? readProjectHostCursor(url, scope) : undefined;
+    const rows = await readProjectBindings(tx, projectId);
+    const eligible = after ? rows.filter(({ host_id }) => host_id > after.id) : rows;
+    const page = eligible.slice(0, projectHostPageLimit);
+    const tail = page.at(-1);
+    const directIds = await eligibleDirectHostIds(tx, project.id);
+    const directHosts = directIds.length ? await tx.select({ id: executionHosts.id, displayName: executionHosts.displayName })
+      .from(executionHosts).where(inArray(executionHosts.id, [...directIds])).orderBy(executionHosts.id) : [];
+    const pin = rows.find(({ host_id }) => host_id === project.defaultExecutionHostId);
+    const settings = projectBindingSettings(project, rows, await readBindingRevisions(tx, projectId), page);
+    return {
+      etag: settings.etag,
+      body: {
+        ...settings.body, directHosts,
+        pinnedHostLabel: pin?.display_name ?? directHosts.find(({ id }) => id === project.defaultExecutionHostId)?.displayName ?? null,
+        nextCursor: tail && eligible.length > page.length ? signProjectHostCursor(scope, { id: tail.host_id }) : null,
+        viewRevision: workspaceEvidenceDigest({ authority: settings.etag, directHosts,
+          states: rows.map(({ host_id, display_name, runner_readiness }) => [host_id, display_name, runner_readiness]) }),
+      },
+    };
   }, { isolationLevel: "repeatable read" });
 }
+
+export type ProjectBindingSettings = Awaited<ReturnType<typeof getProjectBindingSettings>>["body"];
 
 async function setPlacement(
   tx: Transaction,

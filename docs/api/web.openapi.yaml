@@ -22339,6 +22339,39 @@ paths:
           description: launch_request_invalid; invalid bounded strict body.
         "500":
           description: Storage failure; no success or mutation is acknowledged.
+  /api/task-launch-intents/hosts:
+    get:
+      operationId: stageDTaskLaunchHostChoices
+      summary: Page the current project's approved supervisors for task launch
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: taskId
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 2048 }
+      responses:
+        "200":
+          description: Approved host identities and display labels for the authorized project
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hosts, nextCursor]
+                properties:
+                  hosts:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+                  nextCursor: { type: string, nullable: true }
+        "400":
+          description: Invalid or out-of-scope cursor
+        "404":
+          description: Task unavailable to the current reader
   /api/task-launch-intents/options:
     get:
       tags: [runs]
@@ -29839,7 +29872,15 @@ paths:
     get:
       operationId: stageDProjectHostSettings
       summary: Read project-scoped placement and binding revisions
-      description: Designed for Stage D. Requires current resource authority.
+      description: |
+        Requires current project editSettings authority. The signed cursor binds the page to its
+        project and reader. ETag covers mutation authority for the entire project and is identical
+        on every page of one revision. viewRevision also tracks display and readiness changes.
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 2048 }
+
       responses:
         "200":
           description: Project host settings
@@ -29853,7 +29894,31 @@ paths:
                   - preferenceRevision
                   - eligibilityRevision
                   - bindings
+                  - source
+                  - directHosts
+                  - pinnedHostLabel
+                  - nextCursor
+                  - viewRevision
                 properties:
+                  nextCursor: { type: string, nullable: true }
+                  pinnedHostLabel: { type: string, nullable: true }
+                  viewRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  directHosts:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+                  source:
+                    type: object
+                    additionalProperties: false
+                    required: [repositoryId, locator, branch, sourceRevision, reason]
+                    properties:
+                      repositoryId: { type: string }
+                      locator: { type: string, nullable: true, description: Approved Git locator with credentials excluded. }
+                      branch: { type: string, nullable: true }
+                      sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                      reason:
+                        type: string
+                        nullable: true
+                        enum: [null, portable_source_required, invalid_source_branch]
                   placement:
                     oneOf:
                       - oneOf:
@@ -29917,7 +29982,7 @@ paths:
                           type: string
                           nullable: true
                           description: Redacted readiness for the project's effective default runner. Null while the current repository binding is pending approval or application.
-                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, host_readiness_probe_unavailable]
+                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable]
           headers:
             ETag:
               schema:
@@ -30057,6 +30122,33 @@ paths:
                       type: string
                       pattern: ^(0|[1-9][0-9]{0,18})$
 
+  /api/projects/{slug}/settings/execution-host/v2/stream:
+    get:
+      operationId: stageDProjectHostSettingsStream
+      summary: Stream invalidations for the current project host settings
+      description: |
+        The session needs current project editSettings authority. The stream emits
+        projectHostSettingsChanged with the current viewRevision when applicable
+        repository, offer, binding, connection, or readiness state changes.
+        projectHostSettingsAccessEnded closes a stream after access is revoked.
+        Reload the authorized settings page for values and its mutation ETag.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200":
+          description: Project-scoped invalidation events
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/runs/{runId}/memory-context:
     get:
       tags: [runs]
@@ -59134,6 +59226,13 @@ components:
               type: string
               enum:
                 - anyEligible
+    ProjectExecutionHostChoice:
+      type: object
+      additionalProperties: false
+      required: [id, displayName]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 128 }
+        displayName: { type: string, minLength: 1, maxLength: 256 }
     TaskLaunchOptionsV2:
       type: object
       required: [taskId, taskRevision, settingsToken, placement]

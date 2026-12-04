@@ -454,7 +454,7 @@ async function readLaunchOptions(
           selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
         )
       : await requireProjectAction(project.id, "launchRun");
-  const enrolledChoices = await projectEnrolledLaunchChoices(client, project);
+  const { hosts: enrolledChoices, nextCursor: enrolledChoicesCursor } = await projectEnrolledLaunchChoices(client, project, user.id);
   const versioned = selection.placement !== undefined || await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
   const placement = versioned ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
   if (selection.branchCursor !== undefined && !placement && !versioned)
@@ -831,6 +831,7 @@ async function readLaunchOptions(
   const options = {
     ...launchPreview,
     ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
+    ...(enrolledChoicesCursor ? { enrolledChoicesCursor } : {}),
     enforcementRefusal,
     runnerSlots,
     consensusRunnerSlots,

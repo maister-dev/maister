@@ -8,8 +8,10 @@ import {
   executionHostProjectGrants,
   executionHosts,
   projects,
+  tasks,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { bindingDigest } from "@/lib/execution-host/project-bindings";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   addProjectMember,
@@ -19,7 +21,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 const auth = vi.hoisted(() => ({ userId: "" }));
 
@@ -38,6 +40,7 @@ beforeAll(async () => {
   });
   vi.stubEnv("DB_URL", database.databaseUrl);
   vi.stubEnv("AUTH_URL", "https://maister.test");
+  vi.stubEnv("AUTH_SECRET", randomUUID());
 });
 afterAll(async () => {
   await closeDb();
@@ -179,6 +182,9 @@ it("authorizes only the approved project source and rechecks the offer revision 
   const localOnly = await settings();
   const localOnlyTag = localOnly.headers.get("etag");
   if (!localOnlyTag) throw new Error("The local-only response has no revision");
+  const localJson = await localOnly.json();
+  expect(localJson.source).toMatchObject({ locator: null, reason: "portable_source_required" });
+  expect(JSON.stringify(localJson)).not.toContain("/private/web-only/repository");
   expect((await change(localOnlyTag, {
     ...requested,
     binding: { ...requested.binding, sourceRevision: "2" },
@@ -298,4 +304,76 @@ it("authorizes only the approved project source and rechecks the offer revision 
   if (!automaticTag) throw new Error("The automatic preference has no revision");
   expect((await change(automaticTag, { kind: "setPolicy", placement: { kind: "inherit" } })).status).toBe(200);
   expect((await readLegacy(new Request(legacyUrl), params)).status).toBe(200);
+});
+
+it("IT-EDGE-HBI-01 shows the approved source and reaches the 101st supervisor with a project-wide ETag", async () => {
+  const { GET, PATCH } = await import("../route");
+  const project = await seedProjectRow(database.db);
+  const original = await seedActiveUser(database.db);
+  const second = await seedActiveUser(database.db);
+  for (const userId of [original, second])
+    await addProjectMember(database.db, { projectId: project.id, userId, role: "owner" });
+  const locator = "git@git.example.test:team/execution.git";
+  await database.db.update(projects).set({ repoUrl: locator, mainBranch: "review/approved" }).where(eq(projects.id, project.id));
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.execute(sql`INSERT INTO execution_hosts (id, host_key, display_name, kind, transport)
+      SELECT 'stage-d-page-' || lpad(value::text,3,'0'), 'eh_stage_d_page_' || value,
+        'Supervisor ' || lpad(value::text,3,'0'), 'outbound', '{"kind":"outbound"}'
+      FROM generate_series(1,101) AS value`);
+    await tx.execute(sql`INSERT INTO execution_host_enrollments (host_id, instance_id, store_id)
+      SELECT id, 'pagination-fixture', gen_random_uuid() FROM execution_hosts WHERE id LIKE 'stage-d-page-%'`);
+  });
+  auth.userId = original;
+  const origin = "https://maister.test";
+  const url = `${origin}/api/projects/${project.slug}/settings/execution-host/v2`;
+  const context = { params: Promise.resolve({ slug: project.slug }) };
+  const initial = await GET(new Request(url), context);
+  const body = await initial.json();
+  expect(initial.status, JSON.stringify(body)).toBe(200);
+  expect(body.source).toMatchObject({ locator, branch: "refs/heads/review/approved", sourceRevision: expect.any(String), reason: null });
+  const nextUrl = `${url}?cursor=${encodeURIComponent(body.nextCursor)}`;
+  const pageTwo = await GET(new Request(nextUrl), context);
+  expect(pageTwo.status).toBe(200);
+  const currentTag = initial.headers.get("etag");
+  if (!currentTag) throw new Error("Missing project-wide ETag");
+  expect(pageTwo.headers.get("etag")).toBe(currentTag);
+  const found = (await pageTwo.json()).bindings.find(({ hostId }: { hostId: string }) => hostId === "stage-d-page-101");
+  expect(found).toMatchObject({ state: "offered" });
+  auth.userId = second;
+  expect((await GET(new Request(nextUrl), context)).status).toBe(400);
+  auth.userId = original;
+  const mutate = (tag: string, data: unknown) => PATCH(new Request(url, {
+    method: "PATCH", headers: { origin, "if-match": tag, "content-type": "application/json" }, body: JSON.stringify(data),
+  }), context);
+  expect((await mutate(currentTag, { kind: "approveBinding", binding: {
+    hostId: found.hostId, repositoryId: project.id, sourceRevision: body.source.sourceRevision,
+  } })).status).toBe(200);
+  const [sourceProject] = await database.db.select().from(projects).where(eq(projects.id, project.id));
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHostProjectGrants).values(Array.from({ length: 100 }, (_, index) => {
+      const hostId = `stage-d-page-${String(index + 1).padStart(3, "0")}`;
+      return { hostId, projectId: project.id, revision: 1n, approvedByUserId: original,
+        repositoryId: project.id, sourceRevision: body.source.sourceRevision, bindingDigest: bindingDigest(sourceProject, hostId, null) };
+    }));
+  });
+  const taskId = randomUUID();
+  await database.db.insert(tasks).values({ id: taskId, projectId: project.id,
+    title: "Launch with a paged pin", prompt: "Use the selected supervisor.", number: 1 });
+  const { GET: launchHosts } = await import("@/app/api/task-launch-intents/hosts/route");
+  const hostsUrl = `${origin}/api/task-launch-intents/hosts?taskId=${taskId}`;
+  const firstChoices = await (await launchHosts(new Request(hostsUrl))).json();
+  expect(firstChoices.hosts).toHaveLength(100);
+  const lastChoices = await launchHosts(new Request(`${hostsUrl}&cursor=${encodeURIComponent(firstChoices.nextCursor)}`));
+  expect(await lastChoices.json()).toEqual({ hosts: [{ id: found.hostId, displayName: "Supervisor 101" }], nextCursor: null });
+  expect((await launchHosts(new Request(`${hostsUrl}&cursor=${encodeURIComponent(body.nextCursor)}`))).status).toBe(400);
+  const pin = { kind: "setPolicy", placement: { kind: "pinned", executionHostId: found.hostId } };
+  expect((await mutate(currentTag, pin)).status).toBe(409);
+  const fresh = (await GET(new Request(nextUrl), context)).headers.get("etag");
+  if (!fresh) throw new Error("Missing refreshed ETag");
+  expect((await mutate(fresh, pin)).status).toBe(200);
+  const pinnedTag = (await GET(new Request(url), context)).headers.get("etag");
+  if (!pinnedTag) throw new Error("Missing saved placement ETag");
+  expect((await mutate(pinnedTag, { kind: "removeBinding", hostId: found.hostId, grantRevision: "1" })).status).toBe(200);
 });

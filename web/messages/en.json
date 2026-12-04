@@ -2043,6 +2043,18 @@
       "empty": "Enrolled instance hosts and personal hosts offered to this project appear here.",
       "requestFailed": "Could not load or change execution host settings.",
       "refreshRequired": "The settings changed. Review the current placement and bindings before retrying.",
+      "previousPage": "Previous supervisors",
+      "nextPage": "More supervisors",
+      "reload": "Reload execution hosts",
+      "liveUnavailable": "Live updates are disconnected. The last loaded settings are shown.",
+      "source": {
+        "locator": "Approved repository",
+        "branch": "Tracked ref",
+        "revision": "Source revision",
+        "portable_source_required": "Add a Git remote that the supervisor can reach to approve access.",
+        "invalid_source_branch": "Choose a valid tracked branch to approve access.",
+        "settings": "Open project Git settings"
+      },
       "readiness": {
         "ready": "Ready for the default runner",
         "host_disconnected": "Reconnect the supervisor to check readiness.",
@@ -2937,6 +2949,8 @@
       "host_transport_operations_unavailable": "The active transport is missing required Run operations.",
       "launch_runner_readiness_required": "Check runner readiness in the project’s execution host settings."
     },
+    "executionHostMore": "More supervisors",
+    "executionHostPageUnavailable": "Could not load more supervisors. Try again.",
     "stageDStatus": {
       "pendingSource": "Queued · waiting for repository verification",
       "accepted": "Queued · waiting for an eligible slot",
@@ -4876,6 +4890,8 @@
       "body": "Execution-host diagnostics contain platform-wide operational metadata.",
       "back": "Return to the desk"
     },
+    "inventoryDisconnected": "Live updates are disconnected. The last observed host information is shown.",
+    "inventoryReconnect": "Reconnect inventory",
     "panelUnavailable": "This panel could not be read. The other panels below are current.",
     "readiness": {
       "unknown": "Unknown",

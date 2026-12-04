@@ -156,6 +156,7 @@ type LaunchOptions = {
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle;
   enrolledChoices?: Array<{ id: string; displayName: string }>;
+  enrolledChoicesCursor?: string;
   primarySessionName?: string;
   launchability: {
     launchable: boolean;
@@ -798,6 +799,12 @@ function LaunchPopoverContent({
   }, [scheduledLocalTime, scheduleDisambiguation, scheduleTimezone]);
   const [error, setError] = useState<string | null>(null);
   const [options, setOptions] = useState<LaunchOptions | null>(null);
+  const [extraHosts, setExtraHosts] = useState<{
+    hosts: NonNullable<LaunchOptions["enrolledChoices"]>; nextCursor: string | null;
+  } | null>(null);
+  const [loadingHosts, setLoadingHosts] = useState(false);
+  const hostPageRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => hostPageRequest.current?.abort(), []);
   const [authorizedPublication, setAuthorizedPublication] = useState<
     string | null
   >(null);
@@ -820,6 +827,9 @@ function LaunchPopoverContent({
     useState<FlowRunnerDraft | null>(null);
   const draftKey = flowRunnerDraft ? JSON.stringify(flowRunnerDraft) : "";
   const closeLaunch = (): void => {
+    hostPageRequest.current?.abort();
+    setExtraHosts(null);
+    setLoadingHosts(false);
     setFlowRunnerDraft(null);
     setBindingChoices({});
     setBindingFeedback({});
@@ -1598,7 +1608,34 @@ function LaunchPopoverContent({
   const defaultHost = options?.executionHostOptions?.hosts.find(
     ({ id }) => id === options.executionHostOptions?.defaultExecutionHostId,
   );
-  const enrolledChoices = options?.enrolledChoices ?? [];
+  const enrolledChoices = [...new Map([...(options?.enrolledChoices ?? []), ...(extraHosts?.hosts ?? [])]
+    .map((host) => [host.id, host])).values()];
+  const moreHostCursor = extraHosts ? extraHosts.nextCursor : options?.enrolledChoicesCursor;
+  async function loadMoreHosts(): Promise<void> {
+    if (!moreHostCursor || loadingHosts) return;
+    const controller = new AbortController();
+    hostPageRequest.current = controller;
+    setLoadingHosts(true);
+    setError(null);
+    try {
+      const query = new URLSearchParams({ taskId, cursor: moreHostCursor });
+      const response = await fetch(`/api/task-launch-intents/hosts?${query}`, { signal: controller.signal, cache: "no-store" });
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status)) {
+          setExtraHosts(null);
+          setOptions(null);
+        }
+        throw new Error("Supervisor choices could not be refreshed");
+      }
+      const page: NonNullable<typeof extraHosts> = await response.json();
+      if (!controller.signal.aborted)
+        setExtraHosts((current) => ({ hosts: [...(current?.hosts ?? []), ...page.hosts], nextCursor: page.nextCursor }));
+    } catch {
+      if (!controller.signal.aborted) setError(t("executionHostPageUnavailable"));
+    } finally {
+      if (!controller.signal.aborted) setLoadingHosts(false);
+    }
+  }
   const hostOptions: Array<SelectOption<string>> = options?.executionHostOptions || options?.placementV2 || enrolledChoices.length
     ? [
         {
@@ -2030,6 +2067,8 @@ function LaunchPopoverContent({
                       );
                     }}
                   />
+                  {moreHostCursor ? <Button type="button" size="sm" variant="secondary" disabled={busy || loadingHosts}
+                    onClick={() => void loadMoreHosts()}>{t("executionHostMore")}</Button> : null}
                 </div>
               ) : null}
               <div className="flex flex-col gap-1">
