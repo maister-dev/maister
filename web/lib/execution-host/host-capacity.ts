@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
-import { and, eq, sql, type SQLWrapper } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -16,9 +16,7 @@ import { HOST_PRESSURED_REASON } from "./host-pressure";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
-import { occupiesExecutionHostSlot, retainedExecutionRisk } from "./host-capacity-evidence";
-
-export { occupiesExecutionHostSlot } from "./host-capacity-evidence";
+import { reservedHostOccupancy, retainedExecutionRisk } from "./host-capacity-evidence";
 
 const log = pino({ name: "execution-host-capacity" });
 
@@ -32,16 +30,6 @@ export function usesHostCapacityReservations(): boolean {
   const primary = configuredSelectedExecutionEndpoint();
   return !!primary && (primary.maxConcurrentRuns !== undefined ||
     primary.draining === true || configuredAdditionalExecutionEndpoints().length !== 0);
-}
-
-function reservedHostOccupancy(hostId: string | SQLWrapper) {
-  return sql`(
-    (SELECT count(*) FROM ${executionHostSlotReservations}
-     JOIN ${executionAssignments} ON ${executionAssignments.id} = ${executionHostSlotReservations.assignmentId}
-     WHERE ${executionAssignments.executionHostId} = ${hostId} AND ${occupiesExecutionHostSlot()})
-    + (SELECT count(*) FROM ${taskLaunchHostReservations}
-       WHERE ${taskLaunchHostReservations.hostId} = ${hostId} AND ${taskLaunchHostReservations.state} = 'provisional')
-  )`;
 }
 
 /** Rank fresh pins before the bounded scheduling window using the same debit

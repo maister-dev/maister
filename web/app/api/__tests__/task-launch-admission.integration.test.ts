@@ -16,12 +16,14 @@ import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replac
 import { executionHosts, platformAcpRunners, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { git } from "@/test-support/git-fixture";
 import { updateTask } from "@/lib/services/tasks";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import * as worktree from "@/lib/worktree";
 import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { mintPlacement } from "@/lib/execution-host/placement";
 import { dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
@@ -125,6 +127,17 @@ async function body() {
     expectedSettingsToken: await taskLaunchSettingsToken(database.db, taskId),
   };
 }
+
+async function healthyDirectCapabilities(host: typeof executionHosts.$inferSelect) {
+  const [runner] = await database.db.select().from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, fixture.runnerId));
+  return {
+    ...host.capabilities,
+    workspaceProtocol: [1],
+    directProjectRunners: { checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) } },
+  };
+}
+
 function request(
   payload: unknown,
   key = randomUUID(),
@@ -298,10 +311,24 @@ it("IT-HPL-02 promotes one pending source witness and serializes two claims agai
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
-    await database.db.update(executionHosts).set({ capabilities: { ...host.capabilities, workspaceProtocol: [1] } })
+    const capabilities = await healthyDirectCapabilities(host);
+    await database.db.update(executionHosts).set({ capabilities })
       .where(eq(executionHosts.id, fixtureHostId));
     setDefaultTransportForTests({
       ...fixtureTransport,
+      diagnostics: async () => ({
+        kind: "ready", diagnostics: {
+          status: "ready", version: "fixture", checkedAt: new Date().toISOString(), envRefs: [],
+          adapters: [{
+            id: "codex", binary: "codex", source: "path", path: null, available: true, version: null, error: null,
+            smoke: {
+              status: "ok", reason: null, checkedAt: null, protocolVersion: null,
+              readOnlySession: { status: "not_required", reason: null, checkedAt: null, protocolVersion: null, probeVersion: null, staleReason: null },
+              capabilityEnforcement: { status: "pending", reason: null, checkedAt: null, protocolVersion: null },
+            },
+          }],
+        },
+      }),
       capabilities: async () => ({ ...readyExecutionHostCapabilities(), workspaceProtocol: [1] }),
       resolveWorkspaceRevision: async (repositoryId, ref) => {
         expect(repositoryId).toBe(fixture.projectId);
@@ -402,7 +429,8 @@ it("IT-HPL-02 promotes one pending source witness and serializes two claims agai
     const busy = await seedRun(database.db, { projectId: fixture.projectId, runKind: "flow", status: "Running" });
     await db.transaction(async (tx) => {
       await takeSchedulerLock(tx);
-      await mintPlacement(tx, { runId: busy, reason: "launch", host });
+      await mintPlacement(tx, { runId: busy, reason: "launch", host: { ...host, capabilities } });
+      expect(await reserveRunHostCapacity(tx, busy)).toBeNull();
     });
     await reconcilePendingTaskLaunchSources(database.db);
     const fresh = await claimTaskLaunchIntent(database.db, successor.requestId);
@@ -505,7 +533,7 @@ it("uses the original fixed allocation when an Auto schedule becomes eligible fo
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "10");
-    await db.update(executionHosts).set({ capabilities: { ...host.capabilities, workspaceProtocol: [1] } })
+    await db.update(executionHosts).set({ capabilities: await healthyDirectCapabilities(host) })
       .where(eq(executionHosts.id, fixtureHostId));
     setDefaultTransportForTests({
       ...fixtureTransport,

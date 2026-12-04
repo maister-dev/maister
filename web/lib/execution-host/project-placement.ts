@@ -20,7 +20,7 @@ import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-so
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
-import { occupiesExecutionHostSlot } from "./host-capacity";
+import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { executionProfileDigest } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
@@ -53,25 +53,23 @@ export function effectiveTaskLaunchHostId(intent: Pick<Intent, "preparationIdent
 
 async function occupancy(db: Db, hostId: string, exceptIntentId: string | undefined, firstEffect?: Reservation): Promise<{ occupied: number; lastAssigned: number }> {
   const assignmentOrder = firstEffect ? sql`
-    AND ${executionAssignments.runId} <> ${firstEffect.runId}
+    ${executionAssignments.runId} <> ${firstEffect.runId}
     AND NOT EXISTS (SELECT 1 FROM task_launch_host_reservations pending
       WHERE pending.run_id = ${executionAssignments.runId} AND pending.state = 'transferred'
         AND (pending.reserved_at, pending.intent_id) > (${firstEffect.reservedAt}, ${firstEffect.intentId})
         AND NOT EXISTS (SELECT 1 FROM execution_commands started
           WHERE started.run_id = pending.run_id AND started.attempts > 0
             AND started.kind IN ('workspace.prepare','workspace.materialize','workspace.run','session.create','session.prompt')))
-  ` : sql``;
+  ` : sql`true`;
   const provisionalOrder = firstEffect
     ? sql`AND (${taskLaunchHostReservations.reservedAt}, ${taskLaunchHostReservations.intentId}) < (${firstEffect.reservedAt}, ${firstEffect.intentId})`
     : sql``;
   const otherIntent = exceptIntentId ? sql`AND ${taskLaunchHostReservations.intentId} <> ${exceptIntentId}` : sql``;
   const { rows: [current] } = await db.execute<{ occupied: number; last_assigned: string }>(sql`
-    SELECT ((SELECT count(*) FROM ${executionAssignments}
-        WHERE ${executionAssignments.executionHostId} = ${hostId} AND ${occupiesExecutionHostSlot()} ${assignmentOrder}) +
-      (SELECT count(*) FROM ${taskLaunchHostReservations}
-        WHERE ${taskLaunchHostReservations.hostId} = ${hostId}
-          AND ${taskLaunchHostReservations.state} = 'provisional'
-          ${otherIntent} ${provisionalOrder}))::int AS occupied,
+    SELECT ${reservedHostOccupancy(hostId, {
+      assignment: assignmentOrder,
+      provisional: sql`true ${otherIntent} ${provisionalOrder}`,
+    })}::int AS occupied,
       coalesce((SELECT extract(epoch FROM max(${taskLaunchHostReservations.reservedAt}))
         FROM ${taskLaunchHostReservations} WHERE ${taskLaunchHostReservations.hostId} = ${hostId}), 0)::text AS last_assigned
   `);

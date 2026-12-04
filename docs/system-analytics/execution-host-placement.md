@@ -36,6 +36,8 @@ The launch worker also discovers parked Runs with a durable resume request when 
 
 Interactive Flow recovery, parked Agent answers and Scratch continuation resolve the current Run's last assignment before claiming a new epoch. The claim checks the current owner again inside its transaction. A Run with a recorded owner stays on that supervisor through changes to project defaults, host pressure, and a temporary loss of connectivity. Only a legacy Run with no assignment and no retained workspace owner can adopt the direct default.
 
+Placement, recovery and inventory count occupied assignment debits and provisional reservations. An untouched predecessor Pending assignment without a debit consumes zero physical slots. An unresolved accepted effect retains its debit until there is positive retirement evidence. The scheduler filters blocked owners before taking its bounded Pending and answered-idle candidate windows. It rechecks the available slot inside the claim. A conversion also checks retained execution evidence from predecessors that predate slot recording.
+
 Permanent-loss recording requires an active administrator, the last authenticated boot of the enrolled store, an expired or closed delivery generation and an operator isolation reference. It fences renewed delivery before adjudicating the Runs and pre-Run reservations whose recorded owner was lost. The loss record, native receipts, retained workspaces and unresolved occupancy remain available for reconciliation.
 
 Both pools compare priority and admission class for the last free slot. A

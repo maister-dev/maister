@@ -1059,6 +1059,31 @@ export async function promoteNextPending(
       );
     }
 
+    // Apply host occupancy before the bounded continuation window. A continuation
+    // already carrying its active debit can still use that slot.
+    const fullHosts = await readFullyReservedHosts(tx);
+    const retainedOwnerCanRun = sql<boolean>`NOT EXISTS (
+      SELECT 1 FROM execution_assignments retained
+      JOIN execution_hosts owner ON owner.id = retained.execution_host_id
+      WHERE retained.id = (
+        SELECT latest.id FROM execution_assignments latest
+        WHERE latest.run_id = ${runs.id} ORDER BY latest.epoch DESC LIMIT 1
+      ) AND (
+        owner.retired_at IS NOT NULL
+        OR (owner.kind = 'outbound' AND NOT ${hasActiveDeliveryLease(tx, sql`owner.id`)})
+        OR (
+          (owner.id = ANY(${sql.param(fullHosts)}::text[]) OR EXISTS (
+            SELECT 1 FROM execution_host_enrollments enrollment
+            WHERE enrollment.host_id = owner.id AND enrollment.drain_requested_at IS NOT NULL
+          ) OR EXISTS (
+            SELECT 1 FROM execution_host_pressure pressure WHERE pressure.execution_host_id = owner.id
+          ))
+          AND NOT (retained.state = 'active' AND EXISTS (
+            SELECT 1 FROM execution_host_slot_reservations slot WHERE slot.assignment_id = retained.id
+          ))
+        )
+      )
+    )`;
     async function readContinuations(targetPool: SchedulerPool, poolCap: number): Promise<AdmissionCandidate[]> {
       // C1 — Pending runs in the pool. LEFT JOIN tasks for the LIVE priority (a run
       // with no task → normal weight). workspace_mode + root_run_id feed the
@@ -1094,7 +1119,7 @@ export async function promoteNextPending(
         })
         .from(runs)
         .leftJoin(tasks, eq(runs.taskId, tasks.id))
-        .where(pendingContinuationAvailable(tx, targetPool))
+        .where(and(pendingContinuationAvailable(tx, targetPool), retainedOwnerCanRun))
         .orderBy(...pendingContinuationOrder())
         .limit(Math.max(1, poolCap));
 
@@ -1130,6 +1155,7 @@ export async function promoteNextPending(
             inArray(runs.runKind, POOL_RUN_KINDS[targetPool]),
             sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
             queuedRunHasAvailableSlots(),
+            retainedOwnerCanRun,
           ),
         )
         .orderBy(
@@ -1175,7 +1201,6 @@ export async function promoteNextPending(
     // is claimed only for the selected candidate; Git remains outside this transaction.
     const reservedC2 = await countOutstandingC2Claims(tx);
     const selfPreparation = sql`CASE WHEN ${taskLaunchIntents.state} IN ('preparing','run_bound') AND ${taskLaunchIntents.preparationIdentity} IS NOT NULL THEN 1 ELSE 0 END`;
-    const fullHosts = await readFullyReservedHosts(tx);
     const pinnedHost = sql`coalesce(${taskLaunchIntents.effectiveExecutionHostId},
       (SELECT request.policy_host_id FROM task_launch_requests request WHERE request.id=${taskLaunchIntents.id}))`;
     const fullPinOrder = sql`CASE WHEN ${taskLaunchIntents.preparationIdentity} IS NULL

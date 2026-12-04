@@ -1,8 +1,8 @@
 import "server-only";
 
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 
-import { executionAssignments } from "@/lib/db/schema";
+import { executionAssignments, executionHostSlotReservations, taskLaunchHostReservations } from "@/lib/db/schema";
 
 // A manager transition alone cannot prove that an accepted child has stopped.
 export function retainedExecutionRisk(assignmentId: typeof executionAssignments.id) {
@@ -30,6 +30,22 @@ export function retainedExecutionRisk(assignmentId: typeof executionAssignments.
   )`;
 }
 
-export function occupiesExecutionHostSlot() {
+function occupiesExecutionHostSlot() {
   return sql`(${executionAssignments.state} = 'active' OR ${retainedExecutionRisk(executionAssignments.id)})`;
+}
+
+/** Pending predecessor assignments have no debit until they enter admission. */
+export function reservedHostOccupancy(hostId: string | SQLWrapper, filter?: Readonly<{
+  assignment: SQLWrapper;
+  provisional: SQLWrapper;
+}>) {
+  return sql`(
+    (SELECT count(*) FROM ${executionHostSlotReservations}
+     JOIN ${executionAssignments} ON ${executionAssignments.id} = ${executionHostSlotReservations.assignmentId}
+     WHERE ${executionAssignments.executionHostId} = ${hostId} AND ${occupiesExecutionHostSlot()}
+       AND (${filter?.assignment ?? sql`true`}))
+    + (SELECT count(*) FROM ${taskLaunchHostReservations}
+       WHERE ${taskLaunchHostReservations.hostId} = ${hostId} AND ${taskLaunchHostReservations.state} = 'provisional'
+         AND (${filter?.provisional ?? sql`true`}))
+  )`;
 }

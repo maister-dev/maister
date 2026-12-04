@@ -5,10 +5,10 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq, sql } from "drizzle-orm";
 
-import { executionAssignments, executionEventStreams, executionHosts, taskLaunchHostReservations } from "@/lib/db/schema";
+import { executionAssignments, executionEventStreams, executionHosts } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
-import { occupiesExecutionHostSlot } from "../host-capacity-evidence";
+import { reservedHostOccupancy, retainedExecutionRisk } from "../host-capacity-evidence";
 import { configuredExecutionEndpointForHost } from "../selected-endpoint";
 
 /** A drained route and an acknowledged frontier are prerequisites to transferring its identity. */
@@ -22,12 +22,9 @@ export async function lockConvertibleDirectHost(db: Db, conversion: DirectHostCo
       details: { reason: "direct_host_not_drained" },
     });
   const { rows: [evidence] } = await db.execute<{ unsettled: boolean }>(sql`
-    SELECT EXISTS (
+    SELECT ${reservedHostOccupancy(host.id)} > 0 OR EXISTS (
       SELECT 1 FROM ${executionAssignments} WHERE ${executionAssignments.executionHostId}=${host.id}
-        AND ${occupiesExecutionHostSlot()}
-    ) OR EXISTS (
-      SELECT 1 FROM ${taskLaunchHostReservations} WHERE ${taskLaunchHostReservations.hostId}=${host.id}
-        AND ${taskLaunchHostReservations.state}='provisional'
+        AND ${retainedExecutionRisk(executionAssignments.id)}
     ) AS unsettled
   `);
   if (evidence.unsettled)

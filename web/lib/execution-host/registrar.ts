@@ -5,7 +5,7 @@ import type { HostCapabilities } from "./hosts";
 import type { AdditionalExecutionEndpoint, SelectedExecutionEndpoint } from "./selected-endpoint";
 
 import pino, { type Logger } from "pino";
-import { and, eq, isNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import {
   countLiveAssignmentsForHost,
@@ -25,7 +25,7 @@ import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { EXECUTION_HOST_PERMANENTLY_LOST, HOST_IDENTITY_MISMATCH_REASON } from "./types";
 
 import { getDb } from "@/lib/db/client";
-import { executionHosts, platformAcpRunners, projects } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
@@ -131,10 +131,6 @@ async function observeDirectProjectRunners(
   now: Date,
   timeoutMs?: number,
 ): Promise<HostCapabilities["directProjectRunners"]> {
-  const [auto] = await db.select({ id: projects.id }).from(projects)
-    .where(and(eq(projects.executionHostAutoPlacement, true), isNull(projects.archivedAt))).limit(1);
-  if (!auto) return;
-
   const diagnostic = await transport.diagnostics({ timeoutMs });
   if (diagnostic.kind !== "ready") return;
   const runners = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.enabled, true));

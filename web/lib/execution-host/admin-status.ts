@@ -40,7 +40,7 @@ import {
   TERMINAL_SCHEDULER_JOB_RUN_STATUSES,
 } from "@/lib/scheduler/jobs";
 import { durableWorkersHealth } from "@/lib/workers/health";
-import { occupiesExecutionHostSlot } from "./host-capacity";
+import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { InvalidKeysetCursorError, parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 
 const defaultLogger = pino({
@@ -278,12 +278,7 @@ async function listHosts(db: AdminStatusDb, limit: number, after?: HostPageCurso
           AND grant_row.source_revision = project.execution_host_source_revision::text
         WHERE readiness.host_id = h.id AND readiness.reason IS NULL
           AND readiness.observation_id = o.observation_id AND readiness.expires_at > statement_timestamp())::int AS ready_projects,
-      CASE WHEN e.host_id IS NOT NULL THEN (
-        (SELECT count(*) FROM execution_host_slot_reservations s
-          JOIN execution_assignments ON execution_assignments.id = s.assignment_id
-          WHERE execution_assignments.execution_host_id = h.id AND ${occupiesExecutionHostSlot()})
-        + (SELECT count(*) FROM task_launch_host_reservations p WHERE p.host_id = h.id AND p.state = 'provisional')
-      )::integer END AS occupied_slots
+      CASE WHEN e.host_id IS NOT NULL THEN ${reservedHostOccupancy(sql`h.id`)}::integer END AS occupied_slots
     FROM execution_hosts h
     LEFT JOIN execution_host_observations o ON o.host_id = h.id
     LEFT JOIN execution_host_enrollments e ON e.host_id = h.id
