@@ -189,7 +189,16 @@ jobs:
       - name: Scoped package delivery and Inbox continuation
         run: pnpm --filter maister-web test:e2e:studio-catalog
       - name: Structured Ask Run and Inbox compatibility
+        id: structured_ask
         run: pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
+      - name: Preserve failed Structured Ask browser diagnostics
+        if: failure() && steps.structured_ask.outcome == 'failure'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: structured-ask-browser-diagnostics
+          path: |
+            web/test-results/**/error-context.md
+            web/test-results/**/trace.zip
       - name: Static artifact review in Chromium and Firefox
         run: >-
           pnpm --filter maister-web test:e2e --config playwright.product.config.ts

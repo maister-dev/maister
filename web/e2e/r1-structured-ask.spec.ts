@@ -226,8 +226,21 @@ for (const locale of ["en", "ru"] as const) {
       await expect(card.getByRole("button", { name: /Russian/ })).toBeVisible();
       expect(taskTitle).toBeTruthy();
       const taskSearch = card.getByRole("combobox", { name: "Related task" });
+      const taskLookupPath = `/api/runs/${runId}/hitl/${questionId}/lookup/task`;
+      const [taskResults] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url());
 
-      await taskSearch.fill(taskTitle);
+          return (
+            url.pathname === taskLookupPath &&
+            url.searchParams.get("q") === taskTitle
+          );
+        }),
+        taskSearch.fill(taskTitle),
+      ]);
+
+      expect(taskResults.status()).toBe(200);
+      await expect(taskSearch).toHaveAttribute("aria-expanded", "true");
       await page.getByRole("option", { name: taskTitle, exact: true }).click();
       const chosenTask = (view: typeof card) =>
         view.getByRole("button").filter({ hasText: taskTitle });
