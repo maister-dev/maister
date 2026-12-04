@@ -47,6 +47,9 @@ const ensureLocalExecutionDataPlaneMock = vi.hoisted(() => vi.fn());
 const collectExecutionEventLagMock = vi.hoisted(() => vi.fn());
 const platformStatusMock = vi.hoisted(() => vi.fn());
 const executionCommandReconcilePassMock = vi.hoisted(() => vi.fn());
+const recoverAddressedFlowStopMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/runs/stop").recoverAddressedFlowStop>(),
+);
 const recordHostPressureSampleMock = vi.hoisted(() => vi.fn());
 const resumeHostPausedInterruptsMock = vi.hoisted(() => vi.fn());
 const promoteNextPendingMock = vi.hoisted(() => vi.fn());
@@ -150,6 +153,10 @@ vi.mock("@/lib/execution-host", () => ({
     local: () => ({ platformStatus: platformStatusMock }),
   },
   executionCommandReconcilePass: executionCommandReconcilePassMock,
+}));
+vi.mock(import("@/lib/runs/stop"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  recoverAddressedFlowStop: recoverAddressedFlowStopMock,
 }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => ({}) }));
 vi.mock("@/lib/scheduler/handlers/wait-deadline", () => ({
@@ -385,6 +392,7 @@ describe("scheduler system sweeps", () => {
       commandsPruned: 0,
       legacy: { candidates: 0, runIds: [] },
     });
+    recoverAddressedFlowStopMock.mockReset().mockResolvedValue(undefined);
   });
 
   describe("ADR-183 amendment 2026-09-28 — the pressure step (R-M5)", () => {
@@ -617,10 +625,13 @@ describe("scheduler system sweeps", () => {
   it("runSystemSweep runs the full composition including keepalive + reconcile", async () => {
     const { runSystemSweep } = await import("../system-sweeps");
 
-    await runSystemSweep();
+    const summary = await runSystemSweep();
 
+    expect(summary.errors).toEqual([]);
     expect(runSweepTickMock).toHaveBeenCalledTimes(1);
     expect(runReconcileSweepMock).toHaveBeenCalledTimes(1);
+    expect(executionCommandReconcilePassMock).toHaveBeenCalledOnce();
+    expect(recoverAddressedFlowStopMock).toHaveBeenCalledOnce();
     expect(reconcileTerminalCostRollupsMock).toHaveBeenCalledTimes(1);
     expect(runWorkspaceGcSweepMock).toHaveBeenCalledTimes(1);
     expect(runWorkspaceReconciliationSweepMock).toHaveBeenCalledTimes(1);
@@ -719,6 +730,7 @@ describe("scheduler system sweeps", () => {
     expect(summary.errors).toContain(
       "execution-host reconcile pass failed: command query failed",
     );
+    expect(recoverAddressedFlowStopMock).not.toHaveBeenCalled();
     // The collector itself SUCCEEDED here, so the summary must not have
     // degraded through the collector-failure path: only the impasse count is
     // unknown. Without this the case passed on a TypeError from an undefined

@@ -175,7 +175,7 @@ sequenceDiagram
 | Class | Call sites |
 | ----- | ---------- |
 | `snapshot` | `getPlatformDiagnostics` (app chrome layout), `web/lib/mcp/readiness-host.ts` |
-| `fresh` (`refresh: true`) | `getFreshPlatformDiagnostics` (`/settings` default-runner reconcile), `web/app/api/admin/acp-runners/route.ts`, `web/app/api/admin/acp-runners/[runnerId]/route.ts`, `web/lib/flows/graph/runner-graph.ts`, `web/lib/services/runs.ts`, and the `checkDiagnostics` callbacks that feed `assertReadOnlySessionEvidence` / `assertReadOnlySessionCreateEvidence`: `web/lib/agents/launch.ts`, `web/lib/agents/company-agent-launch.ts`, `web/lib/agents/company-flow-launch.ts`, `web/lib/execution-host/client.ts`, `web/lib/execution-host/owned-session-create.ts` |
+| `fresh` (`refresh: true`) | `getFreshPlatformDiagnostics` (`/settings` default-runner reconcile), `web/app/api/admin/acp-runners/route.ts`, `web/app/api/admin/acp-runners/[runnerId]/route.ts`, `web/lib/execution-host/registrar.ts` (direct project runner admission), `web/lib/flows/graph/runner-graph.ts`, `web/lib/services/runs.ts`, and the `checkDiagnostics` callbacks that feed `assertReadOnlySessionEvidence` / `assertReadOnlySessionCreateEvidence`: `web/lib/agents/launch.ts`, `web/lib/agents/company-agent-launch.ts`, `web/lib/agents/company-flow-launch.ts`, `web/lib/execution-host/client.ts`, `web/lib/execution-host/owned-session-create.ts` |
 
 The `fresh` callers write runner readiness or record launch evidence, so they
 must describe the host as it is now. The `snapshot` callers only display or

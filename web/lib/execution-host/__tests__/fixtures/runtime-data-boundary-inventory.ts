@@ -3377,6 +3377,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "next.config.mjs",
+      "build-tooling",
+      "Read the candidate revision and working tree status in the checkout when building Stage D qualification artifacts.",
+      [["generateStageDBuildId", "node:child_process.execFileSync", "spawn", "git"]],
+    ),
+    ...classified(
       "scripts/dev.mjs",
       "build-tooling",
       "Launch the development server through the developer CLI outside the Web process.",
@@ -3436,6 +3442,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#refuseInstalledRunnerAccess", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#restoreInstalledRunnerAccess", "wrapper"],
         ["sampleControl", "scripts/stage-d-control-qualification.ts#measureInstalledControl", "wrapper"],
+        ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledCheckpoint", "wrapper"],
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
       ],
     ),
@@ -3484,7 +3491,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "build-tooling",
       "Read the signed supervisor's native receipt from the disposable production proxy fixture; the Web server only projects events received through authenticated transport.",
       [
-        ["observeInstalledRun", "node:sqlite.DatabaseSync", "sqlite"],
+        ["openReceiptLedger", "node:sqlite.DatabaseSync", "sqlite"],
       ],
     ),
     ...classified(
@@ -3549,6 +3556,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["seedControlQualificationTasks", true],
   ]),
   ...wrappers("scripts/stage-d-run-proof.ts", "build-tooling", [
+    ["observeInstalledCheckpoint", true],
     ["observeInstalledRun", true],
   ]),
   ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [

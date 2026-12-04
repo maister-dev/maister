@@ -11,6 +11,10 @@ import { selectOptionKey } from "@/components/ui/select-field-key";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), refresh: vi.fn() }));
 
+class IdleAttentionSource extends EventTarget {
+  close(): void {}
+}
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: mocks.refresh }),
 }));
@@ -155,6 +159,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", IdleAttentionSource);
   vi.stubGlobal("fetch", mocks.fetch);
   container = document.createElement("div");
   document.body.append(container);

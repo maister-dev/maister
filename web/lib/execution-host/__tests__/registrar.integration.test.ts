@@ -47,6 +47,7 @@ import {
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import {
   defaultTransport,
+  pinnedExecutionHostTransport,
   transportForExecutionHost,
 } from "@/lib/execution-host/default-transport";
 import { resetRuntimeEventConsumersForTests } from "@/lib/execution-host/events/consumer";
@@ -934,12 +935,18 @@ it("publishes a pinned remote supervisor outage and re-observes a restart on the
       url: remote.url,
       displayName: "Readiness peer",
     };
-    const ready = await ensureAdditionalExecutionHost(endpoint, { db });
+    const transport = pinnedExecutionHostTransport(endpoint);
+    const diagnostics = vi.spyOn(transport, "diagnostics");
+    const ready = await ensureAdditionalExecutionHost(endpoint, { db, transport });
 
     expect(ready).toMatchObject({ status: "registered" });
     if (ready.status !== "registered")
       throw new Error("Peer was not registered");
     expect(ready.host.readiness).toBe("ready");
+    expect(diagnostics).toHaveBeenCalledExactlyOnceWith({
+      refresh: true,
+      timeoutMs: undefined,
+    });
     await remote.stop();
     await expect(
       ensureAdditionalExecutionHost(endpoint, { db }),

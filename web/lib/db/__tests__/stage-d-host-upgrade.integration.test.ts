@@ -47,7 +47,9 @@ async function assertPredecessorCannotBoot(
 ): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "maister-stage-d-predecessor-"));
   const dbRoot = join(root, "lib/db");
-  const module = pathToFileURL(resolve("lib/db/check-migrations.ts")).href;
+  const checkMigrationsModule = pathToFileURL(
+    resolve("lib/db/check-migrations.ts"),
+  ).href;
   const registerShim = pathToFileURL(
     resolve("scripts/_register-shim.mjs"),
   ).href;
@@ -67,7 +69,7 @@ async function assertPredecessorCannotBoot(
           `
         import pg from ${JSON.stringify(import.meta.resolve("pg"))};
         import { drizzle } from ${JSON.stringify(import.meta.resolve("drizzle-orm/node-postgres"))};
-        import { assertDatabaseNotAheadOfBinary } from ${JSON.stringify(module)};
+        import { assertDatabaseNotAheadOfBinary } from ${JSON.stringify(checkMigrationsModule)};
         const pool = new pg.Pool({ connectionString: process.env.DB_URL });
         try {
           await assertDatabaseNotAheadOfBinary(drizzle(pool));

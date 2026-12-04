@@ -343,6 +343,18 @@ vi.mock("@/lib/execution-host", async () => {
   };
 });
 
+// These route cases use one fixture host and an in-memory DB without
+// assignment history. Keep placement at the existing fixture host seam.
+vi.mock(import("@/lib/execution-host/resolver"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { localHost } = await import("@/lib/execution-host");
+
+  return {
+    ...actual,
+    resolveRunPlacementHost: (db, _runId, opts) => localHost({ ...opts, db }),
+  };
+});
+
 // The transcript allocator locks and inserts, which this predicate-blind fake
 // cannot model; record the rows instead. Recover persists its own text (A4).
 vi.mock("@/lib/scratch-runs/question-facade", () => ({

@@ -5,6 +5,9 @@ const getSessionUserMock = vi.hoisted(() => vi.fn());
 const getDbMock = vi.hoisted(() => vi.fn());
 const hostToolStatusMock = vi.hoisted(() => vi.fn());
 const checkSupervisorDiagnosticsMock = vi.hoisted(() => vi.fn());
+const readPersonalHostInventoryMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/execution-host/personal-inventory").readPersonalHostInventory>(),
+);
 const mcpServersPanelMock = vi.hoisted(() => vi.fn(() => null));
 const selectedTables = vi.hoisted(() => [] as unknown[]);
 const schemaTables = vi.hoisted(() => ({
@@ -41,6 +44,14 @@ vi.mock("@/lib/instance-config", () => ({
 // through the execution-host barrel (`getFreshPlatformDiagnostics`).
 vi.mock("@/lib/execution-host", () => ({
   getFreshPlatformDiagnostics: checkSupervisorDiagnosticsMock,
+}));
+
+vi.mock("@/lib/execution-host/personal-inventory", () => ({
+  readPersonalHostInventory: readPersonalHostInventoryMock,
+}));
+
+vi.mock("@/components/settings/personal-execution-hosts", () => ({
+  PersonalExecutionHosts: () => null,
 }));
 
 // The admin branch renders heavy client panels; stub them so this test asserts
@@ -82,10 +93,16 @@ describe("SettingsPage authorization contract", () => {
     getDbMock.mockReset();
     hostToolStatusMock.mockReset();
     checkSupervisorDiagnosticsMock.mockReset();
+    readPersonalHostInventoryMock.mockReset();
     mcpServersPanelMock.mockClear();
     selectedTables.length = 0;
     hostToolStatusMock.mockResolvedValue([]);
     checkSupervisorDiagnosticsMock.mockResolvedValue(null);
+    readPersonalHostInventoryMock.mockResolvedValue({
+      hosts: [],
+      projects: [],
+      offers: [],
+    });
     getDbMock.mockReturnValue({
       select: () => ({
         from: (table: unknown) => {
@@ -114,8 +131,12 @@ describe("SettingsPage authorization contract", () => {
     expect(html).toContain(FORBIDDEN);
     expect(html).not.toContain(ADMIN_ONLY_LABEL);
 
-    // The security contract: a non-admin triggers none of the admin loaders.
-    expect(getDbMock).not.toHaveBeenCalled();
+    expect(getDbMock).toHaveBeenCalledOnce();
+    expect(readPersonalHostInventoryMock).toHaveBeenCalledExactlyOnceWith(
+      getDbMock.mock.results[0].value,
+      expect.objectContaining({ id: "u1", role: "member" }),
+    );
+    expect(selectedTables).toEqual([]);
     expect(hostToolStatusMock).not.toHaveBeenCalled();
     expect(checkSupervisorDiagnosticsMock).not.toHaveBeenCalled();
   });

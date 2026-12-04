@@ -11,6 +11,11 @@ const assertDatabaseNotAheadOfBinary = vi.hoisted(() => vi.fn());
 const reconcileSkippedSessionCrashes = vi.hoisted(() => vi.fn());
 const startSchedulerTimer = vi.hoisted(() => vi.fn());
 const recoverProjectConfigurations = vi.hoisted(() => vi.fn());
+const createDbNotificationClient = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/db/client").createDbNotificationClient>(() => {
+    throw new Error("The notification client must stay lazy during boot");
+  }),
+);
 
 vi.mock("@/lib/db/check-migrations", () => ({
   assertDatabaseNotAheadOfBinary,
@@ -19,6 +24,7 @@ vi.mock("@/lib/db/check-migrations", () => ({
 }));
 vi.mock("@/lib/db/client", () => ({
   getDb,
+  createDbNotificationClient,
   beginDbShutdown: vi.fn(),
   closeDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -66,6 +72,7 @@ describe("instrumentation DB boot boundary", () => {
     process.env.NEXT_RUNTIME = "nodejs";
     getDb.mockReset();
     getDb.mockReturnValue({});
+    createDbNotificationClient.mockClear();
     findPendingMigrations.mockReset();
     findPendingMigrations.mockResolvedValue([]);
     findPendingBrainMigrations.mockReset();
@@ -171,6 +178,7 @@ describe("instrumentation DB boot boundary", () => {
     await register();
 
     expect(startSchedulerTimer).toHaveBeenCalledOnce();
+    expect(createDbNotificationClient).not.toHaveBeenCalled();
   }, fullBootTimeoutMs);
 
   it("does nothing on the edge runtime", async () => {

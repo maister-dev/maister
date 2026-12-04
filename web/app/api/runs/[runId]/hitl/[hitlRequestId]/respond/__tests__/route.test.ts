@@ -34,6 +34,7 @@ import {
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { hasFlowPermissionResume } from "@/lib/flows/graph/permission-resume";
 
 vi.mock("@/lib/review-comments/feedback-packet", () => ({
@@ -366,7 +367,6 @@ vi.mock("@/lib/execution-host", async (importOriginal) => {
       forAssignment: vi.fn(),
       local: vi.fn(),
     }),
-    localHost: vi.fn(async () => ({ id: "host-1", hostKey: "eh_test" })),
     mintPlacement: vi.fn(async (_tx: unknown, input: { runId: string }) => ({
       id: `assignment-${input.runId}-2`,
       epoch: 2,
@@ -374,6 +374,15 @@ vi.mock("@/lib/execution-host", async (importOriginal) => {
     // The terminal writers release the run's generation inside their CAS tx;
     // the fake db models no execution_* tables.
     releaseAssignmentForRun: vi.fn(async () => null),
+  };
+});
+
+vi.mock(import("@/lib/execution-host/resolver"), async (importOriginal) => {
+  const actual = await importOriginal();
+
+  return {
+    ...actual,
+    resolveRunPlacementHost: vi.fn(actual.resolveRunPlacementHost),
   };
 });
 
@@ -1782,9 +1791,7 @@ describe("HITL respond route — NeedsInputIdle branch", () => {
       runKind: "agent",
       runStatus: "NeedsInputIdle",
     });
-    const { localHost } = await import("@/lib/execution-host");
-
-    vi.mocked(localHost).mockRejectedValueOnce(
+    vi.mocked(resolveRunPlacementHost).mockRejectedValueOnce(
       new MaisterError("EXECUTOR_UNAVAILABLE", "host not ready"),
     );
     const res = await invokePost(runId, hitlRequestId, { optionId: "allow" });

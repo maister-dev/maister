@@ -131,7 +131,7 @@ async function observeDirectProjectRunners(
   now: Date,
   timeoutMs?: number,
 ): Promise<HostCapabilities["directProjectRunners"]> {
-  const diagnostic = await transport.diagnostics({ timeoutMs });
+  const diagnostic = await transport.diagnostics({ refresh: true, timeoutMs });
   if (diagnostic.kind !== "ready") return;
   const runners = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.enabled, true));
   return {

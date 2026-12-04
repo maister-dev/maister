@@ -624,7 +624,11 @@ jobs:
             echo 'The installer accepted a different signed build from the build pin' >&2
             exit 1
           fi
-          grep -F 'The signed candidate does not match the requested build ID' "$fixture_dir/wrong-build.log"
+          if ! grep -F 'The signed candidate does not match the requested build ID' "$fixture_dir/wrong-build.log"; then
+            echo 'Unexpected installer refusal for a mismatched build' >&2
+            cat "$fixture_dir/wrong-build.log" >&2
+            exit 1
+          fi
           sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
             --release-dir "$candidate" --build-id "${candidate##*/}" \
             --verification-key "$fixture_dir/release-verification.pem"
@@ -666,7 +670,11 @@ jobs:
             echo 'An active supervisor accepted a release replacement' >&2
             exit 1
           fi
-          grep -F 'confirm workload quiescence and stop the supervisor' "$fixture_dir/active-upgrade.log"
+          if ! grep -F 'confirm workload quiescence and stop the supervisor' "$fixture_dir/active-upgrade.log"; then
+            echo 'Unexpected installer refusal for an active upgrade' >&2
+            cat "$fixture_dir/active-upgrade.log" >&2
+            exit 1
+          fi
           sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
           sudo maister-supervisor install-service --upgrade --release-dir "$replacement" \
             --verification-key "$fixture_dir/release-verification.pem"
