@@ -2209,6 +2209,7 @@ table hitl_media_uploads {
   sha256 text [not null]
   state text [not null]
   expires_at "timestamp with time zone" [not null]
+  ingress_until "timestamp with time zone"
 
   indexes {
 

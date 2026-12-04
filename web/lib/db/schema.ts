@@ -8258,7 +8258,7 @@ export type ArtifactLocator =
       path: string;
       externalTextPreview?: import("../../../runtime/workspace-change-preview").TextPreview;
     }
-  | { kind: "execution-object"; objectId: string }
+  | { kind: "execution-object"; objectId: string; mediaName?: string }
   | { kind: "gate-verdict"; gateResultId: string }
   | { kind: "hitl-response"; hitlRequestId: string }
   | {
@@ -10357,7 +10357,7 @@ export const projectTokens = pgTable(
           OR (${t.origin_kind} = 'agent_run' AND ${t.token_kind} = 'agent' AND ${t.agent_id} IS NOT NULL)
           OR (${t.origin_kind} = 'product_scratch' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
-            AND ${t.scopes} = '["product_artifact:publish"]'::jsonb)))) IS TRUE`,
+            AND ${t.scopes} IN ('["product_artifact:publish"]'::jsonb, '["product_artifact:publish","run_attachment:publish"]'::jsonb))))) IS TRUE`,
     ),
     revocationReasonCheck: check(
       "project_tokens_revocation_reason_check",
@@ -17052,6 +17052,7 @@ export const hitlMediaUploads = pgTable(
       ],
     }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ingressUntil: timestamp("ingress_until", { withTimezone: true }),
   },
   (t) => ({
     owner: foreignKey({
