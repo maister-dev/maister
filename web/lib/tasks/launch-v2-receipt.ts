@@ -3,6 +3,7 @@ import { z } from "zod";
 import { taskLaunchPlacementSchema } from "./launch-schema";
 
 export const TASK_LAUNCH_V2_MEDIA_TYPE = "application/vnd.maister.task-launch.v2+json";
+export const TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE = "application/vnd.maister.task-launch.lifecycle.v1+json";
 const base = {
   schemaVersion: z.literal(2), requestId: z.string().min(1).max(128), stateVersion: z.number().int().positive(),
 };
@@ -29,3 +30,16 @@ export const taskLaunchV2ReceiptSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type TaskLaunchV2Receipt = z.infer<typeof taskLaunchV2ReceiptSchema>;
+
+export const taskLaunchLifecycleSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  receipt: taskLaunchV2ReceiptSchema,
+  source: z.strictObject({ requestedRef: z.string().min(1), deadline: z.iso.datetime() }),
+  settlement: z.strictObject({
+    originalRunId: z.string().min(1),
+    runId: z.string().min(1).nullable(),
+    terminalOutcome: z.enum(["Done", "Failed", "Crashed", "Abandoned"]),
+  }).optional(),
+});
+
+export type TaskLaunchLifecycle = z.infer<typeof taskLaunchLifecycleSchema>;

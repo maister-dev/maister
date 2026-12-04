@@ -22359,6 +22359,7 @@ paths:
         Use taskRevision as expectedTaskRevision and settingsToken as
         expectedSettingsToken with the same Flow/package selection. Changes
         before acceptance return a conflict instead of selecting new input.
+        The lifecycle media type includes the current ordinary source-pending, accepted, or held request under current project launch authority.
       security:
         - sessionCookie: []
       parameters:
@@ -22419,7 +22420,10 @@ paths:
               schema: { $ref: "#/components/schemas/TaskLaunchOptions" }
             application/vnd.maister.task-launch.v2+json:
               schema:
-                $ref: "#/components/schemas/TaskLaunchOptions"
+                $ref: "#/components/schemas/TaskLaunchOptionsV2"
+            application/vnd.maister.task-launch.lifecycle.v1+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchLifecycleOptionsV1"
           headers:
             Vary:
               schema:
@@ -22695,7 +22699,8 @@ paths:
         state. Persist immutable input/settings/basis, reservation, audit and task.launch_changed in
         one transaction before effects. Same key/same payload returns original receipt after access
         checks; changed payload conflicts. 202 describes intent acceptance, not a started run. Lost
-        response does not cancel accepted work.
+        response does not cancel accepted work. The v2 body preserves the chosen placement.
+        The server records the concurrent lane in the request identity, and a replacement inherits it.
       security:
         - sessionCookie: []
       parameters:
@@ -22917,7 +22922,8 @@ paths:
         summary; never full DB row, prompt, credentials or host paths. No recovery side effect.
         An explicit text/event-stream Accept on a versioned request streams authorized current
         receipt snapshots. It starts with the latest revision and sends a new snapshot when it changes.
-        Event delivery stops when the reader loses project access.
+        Event delivery stops when the reader loses project access. The lifecycle projection exposes
+        settlement and its original Run identity, even after Run removal. Saved v2 replay receipts keep their original shape.
       security:
         - sessionCookie: []
       parameters:
@@ -22941,6 +22947,9 @@ paths:
             application/vnd.maister.task-launch.v2+json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceiptV2"
+            application/vnd.maister.task-launch.lifecycle.v1+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchLifecycleV1"
             text/event-stream:
               schema:
                 type: string
@@ -59125,6 +59134,51 @@ components:
               type: string
               enum:
                 - anyEligible
+    TaskLaunchOptionsV2:
+      type: object
+      required: [taskId, taskRevision, settingsToken, placement]
+      properties:
+        taskId: { type: string, minLength: 1 }
+        taskRevision: { type: integer, minimum: 0 }
+        settingsToken: { type: string, minLength: 1 }
+        placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
+    TaskLaunchLifecycleOptionsV1:
+      allOf:
+        - $ref: "#/components/schemas/TaskLaunchOptionsV2"
+        - type: object
+          required: [activeLaunch]
+          properties:
+            activeLaunch:
+              anyOf:
+                - type: object
+                  nullable: true
+                  enum: [null]
+                - $ref: "#/components/schemas/TaskLaunchReceiptV2"
+    TaskLaunchLifecycleV1:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, receipt, source]
+      properties:
+        schemaVersion: { type: integer, enum: [1] }
+        receipt: { $ref: "#/components/schemas/TaskLaunchReceiptV2" }
+        source:
+          type: object
+          additionalProperties: false
+          required: [requestedRef, deadline]
+          properties:
+            requestedRef: { type: string, minLength: 1 }
+            deadline: { type: string, format: date-time }
+        settlement:
+          type: object
+          additionalProperties: false
+          required: [originalRunId, runId, terminalOutcome]
+          properties:
+            originalRunId: { type: string, minLength: 1 }
+            runId:
+              type: string
+              nullable: true
+              minLength: 1
+            terminalOutcome: { type: string, enum: [Done, Failed, Crashed, Abandoned] }
     TaskLaunchReceiptV2:
       oneOf:
         - type: object

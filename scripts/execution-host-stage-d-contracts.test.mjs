@@ -8,6 +8,35 @@ import YAML from "yaml";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 
+test("task launch lifecycle keeps settlement and authorized discovery in a separate media type", () => {
+  const doc = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const media = "application/vnd.maister.task-launch.lifecycle.v1+json";
+  const status = doc.paths["/api/task-launch-intents/{intentId}"].get.responses["200"].content;
+  const options = doc.paths["/api/task-launch-intents/options"].get.responses["200"].content;
+  const components = { schemas: {
+    TaskLaunchLifecycleV1: doc.components.schemas.TaskLaunchLifecycleV1,
+    TaskLaunchReceiptV2: doc.components.schemas.TaskLaunchReceiptV2,
+    TaskLaunchPlacementV2: doc.components.schemas.TaskLaunchPlacementV2,
+  } };
+  assert.equal(options[media].schema.$ref, "#/components/schemas/TaskLaunchLifecycleOptionsV1");
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const validate = ajv.compile({ ...status[media].schema, components });
+  const validateLegacy = ajv.compile({ ...status["application/vnd.maister.task-launch.v2+json"].schema, components });
+  const receipt = {
+    schemaVersion: 2, requestId: "request", intentId: "request", stateVersion: 5, kind: "bound",
+    acceptedAt: "2026-12-02T10:00:00Z", settingsDigest: "a".repeat(64), placement: { kind: "anyEligible" },
+    runId: null, actualExecutionHostId: "supervisor",
+  };
+  const lifecycle = {
+    schemaVersion: 1, receipt, source: { requestedRef: "main", deadline: "2026-12-02T10:10:00Z" },
+    settlement: { originalRunId: "removed-run", runId: null, terminalOutcome: "Done" },
+  };
+  assert.equal(validate(lifecycle), true, JSON.stringify(validate.errors));
+  assert.equal(validate({ ...lifecycle, settlement: { runId: null, terminalOutcome: "Done" } }), false);
+  assert.equal(validateLegacy(receipt), true, JSON.stringify(validateLegacy.errors));
+  assert.equal(validateLegacy(lifecycle), false);
+});
+
 test("Stage D inventory covers the complete direct transport and marks operations without outbound delivery", () => {
   const { operations } = JSON.parse(read("runtime/execution-host-operations.json"));
   const direct = read("web/lib/execution-host/contracts.ts")

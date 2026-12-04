@@ -40,6 +40,8 @@ Placement, recovery and inventory count occupied assignment debits and provision
 
 An authorized interactive project launch records demand for its resolved runner identities even when current readiness is missing. Demand is keyed by project and runner, expires two minutes after the last request, and can only produce evidence through a current applied grant. The existing readiness worker takes one eligible scope per host per pass. A Scratch Auto launch may reselect under contention before the Run exists. A different owner must prove the same source commit outside the scheduler transaction. The final claim checks its current evidence and reserves the slot before it enqueues preparation.
 
+Force launch uses the task's versioned policy and the server-selected concurrent lane. Its request digest includes that lane. A replacement inherits its predecessor's lane, and an ordinary request with the same key cannot replay a Force launch. The original v2 response remains the idempotency witness. An authorized Board reader can request the separate lifecycle projection to discover the current ordinary request and to see settled admission, including the original Run ID when its Run has since been removed.
+
 Permanent-loss recording requires an active administrator, the last authenticated boot of the enrolled store, an expired or closed delivery generation and an operator isolation reference. It fences renewed delivery before adjudicating the Runs and pre-Run reservations whose recorded owner was lost. The loss record, native receipts, retained workspaces and unresolved occupancy remain available for reconciliation.
 
 Both pools compare priority and admission class for the last free slot. A

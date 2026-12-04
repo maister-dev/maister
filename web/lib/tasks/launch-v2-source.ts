@@ -6,7 +6,6 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { projects, taskLaunchRequests, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
@@ -19,6 +18,7 @@ import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
 import { assertTaskLaunchTokenAuthority, storedTaskLaunchTokenPrincipal } from "./launch-token";
 import { launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
+import { versionedLaunchPayloadDigest } from "./launch-v2";
 
 const log = pino({ name: "task-launch-source", level: process.env.LOG_LEVEL ?? "info" });
 const readBatchSize = 12;
@@ -67,11 +67,11 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
   const input = pendingSourceSchema.parse(row.requestWitness);
   const original = input.scheduledSource ? { request: input.request, scheduledSource: input.scheduledSource }
     : input.replacement ? { request: input.request, replacement: input.replacement } : input.request;
-  if (input.request.taskId !== row.taskId || workspaceEvidenceDigest(original) !== row.payloadDigest)
+  if (input.request.taskId !== row.taskId || versionedLaunchPayloadDigest(original, row.reservationLane) !== row.payloadDigest)
     throw new Error(`Stored Stage D launch request ${row.id} has invalid input evidence`);
   const principalKind = input.tokenOrigin ? "project_token"
     : input.scheduledSource || row.principalId === "scheduler" && row.principalKind === "system" ? "system" : "session_user";
-  if (row.principalKind !== principalKind ||
+  if (row.principalKind !== principalKind || row.reservationLane === "concurrent" && principalKind !== "session_user" ||
     input.scheduledSource && (input.replacement || input.tokenOrigin || input.scheduledSource.reservationId !== row.requestKey) ||
     row.operation !== (input.replacement ? "replace" : "launch"))
     throw new Error(`Stored Stage D launch request ${row.id} has an unsupported authority`);

@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { POST } from "@/app/api/task-launch-intents/route";
+import { POST as CONCURRENT } from "@/app/api/task-launch-intents/concurrent/route";
 import { GET as TASK_OPTIONS } from "@/app/api/task-launch-intents/options/route";
 import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
@@ -259,6 +260,132 @@ it("API-HPL-04 reserves one source-pending automatic task request and replays it
   expect(await (await GET(new Request(url, { headers: { Accept: media } }), params)).json()).toMatchObject({
     requestId: receipt.requestId, kind: "cancelled", stateVersion: 2,
   });
+});
+
+it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
+  const db = database.db;
+  const media = "application/vnd.maister.task-launch.v2+json";
+  const lifecycleMedia = "application/vnd.maister.task-launch.lifecycle.v1+json";
+  const ordinary = await body();
+  const active = await POST(request(ordinary));
+  const activePayload = await active.json();
+  expect(active.status, JSON.stringify(activePayload)).toBe(202);
+  await bindPendingTaskLaunchFixture(database, activePayload.intentId);
+  const other = await body();
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
+  const [oldKey, oldUrl, oldCap] = [
+    process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY, process.env.MAISTER_SUPERVISOR_URL,
+    process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS,
+  ];
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  await db.update(executionHosts).set({ capabilities: await healthyDirectCapabilities(host) }).where(eq(executionHosts.id, fixtureHostId));
+  setDefaultTransportForTests({
+    ...fixtureTransport,
+    resolveWorkspaceRevision: async (repositoryId, ref) => ({
+      repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
+    }),
+  });
+  const base = "http://localhost/api/task-launch-intents";
+  const options = (taskId: string, accept = media) => TASK_OPTIONS(new Request(
+    `${base}/options?taskId=${taskId}&placement=pinned&executionHostId=${fixtureHostId}`, { headers: { accept } },
+  ));
+  const write = (suffix: string, values: unknown, key: string) => new Request(base + suffix, {
+    method: "POST", headers: { "Content-Type": media, Accept: media, Origin: "http://localhost", "Idempotency-Key": key },
+    body: JSON.stringify(values),
+  });
+  async function payload(input: typeof ordinary) {
+    const preview = await options(input.taskId);
+    expect(preview.status).toBe(200);
+    const { settingsToken, taskRevision } = await preview.json();
+    return { ...input, expectedTaskRevision: taskRevision, expectedSettingsToken: settingsToken,
+      placement: { kind: "pinned", executionHostId: fixtureHostId } };
+  }
+  const reading = (id: string, accept: string) => GET(new Request(`${base}/${id}`, { headers: { Accept: accept } }),
+    { params: Promise.resolve({ intentId: id }) });
+  try {
+    const forced = await payload(ordinary);
+    const forceKey = randomUUID();
+    const response = await CONCURRENT(write("/concurrent", forced, forceKey));
+    const receipt = await response.json();
+    expect(response.status, JSON.stringify(receipt)).toBe(202);
+    expect(receipt).toMatchObject({ kind: "pendingSource", placement: forced.placement });
+    expect(await (await CONCURRENT(write("/concurrent", forced, forceKey))).json()).toEqual(receipt);
+    expect((await POST(write("", forced, forceKey))).status).toBe(409);
+    await reconcilePendingTaskLaunchSources(db);
+    const [stored] = (await database.pool.query(`
+      SELECT request.reservation_lane, intent.reservation_lane AS intent_lane
+      FROM task_launch_requests request JOIN task_launch_intents intent USING(id) WHERE request.id=$1
+    `, [receipt.requestId])).rows;
+    expect(stored).toEqual({ reservation_lane: "concurrent", intent_lane: "concurrent" });
+    expect(await claimTaskLaunchIntent(db, receipt.requestId)).toMatchObject({ identity: { executionHostId: fixtureHostId } });
+    const forceBound = await (await reading(receipt.requestId, media)).json();
+    const forceCancel = await CANCEL(write(`/${receipt.requestId}/cancel`, { expectedStateVersion: forceBound.stateVersion }, randomUUID()),
+      { params: Promise.resolve({ intentId: receipt.requestId }) });
+    expect(forceCancel.status, await forceCancel.text()).toBe(200);
+
+    const pendingResponse = await POST(write("", await payload(other), randomUUID()));
+    const pending = await pendingResponse.json();
+    expect(pendingResponse.status).toBe(202);
+    expect(await (await options(other.taskId, lifecycleMedia)).json()).toMatchObject({ activeLaunch: pending });
+    const outsider = randomUUID();
+    await database.pool.query("INSERT INTO users (id,email,role,account_status) VALUES ($1,$2,'member','active')",
+      [outsider, `${outsider}@test.local`]);
+    sessionUserId = outsider;
+    const unauthorized = await options(other.taskId, lifecycleMedia);
+    expect(unauthorized.status).toBeGreaterThanOrEqual(400);
+    expect(await unauthorized.text()).not.toContain(pending.requestId);
+    sessionUserId = null;
+
+    const replaceKey = randomUUID();
+    const change = { ...await payload(other), expectedStateVersion: pending.stateVersion };
+    const replace = () => REPLACE(write(`/${pending.requestId}/replace`, change, replaceKey),
+      { params: Promise.resolve({ intentId: pending.requestId }) });
+    const replacement = await replace();
+    const successor = await replacement.json();
+    expect(replacement.status).toBe(202);
+    expect(await (await replace()).json()).toEqual(successor);
+    expect(await (await reading(pending.requestId, lifecycleMedia)).json()).toMatchObject({
+      receipt: { kind: "replaced", successorRequestId: successor.requestId },
+      source: { requestedRef: pending.requestedRef, deadline: pending.deadline },
+    });
+    expect((await reading(successor.requestId, "application/json")).status).toBe(406);
+    await reconcilePendingTaskLaunchSources(db);
+    const bound = await bindPendingTaskLaunchFixture(database, successor.requestId);
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.update(runs).set({ status: "Abandoned", endedAt: new Date() }).where(eq(runs.id, bound.runId));
+    });
+    expect(await (await reading(successor.requestId, lifecycleMedia)).json()).toMatchObject({
+      receipt: { runId: bound.runId, placement: change.placement },
+      settlement: { originalRunId: bound.runId, runId: bound.runId, terminalOutcome: "Abandoned" },
+    });
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.delete(runs).where(eq(runs.id, bound.runId));
+    });
+    expect(await (await reading(successor.requestId, lifecycleMedia)).json()).toMatchObject({
+      receipt: { runId: null, placement: change.placement },
+      settlement: { originalRunId: bound.runId, runId: null, terminalOutcome: "Abandoned" },
+    });
+    expect(await (await replace()).json()).toEqual(successor);
+    expect(await (await options(other.taskId, lifecycleMedia)).json()).toMatchObject({ activeLaunch: null });
+    const next = await POST(write("", await payload(other), randomUUID()));
+    const nextReceipt = await next.json();
+    expect(next.status).toBe(202);
+    expect(nextReceipt.requestId).not.toBe(successor.requestId);
+    const nextCancel = await CANCEL(write(`/${nextReceipt.requestId}/cancel`, { expectedStateVersion: nextReceipt.stateVersion }, randomUUID()),
+      { params: Promise.resolve({ intentId: nextReceipt.requestId }) });
+    expect(nextCancel.status, await nextCancel.text()).toBe(200);
+  } finally {
+    sessionUserId = null;
+    setDefaultTransportForTests(fixtureTransport);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", oldKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", oldUrl);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", oldCap);
+    await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, fixtureHostId));
+  }
 });
 
 it("IT-HPL-02 promotes one pending source witness and serializes two claims against a single host slot", async () => {

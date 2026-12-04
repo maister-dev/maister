@@ -16,7 +16,10 @@ import {
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import {
   acceptsTaskLaunchV2,
+  acceptsTaskLaunchLifecycle,
+  activeVersionedTaskLaunch,
   readTaskLaunchPlacementOptions,
+  taskLaunchLifecycleResponse,
   taskLaunchV2Preview,
   taskLaunchV2Response,
 } from "@/lib/tasks/launch-v2";
@@ -25,7 +28,8 @@ import {
 export async function GET(request: Request): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const versioned = acceptsTaskLaunchV2(request);
+    const lifecycle = acceptsTaskLaunchLifecycle(request);
+    const versioned = lifecycle || acceptsTaskLaunchV2(request);
     const placement = versioned ? readTaskLaunchPlacementOptions(request) : {};
     const selectionUrl = new URL(request.url);
     if (versioned) selectionUrl.searchParams.delete("placement");
@@ -38,11 +42,14 @@ export async function GET(request: Request): Promise<NextResponse> {
 
     if (!task) throw launchRefusal("launch_not_found", "PRECONDITION");
     try {
-      await db.transaction((tx) =>
-        assertTaskLaunchUserAuthority(tx, task.projectId, user.id, [
-          "launchRun",
-        ]),
-      );
+      const active = await db.transaction(async (tx) => {
+        await assertTaskLaunchUserAuthority(tx, task.projectId, user.id, ["launchRun"]);
+        return lifecycle ? activeVersionedTaskLaunch(tx, selection.taskId) : null;
+      });
+      if (lifecycle) {
+        const preview = await taskLaunchV2Preview(db, selection.taskId, { ...selection, ...placement });
+        return taskLaunchLifecycleResponse({ ...preview, activeLaunch: active?.receipt ?? null });
+      }
     } catch (error) {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED")
         throw launchRefusal("launch_not_found", "PRECONDITION");

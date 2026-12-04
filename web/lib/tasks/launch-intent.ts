@@ -1405,7 +1405,7 @@ export async function promoteStoredTaskLaunch(
   else if (row.principalKind === "system" && scheduledSource && row.principalId === `scheduled_task:${scheduledSource.snapshot.id}`)
     decision = serverTaskLaunchAuthority(scheduledSource, request);
   else decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
-  const authority = { ...decision, operation: row.operation };
+  const authority = { ...decision, operation: row.operation, reservationLane: row.reservationLane };
   const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, witness);
   return prepared.kind === "prepared" ? commitPreparedTaskLaunch(db, prepared) : prepared.receipt;
 }

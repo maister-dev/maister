@@ -88,7 +88,8 @@ import {
   taskLaunchPlacementSchema,
 } from "@/lib/tasks/launch-schema";
 import { requiresVersionedTaskLaunchPlacement } from "@/lib/tasks/launch-intent";
-import { projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
 import { selectedTaskLaunchRevision } from "@/lib/tasks/launch-package-selection";
 import { captureTaskLaunchFlowAssetsFromRevision } from "@/lib/tasks/launch-flow-assets";
@@ -822,9 +823,14 @@ async function readLaunchOptions(
   const launchPreview = previewFence || versioned
     ? await taskLaunchPreviewState(client, task.id)
     : await taskLaunchPreview(db, task.id, selection);
+  const activeVersionedLaunch = await client.transaction(async (tx) => {
+    await assertTaskLaunchUserAuthority(tx, project.id, user.id, ["launchRun"]);
+    return activeVersionedTaskLaunch(tx, task.id);
+  });
 
   const options = {
     ...launchPreview,
+    ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
     enforcementRefusal,
     runnerSlots,
     consensusRunnerSlots,

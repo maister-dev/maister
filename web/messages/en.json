@@ -2945,8 +2945,12 @@
       "failed": "Launch failed",
       "cancelled": "Launch cancelled",
       "expired": "Repository verification timed out",
-      "replaced": "Launch replaced"
+      "replaced": "Launch replaced",
+      "settled": "Run finished"
     },
+    "stageDSourceDeadline": "Repository ref {ref} · verification deadline {deadline}",
+    "stageDOriginalRun": "Original Run {run} was removed.",
+    "stageDSuccessor": "Open replacement request",
     "executionHostDefaultNamed": "Default · {name}",
     "scheduleDefaultHost": "Scheduled runs use the project's default supervisor.",
     "returnToLaunch": "Back to launch",
@@ -3149,6 +3153,8 @@
       "reason": {
         "inputChanged": "The task changed while waiting. Review its current text and launch a replacement.",
         "settingsChanged": "Launch settings changed while waiting. Review them and launch a replacement.",
+        "workspaceChanged": "The approved repository source changed. Review project settings and launch a replacement.",
+        "sourceDeadline": "The verification deadline passed. Check access to the requested repository ref and start a new launch.",
         "workspacePreparationRefused": "The selected supervisor could not prepare the workspace. Review the host configuration and preparation receipt before retrying.",
         "sharedRootHostConflict": "Choose the supervisor that owns the parent workspace.",
         "sharedRootHostUnavailable": "Waiting for the parent workspace on its original supervisor.",

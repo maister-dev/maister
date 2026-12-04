@@ -3,20 +3,23 @@
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchConflictReference } from "@/lib/tasks/launch-conflict";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
-import type { TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
+import type { TaskLaunchLifecycle, TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { TASK_LAUNCH_STATES } from "@/lib/tasks/launch-types";
 import { taskLaunchConflictReferenceSchema } from "@/lib/tasks/launch-conflict";
 import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
-import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
+import {
+  TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchLifecycleSchema, taskLaunchV2ReceiptSchema,
+} from "@/lib/tasks/launch-v2-receipt";
 
 type LaunchAttempt = Readonly<{ endpoint: string; key: string; body: string; mediaType?: typeof TASK_LAUNCH_V2_MEDIA_TYPE }>;
 type StoredLaunch = Readonly<{
   attempt: LaunchAttempt | null;
   receipt: TaskLaunchReceipt | null;
   versionedReceipt?: TaskLaunchV2Receipt | null;
+  versionedLifecycle?: TaskLaunchLifecycle;
   mutationToken?: string | null;
   conflict?: TaskLaunchConflictReference | null;
 }>;
@@ -33,6 +36,7 @@ type TaskLaunchIntentController = LaunchClientState &
     retryRequest: () => Promise<void>;
     refresh: () => Promise<void>;
     observe: (receipt: TaskLaunchReceipt) => void;
+    observeLifecycle: (lifecycle: TaskLaunchLifecycle) => void;
     clearCompleted: () => void;
     inspectConflict: () => Promise<void>;
   }>;
@@ -152,6 +156,7 @@ function storedLaunchState(
     const stored = JSON.parse(saved) as StoredLaunch;
     const receipt = stored.receipt ? readReceipt(stored.receipt, taskId) : null;
     const versionedReceipt = stored.versionedReceipt ? taskLaunchV2ReceiptSchema.parse(stored.versionedReceipt) : null;
+    const lifecycle = stored.versionedLifecycle ? taskLaunchLifecycleSchema.parse(stored.versionedLifecycle) : undefined;
     const attempt = stored.attempt;
 
     if (
@@ -175,6 +180,7 @@ function storedLaunchState(
       attempt,
       receipt,
       versionedReceipt,
+      ...(lifecycle?.receipt.requestId === versionedReceipt?.requestId ? { versionedLifecycle: lifecycle } : {}),
       conflict,
       uncertain: attempt !== null,
     };
@@ -260,6 +266,7 @@ function createLaunchClientStore(
           attempt: next.attempt,
           receipt: next.receipt,
           versionedReceipt: next.versionedReceipt,
+          versionedLifecycle: next.versionedLifecycle,
           mutationToken: token,
           conflict: next.conflict,
         } satisfies StoredLaunch),
@@ -361,6 +368,14 @@ export function useTaskLaunchIntent(
     },
     [store, update],
   );
+  const observeLifecycle = useCallback((incoming: TaskLaunchLifecycle): void => {
+    const snapshot = store.getSnapshot();
+    if (snapshot.attempt || snapshot.busy) return;
+    const previous = snapshot.versionedReceipt;
+    if (previous && (previous.requestId !== incoming.receipt.requestId || previous.stateVersion > incoming.receipt.stateVersion))
+      return;
+    update({ ...snapshot, receipt: null, versionedReceipt: incoming.receipt, versionedLifecycle: incoming, errorReason: null });
+  }, [store, update]);
 
   const perform = useCallback(
     async (attempt: LaunchAttempt): Promise<void> => {
@@ -467,24 +482,42 @@ export function useTaskLaunchIntent(
     try {
       const response = await fetch(
         `/api/task-launch-intents/${encodeURIComponent(requestId)}`,
-        { cache: "no-store", headers: versionedReceipt ? { Accept: TASK_LAUNCH_V2_MEDIA_TYPE } : undefined },
+        { cache: "no-store", headers: versionedReceipt ? { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } : undefined },
       );
       const payload: unknown = await response.json();
 
       if (!stillCurrent()) return;
       if (!response.ok) {
+        const denied = [401, 403, 404].includes(response.status);
         update({
           ...store.getSnapshot(),
+          ...(denied && versionedReceipt ? { versionedReceipt: null, versionedLifecycle: undefined, conflict: null } : {}),
           errorReason: responseReason(payload),
         });
 
         return;
       }
       if (versionedReceipt) {
-        const current = taskLaunchV2ReceiptSchema.parse(payload);
+        let lifecycle = taskLaunchLifecycleSchema.parse(payload);
+        const history = new Set([requestId]);
+        while (lifecycle.receipt.kind === "replaced" && lifecycle.receipt.successorRequestId &&
+          !history.has(lifecycle.receipt.successorRequestId) && history.size < 8) {
+          const successorId = lifecycle.receipt.successorRequestId;
+          const successor = await fetch(`/api/task-launch-intents/${encodeURIComponent(successorId)}`,
+            { cache: "no-store", headers: { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } });
+          if (!stillCurrent()) return;
+          if (!successor.ok) break;
+          const next = taskLaunchLifecycleSchema.parse(await successor.json());
+          if (next.receipt.requestId !== successorId) throw new Error("The successor receipt has the wrong request identity");
+          history.add(successorId);
+          lifecycle = next;
+        }
+        if (!stillCurrent()) return;
+        const current = lifecycle.receipt;
         const prior = store.getSnapshot().versionedReceipt;
-        if (current.requestId === requestId && current.stateVersion >= (prior?.stateVersion ?? 0))
-          update({ ...store.getSnapshot(), versionedReceipt: current, errorReason: null });
+        if (history.has(current.requestId) &&
+          (current.requestId !== requestId || current.stateVersion >= (prior?.stateVersion ?? 0)))
+          update({ ...store.getSnapshot(), versionedReceipt: current, versionedLifecycle: lifecycle, errorReason: null });
       } else observe(readReceipt(payload, taskId));
     } catch {
       if (stillCurrent())
@@ -501,7 +534,8 @@ export function useTaskLaunchIntent(
 
     if (receipt && !["cancelled", "failed", "settled"].includes(receipt.state))
       return;
-    if (versioned && !["cancelled", "failed", "expired", "replaced"].includes(versioned.kind)) return;
+    if (versioned && !store.getSnapshot().versionedLifecycle?.settlement &&
+      !["cancelled", "failed", "expired", "replaced"].includes(versioned.kind)) return;
     store.beginMutation(INITIAL_STATE);
   }, [store, update]);
 
@@ -513,7 +547,7 @@ export function useTaskLaunchIntent(
     try {
       const response = await fetch(
         `/api/task-launch-intents/${encodeURIComponent(conflict.intentId)}`,
-        { cache: "no-store" },
+        { cache: "no-store", headers: { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } },
       );
       const payload: unknown = await response.json();
 
@@ -526,7 +560,9 @@ export function useTaskLaunchIntent(
 
         return;
       }
-      observe(readReceipt(payload, taskId));
+      if (response.headers.get("content-type")?.startsWith(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE))
+        observeLifecycle(taskLaunchLifecycleSchema.parse(payload));
+      else observe(readReceipt(payload, taskId));
     } catch {
       if (store.isMutationCurrent(token))
         update({
@@ -534,7 +570,7 @@ export function useTaskLaunchIntent(
           errorReason: "launch_status_unavailable",
         });
     }
-  }, [observe, store, taskId, update]);
+  }, [observe, observeLifecycle, store, taskId, update]);
 
   return {
     ...state,
@@ -542,6 +578,7 @@ export function useTaskLaunchIntent(
     retryRequest,
     refresh,
     observe,
+    observeLifecycle,
     clearCompleted,
     inspectConflict,
   };

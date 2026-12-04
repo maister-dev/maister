@@ -74,7 +74,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
   });
 
-  test("saves Auto in project settings and shows a cancellable source-pending launch from the board", async ({ page }) => {
+  test("rediscovers and replaces an Auto source-pending launch after a lost reply", async ({ page, browser }) => {
     const selected = await createTask(page, "Wait for a supervisor", "Verify the repository before placing this Run");
     await page.goto(`/projects/${fixture.slug}?tab=settings`);
     await page.getByRole("button", { name: "Default placement" }).click();
@@ -95,8 +95,40 @@ test.describe("Manual task admission through the real browser and controlled pro
     expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "anyEligible" }, stateVersion: 1 });
     await expect(dialog.getByText("Queued · waiting for repository verification")).toBeVisible();
     expect(await launchRows(selected.taskId)).toEqual([]);
-    await dialog.getByRole("button", { name: "Cancel launch" }).click();
-    await expect(dialog.getByText("Launch cancelled", { exact: true })).toBeVisible();
+    const secondContext = await browser.newContext({
+      storageState: await page.context().storageState(), baseURL: new URL(page.url()).origin,
+    });
+    try {
+      const second = await secondContext.newPage();
+      await second.goto(`/projects/${fixture.slug}`);
+      const reopened = await openLaunch(second, selected.title);
+      await expect(reopened.getByText("Queued · waiting for repository verification")).toBeVisible();
+      await expect(reopened.getByText(/verification deadline/u)).toBeVisible();
+      const replacementPath = `/api/task-launch-intents/${receipt.requestId}/replace`;
+      let replacementId: string | undefined;
+      await second.route(`**${replacementPath}`, async (route) => {
+        const committed = await route.fetch();
+        expect(committed.status(), await committed.text()).toBe(202);
+        replacementId = (await committed.json()).requestId;
+        await route.abort();
+      }, { times: 1 });
+      await reopened.getByRole("button", { name: "Replace launch", exact: true }).click();
+      await reopened.getByRole("button", { name: "Launch", exact: true }).click();
+      const retry = reopened.getByRole("button", { name: "Retry the same request" });
+      await expect(retry).toBeVisible();
+      const replayed = second.waitForResponse((result) => new URL(result.url()).pathname === replacementPath);
+      await retry.click();
+      expect(await (await replayed).json()).toMatchObject({ requestId: replacementId, kind: "pendingSource" });
+      expect(replacementId).toBeDefined();
+      expect(replacementId).not.toBe(receipt.requestId);
+      const cancellation = second.waitForResponse((result) => new URL(result.url()).pathname ===
+        `/api/task-launch-intents/${replacementId}/cancel`);
+      await reopened.getByRole("button", { name: "Cancel launch" }).click();
+      expect((await cancellation).status()).toBe(200);
+      await expect(reopened.getByText("Launch cancelled", { exact: true })).toBeVisible();
+    } finally {
+      await secondContext.close();
+    }
   });
 
   test("C21 replaces qualification evidence in place and guards a pending Older request", async ({
