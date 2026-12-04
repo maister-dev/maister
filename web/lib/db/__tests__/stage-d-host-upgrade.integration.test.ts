@@ -101,7 +101,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
   try {
     predecessorRoot = await createMigrationRootBefore(
       migrationsFolder,
-      "0435_stage_d_host_registry",
+      "0457_stage_d_host_registry",
     );
     await migrate(fixture.db, { migrationsFolder: predecessorRoot });
     await declareCurrentTestDatabaseWriter(fixture);

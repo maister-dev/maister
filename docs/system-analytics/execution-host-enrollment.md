@@ -10,9 +10,9 @@ An instance administrator invites a machine to this MAIster instance. Host autho
 
 An invitation records the issuer, instance, owner, secret digest, expiry and redemption. A stable host row owns credential generations. A personal offer, project grant and approved repository revision own separate authority. A readiness observation names the host, runner, build, boot, applied revision and effective operations. [Consolidated ERD](../db/erd.dbml)
 
-Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0438](../../web/lib/db/migrations/0438_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0439](../../web/lib/db/migrations/0439_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
+Migration [0457](../../web/lib/db/migrations/0457_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0460](../../web/lib/db/migrations/0460_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0461](../../web/lib/db/migrations/0461_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
 
-Migration [0458](../../web/lib/db/migrations/0458_stage_d_direct_host_conversion.sql)
+Migration [0480](../../web/lib/db/migrations/0480_stage_d_direct_host_conversion.sql)
 allows an instance-owned invitation to carry a public same-store conversion
 proof. The private workload socket reports its quiescent, acknowledged frontier.
 The connector generates and protects the matching key on that machine. During
@@ -30,7 +30,7 @@ blocks an earlier or identical install. Direct TCP retains operator-managed
 source configuration. The enrolled workload listener gets sources from the
 SQLite registry and runs Git with its service account's native configuration.
 
-PostgreSQL migration [0448](../../web/lib/db/migrations/0448_stage_d_binding_ack.sql)
+PostgreSQL migration [0470](../../web/lib/db/migrations/0470_stage_d_binding_ack.sql)
 records the last acknowledged action and delivery generation on each grant.
 Both delivery modes rederive the source from current project authority.
 Web compares the host's acknowledgement with the current grant, action, digest
@@ -38,7 +38,7 @@ and active delivery generation before updating the grant. Withdrawal retains
 the earlier application timestamp and records when the current lease acknowledged
 the removal through its generation and action.
 
-Migration [0451](../../web/lib/db/migrations/0451_stage_d_repository_source_revision.sql)
+Migration [0473](../../web/lib/db/migrations/0473_stage_d_repository_source_revision.sql)
 gives each project a source revision that advances when its Git URL or main
 branch changes. A runner profile change keeps the source approval and requires
 fresh readiness evidence for the new runner. Before a Git read or workspace
@@ -48,7 +48,7 @@ approved binding. A supervisor branch cursor also binds the applied grant revisi
 The enrolled connector sends the trusted installation origin to the private
 workload service for façade creation. Web uses the same origin from the Run's
 durable host assignment. The arguments and executable come from the installed
-supervisor distribution. Migration [0449](../../web/lib/db/migrations/0449_stage_d_run_token_grant.sql)
+supervisor distribution. Migration [0471](../../web/lib/db/migrations/0471_stage_d_run_token_grant.sql)
 binds a scoped project Run token to the granted revision under which it was
 issued. Revocation or replacement refuses that credential on its next use.
 Existing local and direct credentials continue to use their Run ownership checks.

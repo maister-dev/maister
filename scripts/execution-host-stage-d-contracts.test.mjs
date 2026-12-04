@@ -8,16 +8,19 @@ import YAML from "yaml";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 
-test("Stage D inventory covers the complete direct transport and explicitly excludes stand operations", () => {
+test("Stage D inventory covers the complete direct transport and marks operations without outbound delivery", () => {
   const { operations } = JSON.parse(read("runtime/execution-host-operations.json"));
   const direct = read("web/lib/execution-host/contracts.ts")
     .split("export interface ExecutionHostTransport {")[1]
     .split("\n}")[0];
   const methods = [...direct.matchAll(/^  (\w+)\??\(/gm)].map((entry) => entry[1]);
   assert.deepEqual(Object.keys(operations).sort(), methods.sort());
+  const directOnly = new Set([
+    "getWorkspaceChangeSummary", "getWorkspaceFileMedia", "captureWorkspaceAttachment", "writeSharedMedia",
+  ]);
   for (const [name, operation] of Object.entries(operations)) {
     assert.ok(operation.authority && operation.owner);
-    assert.equal(operation.profile === "directOnly", /Stand/.test(name));
+    assert.equal(operation.profile === "directOnly", (/Stand/.test(name) || directOnly.has(name)));
   }
 });
 

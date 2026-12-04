@@ -288,9 +288,7 @@ export async function registerNodeRuntime(): Promise<void> {
   const executionHostGateway = createExecutionHostWssGateway(
     getGatewayDb(),
     () =>
-      createDbNotificationClient("maister-execution-host-read-relay", {
-        connectionTimeoutMillis: 3000,
-      }),
+      createDbNotificationClient("maister-execution-host-read-relay", 3000),
   );
   let draining: Promise<PromiseSettledResult<void>[]> | undefined;
 

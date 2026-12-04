@@ -370,10 +370,20 @@ async function openCatalogueObject(
   try {
     const verified = await verify(async () => {
       async function openHostContent(): Promise<RuntimeObjectContentStream> {
-        const transport = input.transportForHost
-          ? await input.transportForHost(loaded.executionHost)
-          : defaultRuntimeObjectTransport(loaded.executionHost);
-        return transport.openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
+        const options = { range, signal: input.signal };
+        if (input.transportForHost) {
+          const transport = await input.transportForHost(loaded.executionHost);
+          return transport.openRuntimeObjectContent(input.objectId, options);
+        }
+        if (loaded.executionHost.kind === "outbound") {
+          const open = applicationLifecycle()?.openExecutionHostObject;
+          if (!open)
+            throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
+              details: { reason: "host_channel_unavailable" },
+            });
+          return open(loaded.executionHost.id, input.objectId, options);
+        }
+        return transportForExecutionHost(loaded.executionHost).openRuntimeObjectContent(input.objectId, options);
       }
       const content = loaded.sharedPrimary
         ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
@@ -440,23 +450,4 @@ async function openCatalogueObject(
     }
     throw error;
   }
-}
-
-function defaultRuntimeObjectTransport(
-  host: ExecutionHost,
-): ExecutionHostTransport {
-  if (host.kind === "outbound") {
-    return {
-      ...transportForExecutionHost(host),
-      async openRuntimeObjectContent(id, options) {
-        const open = applicationLifecycle()?.openExecutionHostObject;
-        if (!open)
-          throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
-            details: { reason: "host_channel_unavailable", executionHostId: host.id },
-          });
-        return open(host.id, id, options);
-      },
-    };
-  }
-  return transportForExecutionHost(host);
 }

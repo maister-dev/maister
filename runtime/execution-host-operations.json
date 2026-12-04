@@ -515,6 +515,42 @@
       "owner": "stand connector operation journal",
       "deadlineMs": null,
       "outcome": "directOnly"
+    },
+    "getWorkspaceChangeSummary": {
+      "profile": "directOnly",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.getWorkspaceChangeSummary",
+      "authority": "workspaceReader",
+      "owner": "workspace generation and recorded Run",
+      "deadlineMs": 10000,
+      "outcome": "directOnly"
+    },
+    "getWorkspaceFileMedia": {
+      "profile": "directOnly",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.getWorkspaceFileMedia",
+      "authority": "workspaceReader",
+      "owner": "workspace generation and bounded file",
+      "deadlineMs": 10000,
+      "outcome": "directOnly"
+    },
+    "captureWorkspaceAttachment": {
+      "profile": "directOnly",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.captureWorkspaceAttachment",
+      "authority": "workspaceOwner",
+      "owner": "current Run assignment and workspace generation",
+      "deadlineMs": 15000,
+      "outcome": "directOnly"
+    },
+    "writeSharedMedia": {
+      "profile": "directOnly",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.writeSharedMedia",
+      "authority": "assignment",
+      "owner": "authorized shared-media placement",
+      "deadlineMs": 120000,
+      "outcome": "directOnly"
     }
   }
 }
