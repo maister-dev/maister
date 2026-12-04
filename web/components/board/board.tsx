@@ -156,7 +156,7 @@ export async function Board({
     delegatedBy: t("delegatedBy"),
   };
   const launchDisabledReason =
-    platformStatus.kind === "ready"
+    platformStatus.kind === "ready" || data.usesProjectHostPlacement
       ? undefined
       : t("launchSupervisorUnavailable");
   const flowIncompatibilityReason = (

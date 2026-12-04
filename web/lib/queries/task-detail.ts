@@ -188,7 +188,13 @@ export type TaskRelationCandidate = {
 };
 
 export type TaskDetailData = {
-  project: { id: string; slug: string; name: string; taskKey: string };
+  project: {
+    id: string;
+    slug: string;
+    name: string;
+    taskKey: string;
+    usesProjectHostPlacement: boolean;
+  };
   task: {
     id: string;
     number: number;
@@ -317,10 +323,16 @@ export async function getTaskDetail(
   );
 
   const [projectRow] = (await db
-    .select({ name: schemaModule.projects.name })
+    .select({
+      name: schemaModule.projects.name,
+      autoPlacement: schemaModule.projects.executionHostAutoPlacement,
+      pinnedHostId: schemaModule.projects.defaultExecutionHostId,
+    })
     .from(schemaModule.projects)
     .where(eq(schemaModule.projects.id, resolved.project.id))) as Array<{
     name: string;
+    autoPlacement: boolean;
+    pinnedHostId: string | null;
   }>;
 
   const commentRows = (await db
@@ -455,6 +467,7 @@ export async function getTaskDetail(
       slug: resolved.project.slug,
       name: projectRow?.name ?? resolved.project.slug,
       taskKey: resolved.project.taskKey,
+      usesProjectHostPlacement: Boolean(projectRow?.autoPlacement || projectRow?.pinnedHostId),
     },
     task: {
       id: taskId,

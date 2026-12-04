@@ -8,6 +8,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import {
   flows,
   flowRevisions,
@@ -36,6 +37,7 @@ export async function bindPendingTaskLaunchFixture(
   }> = {},
 ): Promise<{ runId: string; stateVersion: number }> {
   return database.db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
     const [intent] = await tx
       .select()
       .from(taskLaunchIntents)
@@ -120,6 +122,7 @@ export async function bindPendingTaskLaunchFixture(
 export async function seedTaskLaunchFixture(
   database: StartedPostgresTestDb,
   root: string,
+  command = "true",
 ): Promise<TaskLaunchFixture> {
   const repo = await initRepo(path.join(root, "repo"));
   const flowInstallPath = path.join(root, "flow");
@@ -162,7 +165,7 @@ export async function seedTaskLaunchFixture(
       {
         id: "check",
         type: "cli",
-        action: { command: "true" },
+        action: { command },
         transitions: { success: "done" },
       },
     ],

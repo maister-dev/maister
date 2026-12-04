@@ -32,6 +32,7 @@ import {
   releaseAssignmentForRun,
 } from "@/lib/execution-host/assignments";
 import { isFlowConflictSyncAttempt } from "@/lib/flows/graph/finish-continuation";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { crashRunningRun } from "@/lib/runs/state-transitions";
 import { closeConditionWaitsForRun } from "@/lib/waits/close";
 import { waitConditionSchema, waitOutcomes } from "@/lib/waits/manifest";
@@ -856,7 +857,7 @@ export async function admitConditionWaitResume(
   }
 
   const [host] = await tx
-    .select({ readiness: executionHosts.readiness })
+    .select({ readiness: executionHosts.readiness, kind: executionHosts.kind })
     .from(executionHosts)
     .where(
       and(
@@ -865,7 +866,9 @@ export async function admitConditionWaitResume(
       ),
     );
 
-  if (host?.readiness !== "ready") return null;
+  if (!host || (host.kind === "outbound"
+    ? !(await readActiveDeliveryLease(tx, original.executionHostId))?.effectiveOperations.includes("sendWorkspaceWorkload")
+    : host.readiness !== "ready")) return null;
 
   const assignment = await mintAssignment(tx, {
     runId: address.runId,

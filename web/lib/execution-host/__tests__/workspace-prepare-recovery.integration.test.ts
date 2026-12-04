@@ -78,6 +78,7 @@ import {
   runs,
   taskLaunchIntents,
   tasks,
+  workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -466,10 +467,27 @@ it.each([
       return;
     }
     await applyCommand(prepare.id);
+    const [captureOwner] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.runId, runId));
+    const ownerToken = randomUUID();
+    await db.insert(workspaceInputPublicationLeases).values({
+      workspaceId: captureOwner.id, token: ownerToken, expiresAt: sql`clock_timestamp() + interval '1 minute'`,
+    });
     await advanceAddressedWorkspaceAdmission(db, runId);
-    const materialization = (await listCommandsForRun(db, runId)).find(
-      ({ kind }) => kind === "workspace.materialize",
-    );
+    expect((await listCommandsForRun(db, runId)).map(({ kind }) => kind)).toEqual(["workspace.prepare"]);
+    await db.update(workspaceInputPublicationLeases)
+      .set({ expiresAt: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(workspaceInputPublicationLeases.workspaceId, captureOwner.id));
+    await Promise.all([
+      advanceAddressedWorkspaceAdmission(db, runId),
+      advanceAddressedWorkspaceAdmission(db, runId),
+    ]);
+    const commands = await listCommandsForRun(db, runId);
+    const uploadTargets = commands.filter(({ kind }) => kind === "runtime_object.upload").map(({ targetSessionId }) => targetSessionId);
+    expect(uploadTargets.length).toBeGreaterThan(0);
+    expect(new Set(uploadTargets).size).toBe(uploadTargets.length);
+    const materializations = commands.filter(({ kind }) => kind === "workspace.materialize");
+    expect(materializations).toHaveLength(1);
+    const [materialization] = materializations;
     if (!materialization)
       throw new Error("launch did not reserve workspace materialization");
     await applyCommand(materialization.id);

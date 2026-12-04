@@ -275,10 +275,32 @@ export async function registerNodeRuntime(): Promise<void> {
   const { stopDurableWorkers } = await import("@/lib/workers/runtime");
   const { stopPromptOwnerApplications } =
     await import("@/lib/execution-host/prompt-owner-application");
-  const { beginDbShutdown, closeDb } = await import("@/lib/db/client");
+  const {
+    beginDbShutdown,
+    closeDb,
+    createDbNotificationClient,
+    getDb: getGatewayDb,
+  } = await import("@/lib/db/client");
+  const { createExecutionHostWssGateway } =
+    await import("@/lib/execution-host/transports/wss-gateway");
+  const { createOutboundExecutionHostTransport } =
+    await import("@/lib/execution-host/transports/outbound");
+  const executionHostGateway = createExecutionHostWssGateway(
+    getGatewayDb(),
+    () =>
+      createDbNotificationClient("maister-execution-host-read-relay", 3000),
+  );
   let draining: Promise<PromiseSettledResult<void>[]> | undefined;
 
   registerApplicationLifecycle({
+    upgradeExecutionHost: executionHostGateway.upgrade,
+    outboundExecutionHostTransport: (hostId) =>
+      createOutboundExecutionHostTransport(hostId, executionHostGateway),
+    readExecutionHost: executionHostGateway.read,
+    openExecutionHostObject: executionHostGateway.openObject,
+    subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
+    ensureHttpsEventConsumer: executionHostGateway.ensureHttpsEventConsumer,
+    reconcileHttpsBindings: executionHostGateway.reconcileHttpsBindings,
     quiesce: () => {
       // Stop and join workers and direct HTTP applications concurrently. Keep
       // their results while HTTP drains: an unconfirmed release must fail
@@ -291,6 +313,7 @@ export async function registerNodeRuntime(): Promise<void> {
         stopDurableWorkers(),
         stopPromptOwnerApplications(),
         stopStandAuthority(),
+        executionHostGateway.shutdown(),
       ]);
     },
     drain: async () => {

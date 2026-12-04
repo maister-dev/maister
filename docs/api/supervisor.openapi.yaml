@@ -4786,6 +4786,17 @@ components:
                     type: integer
                     minimum: 1
                     nullable: true
+                  attestedRunnerProfiles:
+                    type: array
+                    maxItems: 20
+                    description: Recent model access receipts keyed by the named runner profile digest. Credential values and model output are excluded.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [profileDigest, checkedAt]
+                      properties:
+                        profileDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        checkedAt: { type: string, format: date-time }
                   readOnlySession:
                     description: |
                       Cached adapter-specific evidence that `readOnlySession`

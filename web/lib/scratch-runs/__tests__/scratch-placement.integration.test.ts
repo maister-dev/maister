@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -43,6 +43,8 @@ import {
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import * as lifecycle from "@/lib/server-lifecycle";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { listCommandsForRun } from "@/lib/execution-host/commands";
 import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
@@ -78,7 +80,8 @@ vi.mock("@/lib/execution-host/prompt-incarnation", async (importOriginal) => {
 
   return { ...actual, waitForPromptIncarnation: admission.wait };
 });
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/authz")>(),
   requireActiveSession: vi.fn(async () => ({
     id: "scratch-placement-user",
     email: "scratch@test",
@@ -1694,6 +1697,61 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 });
 
 describe("Addressed Scratch preparation", () => {
+  it("IT-EDGE-HPL-09 admits two concurrent Auto Scratch Runs on separate one-slot supervisors", async () => {
+    const [platform] = await db.select().from(schema.platformRuntimeSettings)
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+    if (!platform?.defaultRunnerId) throw new Error("Scratch test requires its configured runner");
+    await db.insert(schema.projectMembers).values({ projectId, userId: USER_ID, role: "admin" }).onConflictDoNothing();
+    await db.update(schema.projects).set({
+      executionHostAutoPlacement: true, repoUrl: "https://git.example.test/scratch.git",
+    }).where(eq(schema.projects.id, projectId));
+    const scope = { projectId, adminId: USER_ID, runnerId: platform.defaultRunnerId, slots: 1 };
+    const first = await seedReadyProjectSupervisor(db, scope);
+    const second = await seedReadyProjectSupervisor(db, scope);
+    const heads: string[] = [];
+    const transport = vi.spyOn(lifecycle, "applicationLifecycle").mockReturnValue({
+      quiesce: () => {}, drain: async () => {},
+      outboundExecutionHostTransport: (hostId) => ({
+        ...fake.transport,
+        async observeWorkspaceRevision(repositoryId, ref) {
+          expect(repositoryId).toBe(projectId);
+          heads.push(hostId);
+          return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
+        },
+      }),
+    });
+    try {
+      const launch = () => launchScratchRunStaged({ body: { ...launchBody(), launchKey: randomUUID() }, userId: USER_ID });
+      const starts = [launch(), launch()];
+      await expect(Promise.all(starts.map((staged) => staged.next()))).resolves.toMatchObject([
+        { done: false, value: { stage: "precondition" } },
+        { done: false, value: { stage: "precondition" } },
+      ]);
+      expect(heads).toEqual(Array(2).fill([first.hostId, second.hostId].sort()[0]));
+      const results = await Promise.all(starts.map((staged) => staged.next()));
+      const runIds = results.map((result) => {
+        if (!result.done) throw new Error("An addressed Scratch launch must return an allocated Run");
+        return result.value.runId;
+      });
+      const debits = await db.select({ hostId: schema.executionAssignments.executionHostId })
+        .from(schema.executionAssignments).innerJoin(schema.executionHostSlotReservations,
+          eq(schema.executionAssignments.id, schema.executionHostSlotReservations.assignmentId))
+        .where(inArray(schema.executionAssignments.runId, runIds));
+      expect(debits.map(({ hostId }) => hostId).sort()).toEqual([first.hostId, second.hostId].sort());
+      expect(heads).toHaveLength(3);
+      for (const runId of runIds)
+        expect(await listCommandsForRun(db, runId)).toEqual([
+          expect.objectContaining({ kind: "workspace.prepare", state: "queued", attempts: 0 }),
+        ]);
+      await expect(launch().next()).rejects.toMatchObject({ details: { reason: "launch_execution_host_capacity" } });
+    } finally {
+      transport.mockRestore();
+      await db.update(schema.projects).set({
+        executionHostAutoPlacement: false, repoUrl: null,
+      }).where(eq(schema.projects.id, projectId));
+    }
+  });
+
   it("C-05 scratch: reserves preparation without adoption or a child", async () => {
     const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
       ...readyExecutionHostCapabilities(),

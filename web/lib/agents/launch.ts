@@ -245,9 +245,11 @@ import {
 import {
   defaultRunSessionValues,
   resolveAgentRunner,
+  type RunnerCatalogEntry,
   type RunnerResolution,
   type RunnerSnapshot,
 } from "@/lib/acp-runners/resolve";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   type AdapterId,
   getAdapterSupportById,
@@ -347,6 +349,8 @@ import {
   executionAssignments,
   executionCommands,
   specialistRunLinks,
+  executionHostEnrollments,
+  executionHostInstances,
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { agentMessageText } from "@/lib/run-transcript/agent-text";
@@ -418,8 +422,16 @@ import {
   usesHostWorkspacePreparation,
 } from "@/lib/execution-host/workspace-preparation";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
-import { hostForSelection } from "@/lib/execution-host/resolver";
+import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import {
+  assertInteractiveProjectPlacement,
+  effectiveTaskLaunchHostId,
+  interactiveProjectPlacementPolicy,
+  prepareInteractiveProjectPlacement,
+} from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -613,7 +625,7 @@ export type LoadedAgentContext = {
   // through THIS project's pinned package revision, behind enablement+trust.
   effective: EffectiveAgentDefinition;
   link: Record<string, any>;
-  project: Record<string, any>;
+  project: typeof projects.$inferSelect;
 };
 
 export type AgentLaunchRuntime = LoadedAgentContext & {
@@ -781,6 +793,7 @@ export async function resolveRunnerForAgent(
   ctx: LoadedAgentContext,
   launchOverrideRunnerId: string | null | undefined,
   workspace: "none" | "repo_read" | "worktree",
+  catalog?: readonly RunnerCatalogEntry[],
 ): Promise<RunnerResolution> {
   const runtimeRows = await _db
     .select()
@@ -795,7 +808,7 @@ export async function resolveRunnerForAgent(
     );
   }
 
-  const runnerRows = await _db.select().from(platformAcpRunners);
+  const runners = catalog ?? (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
 
   return resolveAgentRunner({
     launchOverrideRunnerId,
@@ -807,7 +820,7 @@ export async function resolveRunnerForAgent(
     },
     project: { defaultRunnerId: ctx.project.defaultRunnerId },
     platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
-    runners: runnerRows.map(runnerCatalogEntry),
+    runners,
   });
 }
 
@@ -1114,6 +1127,17 @@ async function launchAgentDrivenFlowRun(
     );
 
   if (!taskId) {
+    if (input.trigger.source === "manual" && !input.parentRunId) {
+      const hostDb = _db as unknown as ExecutionDb;
+      const placement = await interactiveProjectPlacementPolicy(hostDb, ctx.project);
+      if (placement?.kind === "pinned") {
+        await readLaunchSourceHost(hostDb, ctx.project.id, placement.executionHostId);
+      } else if (placement && (await launchSourceHostIds(hostDb, ctx.project.id, placement)).length === 0) {
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "No supervisor has the current approved project source", {
+          details: { reason: "launch_source_host_unavailable" },
+        });
+      }
+    }
     const created = await createTasklessAgentFlowCarrier(
       _db,
       ctx,
@@ -1705,6 +1729,11 @@ async function launchAgentRunWithAdmission(
     return launchAgentDrivenFlowRun(_db, ctx, launchInput);
   }
 
+  const hostDb = _db as unknown as ExecutionDb;
+  const placementPolicy = input.trigger.source === "manual" && !acceptedExecution &&
+    !input.taskId && !input.parentRunId && input.workspaceMode !== "shared" &&
+    !input.retryClaim && !input.consensusAdmission && ctx.effective.parsed.kind === "code_delivery"
+    ? await interactiveProjectPlacementPolicy(hostDb, ctx.project) : null;
   const currentResolution =
     acceptedExecution?.runtime.resolution ??
     (await resolveRunnerForAgent(
@@ -1712,6 +1741,7 @@ async function launchAgentRunWithAdmission(
       ctx,
       input.launchOverrideRunnerId,
       input.workspace ?? ctx.effective.parsed.workspace,
+      placementPolicy ? await loadAddressedRunnerCatalog(hostDb) : undefined,
     ));
 
   const resolution: RunnerResolution = retryIntent
@@ -1887,17 +1917,19 @@ async function launchAgentRunWithAdmission(
     }
   }
 
-  const hostDb = _db as unknown as ExecutionDb;
   const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
   const sharedRoot =
     isShared && input.rootRunId
       ? await readAddressedSharedRoot(hostDb, input.rootRunId)
       : null;
+  const runnerIds = [resolution.runnerId];
+  const interactivePlacement = placementPolicy
+    ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy) : null;
   const selectedHostId =
     sharedRoot?.executionHostId ??
     (acceptedExecution
-      ? acceptedExecution.intent.effectiveExecutionHostId
-      : ctx.project.defaultExecutionHostId);
+      ? effectiveTaskLaunchHostId(acceptedExecution.intent)
+      : interactivePlacement?.hostId ?? ctx.project.defaultExecutionHostId);
   const selectedHost = selectedHostId
     ? await hostForSelection(hostDb, selectedHostId)
     : configuredSelectedExecutionEndpoint() &&
@@ -1906,7 +1938,7 @@ async function launchAgentRunWithAdmission(
       : null;
 
   if (
-    selectedHost &&
+    selectedHost?.kind === "local_direct" &&
     !selectedEndpointAllowsProject(input.projectId, selectedHost.hostKey)
   )
     throw new MaisterError(
@@ -2004,7 +2036,7 @@ async function launchAgentRunWithAdmission(
     selectedHost ?? (await localHost({ db: _db as unknown as ExecutionDb }));
 
   assertBoundTaskLaunchHost(
-    acceptedExecution?.intent.effectiveExecutionHostId,
+    acceptedExecution ? effectiveTaskLaunchHostId(acceptedExecution.intent) : null,
     placementHost,
   );
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
@@ -2522,6 +2554,10 @@ async function launchAgentRunWithAdmission(
     try {
       const inserted = await _db.transaction(async (tx: Db) => {
         if (acceptedExecution) await acceptedExecution.beginBinding(tx);
+        if (interactivePlacement && placementPolicy) {
+          await takeSchedulerLock(tx);
+          await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy);
+        }
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))
               .work
@@ -2716,6 +2752,12 @@ async function launchAgentRunWithAdmission(
           reason: "launch",
           host: placementHost,
         });
+        if (interactivePlacement) {
+          const reason = await reserveRunHostCapacity(tx, runId);
+          if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this Agent Run", {
+            details: { reason },
+          });
+        }
 
         initialAssignmentId = placement.id;
 
@@ -4127,7 +4169,7 @@ export async function sendAgentMessage(
   // successor a refusal left behind; nothing is issued again.
   if (turn.variant === "steer")
     return agentMessageAnswer(_db, childRunId, turn.id);
-  const host = await localHost({ db: _db, transport: hosts.transport });
+  const host = await resolveRunPlacementHost(_db, childRunId, { transport: hosts.transport });
   const claim = await claimAgentMessage(_db, turn.id, host);
 
   if (claim.kind === "claimed") {
@@ -4420,8 +4462,7 @@ export async function reworkChildRun(
   // F1 shipped the shared half; this adds the own half (sibling-sweep miss).
   // ADR-166 D3: a rework re-entry is a new driver generation (`rework_return`)
   // minted inside the claim transaction; the local host resolves first.
-  const placementHost = await localHost({
-    db: _db as unknown as ExecutionDb,
+  const placementHost = await resolveRunPlacementHost(_db as unknown as ExecutionDb, childRunId, {
     transport: hosts.transport,
   });
   let claim: StateTransitionResult;
@@ -4781,21 +4822,40 @@ export async function agentFacadeMcpServerForRun(
     | "scratch-ask"
     | undefined,
 ): Promise<AgentMcpServer | null> {
-  if (!configuredSelectedExecutionEndpoint())
-    return agentFacadeMcpServer(tokenSecret, toolset);
   const [owned] = await db
-    .select({ id: workspaces.id })
+    .select({
+      enrolledHost: executionHostEnrollments.hostId,
+      origin: executionHostInstances.origin,
+      assignedHost: executionAssignments.executionHostId,
+    })
     .from(workspaces)
-    .where(
-      and(
-        eq(workspaces.runId, runId),
-        eq(workspaces.ownershipKind, "host_owned"),
-        isNull(workspaces.removedAt),
-      ),
-    )
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
+    .leftJoin(executionAssignments, and(
+      eq(executionAssignments.id, runs.executionAssignmentId),
+      eq(executionAssignments.runId, runs.id),
+      eq(executionAssignments.state, "active"),
+    ))
+    .leftJoin(executionHostEnrollments, eq(executionHostEnrollments.hostId, workspaces.executionHostId))
+    .leftJoin(executionHostInstances, eq(executionHostInstances.instanceId, executionHostEnrollments.instanceId))
+    .where(and(
+      eq(workspaces.runId, runId),
+      eq(workspaces.ownershipKind, "host_owned"),
+      isNull(workspaces.removedAt),
+    ))
     .limit(1);
-
-  if (!owned) return agentFacadeMcpServer(tokenSecret, toolset);
+  if (owned?.enrolledHost) {
+    if (owned.enrolledHost !== owned.assignedHost)
+      throw new MaisterError("PRECONDITION", "The façade requires the Run's current execution host owner", {
+        details: { reason: "workspace_facade_owner_changed" },
+      });
+    if (!owned.origin)
+      throw new MaisterError("CONFIG", "The workspace supervisor has no enrollment origin", {
+        details: { reason: "workspace_facade_web_origin_missing" },
+      });
+    return agentFacadeDescriptor(tokenSecret, toolset, owned.origin);
+  }
+  if (!owned || !configuredSelectedExecutionEndpoint())
+    return agentFacadeMcpServer(tokenSecret, toolset);
 
   const origin = process.env.MAISTER_API_BASE_URL;
 
@@ -5223,8 +5283,7 @@ async function driveAgentSession(
           .limit(1);
 
         if (pending) {
-          const placement = await localHost({
-            db: _db,
+          const placement = await resolveRunPlacementHost(_db, runId, {
             transport: hosts.transport,
           });
           const claim = await claimAgentMessage(_db, pending.id, placement);

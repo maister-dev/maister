@@ -11,10 +11,12 @@ import { WORKSPACE_FLOW_PERSONAS_FILE } from "../../../runtime/workspace-flow-pe
 import { assertAddressedFlowPersonaAuthority, decodeAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 
 import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
+import { requireAppliedProjectBinding } from "./project-binding-delivery";
 
 import {
   agentProjectLinks,
   executionAssignments,
+  executionHosts,
   flowRevisions,
   flows,
   projects,
@@ -39,6 +41,8 @@ export async function assertWorkspaceRunAuthority(
   const [run] = await db
     .select({
       projectId: runs.projectId,
+      hostId: executionHosts.id,
+      hostKind: executionHosts.kind,
       userId: runs.createdByUserId,
       intentId: runs.taskLaunchIntentId,
       originalUserId: workspaceInputCaptures.originUserId,
@@ -64,6 +68,10 @@ export async function assertWorkspaceRunAuthority(
         eq(executionAssignments.runId, runs.id),
         eq(executionAssignments.state, "active"),
       ),
+    )
+    .innerJoin(
+      executionHosts,
+      eq(executionHosts.id, executionAssignments.executionHostId),
     )
     .innerJoin(
       workspaces,
@@ -110,6 +118,8 @@ export async function assertWorkspaceRunAuthority(
         details: { reason: "launch_authority_revoked" },
       },
     );
+  if (run.hostKind === "outbound")
+    await requireAppliedProjectBinding(db, run.hostId, run.projectId);
   if (run.flowSetupRevisionId) {
     const [trusted] = await db
       .select({ id: flowRevisions.id })
@@ -138,6 +148,7 @@ export async function assertWorkspaceRunAuthority(
   if (run.context !== null)
     await assertContextAuthority(db, {
       encoded: run.context,
+      outboundHostId: run.hostKind === "outbound" ? run.hostId : null,
       launch: {
         kind: run.runKind,
         projectId: run.projectId,
@@ -194,6 +205,7 @@ async function assertContextAuthority(
   db: Db,
   input: Readonly<{
     encoded: string;
+    outboundHostId?: string | null;
     launch: Readonly<{
       kind: string;
       projectId: string;
@@ -213,6 +225,12 @@ async function assertContextAuthority(
     .max(64)
     .parse(JSON.parse(Buffer.from(input.encoded, "base64").toString("utf8")));
   const { launch } = input;
+  const repositoryIds = [
+    ...new Set(context.map(({ repositoryId }) => repositoryId)),
+  ].sort();
+  if (input.outboundHostId)
+    for (const repositoryId of repositoryIds)
+      await requireAppliedProjectBinding(db, input.outboundHostId, repositoryId);
   const denied = (): MaisterError =>
     new MaisterError(
       "UNAUTHORIZED",
@@ -264,10 +282,6 @@ async function assertContextAuthority(
     return;
   }
   if (!launch.userId) throw denied();
-  const repositoryIds = [
-    ...new Set(context.map(({ repositoryId }) => repositoryId)),
-  ].sort();
-
   for (const projectId of repositoryIds)
     await assertTaskLaunchUserAuthority(db, projectId, launch.userId, [
       "readRepoFiles",

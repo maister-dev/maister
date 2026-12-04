@@ -22,6 +22,7 @@ import {
 } from "./commands";
 import { UNKNOWN_OUTCOME_DETAIL } from "./contracts";
 import { SessionInventoryPending } from "./session-inventory";
+import { holdOutboundCommandForReceipt, OUTBOUND_RECEIPT_UNPROVEN } from "./outbound-command-continuity";
 import {
   COMMAND_REQUEST_SCHEMA,
   promptEnvelopeFromCommand,
@@ -67,7 +68,7 @@ export type KindPolicy = {
   timeoutMs: number | null;
 };
 
-export const COMMAND_POLICY: Readonly<Record<CommandKind, KindPolicy>> = {
+export const COMMAND_POLICY = {
   "workspace.prepare": {
     maxAttempts: 3,
     backoffBaseMs: 500,
@@ -221,7 +222,7 @@ export const COMMAND_POLICY: Readonly<Record<CommandKind, KindPolicy>> = {
     driverless: false,
     timeoutMs: 55_000,
   },
-};
+} as const satisfies Readonly<Record<CommandKind, KindPolicy>>;
 
 export function isUnknownOutcome(err: unknown): boolean {
   return (
@@ -301,6 +302,8 @@ export type DeliverOptions<TResult> = {
   // kind that passes it also keeps an exhausted UNKNOWN outcome open for the
   // receipt fold instead of marking it failed — the effect may have happened.
   onReject?: (tx: Db, error: unknown) => Promise<void>;
+  // The caller owns a durable continuation that can re-deliver this command ID.
+  deferBeforeSend?: (error: unknown) => boolean;
   resultSummary?: (result: TResult) => Record<string, unknown> | null;
   logger?: Logger;
   sleep?: (ms: number) => Promise<void>;
@@ -412,6 +415,24 @@ export async function deliverCommand<TResult>(
       result = await opts.send(opts.envelope);
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
+
+      if (claimed.row && isMaisterError(err) && err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN) {
+        await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
+        throw err;
+      }
+
+      if (claimed.row && opts.deferBeforeSend?.(err)) {
+        const deferredAt = now();
+        await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
+          state: "queued",
+          deliveringSince: null,
+          maxAttempts: claimed.row.maxAttempts + 1,
+          lastError: errorRecord(err),
+        }, { logger, now: deferredAt });
+        logger.info({ commandId: opts.command.id, hostId: opts.command.executionHostId, kind },
+          "command-waiting-for-transport-capability");
+        throw err;
+      }
 
       if (err instanceof SessionInventoryPending) {
         if (
@@ -570,6 +591,17 @@ export async function deliverCommand<TResult>(
       }
 
       if (isUnknownOutcome(err)) {
+        if (kind === "runtime_object.upload" && attempts >= opts.command.maxAttempts) {
+          const at = now();
+          await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
+            state: "queued", deliveringSince: null, transportState: "reconciliation_required",
+            maxAttempts: attempts + 1, nextAttemptAt: new Date(at.getTime() + 30_000),
+            lastError: errorRecord(err),
+          }, { logger, now: at });
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "The immutable upload awaits its original receipt or bytes", {
+            cause: err, details: { reason: "delivery_deferred", commandId: opts.command.id },
+          });
+        }
         if (opts.onReject && attempts >= opts.command.maxAttempts) {
           logger.warn(
             {
@@ -1005,7 +1037,8 @@ export async function startAsyncPrompt(
         throw hostPressuredError(error as MaisterError, commandId);
       }
       const exhausted =
-        attempts >= current.maxAttempts || failure.disposition !== "retry";
+        attempts >= current.maxAttempts || failure.disposition !== "retry" ||
+        (isMaisterError(error) && error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN);
       const delayMs = exhausted
         ? 5_000
         : backoffMs(policy.backoffBaseMs, attempts);

@@ -1919,6 +1919,143 @@ table execution_events {
   }
 }
 
+table execution_host_challenges {
+  id text [pk, not null]
+  instance_id text [not null]
+  action text [not null]
+  attempt_id text [not null]
+  nonce text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (instance_id, action, attempt_id) [name: 'execution_host_challenges_attempt_uq', unique]
+    expires_at [name: 'execution_host_challenges_expiry_idx']
+
+  }
+}
+
+table execution_host_credentials {
+  id text [pk, not null]
+  host_id text [not null]
+  generation bigint [not null]
+  public_key text [not null]
+  key_fingerprint text [not null, unique]
+  rotation_attempt text
+  state text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone"
+  revoked_at "timestamp with time zone"
+
+  indexes {
+    (host_id, generation) [name: 'execution_host_credentials_generation_uq', unique]
+    (host_id, state) [name: 'execution_host_credentials_live_state_uq', unique]
+    (host_id, rotation_attempt) [name: 'execution_host_credentials_rotation_uq', unique]
+
+  }
+}
+
+table execution_host_delivery {
+  host_id text [pk, not null]
+  generation bigint [not null]
+  credential_generation bigint [not null]
+  session_id text [not null, unique]
+  boot_id text [not null]
+  gateway_id text [not null]
+  mode text [not null]
+  wire_version integer [not null, default: 1]
+  effective_operations jsonb [not null, default: `[]`]
+  attempt_id text [not null]
+  attempt_digest text [not null]
+  successor_public_key text [not null]
+  attachment_id text
+  poll_nonce text
+  expires_at "timestamp with time zone" [not null]
+  last_contact_at "timestamp with time zone" [not null]
+  closed_at "timestamp with time zone"
+
+  indexes {
+    expires_at [name: 'execution_host_delivery_expiry_idx']
+
+
+  }
+}
+
+table execution_host_delivery_nonces {
+  session_id text [not null]
+  nonce text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (session_id, nonce) [pk]
+    expires_at [name: 'execution_host_delivery_nonces_expiry_idx']
+  }
+}
+
+table execution_host_enrollments {
+  host_id text [pk, not null]
+  instance_id text [not null]
+  owner_user_id text
+  store_id text [not null]
+  credential_revoked_at "timestamp with time zone"
+  drain_requested_at "timestamp with time zone"
+  slot_ceiling integer
+  revision bigint [not null, default: `1`]
+  enrolled_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (instance_id, store_id) [name: 'execution_host_enrollments_instance_store_uq', unique]
+
+
+  }
+}
+
+table execution_host_instances {
+  id text [pk, not null, default: 'singleton']
+  instance_id text [not null, unique]
+  origin text [not null]
+}
+
+table execution_host_interactive_runner_demand {
+  project_id text [not null]
+  runner_id text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (project_id, runner_id) [pk]
+    runner_id [name: 'execution_host_interactive_runner_demand_runner_idx']
+  }
+}
+
+table execution_host_inventory_revision {
+  id text [pk, not null]
+  revision bigint [not null, default: `0`]
+}
+
+table execution_host_invitations {
+  id text [pk, not null]
+  instance_id text [not null]
+  issued_by_user_id text [not null]
+  owner_user_id text
+  label text [not null]
+  secret_digest text [not null, unique]
+  revision integer [not null, default: 1]
+  issued_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone" [not null]
+  revoked_at "timestamp with time zone"
+  consumed_at "timestamp with time zone"
+  redeemed_host_id text [unique]
+  redeemed_credential_id text [unique]
+  attempt_id text
+  direct_conversion jsonb
+
+  indexes {
+    expires_at [name: 'execution_host_invitations_expiry_idx']
+
+
+
+  }
+}
+
 table execution_host_losses {
   execution_host_id text [pk, not null]
   host_key text [not null]
@@ -1928,10 +2065,134 @@ table execution_host_losses {
   recorded_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table execution_host_observations {
+  host_id text [pk, not null]
+  observation_id text [not null]
+  observed_at "timestamp with time zone" [not null]
+  boot_id text
+  descriptor jsonb [not null]
+  owner_slots integer
+
+  indexes {
+    (observed_at, host_id) [name: 'execution_host_observations_time_idx']
+
+  }
+}
+
 table execution_host_pressure {
   execution_host_id text [pk, not null]
   pressured_since "timestamp with time zone" [not null]
   unacknowledged_at_start integer
+}
+
+table execution_host_project_grants {
+  host_id text [not null]
+  project_id text [not null]
+  revision bigint [not null]
+  offer_revision bigint
+  approved_by_user_id text [not null]
+  approved_at "timestamp with time zone" [not null, default: `now()`]
+  repository_id text [not null]
+  source_revision text [not null]
+  binding_digest text [not null]
+  applied_at "timestamp with time zone"
+  binding_ack_generation bigint
+  binding_ack_action text
+  revoked_at "timestamp with time zone"
+
+  indexes {
+    (host_id, project_id, revision) [pk]
+    (project_id, host_id) [name: 'execution_host_project_grants_current_uq', unique]
+
+
+
+  }
+}
+
+table execution_host_project_offers {
+  host_id text [not null]
+  project_id text [not null]
+  revision bigint [not null]
+  offered_at "timestamp with time zone" [not null]
+  withdrawn_at "timestamp with time zone"
+
+  indexes {
+    (host_id, project_id, revision) [pk]
+    (host_id, project_id) [name: 'execution_host_project_offers_current_uq', unique]
+
+  }
+}
+
+table execution_host_project_readiness {
+  host_id text [not null]
+  project_id text [not null]
+  grant_revision bigint [not null]
+  runner_id text [not null]
+  runner_revision text [not null]
+  observation_id text [not null]
+  effective_profile_digest text [not null]
+  reason text
+  checked_at "timestamp with time zone" [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (host_id, project_id, grant_revision, runner_id) [pk]
+
+    (project_id, runner_id, expires_at, host_id) [name: 'execution_host_project_readiness_selection_idx']
+
+  }
+}
+
+table execution_host_read_relays {
+  id text [pk, not null]
+  host_id text [not null]
+  generation bigint [not null]
+  session_id text [not null]
+  owner_gateway_id text [not null]
+  requester_gateway_id text [not null]
+  state text [not null, default: 'queued']
+  request jsonb [not null]
+  result jsonb
+  transfer_bytes bytea
+  transfer_claimed boolean [not null, default: false]
+  created_at "timestamp with time zone" [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (owner_gateway_id, created_at) [name: 'execution_host_read_relays_queue_idx']
+    expires_at [name: 'execution_host_read_relays_expiry_idx']
+    (host_id, expires_at) [name: 'execution_host_read_relays_host_idx']
+
+
+  }
+}
+
+table execution_host_run_token_grants {
+  token_id text [pk, not null]
+  host_id text [not null]
+  project_id text [not null]
+  grant_revision bigint [not null]
+}
+
+table execution_host_session_offers {
+  id text [pk, not null]
+  host_id text [not null]
+  credential_generation bigint [not null]
+  attempt_id text [not null]
+  mode text [not null]
+  hello jsonb [not null]
+  hello_digest text [not null]
+  wire_version integer [not null]
+  effective_operations jsonb [not null]
+  attachment_id text
+  gateway_id text
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (host_id, mode) [name: 'execution_host_session_offers_mode_uq', unique]
+
+
+  }
 }
 
 table execution_host_slot_reservations {
@@ -3463,6 +3724,8 @@ table projects {
   default_runner_id text
   default_execution_host_id text
   execution_host_preference_revision bigint [not null, default: 1]
+  execution_host_source_revision bigint [not null, default: `0`]
+  execution_host_auto_placement boolean [not null, default: false]
   sync_strategy_default text [not null, default: 'rebase']
   sync_runner_id text
   promotion_mode text
@@ -4156,6 +4419,7 @@ table runs {
 
     librarian_operation_id [name: 'runs_librarian_operation_uq', unique]
     (flow_driver_lease_expires_at, id) [name: 'runs_flow_driver_lease_idx']
+    (run_kind, resume_requested_at) [name: 'runs_idle_resume_pool_idx']
     (project_id, status, run_kind) [name: 'runs_project_status_kind_idx']
     task_id [name: 'runs_task_idx']
     (run_kind, task_id) [name: 'runs_kind_task_idx']
@@ -5720,6 +5984,23 @@ table task_external_sources {
   }
 }
 
+table task_launch_host_reservations {
+  intent_id text [pk, not null]
+  run_id text [not null, unique]
+  host_id text [not null]
+  assignment_id text [unique]
+  pool text [not null]
+  state text [not null]
+  witness jsonb [not null]
+  reserved_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+
+    (host_id, pool) [name: 'task_launch_host_reservations_provisional_idx']
+
+  }
+}
+
 table task_launch_intents {
   id text [pk, not null]
   schema_version integer [not null, default: 1]
@@ -5779,6 +6060,45 @@ table task_launch_intents {
 
 
 
+
+
+
+  }
+}
+
+table task_launch_request_backfill {
+  id text [pk, not null]
+  after_intent_id text
+  scanned bigint [not null, default: `0`]
+  complete boolean [not null, default: false]
+  completed_at "timestamp with time zone"
+}
+
+table task_launch_requests {
+  id text [pk, not null]
+  project_id text [not null]
+  task_id text [not null]
+  principal_kind text [not null]
+  principal_id text [not null]
+  operation text [not null]
+  request_key text [not null]
+  payload_digest text [not null]
+  state text [not null]
+  reservation_lane text [not null]
+  state_version bigint [not null]
+  policy_version integer [not null]
+  policy_kind text
+  policy_host_id text
+  requested_at "timestamp with time zone" [not null]
+  source_deadline "timestamp with time zone"
+  request_witness jsonb
+  terminal_witness jsonb
+  source_witness jsonb
+
+  indexes {
+    (principal_kind, principal_id, project_id, operation, request_key) [name: 'task_launch_requests_key_uq', unique]
+    task_id [name: 'task_launch_requests_pending_ordinary_uq', unique]
+    (source_deadline, id) [name: 'task_launch_requests_source_due_idx']
 
 
 
@@ -6164,6 +6484,12 @@ table workspace_input_captures {
   content_digest text [not null]
   requirement_probe_count integer [not null, default: 0]
   flow_setup_revision_id text
+}
+
+table workspace_input_publication_leases {
+  workspace_id text [pk, not null]
+  token uuid [not null]
+  expires_at "timestamp with time zone" [not null]
 }
 
 table workspace_reconciliation_findings {
@@ -7054,9 +7380,59 @@ ref execution_events_execution_assignment_id_execution_assignments_id_fk: execut
 
 ref execution_events_run_session_incarnation_id_run_session_incarnations_id_fk: execution_events.run_session_incarnation_id > run_session_incarnations.id [delete: set null, update: no action]
 
+ref execution_host_challenges_instance_id_execution_host_instances_instance_id_fk: execution_host_challenges.instance_id > execution_host_instances.instance_id [delete: restrict, update: no action]
+
+ref execution_host_credentials_host_id_execution_host_enrollments_host_id_fk: execution_host_credentials.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_delivery_host_id_execution_host_enrollments_host_id_fk: execution_host_delivery.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_delivery_credential_fk: execution_host_delivery.(host_id, credential_generation) > execution_host_credentials.(host_id, generation) [delete: restrict, update: no action]
+
+ref execution_host_enrollments_host_id_execution_hosts_id_fk: execution_host_enrollments.host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref execution_host_enrollments_owner_user_id_users_id_fk: execution_host_enrollments.owner_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_interactive_runner_demand_project_id_projects_id_fk: execution_host_interactive_runner_demand.project_id > projects.id [delete: cascade, update: no action]
+
+ref execution_host_interactive_runner_demand_runner_id_platform_acp_runners_id_fk: execution_host_interactive_runner_demand.runner_id > platform_acp_runners.id [delete: cascade, update: no action]
+
+ref execution_host_invitations_issued_by_user_id_users_id_fk: execution_host_invitations.issued_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_invitations_owner_user_id_users_id_fk: execution_host_invitations.owner_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_invitations_redeemed_host_id_execution_host_enrollments_host_id_fk: execution_host_invitations.redeemed_host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_invitations_redeemed_credential_id_execution_host_credentials_id_fk: execution_host_invitations.redeemed_credential_id > execution_host_credentials.id [delete: restrict, update: no action]
+
 ref execution_host_losses_execution_host_id_execution_hosts_id_fk: execution_host_losses.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
 
+ref execution_host_observations_host_id_execution_hosts_id_fk: execution_host_observations.host_id > execution_hosts.id [delete: restrict, update: no action]
+
 ref execution_host_pressure_execution_host_id_execution_hosts_id_fk: execution_host_pressure.execution_host_id > execution_hosts.id [delete: cascade, update: no action]
+
+ref execution_host_project_grants_host_id_execution_host_enrollments_host_id_fk: execution_host_project_grants.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_project_grants_project_id_projects_id_fk: execution_host_project_grants.project_id > projects.id [delete: cascade, update: no action]
+
+ref execution_host_project_grants_approved_by_user_id_users_id_fk: execution_host_project_grants.approved_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_project_grants_offer_fk: execution_host_project_grants.(host_id, project_id, offer_revision) > execution_host_project_offers.(host_id, project_id, revision) [delete: restrict, update: no action]
+
+ref execution_host_project_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_project_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_project_offers_project_id_projects_id_fk: execution_host_project_offers.project_id > projects.id [delete: cascade, update: no action]
+
+ref execution_host_project_readiness_grant_fk: execution_host_project_readiness.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: cascade, update: no action]
+
+ref execution_host_read_relays_host_id_execution_host_enrollments_host_id_fk: execution_host_read_relays.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_run_token_grants_token_id_project_tokens_id_fk: execution_host_run_token_grants.token_id > project_tokens.id [delete: cascade, update: no action]
+
+ref execution_host_run_token_grants_grant_fk: execution_host_run_token_grants.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: no action, update: no action]
+
+ref execution_host_session_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_session_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_session_offers_credential_fk: execution_host_session_offers.(host_id, credential_generation) > execution_host_credentials.(host_id, generation) [delete: restrict, update: no action]
 
 ref execution_host_slot_reservations_assignment_id_execution_assignments_id_fk: execution_host_slot_reservations.assignment_id > execution_assignments.id [delete: cascade, update: no action]
 
@@ -7874,6 +8250,14 @@ ref task_external_sources_project_id_projects_id_fk: task_external_sources.proje
 
 ref task_external_sources_task_id_tasks_id_fk: task_external_sources.task_id > tasks.id [delete: cascade, update: no action]
 
+ref task_launch_host_reservations_intent_id_task_launch_intents_id_fk: task_launch_host_reservations.intent_id > task_launch_intents.id [delete: restrict, update: no action]
+
+ref task_launch_host_reservations_host_id_execution_hosts_id_fk: task_launch_host_reservations.host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref task_launch_host_reservations_assignment_fk: task_launch_host_reservations.(assignment_id, run_id, host_id) > execution_assignments.(id, run_id, execution_host_id) [delete: restrict, update: no action]
+
+ref task_launch_intents_id_task_launch_requests_id_fk: task_launch_intents.id > task_launch_requests.id [delete: restrict, update: no action]
+
 ref task_launch_intents_project_id_projects_id_fk: task_launch_intents.project_id > projects.id [delete: restrict, update: no action]
 
 ref task_launch_intents_task_id_tasks_id_fk: task_launch_intents.task_id > tasks.id [delete: restrict, update: no action]
@@ -7889,6 +8273,12 @@ ref task_launch_intents_replaces_intent_id_task_launch_intents_id_fk: task_launc
 ref task_launch_intents_source_run_id_runs_id_fk: task_launch_intents.source_run_id > runs.id [delete: restrict, update: no action]
 
 ref task_launch_intents_run_id_runs_id_fk: task_launch_intents.run_id > runs.id [delete: set null, update: no action]
+
+ref task_launch_requests_project_id_projects_id_fk: task_launch_requests.project_id > projects.id [delete: restrict, update: no action]
+
+ref task_launch_requests_task_id_tasks_id_fk: task_launch_requests.task_id > tasks.id [delete: restrict, update: no action]
+
+ref task_launch_requests_policy_host_id_execution_hosts_id_fk: task_launch_requests.policy_host_id > execution_hosts.id [delete: restrict, update: no action]
 
 ref task_qualifications_project_id_projects_id_fk: task_qualifications.project_id > projects.id [delete: cascade, update: no action]
 
@@ -7971,6 +8361,8 @@ ref webhook_subscriptions_project_id_projects_id_fk: webhook_subscriptions.proje
 ref webhook_subscriptions_owner_user_id_users_id_fk: webhook_subscriptions.owner_user_id > users.id [delete: cascade, update: no action]
 
 ref workspace_input_captures_workspace_id_workspaces_id_fk: workspace_input_captures.workspace_id > workspaces.id [delete: cascade, update: no action]
+
+ref workspace_input_publication_leases_workspace_id_workspace_input_captures_workspace_id_fk: workspace_input_publication_leases.workspace_id > workspace_input_captures.workspace_id [delete: cascade, update: no action]
 
 ref workspace_reconciliation_findings_project_id_projects_id_fk: workspace_reconciliation_findings.project_id > projects.id [delete: set null, update: no action]
 

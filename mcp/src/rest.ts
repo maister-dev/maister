@@ -17,7 +17,7 @@ export async function callExt(opts: {
   const init: RequestInit = { method, headers, signal };
 
   if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
+    headers["Content-Type"] ??= "application/json";
     init.body = JSON.stringify(body);
   }
 

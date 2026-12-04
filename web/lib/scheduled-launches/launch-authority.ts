@@ -8,6 +8,7 @@ import type {
 } from "@/lib/tasks/launch-server-source";
 
 import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   projects,
@@ -18,6 +19,44 @@ import {
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
 import { launchRefusal } from "@/lib/tasks/launch-resolution";
+
+export const scheduledTaskLaunchWitnessSchema = z.strictObject({
+  scheduledLaunchId: z.uuid(),
+  reservationId: z.uuid(),
+  claimFence: z.number().int().positive(),
+  snapshotDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+type ScheduledTaskLaunchWitness = z.infer<typeof scheduledTaskLaunchWitnessSchema>;
+
+export function scheduledTaskLaunchWitness(source: TaskLaunchServerSource): ScheduledTaskLaunchWitness {
+  const reservation = source.snapshot.execution.scheduledReservation;
+  if (source.snapshot.kind !== "scheduled_task" || !reservation)
+    throw launchRefusal("launch_source_snapshot_incomplete", "PRECONDITION");
+  return {
+    scheduledLaunchId: reservation.scheduledLaunchId,
+    reservationId: reservation.id,
+    claimFence: reservation.claimFence,
+    snapshotDigest: retryDigest(source.snapshot),
+  };
+}
+
+export async function restoreScheduledTaskLaunchSource(db: Db, witness: ScheduledTaskLaunchWitness): Promise<TaskLaunchServerSource> {
+  const { snapshot } = await loadScheduledTaskLaunchScope(db, witness.scheduledLaunchId, witness.reservationId, witness.claimFence);
+  if (retryDigest(snapshot) !== witness.snapshotDigest)
+    throw launchRefusal("launch_source_changed", "PRECONDITION");
+  return createTaskLaunchServerSource(db, snapshot, assertStoredScheduledTaskLaunchSource);
+}
+
+export async function assertScheduledTaskLaunchClaim(db: Db, source: TaskLaunchServerSource, claimId: string): Promise<void> {
+  const witness = scheduledTaskLaunchWitness(source);
+  const [claim] = await db.select({ id: scheduledTaskLaunches.id }).from(scheduledTaskLaunches)
+    .where(and(
+      eq(scheduledTaskLaunches.id, witness.scheduledLaunchId), eq(scheduledTaskLaunches.state, "Dispatching"),
+      eq(scheduledTaskLaunches.claimId, claimId), eq(scheduledTaskLaunches.claimFence, witness.claimFence),
+      sql`${scheduledTaskLaunches.claimExpiresAt} > clock_timestamp()`,
+    )).for("share");
+  if (!claim) throw launchRefusal("launch_source_fenced");
+}
 
 export async function loadScheduledTaskLaunchScope(
   db: Db,

@@ -5,12 +5,13 @@ import type { TaskLaunchReceipt } from "./launch-types";
 
 import { and, eq, inArray } from "drizzle-orm";
 
-import { acceptAutomaticTaskLaunch } from "./launch-intent";
+import { acceptAutomaticTaskLaunch, requiresVersionedTaskLaunchPlacement } from "./launch-intent";
+import { acceptVersionedSchedulerTaskLaunch } from "./launch-v2";
 import { taskLaunchSettingsToken } from "./launch-resolution";
 import { taskLaunchReceipt } from "./launch-receipt";
 import { requestTaskRequalificationIfCurrent } from "./qualification-requalification";
 
-import { tasks, taskLaunchIntents, taskQualifications } from "@/lib/db/schema";
+import { projects, tasks, taskLaunchIntents, taskQualifications } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 
 /** Persists automatic intent after qualification commits; capacity is acquired by the common scheduler. */
@@ -63,6 +64,12 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
   if (existing) return taskLaunchReceipt(existing);
 
   try {
+    const requestKey = `qualification:${qualification.id}:attempt:${task.attemptNumber}`;
+    const [project] = await db.select().from(projects).where(eq(projects.id, task.projectId));
+    if (project && await requiresVersionedTaskLaunchPlacement(db, project)) {
+      await acceptVersionedSchedulerTaskLaunch(db, task.id, requestKey);
+      return null;
+    }
     return await acceptAutomaticTaskLaunch(
       db,
       {
@@ -70,7 +77,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
         expectedTaskRevision: task.revision,
         expectedSettingsToken: await taskLaunchSettingsToken(db, task.id),
       },
-      `qualification:${qualification.id}:attempt:${task.attemptNumber}`,
+      requestKey,
     );
   } catch (error) {
     if (

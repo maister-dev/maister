@@ -1,8 +1,11 @@
 import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
+import { registerWorkloadProjectBindings } from "./workload-project-bindings";
 
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import pino, { type Logger } from "pino";
@@ -28,6 +31,9 @@ import {
   startRuntimeEventPruner,
 } from "./host-state";
 import { installPermissionCapTeardown } from "./checkpoint-teardown";
+import { runConnectorCommand } from "./connector/commands";
+import { runConnectorChannel } from "./connector/channel";
+import { observeProcessEnvironment } from "./connector/environment";
 import { registerRoutes } from "./http-api";
 import { createDefaultModelSourceRegistry } from "./model-catalog/sources";
 import {
@@ -35,8 +41,14 @@ import {
   permissionMaxHoursEnv,
 } from "./pending-permissions";
 import { SessionRegistry } from "./registry";
+import {
+  installedReleaseManifest,
+  readInstalledSupervisorRelease,
+  readSupervisorRelease,
+} from "./release-manifest";
 import { stopRegisteredSessions } from "./shutdown";
 import { runtimeLimitsFromEnv } from "./runtime-limits";
+import { describeHostProcessWorkload, WORKLOAD_PROFILE_PATH } from "./workload-profile";
 import {
   MAX_ACTIVE_OBJECT_READS,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -45,6 +57,10 @@ import {
 import { runtimeRoot } from "./runtime-root";
 import { loadStandTransport } from "./stand-operations/transport";
 import { resolveWorkspaceRoots } from "./workspace-roots";
+import {
+  inheritedWorkloadSocket,
+  listenOnWorkloadSocket,
+} from "./workload-listener";
 
 const DEFAULT_PORT = 7777;
 const DEFAULT_SHUTDOWN_GRACE_MS = 15_000;
@@ -80,6 +96,8 @@ export function buildRegisterRoutesOptions(deps: {
   logger: Logger;
   runtimeRoot: string;
   killGraceMs: number;
+  softwareRelease?: string;
+  workspaceSources?: RegisterRoutesOptions["workspaceSources"];
   // ADR-166: the execution-host state store + the realpath'd adoption roots,
   // both derived once here — registerRoutes has no fallback for either.
   hostState: HostState;
@@ -97,6 +115,8 @@ export function buildRegisterRoutesOptions(deps: {
     logger: deps.logger,
     runtimeRoot: deps.runtimeRoot,
     killGraceMs: deps.killGraceMs,
+    softwareRelease: deps.softwareRelease,
+    workspaceSources: deps.workspaceSources,
     ...(deps.producerPauseMaxMs === undefined
       ? {}
       : { producerPauseMaxMs: deps.producerPauseMaxMs }),
@@ -172,8 +192,28 @@ export function bootExecutionHost(deps: {
   }
 }
 
-export async function start(): Promise<void> {
-  const port = envInt("MAISTER_SUPERVISOR_PORT", DEFAULT_PORT);
+type Listener =
+  | { kind: "direct"; host: string; port: number }
+  | { kind: "workload"; fd: number };
+
+function configuredDirectListener(): Extract<Listener, { kind: "direct" }> {
+  const host = process.env.MAISTER_SUPERVISOR_BIND_ADDRESS ?? "0.0.0.0";
+  if (!isIP(host))
+    throw new Error("MAISTER_SUPERVISOR_BIND_ADDRESS must be an IP address");
+  return {
+    kind: "direct",
+    host,
+    port: envInt("MAISTER_SUPERVISOR_PORT", DEFAULT_PORT),
+  };
+}
+
+export async function start(
+  listener: Listener = configuredDirectListener(),
+): Promise<void> {
+  const importConfig = resolveImportAdmissionConfig(process.env);
+  if (listener.kind === "workload" && importConfig) {
+    throw new Error("Historical import requires a direct execution host");
+  }
   const shutdownGraceMs = envInt(
     "MAISTER_SHUTDOWN_GRACE_MS",
     DEFAULT_SHUTDOWN_GRACE_MS,
@@ -192,9 +232,14 @@ export async function start(): Promise<void> {
   };
 
   const logger = pino(loggerConfig);
+  const release = readInstalledSupervisorRelease();
+  logger.info(
+    release ? { release } : { source: "checkout" },
+    "supervisor-release-resolved",
+  );
 
   logger.info(
-    { port, runtimeRoot: root, logLevel, heartbeatIntervalMs },
+    { listener, runtimeRoot: root, logLevel, heartbeatIntervalMs },
     "supervisor-starting",
   );
   // The pending-permission registry parsed the cap at import, before any
@@ -217,6 +262,42 @@ export async function start(): Promise<void> {
   }
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
+  if (listener.kind === "workload") {
+    const executionEnvironment = await observeProcessEnvironment();
+    const identity = {
+      hostKey: hostState.hostKey,
+      storeId: hostState.storeId,
+      bootId: hostState.bootId,
+    };
+    app.get("/_workload/identity", async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      return reply.send({ ...identity, executionEnvironment });
+    });
+    app.get(WORKLOAD_PROFILE_PATH, async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      const { streamId, sequence } = hostState.nextRuntimeEventPosition();
+      const { acknowledgedThrough } = hostState.runtimeEventOutboxStats();
+      return reply.send(describeHostProcessWorkload(identity, release, {
+        streamId,
+        nextSequence: sequence,
+        acknowledgedThrough,
+      }));
+    });
+    app.get("/_workload/conversion", async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      const outbox = hostState.runtimeEventOutboxStats();
+      const next = hostState.nextRuntimeEventPosition();
+      if (registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
+        outbox.unacknowledgedCount !== 0 || outbox.acknowledgedThrough === null ||
+        next.streamId !== outbox.streamId ||
+        BigInt(next.sequence) !== BigInt(outbox.acknowledgedThrough) + 1n)
+        return reply.code(409).send();
+      return reply.send({
+        hostKey: hostState.hostKey, storeId: hostState.storeId,
+        streamId: outbox.streamId, acknowledgedThrough: outbox.acknowledgedThrough,
+      });
+    });
+  }
 
   logger.info(
     {
@@ -254,6 +335,10 @@ export async function start(): Promise<void> {
       hostState,
       workspaceRoots,
       producerPauseMaxMs: testProducerPauseMaxMs(),
+      softwareRelease: release?.release,
+      workspaceSources: listener.kind === "workload"
+        ? registerWorkloadProjectBindings(app, hostState)
+        : undefined,
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,
       observeStandOperation: standTransport?.observe,
@@ -270,7 +355,6 @@ export async function start(): Promise<void> {
   // D9 / S4.3: historical import admission is an out-of-band operator act read
   // once at boot. Nothing on the TCP listener can turn it on, shutdown disables
   // it, and a restart mints the next generation over the same durable ledger.
-  const importConfig = resolveImportAdmissionConfig(process.env);
   let importListener: ImportListener | undefined;
   let importLedger: ImportProgressLedger | undefined;
 
@@ -319,10 +403,14 @@ export async function start(): Promise<void> {
     );
   }
 
-  const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
-
-  await app.listen({ port, host });
-  logger.info({ port, host }, "supervisor-listening");
+  if (listener.kind === "workload") {
+    await listenOnWorkloadSocket(app, listener.fd);
+    logger.info("supervisor-workload-listening");
+  } else {
+    const host = process.argv.includes("--loopback") ? "127.0.0.1" : listener.host;
+    await app.listen({ port: listener.port, host });
+    logger.info({ port: listener.port, host }, "supervisor-listening");
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
@@ -388,10 +476,47 @@ export async function start(): Promise<void> {
 // Guard the auto-start so tests can import buildRegisterRoutesOptions without
 // binding a port. Vitest sets process.env.VITEST in every test worker; prod and
 // dev (tsx) never set it.
-if (!process.env.VITEST) {
-  start().catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error("supervisor failed to start:", err);
-    process.exit(1);
-  });
+async function runEntryPoint(): Promise<void> {
+  if (process.argv[2] === "--connector") {
+    if (process.argv.length !== 3)
+      throw new Error("--connector takes no arguments");
+    await runConnectorChannel();
+    return;
+  }
+  if (process.argv[2] === "--connector-cli") {
+    await runConnectorCommand(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === "--workload-socket") {
+    if (process.argv.length !== 3)
+      throw new Error("--workload-socket takes no arguments");
+    await start({ kind: "workload", fd: inheritedWorkloadSocket() });
+    return;
+  }
+  if (process.argv.slice(2).includes("--release-info")) {
+    const { values } = parseArgs({
+      options: {
+        "release-info": { type: "boolean" },
+        "release-manifest": { type: "string" },
+      },
+    });
+    const manifest = readSupervisorRelease(
+      values["release-manifest"] ?? installedReleaseManifest,
+    );
+    process.stdout.write(`${JSON.stringify(manifest)}\n`);
+    return;
+  }
+  if (process.env.VITEST) return;
+  if (
+    process.argv.length !== 2 &&
+    !(process.argv.length === 3 && process.argv[2] === "--loopback")
+  )
+    throw new Error("Unknown supervisor startup arguments");
+  await start();
 }
+
+runEntryPoint().catch((err: unknown) => {
+  // eslint-disable-next-line no-console
+  console.error("supervisor failed to start:", err);
+  process.exit(1);
+});

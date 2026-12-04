@@ -16,6 +16,8 @@ export type ProjectFlowLaunchabilityInput = {
   enablementState: string;
   hasReadyRunner: boolean;
   projectId?: string;
+  placementPolicy?: Parameters<typeof projectFlowSetupOwner>[1];
+  setupOwner?: ReturnType<typeof projectFlowSetupOwner>;
   capabilityRefs?: CapabilityRefIdSets;
   revision: {
     engineMax: string | null;
@@ -39,6 +41,8 @@ export function isProjectFlowLaunchable({
   enablementState,
   hasReadyRunner,
   projectId,
+  placementPolicy,
+  setupOwner,
   capabilityRefs = emptyCapabilityRefs,
   revision,
   trustStatus,
@@ -46,7 +50,7 @@ export function isProjectFlowLaunchable({
   const verdict = evaluateFlowLaunchability(
     { enabledRevisionId, enablementState, trustStatus },
     revision,
-    projectId ? projectFlowSetupOwner(projectId) : "manager",
+    setupOwner ?? (projectId ? projectFlowSetupOwner(projectId, placementPolicy) : "manager"),
   );
 
   if (!verdict.ok || revision === null) return false;

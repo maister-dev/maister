@@ -115,17 +115,18 @@ describe("GET /diagnostics snapshot wiring", () => {
 
     await writeAdapterSmokeCache(
       join(host.runtimeRoot, "adapter-smoke-cache.json"),
-      [{ adapter: "gemini", status: "ok", protocolVersion: 1 }],
+      [{ adapter: "codex", status: "ok", protocolVersion: 1, runnerProfileDigest: "c".repeat(64) }],
     );
     const res = await fetch(`${host.url}/diagnostics`);
     const body = (await res.json()) as {
-      adapters: Array<{ id: string; smoke: { status: string } }>;
+      adapters: Array<{ id: string; smoke: { status: string; attestedRunnerProfiles?: unknown } }>;
     };
 
     expect(await probeCount()).toBe(PROBED.length * 2);
-    expect(body.adapters.find((a) => a.id === "gemini")?.smoke.status).toBe(
-      "ok",
-    );
+    expect(body.adapters.find((a) => a.id === "codex")?.smoke).toMatchObject({
+      status: "not_required",
+      attestedRunnerProfiles: [{ profileDigest: "c".repeat(64), checkedAt: expect.any(String) }],
+    });
   });
 
   it("DIAG-07 a smoke-cache stat failure other than a missing file is logged at WARN and treated as absent", async () => {

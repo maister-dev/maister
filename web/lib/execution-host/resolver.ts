@@ -3,7 +3,7 @@ import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { ExecutionHostTransport } from "./contracts";
 import type { RegistrationResult } from "./registrar";
 
-import { is } from "drizzle-orm";
+import { and, eq, is, isNull } from "drizzle-orm";
 import { NodePgTransaction } from "drizzle-orm/node-postgres";
 import pino, { type Logger } from "pino";
 
@@ -16,8 +16,10 @@ import {
 import { ensureAdditionalExecutionHost, ensureLocalExecutionHost } from "./registrar";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { HOST_IDENTITY_MISMATCH_REASON } from "./types";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 import { MaisterError } from "@/lib/errors";
+import { workspaces } from "@/lib/db/schema";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -166,6 +168,12 @@ export async function hostForSelection(
   opts: Omit<ResolveHostOptions, "db" | "force"> = {},
 ): Promise<ExecutionHost> {
   const host = await getHostById(db, hostId);
+  if (host?.kind === "outbound" && !host.retiredAt) {
+    if (await readActiveDeliveryLease(db, hostId)) return host;
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
+      details: { reason: "host_channel_unavailable", hostId },
+    });
+  }
   if (!host || host.retiredAt || !configuredExecutionEndpointForHost(host.hostKey))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected execution host is no longer configured", {
       details: { reason: HOST_IDENTITY_MISMATCH_REASON, hostId },
@@ -220,6 +228,12 @@ export async function hostForAssignment(
     });
   }
 
+  if (host.kind === "outbound") {
+    if (await readActiveDeliveryLease(db, host.id)) return host;
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
+      details: { reason: "host_channel_unavailable", hostKey: host.hostKey },
+    });
+  }
   if (host.transport.role === "secondary") {
     const peer = configuredAdditionalExecutionEndpoints().find((candidate) => candidate.hostKey === host.hostKey);
     if (!peer)
@@ -300,8 +314,11 @@ export async function resolveRunPlacementHost(
   opts: Pick<ResolveHostOptions, "transport" | "logger"> = {},
 ): Promise<ExecutionHost> {
   const previous = await getLatestAssignment(db, runId);
+  if (previous) return hostForAssignment(db, previous, opts);
+  const [workspace] = await db.select({ id: workspaces.id, executionHostId: workspaces.executionHostId })
+    .from(workspaces).where(and(eq(workspaces.runId, runId), eq(workspaces.ownershipKind, "host_owned"), isNull(workspaces.removedAt))).limit(1);
+  if (workspace?.executionHostId)
+    return hostForSelection(db, workspace.executionHostId, opts);
 
-  return previous
-    ? hostForAssignment(db, previous, opts)
-    : localHost({ ...opts, db });
+  return localHost({ ...opts, db });
 }

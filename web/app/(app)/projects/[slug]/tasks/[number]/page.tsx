@@ -285,7 +285,7 @@ export default async function TaskDetailPage({
     await getTaskQualificationSummaries(getDb(), [detail.task.id])
   ).get(detail.task.id);
   const launchDisabledReason =
-    platformStatus.kind !== "ready"
+    platformStatus.kind !== "ready" && !detail.project.usesProjectHostPlacement
       ? t("launchSupervisorUnavailable")
       : manualLaunchability === "launchable"
         ? undefined

@@ -517,3 +517,209 @@ jobs:
           MAISTER_MCP_QUALIFICATION_IMAGE: maister-ab:ci
           MAISTER_MCP_QUALIFICATION_PUBLIC_FILTER_IMAGE: ""
         run: pnpm --filter maister-web test:qualification lib/execution-host/__tests__/assigned-host-mcp.qualification.test.ts
+
+  execution-stage-d-replicas:
+    name: Stage D production Web replicas
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify Stage D ownership, capacity and migration contracts
+        env:
+          MAISTER_TEST_MAX_WORKERS: "1"
+        run: |
+          pnpm --filter @maister/supervisor exec vitest run --project integration \
+            src/__tests__/host-state-stage-d.integration.test.ts src/__tests__/local-slot-admission.integration.test.ts
+          pnpm --filter maister-web test:integration \
+            lib/db/__tests__/stage-d-host-upgrade.integration.test.ts \
+            lib/db/__tests__/stage-d-launch-backfill.integration.test.ts \
+            lib/tasks/__tests__/launch-shared-reservation.integration.test.ts \
+            lib/tasks/__tests__/launch-intent.integration.test.ts \
+            lib/execution-host/__tests__/command-retirement.integration.test.ts \
+            lib/services/__tests__/flow-node-question.integration.test.ts
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium
+      - run: pnpm --filter maister-web build
+      - name: Verify cross-replica routing, rolling recovery and HTTPS fallback
+        working-directory: web
+        env:
+          MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+        run: |
+          set -o pipefail
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts | tee stage-d-replicas.log
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stage-d-replica-evidence
+          path: web/stage-d-replicas.log
+
+  execution-stage-d-artifacts:
+    name: Stage D signed supervisor artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify signed builds, systemd startup and the Linux OCI entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture_dir"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$fixture_dir/private.pem"
+          chmod 600 "$fixture_dir/private.pem"
+          openssl pkey -in "$fixture_dir/private.pem" -pubout -out "$fixture_dir/release-verification.pem"
+          qualification="$RUNNER_TEMP/stage-d-qualification"
+          mkdir -p "$qualification/archives"
+          cp "$fixture_dir/release-verification.pem" "$qualification/release-verification.pem"
+          candidate_tag="supervisor-v0.0.1-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          git tag "$candidate_tag" "$GITHUB_SHA"
+          for build in 1 2; do
+            pnpm --filter @maister/supervisor package:release \
+              --tag "$candidate_tag" \
+              --output-dir "$fixture_dir/releases" --signing-key-file "$fixture_dir/private.pem"
+          done
+          node scripts/verify-supervisor-release-pair.mjs \
+            "$fixture_dir/releases" "$fixture_dir/release-verification.pem" "$GITHUB_SHA"
+          for profile in without-checkpoint unsupported-wire; do
+            pnpm --filter @maister/supervisor package:release \
+              --revision "$GITHUB_SHA" --release "0.0.1-qualification.$profile.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+              --qualification-profile "$profile" --output-dir "$fixture_dir/$profile" --signing-key-file "$fixture_dir/private.pem"
+            profile_archive=("$fixture_dir/$profile"/*/*.tar.gz)
+            mkdir "$qualification/$profile"
+            node --input-type=module -e '
+              import { verifySupervisorArchive } from "./runtime/supervisor-release-verification.mjs";
+              console.log(await verifySupervisorArchive(process.argv[1], process.argv[2]));
+            ' "${profile_archive[0]}" "$qualification/release-verification.pem" > "$qualification/$profile/archive.sha256"
+            tar -xzf "${profile_archive[0]}" -C "$qualification/$profile"
+            cp "${profile_archive[0]}" "${profile_archive[0]}.sha256" "${profile_archive[0]}.sha256.sig" "$qualification/archives/"
+          done
+          candidates=("$fixture_dir/releases"/*)
+          for artifact in "$fixture_dir/releases"/*/*.tar.gz; do
+            cp "$artifact" "$artifact.sha256" "$artifact.sha256.sig" "$qualification/archives/"
+          done
+          candidate="${candidates[0]}"
+          archives=("$candidate"/*.tar.gz)
+          # Use the job's supported Node binary on the disposable systemd runner.
+          sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
+          if sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
+              --release-dir "$candidate" --build-id "${candidates[1]##*/}" \
+              --verification-key "$fixture_dir/release-verification.pem" >"$fixture_dir/wrong-build.log" 2>&1; then
+            echo 'The installer accepted a different signed build from the build pin' >&2
+            exit 1
+          fi
+          grep -F 'The signed candidate does not match the requested build ID' "$fixture_dir/wrong-build.log"
+          sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
+            --release-dir "$candidate" --build-id "${candidate##*/}" \
+            --verification-key "$fixture_dir/release-verification.pem"
+          sudo systemd-analyze verify maister-supervisor-workload.socket maister-supervisor-workload.service maister-supervisor-connector.service
+          sudo systemctl start maister-supervisor-workload.socket maister-supervisor-workload.service
+          sudo -u maister-connector timeout 15 sh -ec '
+            until curl -fsS --max-time 2 --unix-socket /run/maister-supervisor/workload.sock http://localhost/health; do
+              sleep 0.25
+            done
+          '
+          if sudo -u maister-workload curl -fsS --max-time 2 \
+              --unix-socket /run/maister-supervisor/workload.sock http://localhost/health; then
+            echo "Workload UID unexpectedly connected to the connector-owned socket" >&2
+            exit 1
+          fi
+          sudo -u maister-workload test ! -r /var/lib/maister-supervisor-connector
+          sudo journalctl --unit maister-supervisor-workload.service --output cat \
+            | node --input-type=module -e '
+                import assert from "node:assert/strict";
+                import { readFileSync } from "node:fs";
+                const lines = readFileSync(0, "utf8").trim().split("\n");
+                const observed = lines.filter(line => line.startsWith("{")).map(JSON.parse)
+                  .find(event => event.msg === "supervisor-release-resolved");
+                assert.equal(observed?.release.buildId, process.argv[1]);
+                assert.equal(observed?.release.revision, process.env.GITHUB_SHA);
+                assert.ok(lines.some(line => line.includes("supervisor-workload-listening")));
+                assert.ok(!lines.some(line => line.includes("supervisor-listening")));
+              ' "${candidate##*/}"
+          sudo maister-supervisor status
+          node scripts/verify-supervisor-installed-proxy.mjs
+          local_identity() {
+            sudo -u maister-connector curl -fsS --max-time 2 --retry 3 --retry-all-errors --retry-max-time 12 \
+              --unix-socket /run/maister-supervisor/workload.sock http://localhost/_workload/identity
+          }
+          before_upgrade="$(local_identity)"
+          replacement="${candidates[1]}"
+          if sudo maister-supervisor install-service --upgrade --release-dir "$replacement" \
+              --verification-key "$fixture_dir/release-verification.pem" >"$fixture_dir/active-upgrade.log" 2>&1; then
+            echo 'An active supervisor accepted a release replacement' >&2
+            exit 1
+          fi
+          grep -F 'confirm workload quiescence and stop the supervisor' "$fixture_dir/active-upgrade.log"
+          sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
+          sudo maister-supervisor install-service --upgrade --release-dir "$replacement" \
+            --verification-key "$fixture_dir/release-verification.pem"
+          sudo systemctl start maister-supervisor-workload.socket maister-supervisor-workload.service
+          after_upgrade="$(local_identity)"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            const [before, after] = process.argv.slice(1).map(JSON.parse);
+            assert.equal(after.hostKey, before.hostKey);
+            assert.equal(after.storeId, before.storeId);
+            assert.notEqual(after.bootId, before.bootId);
+          ' "$before_upgrade" "$after_upgrade"
+          sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
+          cp "$fixture_dir/release-verification.pem" "$candidate/release-verification.pem"
+          docker build --file deploy/maister-supervisor.release.Dockerfile \
+            --build-arg "ARCHIVE=${archives[0]##*/}" --tag maister-stage-d-artifact:ci "$candidate"
+          docker run --rm --network none maister-stage-d-artifact:ci --release-info \
+            | node --input-type=module -e '
+                import assert from "node:assert/strict";
+                import { readFileSync } from "node:fs";
+                const observed = JSON.parse(readFileSync(0, "utf8"));
+                assert.equal(observed.buildId, process.argv[1]);
+                assert.equal(observed.revision, process.env.GITHUB_SHA);
+                assert.equal(observed.target.split("-")[0], "linux");
+                console.log(JSON.stringify(observed));
+              ' "${candidate##*/}"
+          node scripts/verify-supervisor-enrolled-compose.mjs maister-stage-d-artifact:ci
+          printf 'MAISTER_STAGE_D_PREVIOUS_RELEASE=/opt/maister-supervisor/releases/%s\n' "${candidate##*/}" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_NARROW_RELEASE=%s/without-checkpoint\n' "$qualification" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_INCOMPATIBLE_RELEASE=%s/unsupported-wire\n' "$qualification" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_ARCHIVES=%s/archives\n' "$qualification" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_VERIFICATION_KEY=%s/release-verification.pem\n' "$qualification" >> "$GITHUB_ENV"
+      - name: Qualify installed connector over WSS and HTTPS fallback
+        env:
+          MAISTER_STAGE_D_PACKAGED_SUPERVISOR: /opt/maister-supervisor/current/supervisor/dist/main.js
+        run: >-
+          pnpm --filter maister-web exec vitest run --project integration
+          app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
+          -t 'recovers headless enrollment and rotation'
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium
+      - run: pnpm --filter maister-web build
+        env:
+          MAISTER_STAGE_D_BUILD: "1"
+      - name: Qualify Stage D through the production TLS proxy
+        working-directory: web
+        env:
+          MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+          MAISTER_STAGE_D_CURRENT_RELEASE: /opt/maister-supervisor/current
+        run: >-
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts
+          --fixture production-proxy --evidence-dir stage-d-production-proxy
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stage-d-installed-run-evidence
+          path: web/stage-d-production-proxy

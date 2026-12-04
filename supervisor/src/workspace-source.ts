@@ -44,6 +44,9 @@ export const WorkspaceRefListingQuery = z
   })
   .strict();
 export const WorkspaceRepositoryId = OpaqueId;
+export type WorkspaceSources = Pick<ReadonlyMap<string, string>, "get" | "size"> & {
+  revision?: (repositoryId: string) => string | undefined;
+};
 
 export async function executeWorkspaceGit(
   args: readonly string[],
@@ -186,10 +189,12 @@ export async function observeWorkspaceTarget(
 
 export async function listWorkspaceSourceRefs(
   source: string,
-  scope: Readonly<{ repositoryId: string; hostKey: string; cursor?: string }>,
+  scope: Readonly<{ repositoryId: string; hostKey: string; cursor?: string; bindingRevision?: string }>,
 ): Promise<WorkspaceSourceRefPage> {
   const { cursor } = scope;
-  const domain = `${workspaceEvidenceDigest([scope.hostKey, scope.repositoryId])}:`;
+  const identity = [scope.hostKey, scope.repositoryId];
+  if (scope.bindingRevision !== undefined) identity.push(scope.bindingRevision);
+  const domain = `${workspaceEvidenceDigest(identity)}:`;
   let after: string | null = null;
 
   if (cursor !== undefined) {

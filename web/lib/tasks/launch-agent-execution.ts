@@ -297,12 +297,13 @@ export async function assertFrozenTaskAgentRepository(
 
   if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
   if (intent.preparationIdentity?.version === 4) {
+    const hostId = intent.preparationIdentity.executionHostId;
     await assertTaskAgentSharedRootCurrent(db, settings, intent.runId);
     if (
-      intent.preparationIdentity.executionHostId !== intent.effectiveExecutionHostId ||
+      (intent.effectiveExecutionHostId !== null && hostId !== intent.effectiveExecutionHostId) ||
       (intent.basis.kind === "automatic" &&
         (await resolveTaskLaunchAutomaticEvidenceCommit(
-          db, project, intent.taskId, intent.effectiveExecutionHostId,
+          db, project, intent.taskId, hostId,
         )) !== intent.basis.evidenceSha)
     )
       throw launchRefusal("launch_workspace_changed", "PRECONDITION");
@@ -381,7 +382,7 @@ export async function assertBoundAddressedTaskAgentWorkspace(
   if (
     identity?.version !== 4 ||
     identity.runId !== intent.runId ||
-    identity.executionHostId !== intent.effectiveExecutionHostId ||
+    (intent.effectiveExecutionHostId !== null && identity.executionHostId !== intent.effectiveExecutionHostId) ||
     settings.version !== 2 ||
     settings.kind !== "agent"
   )

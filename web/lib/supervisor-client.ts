@@ -69,7 +69,6 @@ import {
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
-import { isWorkspaceSourceRef } from "../../runtime/workspace-prepare";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
   parseObjectContentLength,
@@ -98,6 +97,8 @@ import {
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
   WorkspaceReviewFingerprintSchema,
+  WorkspaceRevisionObservationSchema,
+  WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
 import {
@@ -397,7 +398,7 @@ export type ExecutionHostDataPlaneCapabilities = z.infer<
   typeof ExecutionHostDataPlaneCapabilitiesSchema
 >;
 
-const SupervisorHealthSchema = z
+export const SupervisorHealthSchema = z
   .object({
     status: z.literal("ready"),
     host: ExecutionHostIdentitySchema.optional(),
@@ -521,7 +522,7 @@ const ReadOnlySmokeEvidenceSchema = z.discriminatedUnion("status", [
   }).strict(),
 ]);
 
-const SupervisorDiagnosticsSchema = z
+export const SupervisorDiagnosticsSchema = z
   .object({
     status: z.literal("ready"),
     version: z.string().min(1),
@@ -565,6 +566,9 @@ const SupervisorDiagnosticsSchema = z
                   protocolVersion: z.number().int().positive().nullable(),
                 })
                 .strict(),
+              attestedRunnerProfiles: z.array(z.strictObject({
+                profileDigest: z.string().regex(/^[a-f0-9]{64}$/u), checkedAt: z.iso.datetime(),
+              })).max(20).optional(),
               // ADR-182: optional so a host older than the steering contract
               // still parses; `supported: null` = no smoke evidence.
               steering: z
@@ -988,7 +992,14 @@ export async function checkSupervisorHealth(
     };
   }
 
-  const stream = parsed.data.stream;
+  return platformStatusFromSupervisorHealth(parsed.data, opts.lagAgeMs);
+}
+
+export function platformStatusFromSupervisorHealth(
+  health: z.infer<typeof SupervisorHealthSchema>,
+  lagAgeMs = DEFAULT_EVENT_STREAM_LAG_AGE_MS,
+): PlatformStatus {
+  const stream = health.stream;
   // `unknown` means the host told us nothing (a pre-P0-7 supervisor, or one
   // whose telemetry snapshot failed). A present block with a null age is the
   // healthy steady state — zero backlog — and reads `clear`, not `unknown`.
@@ -999,14 +1010,14 @@ export async function checkSupervisorHealth(
         ? ("unknown" as const)
         : isHostBacklogLagEligible(
               stream,
-              opts.lagAgeMs ?? DEFAULT_EVENT_STREAM_LAG_AGE_MS,
+              lagAgeMs,
             )
           ? ("behind" as const)
           : ("clear" as const),
-    sampledAt: parsed.data.checkedAt,
+    sampledAt: health.checkedAt,
   };
 
-  return { kind: "ready", health: parsed.data, lag };
+  return { kind: "ready", health, lag };
 }
 
 function diagnosticsUrl(refresh?: boolean): string {
@@ -1166,8 +1177,18 @@ export async function listSessionsForRun(
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
   });
 
-  const version = response.headers.get("x-maister-session-ownership-version");
+  return readScopedSessionInventory(
+    runId,
+    response.headers.get("x-maister-session-ownership-version"),
+    response.body,
+  );
+}
 
+export function readScopedSessionInventory(
+  runId: string,
+  version: unknown,
+  body: unknown,
+): SupervisorSessionRecord[] {
   if (version === null)
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -1191,7 +1212,7 @@ export async function listSessionsForRun(
         })
         .passthrough(),
     )
-    .safeParse(response.body);
+    .safeParse(body);
 
   if (!parsed.success)
     throw new MaisterError(
@@ -1200,7 +1221,7 @@ export async function listSessionsForRun(
       { details: { reason: "session_inventory_invalid", runId } },
     );
 
-  return response.body;
+  return body as SupervisorSessionRecord[];
 }
 
 export async function resolveModelSuggestions(
@@ -2083,13 +2104,9 @@ export async function resolveWorkspaceRevision(repositoryId: string, ref: string
     fallbackCode: "PRECONDITION",
     timeoutMs: pinnedCommit === undefined ? 10_000 : 75_000,
   });
-  const received = z.object({
-    repositoryId: z.literal(repositoryId),
-    ref: z.literal(ref),
-    commit: z.string().regex(GIT_OBJECT_ID),
-    pinnedCommit: z.string().regex(GIT_OBJECT_ID).optional(),
-  }).strict().safeParse(res.body);
+  const received = WorkspaceRevisionObservationSchema.safeParse(res.body);
   if (res.status !== 200 || !received.success ||
+      received.data.repositoryId !== repositoryId || received.data.ref !== ref ||
       (pinnedCommit === undefined
         ? received.data.pinnedCommit !== undefined
         : !received.data.pinnedCommit?.startsWith(pinnedCommit.toLowerCase())))
@@ -2102,13 +2119,6 @@ export async function observeWorkspaceRevision(repositoryId: string, ref: string
   return (await resolveWorkspaceRevision(repositoryId, ref)).commit;
 }
 
-const sourceRef = z.string().refine(isWorkspaceSourceRef);
-const workspaceSourceRefPage = z.object({
-  refs: z.array(sourceRef).max(100),
-  defaultRef: sourceRef.nullable(),
-  nextCursor: z.string().min(1).max(512).nullable(),
-}).strict();
-
 export async function listWorkspaceSourceRefs(repositoryId: string, cursor?: string): Promise<WorkspaceSourceRefPage> {
   const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
   const res = await request<unknown>({
@@ -2118,7 +2128,7 @@ export async function listWorkspaceSourceRefs(repositoryId: string, cursor?: str
     fallbackCode: "ACP_PROTOCOL",
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
   });
-  const received = workspaceSourceRefPage.safeParse(res.body);
+  const received = WorkspaceSourceRefPageSchema.safeParse(res.body);
   if (res.status !== 200 || !received.success)
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid repository branch page");
 

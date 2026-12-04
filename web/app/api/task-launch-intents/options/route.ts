@@ -14,12 +14,26 @@ import {
   taskLaunchOptionsSnapshot,
 } from "@/lib/tasks/launch-options";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
+import {
+  acceptsTaskLaunchV2,
+  acceptsTaskLaunchLifecycle,
+  activeVersionedTaskLaunch,
+  readTaskLaunchPlacementOptions,
+  taskLaunchLifecycleResponse,
+  taskLaunchV2Preview,
+  taskLaunchV2Response,
+} from "@/lib/tasks/launch-v2";
 
 /** A read authenticates the session and current project action; it grants no launch authority. */
 export async function GET(request: Request): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const selection = readTaskLaunchOptions(request);
+    const lifecycle = acceptsTaskLaunchLifecycle(request);
+    const versioned = lifecycle || acceptsTaskLaunchV2(request);
+    const placement = versioned ? readTaskLaunchPlacementOptions(request) : {};
+    const selectionUrl = new URL(request.url);
+    if (versioned) selectionUrl.searchParams.delete("placement");
+    const selection = readTaskLaunchOptions(new Request(selectionUrl));
     const db = getDb();
     const [task] = await db
       .select({ projectId: tasks.projectId })
@@ -28,16 +42,23 @@ export async function GET(request: Request): Promise<NextResponse> {
 
     if (!task) throw launchRefusal("launch_not_found", "PRECONDITION");
     try {
-      await db.transaction((tx) =>
-        assertTaskLaunchUserAuthority(tx, task.projectId, user.id, [
-          "launchRun",
-        ]),
-      );
+      const active = await db.transaction(async (tx) => {
+        await assertTaskLaunchUserAuthority(tx, task.projectId, user.id, ["launchRun"]);
+        return lifecycle ? activeVersionedTaskLaunch(tx, task.projectId, selection.taskId) : null;
+      });
+      if (lifecycle) {
+        const preview = await taskLaunchV2Preview(db, selection.taskId, { ...selection, ...placement });
+        return taskLaunchLifecycleResponse({ ...preview, activeLaunch: active?.receipt ?? null });
+      }
     } catch (error) {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED")
         throw launchRefusal("launch_not_found", "PRECONDITION");
       throw error;
     }
+    if (versioned)
+      return taskLaunchV2Response(await taskLaunchV2Preview(
+        db, selection.taskId, { ...selection, ...placement },
+      ));
     const snapshot = await taskLaunchOptionsSnapshot(
       db,
       task.projectId,
@@ -45,7 +66,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     );
 
     return NextResponse.json(snapshot, {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "no-store", Vary: "Accept" },
     });
   } catch (error) {
     return taskLaunchErrorResponse(error);

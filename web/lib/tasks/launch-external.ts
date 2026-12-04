@@ -23,13 +23,14 @@ import {
   taskLaunchBodySchema,
   taskLaunchCancelBodySchema,
   taskLaunchReplaceBodySchema,
+  externalTaskLaunchV2BodySchema,
 } from "./launch-schema";
 import { tokenTaskLaunchPrincipal } from "./launch-token";
 import { taskLaunchForTokenWrite } from "./launch-access";
 import { taskLaunchReceipt } from "./launch-receipt";
 import { launchRefusal } from "./launch-resolution";
 
-import { tasks, taskLaunchIntents, librarianOperations } from "@/lib/db/schema";
+import { tasks, taskLaunchRequests, librarianOperations } from "@/lib/db/schema";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { MaisterError } from "@/lib/errors";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
@@ -37,6 +38,8 @@ import { recordRequiredTokenAudit } from "@/lib/tokens/ext-handler";
 import { TokenAuthError, httpStatusForTokenAuth } from "@/lib/tokens/verify";
 import { refuseLibrarianOperation } from "@/lib/librarian/operations";
 import { pgErrorOf, queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { acceptsTaskLaunchV2, hasTaskLaunchV2Body, readTaskLaunchPlacementOptions, requiresTaskLaunchV2Receipt } from "./launch-v2";
+import { readTaskLaunchOptions } from "./launch-options";
 
 const log = pino({
   name: "task-launch-external",
@@ -61,6 +64,26 @@ export async function readExternalTaskLaunchBody(
     });
 
   return parsed.data;
+}
+
+export async function readVersionedExternalTaskLaunchBody(request: Request) {
+  const parsed = externalTaskLaunchV2BodySchema.safeParse(await readTaskLaunchBody(request));
+  if (!parsed.success) throw launchRefusal("launch_request_invalid", "CONFIG");
+  return parsed.data;
+}
+
+export function externalTaskLaunchMediaRefusal(request: Request): NextResponse | null {
+  if (acceptsTaskLaunchV2(request) && !hasTaskLaunchV2Body(request))
+    throw launchRefusal("launch_request_invalid", "CONFIG");
+  return hasTaskLaunchV2Body(request) && !acceptsTaskLaunchV2(request) ? requiresTaskLaunchV2Receipt() : null;
+}
+
+export function readExternalTaskLaunchOptions(request: Request) {
+  if (!acceptsTaskLaunchV2(request)) return readTaskLaunchOptions(request);
+  const placement = readTaskLaunchPlacementOptions(request);
+  const url = new URL(request.url);
+  url.searchParams.delete("placement");
+  return { ...readTaskLaunchOptions(new Request(url)), ...placement };
 }
 
 export async function readExternalTaskLaunchCancellation(
@@ -104,11 +127,18 @@ export async function externalTaskLaunchIntentProject(
   intentId: string,
 ): Promise<string | null> {
   const [intent] = await db
-    .select({ projectId: taskLaunchIntents.projectId })
-    .from(taskLaunchIntents)
-    .where(eq(taskLaunchIntents.id, intentId));
+    .select({ projectId: taskLaunchRequests.projectId })
+    .from(taskLaunchRequests)
+    .where(eq(taskLaunchRequests.id, intentId));
 
   return intent?.projectId ?? null;
+}
+
+export function externalVersionedLaunchAudit(context: ExtCtx, contract: ExternalTaskLaunchOperation) {
+  return (tx: Db): Promise<void> => recordRequiredTokenAudit({
+    ...tokenAuditIdentity(context.actor), projectId: context.projectId, scopeUsed: "runs:launch",
+    endpoint: contract.endpoint, method: "POST", result: "ok", statusCode: contract.statusCode,
+  }, tx);
 }
 
 /** The generic external handler's actor is attribution, never a launch capability. */

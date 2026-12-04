@@ -1,0 +1,2 @@
+ALTER TABLE "execution_host_challenges" DROP CONSTRAINT "execution_host_challenges_action_ck";--> statement-breakpoint
+ALTER TABLE "execution_host_challenges" ADD CONSTRAINT "execution_host_challenges_action_ck" CHECK ("execution_host_challenges"."action" IN ('enroll', 'authenticate', 'beginRotation', 'confirmRotation', 'recoverRotation'));

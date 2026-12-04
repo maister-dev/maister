@@ -3,6 +3,9 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import taskLaunchInputs from "../../runtime/task-launch-inputs.schema.json";
+import versionedTaskLaunch from "../../runtime/task-launch-v2.schema.json";
+
+export const TASK_LAUNCH_V2_MEDIA_TYPE = versionedTaskLaunch.receiptMediaType;
 
 const operationKey = {
   type: "string",
@@ -97,6 +100,38 @@ export const TASK_LAUNCH_TOOL_SPECS = {
       ],
     },
   },
+  task_launch_options_v2: {
+    description: "Preview an automatic task launch with an eligible-supervisor policy or an explicit host pin.",
+    inputSchema: { ...versionedTaskLaunch.options, type: "object" },
+  },
+  task_launch_v2: {
+    description: "Submit a versioned project launch. The receipt can be pending repository verification before placement. Qualification and automation authority are checked before accepting the intent.",
+    inputSchema: {
+      ...versionedTaskLaunch.launch, type: "object",
+      properties: { ...versionedTaskLaunch.launch.properties, operationKey },
+      required: [...versionedTaskLaunch.launch.required, "operationKey"],
+    },
+  },
+  task_launch_status_v2: {
+    description: "Read the current source, placement, or terminal state of a versioned project launch request.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { intentId }, required: ["intentId"] },
+  },
+  task_launch_cancel_v2: {
+    description: "Cancel an undispatched versioned project launch at its current public receipt revision.",
+    inputSchema: {
+      ...versionedTaskLaunch.cancel, type: "object",
+      properties: { ...versionedTaskLaunch.cancel.properties, intentId, operationKey },
+      required: [...versionedTaskLaunch.cancel.required, "intentId", "operationKey"],
+    },
+  },
+  task_launch_replace_v2: {
+    description: "Replace a versioned project launch that needs source verification or renewed approval.",
+    inputSchema: {
+      ...versionedTaskLaunch.replace, type: "object",
+      properties: { ...versionedTaskLaunch.replace.properties, intentId, operationKey },
+      required: [...versionedTaskLaunch.replace.required, "intentId", "operationKey"],
+    },
+  },
 } satisfies Record<
   string,
   { description: string; inputSchema: Tool["inputSchema"] }
@@ -107,6 +142,10 @@ type LaunchAdmissionToolName = TaskLaunchToolName | "run_launch";
 
 export function isTaskLaunchTool(name: string): name is TaskLaunchToolName {
   return Object.hasOwn(TASK_LAUNCH_TOOL_SPECS, name);
+}
+
+export function isVersionedTaskLaunchTool(name: string): boolean {
+  return isTaskLaunchTool(name) && name.endsWith("_v2");
 }
 
 export function isLaunchAdmissionTool(
@@ -120,10 +159,15 @@ const taskLaunchSchemas = {
   run_launch: LEGACY_RUN_LAUNCH_TOOL_SPEC,
 };
 const taskLaunchValidators = Object.fromEntries(
-  Object.entries(taskLaunchSchemas).map(([name, spec]) => [
-    name,
-    z.fromJSONSchema(spec.inputSchema as z.core.JSONSchema.JSONSchema),
-  ]),
+  Object.entries(taskLaunchSchemas).map(([name, spec]) => {
+    const schema = spec.inputSchema as z.core.JSONSchema.JSONSchema;
+    if (!isVersionedTaskLaunchTool(name) || !("allOf" in schema)) return [name, z.fromJSONSchema(schema)];
+    // Zod only imports `not: {}`. The versioned placement exclusion stays in the published schema.
+    const { allOf: _exclusion, ...native } = schema;
+    return [name, z.fromJSONSchema(native).refine((value) =>
+      value === null || typeof value !== "object" || !("placement" in value && "executionHostId" in value),
+    { path: ["placement"], message: "Specify one host placement policy" })];
+  }),
 );
 
 export function taskLaunchArgumentIssues(
@@ -159,28 +203,34 @@ export function taskLaunchRouting(
 } {
   const root = "/api/v1/ext/task-launch-intents";
 
-  if (name === "task_launch_options") {
+  if (name === "task_launch_options" || name === "task_launch_options_v2") {
+    const { placement, ...selection } = args;
     const query = new URLSearchParams(
-      Object.entries(args).map(([key, value]): [string, string] => [
+      Object.entries(selection).map(([key, value]): [string, string] => [
         key,
         key === "packageVersions" ? JSON.stringify(value) : String(value),
       ]),
     );
+    if (placement && typeof placement === "object" && "kind" in placement) {
+      query.set("placement", String(placement.kind));
+      if (placement.kind === "pinned" && "executionHostId" in placement)
+        query.set("executionHostId", String(placement.executionHostId));
+    }
 
     return { method: "GET", path: `${root}/options?${query.toString()}` };
   }
 
-  if (name === "task_launch") {
+  if (name === "task_launch" || name === "task_launch_v2") {
     return { method: "POST", path: root, body: args };
   }
   const { intentId: selectedIntentId, ...body } = args;
   const path = `${root}/${encodeURIComponent(selectedIntentId as string)}`;
 
-  if (name === "task_launch_status") return { method: "GET", path };
+  if (name === "task_launch_status" || name === "task_launch_status_v2") return { method: "GET", path };
 
   return {
     method: "POST",
-    path: `${path}/${name === "task_launch_cancel" ? "cancel" : "replace"}`,
+    path: `${path}/${name === "task_launch_cancel" || name === "task_launch_cancel_v2" ? "cancel" : "replace"}`,
     body,
   };
 }

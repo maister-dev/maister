@@ -41,7 +41,6 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host";
-import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
 import { cascadeAbandonRunTreeAndStopSessions } from "@/lib/orchestrator/cascade";
 import {
   CASCADE_NON_TERMINAL_RUN_STATUSES,
@@ -255,7 +254,6 @@ async function stopAddressedFlowForUser(
 
 /** Resume one durable operator Stop after the normal command worker has obtained proof. */
 export async function recoverAddressedFlowStop(db: Db): Promise<void> {
-  if (!configuredSelectedExecutionEndpoint()) return;
   const [ready] = await db
     .select({
       runId: runs.id,

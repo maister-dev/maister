@@ -3364,6 +3364,14 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: Project not found or no longer visible. }
+        "409":
+          description: The project uses automatic placement. Read the v2 resource returned in Location.
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     patch:
       operationId: stageCUpdateProjectHostSettings
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/ProjectHostPreference
@@ -3398,7 +3406,10 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: Project not found or no longer visible. }
         "409":
-          description: Stale or malformed settings revision, or an ineligible host. No settings were changed.
+          description: Stale revision, ineligible host, or automatic placement. An automatic preference returns the v2 resource in Location.
+          headers:
+            Location:
+              schema: { type: string }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -22328,6 +22339,39 @@ paths:
           description: launch_request_invalid; invalid bounded strict body.
         "500":
           description: Storage failure; no success or mutation is acknowledged.
+  /api/task-launch-intents/hosts:
+    get:
+      operationId: stageDTaskLaunchHostChoices
+      summary: Page the current project's approved supervisors for task launch
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: taskId
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 2048 }
+      responses:
+        "200":
+          description: Approved host identities and display labels for the authorized project
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hosts, nextCursor]
+                properties:
+                  hosts:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+                  nextCursor: { type: string, nullable: true }
+        "400":
+          description: Invalid or out-of-scope cursor
+        "404":
+          description: Task unavailable to the current reader
   /api/task-launch-intents/options:
     get:
       tags: [runs]
@@ -22348,6 +22392,7 @@ paths:
         Use taskRevision as expectedTaskRevision and settingsToken as
         expectedSettingsToken with the same Flow/package selection. Changes
         before acceptance return a conflict instead of selecting new input.
+        The lifecycle media type includes the current ordinary source-pending, accepted, or held request under current project launch authority.
       security:
         - sessionCookie: []
       parameters:
@@ -22392,12 +22437,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DeliveryPolicy" }
+        - name: placement
+          in: query
+          schema:
+            type: string
+            enum:
+              - anyEligible
+              - pinned
+          description: Version 2 only. pinned requires executionHostId. anyEligible forbids it.
       responses:
         "200":
           description: Current source-free options; Cache-Control is no-store.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TaskLaunchOptions" }
+            application/vnd.maister.task-launch.v2+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchOptionsV2"
+            application/vnd.maister.task-launch.lifecycle.v1+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchLifecycleOptionsV1"
+          headers:
+            Vary:
+              schema:
+                type: string
+                enum:
+                  - Accept
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -22465,6 +22530,134 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/InteractiveTaskLaunchBody"
+          application/vnd.maister.task-launch.v2+json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - taskId
+                - expectedTaskRevision
+                - expectedSettingsToken
+              properties:
+                executionHostId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Optional eligible supervisor ID from the launch preview.
+                taskId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                expectedTaskRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                expectedSettingsToken:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                flowId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                agentId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: An actual attached code-delivery agent target; cannot be combined with flowId.
+                workspace:
+                  type: string
+                  enum:
+                    - none
+                    - repo_read
+                    - worktree
+                  description: Optional agent workspace selection; requires agentId and remains subject to the definition and
+                    runner compatibility checks.
+                relaunchOfRunId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Scoped settled source run for a new decision; retains scheduled and evaluation lineage, while
+                    task input is captured fresh. Include this selector when obtaining the settings token.
+                runnerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                baseBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                baseCommit:
+                  type: string
+                  minLength: 7
+                  maxLength: 64
+                  pattern: ^[a-fA-F0-9]+$
+                targetBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                deliveryPolicy:
+                  $ref: "#/components/schemas/DeliveryPolicy"
+                executionPolicy:
+                  $ref: "#/components/schemas/ExecutionPolicy"
+                autoPromote:
+                  type: boolean
+                brainContext:
+                  type: boolean
+                  nullable: true
+                packageVersions:
+                  type: object
+                  maxProperties: 64
+                  x-propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  description: Existing immutable cut choices only; keys are package install identifiers of 1 to 256 characters.
+                    Adopt or create a cut through explicit setup before refreshing this preview.
+                  additionalProperties:
+                    type: string
+                    enum:
+                      - keep
+                      - try_once
+                flowRunnerDraft:
+                  $ref: "#/components/schemas/FlowRunnerDraft"
+                allowFlowPublication:
+                  type: boolean
+                  description: Explicit session approval for the selected reviewed revision to publish to the configured project
+                    origin and open its declared PR. Requires promoteRun.
+                placement:
+                  $ref: "#/components/schemas/TaskLaunchPlacementV2"
+              not:
+                anyOf:
+                  - required:
+                      - flowRunnerDraft
+                      - runnerId
+                  - required:
+                      - flowRunnerDraft
+                      - agentId
+                  - required:
+                      - flowRunnerDraft
+                      - workspace
+              anyOf:
+                - type: object
+                  properties:
+                    agentId:
+                      not: {}
+                    workspace:
+                      not: {}
+                - type: object
+                  required:
+                    - agentId
+                  properties:
+                    flowId:
+                      not: {}
+                    agentId:
+                      type: string
+              allOf:
+                - not:
+                    required:
+                      - placement
+                      - executionHostId
       responses:
         "202":
           description:
@@ -22474,11 +22667,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceipt"
+            application/vnd.maister.task-launch.v2+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchReceiptV2"
           headers:
             Location:
               description: Authorized intent status resource.
               schema:
                 type: string
+            Vary:
+              schema:
+                type: string
+                enum:
+                  - Accept
         "400":
           description: Malformed body/header or unsupported fields; no intent accepted.
           content:
@@ -22531,7 +22732,8 @@ paths:
         state. Persist immutable input/settings/basis, reservation, audit and task.launch_changed in
         one transaction before effects. Same key/same payload returns original receipt after access
         checks; changed payload conflicts. 202 describes intent acceptance, not a started run. Lost
-        response does not cancel accepted work.
+        response does not cancel accepted work. The v2 body preserves the chosen placement.
+        The server records the concurrent lane in the request identity, and a replacement inherits it.
       security:
         - sessionCookie: []
       parameters:
@@ -22551,6 +22753,134 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/InteractiveTaskLaunchBody"
+          application/vnd.maister.task-launch.v2+json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - taskId
+                - expectedTaskRevision
+                - expectedSettingsToken
+              properties:
+                executionHostId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Optional eligible supervisor ID from the launch preview.
+                taskId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                expectedTaskRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                expectedSettingsToken:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                flowId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                agentId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: An actual attached code-delivery agent target; cannot be combined with flowId.
+                workspace:
+                  type: string
+                  enum:
+                    - none
+                    - repo_read
+                    - worktree
+                  description: Optional agent workspace selection; requires agentId and remains subject to the definition and
+                    runner compatibility checks.
+                relaunchOfRunId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Scoped settled source run for a new decision; retains scheduled and evaluation lineage, while
+                    task input is captured fresh. Include this selector when obtaining the settings token.
+                runnerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                baseBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                baseCommit:
+                  type: string
+                  minLength: 7
+                  maxLength: 64
+                  pattern: ^[a-fA-F0-9]+$
+                targetBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                deliveryPolicy:
+                  $ref: "#/components/schemas/DeliveryPolicy"
+                executionPolicy:
+                  $ref: "#/components/schemas/ExecutionPolicy"
+                autoPromote:
+                  type: boolean
+                brainContext:
+                  type: boolean
+                  nullable: true
+                packageVersions:
+                  type: object
+                  maxProperties: 64
+                  x-propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  description: Existing immutable cut choices only; keys are package install identifiers of 1 to 256 characters.
+                    Adopt or create a cut through explicit setup before refreshing this preview.
+                  additionalProperties:
+                    type: string
+                    enum:
+                      - keep
+                      - try_once
+                flowRunnerDraft:
+                  $ref: "#/components/schemas/FlowRunnerDraft"
+                allowFlowPublication:
+                  type: boolean
+                  description: Explicit session approval for the selected reviewed revision to publish to the configured project
+                    origin and open its declared PR. Requires promoteRun.
+                placement:
+                  $ref: "#/components/schemas/TaskLaunchPlacementV2"
+              not:
+                anyOf:
+                  - required:
+                      - flowRunnerDraft
+                      - runnerId
+                  - required:
+                      - flowRunnerDraft
+                      - agentId
+                  - required:
+                      - flowRunnerDraft
+                      - workspace
+              anyOf:
+                - type: object
+                  properties:
+                    agentId:
+                      not: {}
+                    workspace:
+                      not: {}
+                - type: object
+                  required:
+                    - agentId
+                  properties:
+                    flowId:
+                      not: {}
+                    agentId:
+                      type: string
+              allOf:
+                - not:
+                    required:
+                      - placement
+                      - executionHostId
       responses:
         "202":
           description:
@@ -22560,11 +22890,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceipt"
+            application/vnd.maister.task-launch.v2+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchReceiptV2"
           headers:
             Location:
               description: Authorized intent status resource.
               schema:
                 type: string
+            Vary:
+              schema:
+                type: string
+                enum:
+                  - Accept
         "400":
           description: Malformed body/header or unsupported fields; no intent accepted.
           content:
@@ -22615,6 +22953,10 @@ paths:
         one-shot manual authority. Same-origin/CSRF protection is enforced at the human-action
         boundary. GET is a read-only projection. Return versioned receipt with immutable snapshot
         summary; never full DB row, prompt, credentials or host paths. No recovery side effect.
+        An explicit text/event-stream Accept on a versioned request streams authorized current
+        receipt snapshots. It starts with the latest revision and sends a new snapshot when it changes.
+        Event delivery stops when the reader loses project access. The lifecycle projection exposes
+        settlement and its original Run identity, even after Run removal. Saved v2 replay receipts keep their original shape.
       security:
         - sessionCookie: []
       parameters:
@@ -22635,11 +22977,26 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceipt"
+            application/vnd.maister.task-launch.v2+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchReceiptV2"
+            application/vnd.maister.task-launch.lifecycle.v1+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchLifecycleV1"
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
           headers:
             Location:
               description: Authorized intent status resource.
               schema:
                 type: string
+            Vary:
+              schema:
+                type: string
+                enum:
+                  - Accept
         "400":
           description: Malformed body/header or unsupported fields; no intent accepted.
           content:
@@ -22678,6 +23035,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchError"
+        "406":
+          description: receipt_requires_v2. Replay the read with the Stage D media type.
   /api/task-launch-intents/{intentId}/cancel:
     post:
       tags:
@@ -22721,6 +23080,9 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/TaskLaunchCancelBody"
+          application/vnd.maister.task-launch.v2+json:
+            schema:
+              $ref: "#/components/schemas/TaskLaunchCancelBody"
       responses:
         "200":
           description: Cancellation receipt, or identical successful replay.
@@ -22728,11 +23090,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceipt"
+            application/vnd.maister.task-launch.v2+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchReceipt"
           headers:
             Location:
               description: Authorized intent status resource.
               schema:
                 type: string
+            Vary:
+              schema:
+                type: string
+                enum:
+                  - Accept
         "400":
           description: Malformed body/header or unsupported fields; no intent accepted.
           content:
@@ -22814,6 +23184,138 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/InteractiveTaskLaunchReplaceBody"
+          application/vnd.maister.task-launch.v2+json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - taskId
+                - expectedTaskRevision
+                - expectedSettingsToken
+                - expectedStateVersion
+              properties:
+                executionHostId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Optional eligible supervisor ID from the launch preview.
+                taskId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                expectedTaskRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                expectedSettingsToken:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                flowId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                agentId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: An actual attached code-delivery agent target; cannot be combined with flowId.
+                workspace:
+                  type: string
+                  enum:
+                    - none
+                    - repo_read
+                    - worktree
+                  description: Optional agent workspace selection; requires agentId and remains subject to the definition and
+                    runner compatibility checks.
+                relaunchOfRunId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Scoped settled source run for a new decision; retains scheduled and evaluation lineage, while
+                    task input is captured fresh. Include this selector when obtaining the settings token.
+                runnerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                baseBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                baseCommit:
+                  type: string
+                  minLength: 7
+                  maxLength: 64
+                  pattern: ^[a-fA-F0-9]+$
+                targetBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                deliveryPolicy:
+                  $ref: "#/components/schemas/DeliveryPolicy"
+                executionPolicy:
+                  $ref: "#/components/schemas/ExecutionPolicy"
+                autoPromote:
+                  type: boolean
+                brainContext:
+                  type: boolean
+                  nullable: true
+                packageVersions:
+                  type: object
+                  maxProperties: 64
+                  x-propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  description: Existing immutable cut choices only; keys are package install identifiers of 1 to 256 characters.
+                    Adopt or create a cut through explicit setup before refreshing this preview.
+                  additionalProperties:
+                    type: string
+                    enum:
+                      - keep
+                      - try_once
+                expectedStateVersion:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+                flowRunnerDraft:
+                  $ref: "#/components/schemas/FlowRunnerDraft"
+                allowFlowPublication:
+                  type: boolean
+                  description: Fresh session approval for publication by the replacement run.
+                placement:
+                  $ref: "#/components/schemas/TaskLaunchPlacementV2"
+              not:
+                anyOf:
+                  - required:
+                      - flowRunnerDraft
+                      - runnerId
+                  - required:
+                      - flowRunnerDraft
+                      - agentId
+                  - required:
+                      - flowRunnerDraft
+                      - workspace
+              anyOf:
+                - type: object
+                  properties:
+                    agentId:
+                      not: {}
+                    workspace:
+                      not: {}
+                - type: object
+                  required:
+                    - agentId
+                  properties:
+                    flowId:
+                      not: {}
+                    agentId:
+                      type: string
+              allOf:
+                - not:
+                    required:
+                      - placement
+                      - executionHostId
       responses:
         "202":
           description: Successor receipt with supersedesIntentId. Old cancellation remains retained.
@@ -22821,11 +23323,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchReceipt"
+            application/vnd.maister.task-launch.v2+json:
+              schema:
+                $ref: "#/components/schemas/TaskLaunchReceiptV2"
           headers:
             Location:
               description: Authorized intent status resource.
               schema:
                 type: string
+            Vary:
+              schema:
+                type: string
+                enum:
+                  - Accept
         "400":
           description: Malformed body/header or unsupported fields; no intent accepted.
           content:
@@ -28875,7 +29385,770 @@ paths:
                 message: invalid value
                 details:
                   reason: invalid_value
+  /api/admin/execution-hosts:
+    get:
+      operationId: stageDInventory
+      summary: Read paged, admin-scoped execution-host inventory
+      description: Requires an active administrator session. Cursors are scoped to that administrator.
+      responses:
+        "200":
+          description: A snapshot of authorized host inventory
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - hosts
+                  - nextCursor
+                  - revision
+                  - total
+                properties:
+                  hosts:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      maxProperties: 128
+                  nextCursor:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                    nullable: true
+                  total:
+                    type: integer
+                    minimum: 0
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+        "403":
+          description: Instance administrator required
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+  /api/admin/execution-hosts/stream:
+    get:
+      operationId: stageDInventorySse
+      summary: Read revision pointers or scoped reset
+      description: Requires an active administrator session. Streams the current durable revision and later
+        changes. Sends a scoped reset before closing if the reader loses administrator access.
+      responses:
+        "200":
+          description: Authorized inventory events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "403":
+          description: Instance administrator required
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          schema:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+  /api/admin/execution-hosts/invitations:
+    post:
+      operationId: stageDIssueInvite
+      summary: Issue one short-lived invitation
+      description: Requires a same-origin administrator session and fresh instance authority at issuance.
+      responses:
+        "201":
+          description: One-time credential, private and no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - inviteId
+                  - instanceOrigin
+                  - expiresAt
+                  - invitation
+                properties:
+                  inviteId:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  instanceOrigin:
+                    type: string
+                    format: uri
+                  expiresAt:
+                    type: string
+                    format: date-time
+                  invitation:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+            ETag:
+              description: Quoted invitation revision for cancellation
+              schema:
+                type: string
+                pattern: '^"[1-9][0-9]*"$'
+        "400":
+          description: Malformed input or canonical HTTPS origin unavailable
+        "401":
+          description: Session required
+        "403":
+          description: Instance administrator required
+        "409":
+          description: Upgrade maintenance, undrained direct host, unsettled work or mismatched event frontier
+        "413":
+          description: Invitation request exceeds 4096 bytes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - label
+                - owner
+              properties:
+                label:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                owner:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - instance
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                        - userId
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - personal
+                        userId:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                ttlSeconds:
+                  type: integer
+                  minimum: 60
+                  maximum: 900
+                  default: 300
+                directConversion:
+                  type: object
+                  description: Public proof from prepare-conversion on a drained direct store. Instance-owned invitations only.
+                  additionalProperties: false
+                  required: [hostKey, storeId, streamId, acknowledgedThrough, publicKey]
+                  properties:
+                    hostKey:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]{8,64}$'
+                    storeId:
+                      type: string
+                      format: uuid
+                    streamId:
+                      type: string
+                      format: uuid
+                    acknowledgedThrough:
+                      type: string
+                      pattern: '^(0|[1-9][0-9]{0,18})$'
+                    publicKey:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]{59}$'
+  /api/admin/execution-hosts/invitations/{inviteId}:
+    parameters:
+      - name: inviteId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    delete:
+      operationId: stageDCancelInvite
+      summary: Cancel outstanding invitation
+      description: Requires a same-origin administrator session and fresh instance authority at cancellation.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+        "400":
+          description: Missing or invalid quoted revision
+        "401":
+          description: Session required
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^"[1-9][0-9]{0,9}"$'
+  /api/admin/execution-hosts/{id}/drain:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    post:
+      operationId: stageDDrainHost
+      summary: Drain host without reassigning accepted work
+      description: Requires a same-origin administrator session and the shown inventory revision.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                  - draining
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+                  draining:
+                    type: boolean
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+  /api/admin/execution-hosts/{id}/resume:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    post:
+      operationId: stageDResumeHost
+      summary: Resume placement for host
+      description: Requires a same-origin administrator session and the shown inventory revision.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                  - draining
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+                  draining:
+                    type: boolean
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+  /api/admin/execution-hosts/{id}/diagnostics:
+    get:
+      operationId: stageDReadHostDiagnostics
+      summary: Read a negotiated host diagnostic operation
+      description: Requires an active administrator session and a live execution host channel that negotiated the operation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: view
+          in: query
+          schema:
+            type: string
+            enum: [diagnostics, health, capabilities]
+            default: diagnostics
+        - name: refresh
+          in: query
+          description: Force a fresh diagnostics read. Applies to the diagnostics view.
+          schema:
+            type: string
+            enum: ["1"]
+      responses:
+        "200":
+          description: Private response for the selected supervisor view
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                description: The object returned by the supervisor endpoint for the selected diagnostic view.
+        "400":
+          description: Invalid identifier or diagnostic selection
+        "401":
+          description: Session required
+        "403":
+          description: Active administrator required
+        "503":
+          description: Diagnostic operation or channel temporarily unavailable
+  /api/admin/execution-hosts/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    post:
+      operationId: stageDRevokeHost
+      summary: Revoke credentials and close both delivery modes
+      description: Designed for Stage D. Requires current resource authority.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+  /api/me/execution-hosts/{id}/offers/{projectId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    put:
+      operationId: stageDOfferHost
+      summary: Offer a personal host to a project
+      description: Designed for Stage D. Requires current resource authority.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+    delete:
+      operationId: stageDWithdrawOffer
+      summary: Withdraw a personal host from a project
+      description: Designed for Stage D. Requires current resource authority.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+  /api/projects/{slug}/settings/execution-host/v2:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    get:
+      operationId: stageDProjectHostSettings
+      summary: Read project-scoped placement and binding revisions
+      description: |
+        Requires current project editSettings authority. The signed cursor binds the page to its
+        project and reader. ETag covers mutation authority for the entire project and is identical
+        on every page of one revision. viewRevision also tracks display and readiness changes.
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 2048 }
 
+      responses:
+        "200":
+          description: Project host settings
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - placement
+                  - preferenceRevision
+                  - eligibilityRevision
+                  - bindings
+                  - source
+                  - directHosts
+                  - pinnedHostLabel
+                  - nextCursor
+                  - viewRevision
+                properties:
+                  nextCursor: { type: string, nullable: true }
+                  pinnedHostLabel: { type: string, nullable: true }
+                  viewRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  directHosts:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+                  source:
+                    type: object
+                    additionalProperties: false
+                    required: [repositoryId, locator, branch, sourceRevision, reason]
+                    properties:
+                      repositoryId: { type: string }
+                      locator: { type: string, nullable: true, description: Approved Git locator with credentials excluded. }
+                      branch: { type: string, nullable: true }
+                      sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                      reason:
+                        type: string
+                        nullable: true
+                        enum: [null, portable_source_required, invalid_source_branch]
+                  placement:
+                    oneOf:
+                      - oneOf:
+                          - type: object
+                            additionalProperties: false
+                            required:
+                              - kind
+                              - executionHostId
+                            properties:
+                              kind:
+                                type: string
+                                enum:
+                                  - pinned
+                              executionHostId:
+                                type: string
+                                minLength: 1
+                                maxLength: 128
+                          - type: object
+                            additionalProperties: false
+                            required:
+                              - kind
+                            properties:
+                              kind:
+                                type: string
+                                enum:
+                                  - anyEligible
+                      - type: object
+                        additionalProperties: false
+                        required:
+                          - kind
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - inherit
+                  preferenceRevision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+                  eligibilityRevision:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                  bindings:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state, defaultRunnerReadiness]
+                      properties:
+                        hostId: { type: string, minLength: 1, maxLength: 128 }
+                        displayName: { type: string }
+                        offerId: { type: string, nullable: true, pattern: '^[1-9][0-9]{0,18}$' }
+                        repositoryId: { type: string, minLength: 1, maxLength: 128 }
+                        sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                        grantRevision: { type: string, nullable: true, pattern: '^[1-9][0-9]{0,18}$' }
+                        appliedAt: { type: string, format: date-time, nullable: true }
+                        state:
+                          type: string
+                          enum: [offered, pendingApply, applied, sourceChanged]
+                        defaultRunnerReadiness:
+                          type: string
+                          nullable: true
+                          description: Redacted readiness for the project's effective default runner. Null while the current repository binding is pending approval or application.
+                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable]
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: '^"[1-9][0-9]{0,15}:[a-f0-9]{64}"$'
+        "403":
+          description: Project settings authority required
+    patch:
+      operationId: stageDChangeProjectHostSettings
+      summary: Set project placement or approve or remove a binding
+      description: Designed for Stage D. Requires current resource authority.
+      responses:
+        "200":
+          description: Committed or original idempotent operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - revision
+                properties:
+                  revision:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]{0,18})$
+        "403":
+          description: Current authority required
+        "409":
+          description: Stale revision or conflicting input
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - placement
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - setPolicy
+                    placement:
+                      oneOf:
+                        - oneOf:
+                            - type: object
+                              additionalProperties: false
+                              required:
+                                - kind
+                                - executionHostId
+                              properties:
+                                kind:
+                                  type: string
+                                  enum:
+                                    - pinned
+                                executionHostId:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 128
+                            - type: object
+                              additionalProperties: false
+                              required:
+                                - kind
+                              properties:
+                                kind:
+                                  type: string
+                                  enum:
+                                    - anyEligible
+                        - type: object
+                          additionalProperties: false
+                          required:
+                            - kind
+                          properties:
+                            kind:
+                              type: string
+                              enum:
+                                - inherit
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - binding
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - approveBinding
+                    binding:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - hostId
+                        - sourceRevision
+                        - repositoryId
+                      properties:
+                        hostId:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                        sourceRevision:
+                          type: string
+                          pattern: ^(0|[1-9][0-9]{0,18})$
+                        repositoryId:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                        offerId:
+                          type: string
+                          pattern: '^[1-9][0-9]{0,18}$'
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - hostId
+                    - grantRevision
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - removeBinding
+                    hostId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    grantRevision:
+                      type: string
+                      pattern: ^(0|[1-9][0-9]{0,18})$
+
+  /api/projects/{slug}/settings/execution-host/v2/stream:
+    get:
+      operationId: stageDProjectHostSettingsStream
+      summary: Stream invalidations for the current project host settings
+      description: |
+        The session needs current project editSettings authority. The stream emits
+        projectHostSettingsChanged with the current viewRevision when applicable
+        repository, offer, binding, connection, or readiness state changes.
+        projectHostSettingsAccessEnded closes a stream after access is revoked.
+        Reload the authorized settings page for values and its mutation ETag.
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200":
+          description: Project-scoped invalidation events
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/runs/{runId}/memory-context:
     get:
       tags: [runs]
@@ -57928,3 +59201,341 @@ components:
         action:
           type: string
           enum: [dismiss, useful]
+    TaskLaunchPlacementV2:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - executionHostId
+          properties:
+            kind:
+              type: string
+              enum:
+                - pinned
+            executionHostId:
+              type: string
+              minLength: 1
+              maxLength: 128
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - anyEligible
+    ProjectExecutionHostChoice:
+      type: object
+      additionalProperties: false
+      required: [id, displayName]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 128 }
+        displayName: { type: string, minLength: 1, maxLength: 256 }
+    TaskLaunchOptionsV2:
+      type: object
+      required: [taskId, taskRevision, settingsToken, placement]
+      properties:
+        taskId: { type: string, minLength: 1 }
+        taskRevision: { type: integer, minimum: 0 }
+        settingsToken: { type: string, minLength: 1 }
+        placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
+    TaskLaunchLifecycleOptionsV1:
+      allOf:
+        - $ref: "#/components/schemas/TaskLaunchOptionsV2"
+        - type: object
+          required: [activeLaunch]
+          properties:
+            activeLaunch:
+              anyOf:
+                - type: object
+                  nullable: true
+                  enum: [null]
+                - $ref: "#/components/schemas/TaskLaunchReceiptV2"
+    TaskLaunchLifecycleV1:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, receipt, source]
+      properties:
+        schemaVersion: { type: integer, enum: [1] }
+        receipt: { $ref: "#/components/schemas/TaskLaunchReceiptV2" }
+        source:
+          type: object
+          additionalProperties: false
+          required: [requestedRef, deadline]
+          properties:
+            requestedRef: { type: string, minLength: 1 }
+            deadline: { type: string, format: date-time }
+        settlement:
+          type: object
+          additionalProperties: false
+          required: [originalRunId, runId, terminalOutcome]
+          properties:
+            originalRunId: { type: string, minLength: 1 }
+            runId:
+              type: string
+              nullable: true
+              minLength: 1
+            terminalOutcome: { type: string, enum: [Done, Failed, Crashed, Abandoned] }
+    TaskLaunchReceiptV2:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - schemaVersion
+            - requestId
+            - stateVersion
+            - kind
+            - requestedAt
+            - deadline
+            - placement
+            - requestedRef
+            - reason
+          properties:
+            schemaVersion:
+              type: integer
+              minimum: 2
+              maximum: 2
+            requestId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            stateVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            kind:
+              type: string
+              enum:
+                - pendingSource
+            requestedAt:
+              type: string
+              format: date-time
+            deadline:
+              type: string
+              format: date-time
+            placement:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - executionHostId
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - pinned
+                    executionHostId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - anyEligible
+            requestedRef:
+              type: string
+              minLength: 1
+              maxLength: 256
+            reason:
+              type: string
+              enum:
+                - waiting_for_source_verification
+        - type: object
+          additionalProperties: false
+          required:
+            - schemaVersion
+            - requestId
+            - stateVersion
+            - kind
+            - intentId
+            - acceptedAt
+            - settingsDigest
+            - placement
+            - runId
+            - actualExecutionHostId
+          properties:
+            schemaVersion:
+              type: integer
+              minimum: 2
+              maximum: 2
+            requestId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            stateVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            kind:
+              type: string
+              enum:
+                - accepted
+            intentId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            acceptedAt:
+              type: string
+              format: date-time
+            settingsDigest:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            placement:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - executionHostId
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - pinned
+                    executionHostId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - anyEligible
+            runId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              nullable: true
+            actualExecutionHostId:
+              type: string
+              nullable: true
+              enum:
+                - null
+            queueReason: &taskLaunchV2QueueReason
+              type: string
+              description: Public reason for waiting after source verification.
+              enum: [launch_capacity_wait, launch_parent_capacity_wait, launch_execution_host_capacity, launch_execution_host_limit_required, launch_execution_host_unavailable, launch_execution_host_draining, host_pressured, project_binding_required, host_transport_operations_unavailable, launch_runner_readiness_required]
+        - type: object
+          additionalProperties: false
+          required:
+            - schemaVersion
+            - requestId
+            - stateVersion
+            - kind
+            - intentId
+            - acceptedAt
+            - settingsDigest
+            - placement
+            - runId
+            - actualExecutionHostId
+          properties:
+            schemaVersion:
+              type: integer
+              minimum: 2
+              maximum: 2
+            requestId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            stateVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            kind:
+              type: string
+              enum:
+                - bound
+            intentId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            acceptedAt:
+              type: string
+              format: date-time
+            settingsDigest:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            placement:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - executionHostId
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - pinned
+                    executionHostId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - anyEligible
+            runId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              nullable: true
+            actualExecutionHostId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            queueReason: *taskLaunchV2QueueReason
+        - type: object
+          additionalProperties: false
+          required:
+            - schemaVersion
+            - requestId
+            - stateVersion
+            - kind
+            - reason
+          properties:
+            schemaVersion:
+              type: integer
+              minimum: 2
+              maximum: 2
+            requestId:
+              type: string
+              minLength: 1
+              maxLength: 128
+            stateVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            kind:
+              type: string
+              enum:
+                - held
+                - failed
+                - cancelled
+                - expired
+                - replaced
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 128
+            successorRequestId:
+              type: string
+              minLength: 1
+              maxLength: 128

@@ -1,0 +1,265 @@
+asyncapi: 2.6.0
+info:
+  title: MAIster execution-host WebSocket frames
+  version: 1.0.0
+  description: Execution-host delivery under ADR-238.
+servers:
+  production:
+    url: wss://maister.example
+    protocol: wss
+defaultContentType: application/json
+channels:
+  /api/execution-host/v1/channel:
+    description: Web perspective. Upgrade with maister.execution-host.v1 and the Authorization bearer
+      eho1.<offerId>. Negotiate and activate separately before command delivery. Submit event pages and
+      acknowledgement confirmations as command replies. WebSocket ping/pong handles liveness. The subordinate
+      data socket is ticket scoped. A host that receives an openRuntimeObjectContent or
+      uploadRuntimeObject offer opens this
+      same path with the maister.execution-host.data.v1 subprotocol and an Authorization bearer
+      of eob1.<transferId>.<base64url Ed25519 signature>. The active attachment's successor key
+      signs the method, path, subprotocol and ticket identity, including the session, generation,
+      correlation, direction, range, representation digest and expiry. Each ticket is single-use,
+      expires after 15 seconds and permits up to 8 MiB in binary frames of at most 64 KiB. The
+      corresponding read reply on the control channel carries the status, Range and integrity
+      headers. A single-window upload starts at offset zero and returns sealed metadata under
+      the original command ID. An empty object uses the same authenticated socket with zero byte
+      frames.
+    publish:
+      operationId: stageDWebReceives
+      message:
+        name: ToWeb
+        payload:
+          $ref: "#/components/schemas/ToWebFrame"
+    subscribe:
+      operationId: stageDHostReceives
+      message:
+        name: ToHost
+        payload:
+          $ref: "#/components/schemas/ToHostFrame"
+components:
+  schemas:
+    HostCommand:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        generation:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        correlationId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          enum:
+            - command
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - operation
+            - arguments
+          properties:
+            operation:
+              type: string
+              enum:
+                - health
+                - capabilities
+                - diagnostics
+                - getCommandReceipt
+                - getWorkspaceCommandReceipt
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceLog
+                - listSessionsForRun
+                - streamRuntimeEvents
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - probeProjectFacade
+                - cancelPrompt
+                - checkpointSession
+                - createSession
+                - deleteSession
+                - deliverInput
+                - startPrompt
+                - sendWorkspacePreparation
+                - sendWorkspaceMaterialization
+                - sendWorkspaceWorkload
+                - cancelWorkspaceWorkload
+                - reserveRuntimeObject
+                - uploadRuntimeObject
+                - deleteRuntimeObject
+                - retireCommand
+                - acknowledgeRuntimeEvents
+                - openRuntimeObjectContent
+                - applyProjectBinding
+            arguments:
+              type: array
+              maxItems: 8
+              items: {}
+    HostReply:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        generation:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        correlationId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          enum:
+            - reply
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - operation
+            - result
+          properties:
+            operation:
+              type: string
+              enum:
+                - health
+                - capabilities
+                - diagnostics
+                - getCommandReceipt
+                - getWorkspaceCommandReceipt
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceLog
+                - listSessionsForRun
+                - streamRuntimeEvents
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - probeProjectFacade
+                - cancelPrompt
+                - checkpointSession
+                - createSession
+                - deleteSession
+                - deliverInput
+                - startPrompt
+                - sendWorkspacePreparation
+                - sendWorkspaceMaterialization
+                - sendWorkspaceWorkload
+                - cancelWorkspaceWorkload
+                - reserveRuntimeObject
+                - uploadRuntimeObject
+                - deleteRuntimeObject
+                - retireCommand
+                - acknowledgeRuntimeEvents
+                - openRuntimeObjectContent
+                - applyProjectBinding
+            result:
+              type: object
+              additionalProperties: false
+              required:
+                - status
+                - body
+              properties:
+                status:
+                  type: integer
+                  minimum: 200
+                  maximum: 599
+                body: {}
+    HostTransferOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        generation:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        correlationId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - transfer
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - transferId
+            - operation
+            - direction
+            - length
+            - offset
+            - sha256
+            - expiresAt
+          properties:
+            transferId:
+              type: string
+              format: uuid
+            operation:
+              type: string
+              enum:
+                - openRuntimeObjectContent
+                - uploadRuntimeObject
+            direction:
+              type: string
+              enum:
+                - toHost
+                - toWeb
+            length:
+              type: integer
+              minimum: 0
+              maximum: 8388608
+            offset:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+            sha256:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            expiresAt:
+              type: string
+              format: date-time
+              maxLength: 35
+          oneOf:
+            - properties:
+                operation:
+                  enum:
+                    - openRuntimeObjectContent
+                direction:
+                  enum:
+                    - toWeb
+            - properties:
+                operation:
+                  enum:
+                    - uploadRuntimeObject
+                direction:
+                  enum:
+                    - toHost
+    ToHostFrame:
+      oneOf:
+        - $ref: "#/components/schemas/HostCommand"
+        - $ref: "#/components/schemas/HostTransferOffer"
+    ToWebFrame:
+      $ref: "#/components/schemas/HostReply"

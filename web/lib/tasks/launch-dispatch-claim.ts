@@ -33,6 +33,7 @@ import {
   projects,
   tasks,
   taskLaunchIntents,
+  taskLaunchRequests,
   runs,
   workspaces,
 } from "@/lib/db/schema";
@@ -60,6 +61,9 @@ import {
 } from "@/lib/tasks/queue-settings";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { effectiveTaskLaunchHostId, reserveTaskLaunchHost, selectTaskLaunchHost } from "@/lib/execution-host/project-placement";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { localHostPressuredSince } from "@/lib/execution-host/host-pressure";
 
 const claimAuthority = Symbol("claimed task launch");
 const LEASE_SECONDS = 60;
@@ -211,6 +215,10 @@ export async function claimTaskLaunchIntent(
     if (isManualTriageHold(task))
       throw launchRefusal("launch_task_held", "PRECONDITION");
     const settings = intent.settingsSnapshot;
+    const [placementRequest] = await tx.select().from(taskLaunchRequests).where(and(
+      eq(taskLaunchRequests.id, intent.id), eq(taskLaunchRequests.policyVersion, 2),
+    ));
+    if (!placementRequest && !intent.effectiveExecutionHostId && await localHostPressuredSince(tx)) return null;
 
     if (settings.workspace !== "none" && !settings.baseCommit)
       throw launchRefusal("launch_target_unsupported", "PRECONDITION");
@@ -279,6 +287,7 @@ export async function claimTaskLaunchIntent(
 
     if (!available) {
       if (existingReservation) {
+        if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
         const [queued] = await tx
           .update(taskLaunchIntents)
           .set({
@@ -299,6 +308,20 @@ export async function claimTaskLaunchIntent(
       return null;
     }
     let identity = intent.preparationIdentity;
+    let executionHostId = effectiveTaskLaunchHostId(intent);
+    const selection = placementRequest ? await selectTaskLaunchHost(tx, intent, placementRequest) : null;
+    if (selection && !selection.candidate) {
+      if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
+      const [waiting] = await tx.update(taskLaunchIntents).set({
+        state: "queued", stateVersion: intent.stateVersion + (intent.reason === selection.reason && intent.state === "queued" ? 0 : 1),
+        reason: selection.reason, dueAt: sql`clock_timestamp()+interval '2 seconds'`,
+        leaseToken: null, leaseExpiresAt: null, updatedAt: sql`clock_timestamp()`,
+      }).where(eq(taskLaunchIntents.id, intent.id)).returning();
+      if (waiting.stateVersion !== intent.stateVersion)
+        await emitTaskLaunchChanged(tx, waiting, { type: "system", id: null });
+      return null;
+    }
+    executionHostId = selection?.candidate?.hostId ?? executionHostId;
 
     if (!identity) {
       const fixed =
@@ -390,16 +413,16 @@ export async function claimTaskLaunchIntent(
             }))
           : null;
 
-        if (intent.effectiveExecutionHostId) {
-          if (fixed || (sharedRootRunId &&
-            settings.agentSnapshot.sharedRoot?.address?.hostId !== intent.effectiveExecutionHostId))
+        if (executionHostId) {
+          if ((!placementRequest && fixed) || (sharedRootRunId &&
+            settings.agentSnapshot.sharedRoot?.address?.hostId !== executionHostId))
             throw launchRefusal("launch_target_unsupported", "PRECONDITION");
           identity = {
             ...common,
             version: 4,
             kind: "agent",
             workspace: settings.workspace,
-            executionHostId: intent.effectiveExecutionHostId,
+            executionHostId,
             parentRepoPath: null,
             worktreePath: null,
             runtimePath: null,
@@ -407,7 +430,7 @@ export async function claimTaskLaunchIntent(
             baseCommit: settings.baseCommit,
             resourceId: workspaceEvidenceDigest([
               project.id,
-              intent.effectiveExecutionHostId,
+              executionHostId,
               settings.agentSnapshot.sharedRoot?.address?.handle ?? runId,
             ]),
           };
@@ -457,20 +480,20 @@ export async function claimTaskLaunchIntent(
               .digest("hex"),
           };
         }
-      } else if (intent.effectiveExecutionHostId) {
-        if (fixed)
+      } else if (executionHostId) {
+        if (!placementRequest && fixed)
           throw launchRefusal("launch_target_unsupported", "PRECONDITION");
         identity = {
           ...common,
           version: 3,
-          executionHostId: intent.effectiveExecutionHostId,
+          executionHostId,
           parentRepoPath: null,
           worktreePath: null,
-          branch: `${project.branchPrefix}task-${task.id}/attempt-${attemptNumber}`,
+          branch: fixed?.branch ?? `${project.branchPrefix}task-${task.id}/attempt-${attemptNumber}`,
           baseCommit: settings.baseCommit,
           resourceId: workspaceEvidenceDigest([
             project.id,
-            intent.effectiveExecutionHostId,
+            executionHostId,
             runId,
           ]),
         };
@@ -489,6 +512,7 @@ export async function claimTaskLaunchIntent(
           baseCommit: settings.baseCommit,
         };
       }
+      if (selection?.candidate) await reserveTaskLaunchHost(tx, intent, runId, selection.candidate);
     }
     const leaseToken = randomUUID();
     const [claimed] = await tx
@@ -523,12 +547,32 @@ export async function claimTaskLaunchIntent(
   });
 }
 
+/** Fence the expired writer before publishing a deferral without executing any work. */
+export async function reacquireTaskLaunchLeaseForDeferral(
+  tx: Db, intent: typeof taskLaunchIntents.$inferSelect,
+): Promise<boolean> {
+  if (intent.state === "queued") return true;
+  if (intent.state !== "preparing") return false;
+  const [reclaimed] = await tx.update(taskLaunchIntents).set({
+    leaseToken: randomUUID(),
+    leaseExpiresAt: sql`clock_timestamp()+make_interval(secs=>${LEASE_SECONDS})`,
+    updatedAt: sql`clock_timestamp()`,
+  }).where(and(
+    eq(taskLaunchIntents.id, intent.id),
+    eq(taskLaunchIntents.state, "preparing"),
+    eq(taskLaunchIntents.stateVersion, intent.stateVersion),
+    sql`${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()`,
+  )).returning({ id: taskLaunchIntents.id });
+  return Boolean(reclaimed);
+}
+
 export async function renewTaskLaunchClaim(
   db: Db,
   claim: TaskLaunchClaim,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await lockedTaskLaunchClaim(tx, claim);
+    await declareStageDPlacementWriter(tx);
     await tx
       .update(taskLaunchIntents)
       .set({
@@ -546,6 +590,7 @@ export async function advanceTaskLaunchPreparation(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await lockedTaskLaunchClaim(tx, claim);
+    await declareStageDPlacementWriter(tx);
     await tx
       .update(taskLaunchIntents)
       .set({ preparationPhase: phase, updatedAt: sql`clock_timestamp()` })

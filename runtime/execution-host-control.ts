@@ -1,0 +1,1041 @@
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadResult,
+} from "./execution-host-reads";
+import type {
+  WorkspaceAssignmentOwner,
+  WorkspaceCancelWorkloadRequest,
+  WorkspaceInputObject,
+  WorkspaceMaterializeRequest,
+  WorkspaceWorkloadRequest,
+} from "./workspace-prepare";
+import type {
+  HttpsObjectReadRelay,
+  HttpsObjectUploadRelay,
+  ObjectDataCommand,
+} from "./execution-host-object-transfer";
+import type { ProjectBindingUpdate } from "./execution-host-project-binding";
+
+import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
+import { readObjectDataArguments } from "./execution-host-object-transfer";
+import { readProjectBindingUpdate } from "./execution-host-project-binding";
+import {
+  isWorkspaceAssignmentOwner,
+  WORKSPACE_WORKLOAD_KINDS,
+} from "./workspace-prepare";
+import {
+  controlContext,
+  executionHostCommandIdPattern,
+  exactRecord,
+  executionHostReadOperations,
+  isRuntimeEventWatermark,
+  readCommand,
+  readReply,
+} from "./execution-host-reads";
+
+type FencedCommandKind =
+  | "runtime_object.delete"
+  | "runtime_object.reserve"
+  | "runtime_object.upload"
+  | "session.cancel"
+  | "session.create"
+  | "session.delete"
+  | "session.input"
+  | "session.prompt"
+  | "session.checkpoint";
+type FencedCommandEnvelope<Kind extends FencedCommandKind, Payload> = Readonly<{
+  command: Readonly<{ id: string; kind: Kind; issuedAt: string }>;
+  fence: Readonly<{
+    hostKey: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+    runId: string;
+  }>;
+  payload: Payload;
+}>;
+
+type StartPromptPayload = Readonly<{
+  stepId: string;
+  prompt: string;
+  nodeAttemptId?: unknown;
+  contentBlocks?: unknown;
+  readOnlyTurn?: unknown;
+}>;
+
+function parseFencedCommand<Kind extends FencedCommandKind>(
+  value: unknown,
+  kind: Kind,
+) {
+  const envelope = exactRecord(value, ["command", "fence", "payload"]);
+  const command = exactRecord(envelope?.command, ["id", "kind", "issuedAt"]);
+  const fence = exactRecord(envelope?.fence, [
+    "hostKey",
+    "assignmentId",
+    "assignmentEpoch",
+    "runId",
+  ]);
+  if (
+    command?.kind !== kind ||
+    typeof command.id !== "string" ||
+    !executionHostCommandIdPattern.test(command.id) ||
+    typeof command.issuedAt !== "string" ||
+    command.issuedAt.length > 40 ||
+    !Number.isFinite(Date.parse(command.issuedAt)) ||
+    !fence ||
+    typeof fence.hostKey !== "string" ||
+    !EXECUTION_HOST_KEY_PATTERN.test(fence.hostKey) ||
+    typeof fence.assignmentId !== "string" ||
+    !executionHostCommandIdPattern.test(fence.assignmentId) ||
+    typeof fence.assignmentEpoch !== "number" ||
+    !Number.isSafeInteger(fence.assignmentEpoch) ||
+    fence.assignmentEpoch < 1 ||
+    fence.assignmentEpoch > 2_147_483_647 ||
+    typeof fence.runId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/u.test(fence.runId)
+  ) {
+    throw new Error("Invalid execution-host command envelope");
+  }
+  return {
+    command: { kind, id: command.id, issuedAt: command.issuedAt },
+    fence: {
+      hostKey: fence.hostKey,
+      assignmentId: fence.assignmentId,
+      assignmentEpoch: fence.assignmentEpoch,
+      runId: fence.runId,
+    },
+    payload: envelope?.payload,
+  };
+}
+
+function parseEmptySessionControl<
+  Kind extends "session.cancel" | "session.delete" | "session.checkpoint",
+>(
+  value: unknown,
+  kind: Kind,
+): FencedCommandEnvelope<Kind, Record<string, never>> {
+  const envelope = parseFencedCommand(value, kind);
+  if (!exactRecord(envelope.payload, []))
+    throw new Error("Invalid execution-host teardown payload");
+  return { ...envelope, payload: {} };
+}
+
+function parseStartPrompt(
+  value: unknown,
+): FencedCommandEnvelope<"session.prompt", StartPromptPayload> {
+  const envelope = parseFencedCommand(value, "session.prompt");
+  const payload = envelope.payload;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("stepId" in payload) ||
+    typeof payload.stepId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/u.test(payload.stepId) ||
+    !("prompt" in payload) ||
+    typeof payload.prompt !== "string" ||
+    payload.prompt.length > 1_000_000 ||
+    Object.keys(payload).some(
+      (key) =>
+        ![
+          "stepId",
+          "prompt",
+          "nodeAttemptId",
+          "contentBlocks",
+          "readOnlyTurn",
+        ].includes(key),
+    )
+  ) {
+    throw new Error("Invalid execution-host prompt payload");
+  }
+  // The existing prompt handler validates content blocks and their authority.
+  return {
+    ...envelope,
+    payload: { ...payload, stepId: payload.stepId, prompt: payload.prompt },
+  };
+}
+
+function parseSessionCreate(
+  value: unknown,
+): FencedCommandEnvelope<"session.create", Record<string, unknown>> {
+  const envelope = parseFencedCommand(value, "session.create");
+  const payload = envelope.payload;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload) ||
+    !("executionWorkspaceId" in payload) ||
+    typeof payload.executionWorkspaceId !== "string" ||
+    !/^ws_[0-9a-f]{32}$/u.test(payload.executionWorkspaceId)
+  )
+    throw new Error("Invalid execution-host session workspace");
+  // The workload validates the full payload and resolves the owned workspace.
+  return { ...envelope, payload: { ...payload } };
+}
+
+export type ExecutionHostPermissionInput = Readonly<{
+  kind: "permission";
+  action: "select" | "cancel";
+  requestId: string;
+  optionId?: string;
+  reason?: string;
+}>;
+
+export function parsePermissionInput(
+  value: unknown,
+): ExecutionHostPermissionInput {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).some(
+      (key) =>
+        !["kind", "action", "requestId", "optionId", "reason"].includes(key),
+    ) ||
+    !("kind" in value) ||
+    value.kind !== "permission" ||
+    !("action" in value) ||
+    (value.action !== "select" && value.action !== "cancel") ||
+    !("requestId" in value) ||
+    typeof value.requestId !== "string" ||
+    !executionHostCommandIdPattern.test(value.requestId)
+  )
+    throw new Error("Invalid execution-host permission response");
+  const optionId = "optionId" in value ? value.optionId : undefined;
+  const reason = "reason" in value ? value.reason : undefined;
+  if (
+    (optionId !== undefined &&
+      (typeof optionId !== "string" || optionId.length === 0)) ||
+    (value.action === "select" && optionId === undefined) ||
+    (reason !== undefined &&
+      (typeof reason !== "string" ||
+        reason.length === 0 ||
+        reason.length > 256))
+  )
+    throw new Error(
+      "Invalid execution-host permission response option or reason",
+    );
+  return {
+    kind: value.kind,
+    action: value.action,
+    requestId: value.requestId,
+    ...(optionId === undefined ? {} : { optionId }),
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
+
+type CancelPromptControl = Readonly<{
+  operation: "cancelPrompt";
+  arguments: [
+    target: string,
+    envelope: FencedCommandEnvelope<"session.cancel", Record<string, never>>,
+  ];
+}>;
+type DeleteSessionControl = Readonly<{
+  operation: "deleteSession";
+  arguments: [
+    target: string,
+    envelope: FencedCommandEnvelope<"session.delete", Record<string, never>>,
+  ];
+}>;
+type CheckpointSessionControl = Readonly<{
+  operation: "checkpointSession";
+  arguments: [target: string, envelope: FencedCommandEnvelope<"session.checkpoint", Record<string, never>>];
+}>;
+type StartPromptControl = Readonly<{
+  operation: "startPrompt";
+  arguments: [
+    target: string,
+    envelope: FencedCommandEnvelope<"session.prompt", StartPromptPayload>,
+  ];
+}>;
+type CreateSessionControl = Readonly<{
+  operation: "createSession";
+  arguments: [
+    envelope: FencedCommandEnvelope<"session.create", Record<string, unknown>>,
+  ];
+}>;
+type DeliverInputControl = Readonly<{
+  operation: "deliverInput";
+  arguments: [
+    target: string,
+    envelope: FencedCommandEnvelope<
+      "session.input",
+      ExecutionHostPermissionInput
+    >,
+  ];
+}>;
+type PrepareWorkspaceControl = Readonly<{
+  operation: "sendWorkspacePreparation";
+  arguments: [
+    request: {
+      workspaceProtocol: 1;
+      command: { id: string; kind: "workspace.prepare"; issuedAt: string };
+      owner: WorkspaceAssignmentOwner;
+      payload: Record<string, unknown>;
+    },
+  ];
+}>;
+
+type MaterializeWorkspaceControl = Readonly<{
+  operation: "sendWorkspaceMaterialization";
+  arguments: [handle: string, request: WorkspaceMaterializeRequest];
+}>;
+type RunWorkspaceControl = Readonly<{
+  operation: "sendWorkspaceWorkload";
+  arguments: [handle: string, request: WorkspaceWorkloadRequest];
+}>;
+type CancelWorkspaceControl = Readonly<{
+  operation: "cancelWorkspaceWorkload";
+  arguments: [
+    handle: string,
+    targetCommandId: string,
+    request: WorkspaceCancelWorkloadRequest,
+  ];
+}>;
+
+type ReserveRuntimeObjectControl = Readonly<{
+  operation: "reserveRuntimeObject";
+  arguments: [
+    FencedCommandEnvelope<"runtime_object.reserve", Record<string, unknown>>,
+  ];
+}>;
+type DeleteRuntimeObjectControl = Readonly<{
+  operation: "deleteRuntimeObject";
+  arguments: [
+    objectId: string,
+    envelope: FencedCommandEnvelope<
+      "runtime_object.delete",
+      { generation: number }
+    >,
+  ];
+}>;
+export type CommandRetirementProof = Readonly<{
+  expectedRequestSha256: string | null;
+  expectedPhase: "completed" | "rejected";
+  assignmentEpoch: number;
+}>;
+
+type RetireCommandControl = Readonly<{
+  operation: "retireCommand";
+  arguments: [commandId: string, proof: CommandRetirementProof];
+}>;
+export type UploadRuntimeObjectControl = Readonly<{
+  operation: "uploadRuntimeObject";
+  arguments: [
+    FencedCommandEnvelope<
+      "runtime_object.upload",
+      {
+        objectId: string;
+        generation: number;
+        sizeBytes: number;
+        sha256: string;
+      }
+    >,
+  ];
+}>;
+
+function parseWorkspaceCommand<
+  Kind extends
+    | "workspace.prepare"
+    | "workspace.materialize"
+    | "workspace.run"
+    | "workspace.cancel",
+>(input: unknown, kind: Kind) {
+  const request = exactRecord(input, [
+    "workspaceProtocol",
+    "command",
+    "owner",
+    "payload",
+  ]);
+  const command = exactRecord(request?.command, ["id", "kind", "issuedAt"]);
+  const payload = request?.payload;
+  if (
+    request?.workspaceProtocol !== 1 ||
+    !isWorkspaceAssignmentOwner(request.owner) ||
+    command?.kind !== kind ||
+    typeof command.id !== "string" ||
+    !executionHostCommandIdPattern.test(command.id) ||
+    typeof command.issuedAt !== "string" ||
+    command.issuedAt.length > 35 ||
+    !Number.isFinite(Date.parse(command.issuedAt)) ||
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload)
+  )
+    throw new Error("Invalid execution-host workspace command");
+  return {
+    workspaceProtocol: 1 as const,
+    command: { id: command.id, kind, issuedAt: command.issuedAt },
+    owner: request.owner,
+    payload: { ...(payload as Record<string, unknown>) },
+  };
+}
+
+function parseMaterialization(input: unknown): WorkspaceMaterializeRequest {
+  const request = parseWorkspaceCommand(input, "workspace.materialize");
+  const payload = exactRecord(request.payload, [
+    "generation",
+    "manifestDigest",
+    "objects",
+  ]);
+  if (
+    typeof payload?.generation !== "number" ||
+    !Number.isSafeInteger(payload.generation) ||
+    payload.generation < 1 ||
+    typeof payload.manifestDigest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(payload.manifestDigest) ||
+    !Array.isArray(payload.objects) ||
+    payload.objects.length < 1 ||
+    payload.objects.length > 256
+  )
+    throw new Error("Invalid execution-host workspace input manifest");
+  const objects: WorkspaceInputObject[] = payload.objects.map(
+    readWorkspaceInputObject,
+  );
+  return {
+    ...request,
+    payload: {
+      generation: payload.generation,
+      manifestDigest: payload.manifestDigest,
+      objects,
+    },
+  };
+}
+
+function readWorkspaceInputObject(value: unknown): WorkspaceInputObject {
+  const object = exactRecord(value, ["objectId", "sha256"]);
+  if (
+    typeof object?.objectId !== "string" ||
+    !executionHostCommandIdPattern.test(object.objectId) ||
+    typeof object.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(object.sha256)
+  )
+    throw new Error("Invalid execution-host workspace input object");
+  return { objectId: object.objectId, sha256: object.sha256 };
+}
+
+function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
+  const request = parseWorkspaceCommand(input, "workspace.run");
+  const payload = request.payload;
+  const workload = WORKSPACE_WORKLOAD_KINDS.find(
+    (name) => name === payload.workload,
+  );
+  if (
+    Object.keys(payload).some(
+      (key) =>
+        ![
+          "generation",
+          "workload",
+          "declarationId",
+          "inputGeneration",
+          "inputDigest",
+          "templateContext",
+        ].includes(key),
+    ) ||
+    typeof payload.generation !== "number" ||
+    !Number.isSafeInteger(payload.generation) ||
+    payload.generation < 1 ||
+    typeof payload.inputGeneration !== "number" ||
+    !Number.isSafeInteger(payload.inputGeneration) ||
+    payload.inputGeneration < 1 ||
+    typeof payload.declarationId !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(payload.declarationId) ||
+    typeof payload.inputDigest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(payload.inputDigest) ||
+    !workload
+  )
+    throw new Error("Invalid execution-host workspace workload");
+  const templateContext =
+    payload.templateContext === undefined
+      ? undefined
+      : readWorkspaceInputObject(payload.templateContext);
+  return {
+    ...request,
+    payload: {
+      generation: payload.generation,
+      inputGeneration: payload.inputGeneration,
+      declarationId: payload.declarationId,
+      inputDigest: payload.inputDigest,
+      workload,
+      ...(templateContext ? { templateContext } : {}),
+    },
+  };
+}
+
+function readWorkspaceCancellation(
+  value: unknown,
+): WorkspaceCancelWorkloadRequest {
+  const request = parseWorkspaceCommand(value, "workspace.cancel");
+  const payload = exactRecord(request.payload, ["generation"]);
+  if (
+    typeof payload?.generation !== "number" ||
+    !Number.isSafeInteger(payload.generation) ||
+    payload.generation < 1
+  )
+    throw new Error("Invalid execution-host workspace cancellation generation");
+  return { ...request, payload: { generation: payload.generation } };
+}
+
+export const executionHostLedgerOperations = [
+  "cancelPrompt",
+  "checkpointSession",
+  "createSession",
+  "deleteSession",
+  "deliverInput",
+  "startPrompt",
+  "sendWorkspacePreparation",
+  "sendWorkspaceMaterialization",
+  "sendWorkspaceWorkload",
+  "cancelWorkspaceWorkload",
+  "reserveRuntimeObject",
+  "uploadRuntimeObject",
+  "deleteRuntimeObject",
+  "retireCommand",
+] as const;
+export type ExecutionHostLedgerOperation =
+  (typeof executionHostLedgerOperations)[number];
+type RuntimeEventAckControl = Readonly<{
+  operation: "acknowledgeRuntimeEvents";
+  arguments: [watermark: { streamId: string; throughSequence: string }];
+}>;
+export type ExecutionHostBindingControl = Readonly<{
+  operation: "applyProjectBinding";
+  arguments: [update: ProjectBindingUpdate];
+}>;
+export type ExecutionHostBindingRelay = Readonly<{
+  operation: "applyProjectBinding";
+  arguments: [projectId: string, revision: string];
+}>;
+export type ExecutionHostControl =
+  | ExecutionHostRead
+  | ExecutionHostBindingControl
+  | CancelPromptControl
+  | CheckpointSessionControl
+  | CreateSessionControl
+  | DeleteSessionControl
+  | DeliverInputControl
+  | PrepareWorkspaceControl
+  | MaterializeWorkspaceControl
+  | RunWorkspaceControl
+  | CancelWorkspaceControl
+  | ReserveRuntimeObjectControl
+  | DeleteRuntimeObjectControl
+  | RetireCommandControl
+  | UploadRuntimeObjectControl
+  | StartPromptControl
+  | ObjectDataCommand
+  | RuntimeEventAckControl;
+export type ExecutionHostLedgerRelay = Readonly<{
+  operation: ExecutionHostLedgerOperation;
+  arguments: [commandId: string];
+}>;
+export type ExecutionHostEventControl = Extract<
+  ExecutionHostControl,
+  { operation: "streamRuntimeEvents" | "acknowledgeRuntimeEvents" }
+>;
+export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
+  claimOwner: string;
+};
+export type ExecutionHostRelayOperation =
+  | ExecutionHostRead
+  | ExecutionHostBindingRelay
+  | ExecutionHostLedgerRelay
+  | ExecutionHostEventAckRelay
+  | HttpsObjectReadRelay
+  | HttpsObjectUploadRelay;
+export type ExecutionHostControlCommand = Readonly<{
+  kind: "command";
+  sessionId: string;
+  generation: string;
+  correlationId: string;
+  payload: ExecutionHostControl;
+}>;
+export type ExecutionHostControlReply = Readonly<{
+  kind: "reply";
+  sessionId: string;
+  generation: string;
+  correlationId: string;
+  payload: {
+    operation: ExecutionHostControl["operation"];
+    result: ExecutionHostReadResult;
+  };
+}>;
+
+export const executionHostWssOperations = [
+  ...executionHostReadOperations,
+  ...executionHostLedgerOperations,
+  "acknowledgeRuntimeEvents",
+  "openRuntimeObjectContent",
+  "applyProjectBinding",
+] as const;
+export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
+
+export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
+
+export const requiredProjectRunOperations = [
+  "health",
+  "capabilities",
+  "diagnostics",
+  "sendWorkspacePreparation",
+  "sendWorkspaceMaterialization",
+  "sendWorkspaceWorkload",
+  "cancelWorkspaceWorkload",
+  "getWorkspaceCommandReceipt",
+  "getWorkspaceStatus",
+  "getWorkspaceDiff",
+  "getWorkspaceLog",
+  "createSession",
+  "startPrompt",
+  "deliverInput",
+  "cancelPrompt",
+  "getCommandReceipt",
+  "deleteSession",
+  "listSessionsForRun",
+  "retireCommand",
+  "reserveRuntimeObject",
+  "uploadRuntimeObject",
+  "deleteRuntimeObject",
+  "openRuntimeObjectContent",
+  "streamRuntimeEvents",
+  "acknowledgeRuntimeEvents",
+  "applyProjectBinding",
+  "resolveWorkspaceRevision",
+  "listWorkspaceSourceRefs",
+  "probeProjectFacade",
+] as const satisfies readonly (typeof executionHostWssOperations)[number][];
+
+export type ProjectRunOperation = (typeof requiredProjectRunOperations)[number];
+
+export function missingProjectRunOperations(
+  effectiveOperations: readonly string[],
+): ProjectRunOperation[] {
+  const effective = new Set(effectiveOperations);
+  return requiredProjectRunOperations.filter(
+    (operation) => !effective.has(operation),
+  );
+}
+export const HTTPS_POLL_EVENTS_CAPABILITY = "delivery.https-poll.events.v1";
+
+export const executionHostPollControlOperations = [
+  ...executionHostReadOperations.filter(
+    (operation) => operation !== "streamRuntimeEvents",
+  ),
+  ...executionHostLedgerOperations.filter(
+    (operation) => operation !== "uploadRuntimeObject",
+  ),
+  "applyProjectBinding",
+] as const;
+
+export function executionHostControlTimeoutMs(
+  operation: ExecutionHostControl["operation"],
+): number {
+  if (operation === "createSession") return 30_000;
+  if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
+  if (operation === "diagnostics") return 15_000;
+  if (operation === "probeProjectFacade") return 15_000;
+  if (operation === "openRuntimeObjectContent") return 15_000;
+  if (operation === "uploadRuntimeObject") return 20_000;
+  if (operation === "getWorkspaceDiff") return 10_000;
+  if (operation === "getWorkspaceLog") return 10_000;
+  if (operation === "resolveWorkspaceRevision") return 75_000;
+  if (operation === "listWorkspaceSourceRefs") return 10_000;
+  if (operation === "sendWorkspaceMaterialization") return 10_000;
+  if (
+    operation === "sendWorkspaceWorkload" ||
+    operation === "cancelWorkspaceWorkload"
+  )
+    return 10_000;
+  if (operation === "reserveRuntimeObject") return 10_000;
+  if (operation === "deleteRuntimeObject") return 30_000;
+  if (operation === "retireCommand") return 10_000;
+  return 5_000;
+}
+
+export function readWssCommand(value: unknown): ExecutionHostControlCommand {
+  const { payload: body, ...context } = controlContext(value, "command");
+  const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "applyProjectBinding") {
+    if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid execution-host project binding arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "applyProjectBinding",
+        arguments: [readProjectBindingUpdate(payload.arguments[0])],
+      },
+    };
+  }
+  if (payload?.operation === "sendWorkspaceWorkload") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+    )
+      throw new Error("Invalid execution-host workspace workload arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], readWorkspaceWorkload(args[1])],
+      },
+    };
+  }
+  if (payload?.operation === "cancelWorkspaceWorkload") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 3 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0]) ||
+      typeof args[1] !== "string" ||
+      !executionHostCommandIdPattern.test(args[1])
+    )
+      throw new Error(
+        "Invalid execution-host workspace cancellation arguments",
+      );
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], args[1], readWorkspaceCancellation(args[2])],
+      },
+    };
+  }
+  if (payload?.operation === "deleteRuntimeObject") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !executionHostCommandIdPattern.test(args[0])
+    )
+      throw new Error(
+        "Invalid execution-host runtime object deletion arguments",
+      );
+    const envelope = parseFencedCommand(args[1], "runtime_object.delete");
+    const deletion = exactRecord(envelope.payload, ["generation"]);
+    if (
+      typeof deletion?.generation !== "number" ||
+      !Number.isSafeInteger(deletion.generation) ||
+      deletion.generation < 1
+    )
+      throw new Error(
+        "Invalid execution-host runtime object deletion generation",
+      );
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "deleteRuntimeObject",
+        arguments: [
+          args[0],
+          { ...envelope, payload: { generation: deletion.generation } },
+        ],
+      },
+    };
+  }
+  if (payload?.operation === "retireCommand") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !executionHostCommandIdPattern.test(args[0])
+    )
+      throw new Error("Invalid execution-host receipt retirement arguments");
+    const proof = exactRecord(args[1], [
+      "expectedRequestSha256",
+      "expectedPhase",
+      "assignmentEpoch",
+    ]);
+    if (
+      !proof ||
+      (proof.expectedRequestSha256 !== null &&
+        (typeof proof.expectedRequestSha256 !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(proof.expectedRequestSha256))) ||
+      (proof.expectedPhase !== "completed" &&
+        proof.expectedPhase !== "rejected") ||
+      typeof proof.assignmentEpoch !== "number" ||
+      !Number.isSafeInteger(proof.assignmentEpoch) ||
+      proof.assignmentEpoch < 0 ||
+      proof.assignmentEpoch > 2_147_483_647
+    )
+      throw new Error("Invalid execution-host receipt retirement proof");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [
+          args[0],
+          {
+            expectedRequestSha256: proof.expectedRequestSha256,
+            expectedPhase: proof.expectedPhase,
+            assignmentEpoch: proof.assignmentEpoch,
+          },
+        ],
+      },
+    };
+  }
+  if (payload?.operation === "uploadRuntimeObject") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid execution-host runtime object upload arguments");
+    const envelope = parseFencedCommand(args[0], "runtime_object.upload");
+    const upload = exactRecord(envelope.payload, [
+      "objectId",
+      "generation",
+      "sizeBytes",
+      "sha256",
+    ]);
+    if (
+      typeof upload?.objectId !== "string" ||
+      !executionHostCommandIdPattern.test(upload.objectId) ||
+      typeof upload.generation !== "number" ||
+      !Number.isSafeInteger(upload.generation) ||
+      upload.generation < 1 ||
+      typeof upload.sizeBytes !== "number" ||
+      !Number.isSafeInteger(upload.sizeBytes) ||
+      upload.sizeBytes < 0 ||
+      typeof upload.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(upload.sha256)
+    )
+      throw new Error("Invalid execution-host runtime object upload envelope");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [
+          {
+            ...envelope,
+            payload: {
+              objectId: upload.objectId,
+              generation: upload.generation,
+              sizeBytes: upload.sizeBytes,
+              sha256: upload.sha256,
+            },
+          },
+        ],
+      },
+    };
+  }
+  if (payload?.operation === "reserveRuntimeObject") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error(
+        "Invalid execution-host runtime object reservation arguments",
+      );
+    const envelope = parseFencedCommand(args[0], "runtime_object.reserve");
+    const declaration = envelope.payload;
+    if (
+      !declaration ||
+      typeof declaration !== "object" ||
+      Array.isArray(declaration) ||
+      !("objectId" in declaration) ||
+      typeof declaration.objectId !== "string" ||
+      !executionHostCommandIdPattern.test(declaration.objectId)
+    )
+      throw new Error("Invalid execution-host runtime object declaration");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [{ ...envelope, payload: { ...declaration } }],
+      },
+    };
+  }
+  if (payload?.operation === "openRuntimeObjectContent")
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: readObjectDataArguments(payload.arguments),
+      },
+    };
+  if (payload?.operation === "sendWorkspacePreparation") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid execution-host workspace preparation arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [parseWorkspaceCommand(args[0], "workspace.prepare")],
+      },
+    };
+  }
+  if (payload?.operation === "sendWorkspaceMaterialization") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+    )
+      throw new Error(
+        "Invalid execution-host workspace materialization arguments",
+      );
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], parseMaterialization(args[1])],
+      },
+    };
+  }
+  if (payload?.operation === "acknowledgeRuntimeEvents") {
+    const args = payload.arguments;
+    const watermark =
+      Array.isArray(args) && args.length === 1
+        ? exactRecord(args[0], ["streamId", "throughSequence"])
+        : undefined;
+    if (
+      !watermark ||
+      typeof watermark.streamId !== "string" ||
+      !executionHostCommandIdPattern.test(watermark.streamId) ||
+      !isRuntimeEventWatermark(watermark.throughSequence)
+    )
+      throw new Error("Invalid execution-host event acknowledgement");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "acknowledgeRuntimeEvents",
+        arguments: [
+          {
+            streamId: watermark.streamId,
+            throughSequence: watermark.throughSequence,
+          },
+        ],
+      },
+    };
+  }
+  if (payload?.operation === "createSession") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid execution-host session create arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "createSession",
+        arguments: [parseSessionCreate(args[0])],
+      },
+    };
+  }
+  if (
+    payload?.operation !== "cancelPrompt" &&
+    payload?.operation !== "checkpointSession" &&
+    payload?.operation !== "deleteSession" &&
+    payload?.operation !== "startPrompt" &&
+    payload?.operation !== "deliverInput"
+  )
+    return readCommand(value);
+  const args = payload.arguments;
+  if (
+    !Array.isArray(args) ||
+    args.length !== 2 ||
+    typeof args[0] !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/u.test(args[0])
+  )
+    throw new Error("Invalid execution-host session control arguments");
+  if (payload.operation === "deliverInput") {
+    const envelope = parseFencedCommand(args[1], "session.input");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "deliverInput",
+        arguments: [
+          args[0],
+          { ...envelope, payload: parsePermissionInput(envelope.payload) },
+        ],
+      },
+    };
+  }
+  switch (payload.operation) {
+    case "cancelPrompt":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [
+            args[0],
+            parseEmptySessionControl(args[1], "session.cancel"),
+          ],
+        },
+      };
+    case "deleteSession":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [
+            args[0],
+            parseEmptySessionControl(args[1], "session.delete"),
+          ],
+        },
+      };
+    case "checkpointSession":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [args[0], parseEmptySessionControl(args[1], "session.checkpoint")],
+        },
+      };
+    case "startPrompt":
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [args[0], parseStartPrompt(args[1])],
+        },
+      };
+  }
+}
+
+export function readWssReply(value: unknown): ExecutionHostControlReply {
+  const { payload: body, ...context } = controlContext(value, "reply");
+  const payload = exactRecord(body, ["operation", "result"]);
+  const operation =
+    payload?.operation === "acknowledgeRuntimeEvents" ||
+    payload?.operation === "applyProjectBinding" ||
+    payload?.operation === "openRuntimeObjectContent" ||
+    payload?.operation === "uploadRuntimeObject"
+      ? payload.operation
+      : executionHostLedgerOperations.find(
+          (name) => name === payload?.operation,
+        );
+  if (!operation) return readReply(value);
+  const result = exactRecord(payload?.result, ["status", "body"]);
+  if (
+    !result ||
+    typeof result.status !== "number" ||
+    !Number.isInteger(result.status) ||
+    result.status < 200 ||
+    result.status > 599
+  )
+    throw new Error("Invalid execution-host session control reply");
+  return {
+    ...context,
+    kind: "reply",
+    payload: {
+      operation,
+      result: { status: result.status, body: result.body },
+    },
+  };
+}

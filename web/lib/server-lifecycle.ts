@@ -1,6 +1,43 @@
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+import type {
+  ExecutionHostTransport,
+  RuntimeObjectContentStream,
+} from "@/lib/execution-host/contracts";
+import type {
+  ExecutionHostRead,
+  ExecutionHostReadResult,
+} from "../../runtime/execution-host-reads";
+
+export const EXECUTION_HOST_WSS_PATH = "/api/execution-host/v1/channel";
+
 export type ApplicationLifecycle = Readonly<{
   quiesce: () => void;
   drain: () => Promise<void>;
+  outboundExecutionHostTransport?: (hostId: string) => ExecutionHostTransport;
+  upgradeExecutionHost?: (
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ) => Promise<void>;
+  readExecutionHost?: (
+    hostId: string,
+    request: ExecutionHostRead,
+  ) => Promise<ExecutionHostReadResult>;
+  openExecutionHostObject?: (
+    hostId: string,
+    objectId: string,
+    opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+  ) => Promise<RuntimeObjectContentStream>;
+  subscribeExecutionHostReceive?: (
+    gatewayId: string,
+    wake: () => void,
+  ) => () => void;
+  ensureHttpsEventConsumer?: (
+    hostId: string,
+    sessionId: string,
+  ) => Promise<void>;
+  reconcileHttpsBindings?: (hostId: string, sessionId: string) => Promise<void>;
 }>;
 
 // Next bundles instrumentation separately from the production server entrypoint.

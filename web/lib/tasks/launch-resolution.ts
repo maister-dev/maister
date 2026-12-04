@@ -303,6 +303,16 @@ export async function taskLaunchSettingsPreview(
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
 ) {
+  const { metadataToken, project } = await taskLaunchPolicyNeutralPreview(db, taskId, selection);
+  const placement = await resolveTaskLaunchPlacement(db, project, selection.executionHostId);
+  return { metadataToken, placement };
+}
+
+export async function taskLaunchPolicyNeutralPreview(
+  db: Db,
+  taskId: string,
+  selection: Partial<TaskLaunchRequest> = {},
+) {
   const metadataToken = await taskLaunchSettingsMetadataToken(
     db,
     taskId,
@@ -317,12 +327,7 @@ export async function taskLaunchSettingsPreview(
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
   const { task, project } = row;
-  const placement = await resolveTaskLaunchPlacement(
-    db,
-    project,
-    selection.executionHostId,
-  );
-  if (selection.agentId) return { metadataToken, placement };
+  if (selection.agentId) return { metadataToken, rawMetadata: metadataToken, project, task };
   const selector = selection.flowId ?? task.flowId;
   const flow = selector
     ? await resolveTaskLaunchFlow(db, task.projectId, selector)
@@ -338,7 +343,9 @@ export async function taskLaunchSettingsPreview(
 
   return {
     metadataToken: composeTaskLaunchSettingsToken(metadataToken, assets),
-    placement,
+    rawMetadata: metadataToken,
+    project,
+    task,
   };
 }
 
@@ -466,7 +473,7 @@ async function resolveFlowLaunchSettingsForSource(
 
   if (revision && revision.flowRefId !== flow.flowRefId)
     throw launchRefusal("flow_unavailable", "PRECONDITION");
-  assertFlowLaunchable(flow.flowRefId, flow, revision ?? null, projectFlowSetupOwner(project.id));
+  assertFlowLaunchable(flow.flowRefId, flow, revision ?? null, projectFlowSetupOwner(project.id, project));
   if (!revision) throw launchRefusal("flow_unavailable", "PRECONDITION");
   const manifest = parseExecutableStoredFlowManifest(revision.manifest, {
     code: "CONFIG",

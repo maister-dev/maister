@@ -48,6 +48,9 @@ export function isMaisterErrorCode(value: unknown): value is MaisterErrorCode {
   );
 }
 
+// The production gateway and Next.js may evaluate separate copies of this module.
+const maisterErrorBrand = Symbol.for("maister.error");
+
 export class MaisterError extends Error {
   readonly code: MaisterErrorCode;
   // ADR-093: additive, optional structured context (e.g. the advisory clone
@@ -64,9 +67,14 @@ export class MaisterError extends Error {
     this.code = code;
     this.details = options?.details;
     Object.setPrototypeOf(this, MaisterError.prototype);
+    Object.defineProperty(this, maisterErrorBrand, { value: true });
   }
 }
 
 export function isMaisterError(err: unknown): err is MaisterError {
-  return err instanceof MaisterError;
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    Object.hasOwn(err, maisterErrorBrand)
+  );
 }

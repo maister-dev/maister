@@ -12,6 +12,7 @@ import {
   mintAssignment,
 } from "./assignments";
 import { localHost } from "./resolver";
+import { transferTaskLaunchHostReservation } from "./project-placement";
 
 import { executionHosts, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -67,13 +68,15 @@ export async function mintPlacement(
   const host = owner?.host ?? input.host ??
     (await localHost({ db: input.db ?? tx, transport: input.transport }));
 
-  return mintAssignment(tx, {
+  const assignment = await mintAssignment(tx, {
     runId: input.runId,
     hostId: host.id,
     reason: input.reason,
     now: input.now,
     logger: input.logger,
   });
+  if (assignment.epoch === 1) await transferTaskLaunchHostReservation(tx, assignment);
+  return assignment;
 }
 
 // ADR-166 D9 lazy assignment: a command issuer meeting a run that was NEVER

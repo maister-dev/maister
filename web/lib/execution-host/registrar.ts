@@ -25,7 +25,8 @@ import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { EXECUTION_HOST_PERMANENTLY_LOST, HOST_IDENTITY_MISMATCH_REASON } from "./types";
 
 import { getDb } from "@/lib/db/client";
-import { executionHosts } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
+import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 
@@ -122,6 +123,23 @@ globalThis.__maisterRegistrarState = state;
 
 export function resetRegistrarStateForTests(): void {
   state.unavailableMarkedAt.clear();
+}
+
+async function observeDirectProjectRunners(
+  db: Db,
+  transport: ExecutionHostTransport,
+  now: Date,
+  timeoutMs?: number,
+): Promise<HostCapabilities["directProjectRunners"]> {
+  const diagnostic = await transport.diagnostics({ timeoutMs });
+  if (diagnostic.kind !== "ready") return;
+  const runners = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.enabled, true));
+  return {
+    checkedAt: now.toISOString(),
+    revisions: Object.fromEntries(runners.filter((runner) =>
+      evaluateRunnerReadiness({ runner, diagnostics: diagnostic.diagnostics }).status === "Ready",
+    ).map((runner) => [runner.id, projectRunnerRevision(runner)])),
+  };
 }
 
 export type EnsureLocalHostOptions = {
@@ -252,6 +270,8 @@ async function registerExecutionHost(
     );
   }
 
+  const directProjectRunners = selected
+    ? await observeDirectProjectRunners(db, transport, now(), opts.healthTimeoutMs) : undefined;
   const observed: ObservedHost = {
     hostKey: health.identity.hostKey,
     bootId: health.identity.bootId,
@@ -259,6 +279,7 @@ async function registerExecutionHost(
       protocolVersion: health.identity.protocolVersion,
       supervisorVersion: health.version,
       adapters: [],
+      ...(directProjectRunners ? { directProjectRunners } : {}),
       ...(dataPlane?.structuredAskMediaVersion === 2 && dataPlane.structuredAskFileRunners?.length
         ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: dataPlane.structuredAskFileRunners }
         : {}),
@@ -286,6 +307,12 @@ async function registerExecutionHost(
       const activeRow = peer ? await lockHostByKey(txDb, peer.hostKey) : await lockActiveLocalHost(txDb);
       const observedRow = activeRow?.hostKey === observed.hostKey
         ? activeRow : await lockHostByKey(txDb, observed.hostKey);
+      if (observedRow?.kind === "outbound") {
+        return {
+          status: "unavailable", reason: HOST_IDENTITY_MISMATCH_REASON,
+          host: observedRow, message: "The observed identity belongs to an outbound supervisor",
+        };
+      }
       if (observedRow?.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST)
         return {
           status: "unavailable", reason: EXECUTION_HOST_PERMANENTLY_LOST,

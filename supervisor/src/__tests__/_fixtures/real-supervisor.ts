@@ -170,6 +170,7 @@ async function startRealSupervisorAttempt(
     ...process.env,
     NODE_ENV: "production",
     LOG_LEVEL: "warn",
+    MAISTER_SUPERVISOR_BIND_ADDRESS: "127.0.0.1",
     MAISTER_SUPERVISOR_PORT: String(port),
     MAISTER_RUNTIME_ROOT: runtimeRoot,
     MAISTER_EXECUTION_HOST_STATE_DIR: path.join(
@@ -239,6 +240,15 @@ async function startRealSupervisorAttempt(
   const leaderGone = () => child.exitCode !== null || child.signalCode !== null;
   const sessionGroups = new Set<number>();
   let invocationReleased = false;
+  let finalLog: string | undefined;
+
+  async function readFixtureLog(): Promise<string> {
+    try {
+      return await readFile(logFile, "utf8");
+    } catch (err) {
+      return `<log unreadable: ${err instanceof Error ? err.message : String(err)}>`;
+    }
+  }
 
   const captureSessionGroups = async (): Promise<void> => {
     if (leaderGone()) return;
@@ -278,6 +288,7 @@ async function startRealSupervisorAttempt(
     }
     if (!inheritedInvocation && !invocationReleased) {
       invocationReleased = true;
+      finalLog = await readFixtureLog();
       failures.push(
         ...(await releaseInvocation(invocation, "Supervisor fixture")),
       );
@@ -293,11 +304,7 @@ async function startRealSupervisorAttempt(
     kill,
     stop: () => kill("SIGTERM"),
     async logTail(maxBytes = 16 * 1024) {
-      try {
-        return (await readFile(logFile, "utf8")).slice(-maxBytes);
-      } catch (err) {
-        return `<log unreadable: ${err instanceof Error ? err.message : String(err)}>`;
-      }
+      return (finalLog ?? (await readFixtureLog())).slice(-maxBytes);
     },
   };
 }

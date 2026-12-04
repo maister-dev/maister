@@ -3,6 +3,8 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 
+import { randomUUID } from "node:crypto";
+
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { WORKSPACE_FLOW_SETUP_ID, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -18,13 +20,76 @@ import {
   executionCommands,
   runs,
   workspaceInputCaptures,
+  workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 
 type SweepPosition = Readonly<{ createdAt: string; workspaceId: string }>;
 const capturePositions = new WeakMap<Db, SweepPosition>();
 const preflightPositions = new WeakMap<Db, SweepPosition>();
+const publicationDeadline = sql<Date>`clock_timestamp() + interval '2 minutes'`;
+const publicationExpired = sql`${workspaceInputPublicationLeases.expiresAt} <= clock_timestamp()`;
+
+async function publishWorkspaceInputCapture(
+  db: Db,
+  hosts: ReturnType<typeof createExecutionHosts>,
+  entry: Readonly<{ workspaceId: string; runId: string; assignmentId: string }>,
+): Promise<void> {
+  const token = randomUUID();
+  const [claim] = await db.insert(workspaceInputPublicationLeases)
+    .values({ workspaceId: entry.workspaceId, token, expiresAt: publicationDeadline })
+    .onConflictDoUpdate({
+      target: workspaceInputPublicationLeases.workspaceId,
+      set: { token, expiresAt: publicationDeadline },
+      setWhere: publicationExpired,
+    })
+    .returning({ token: workspaceInputPublicationLeases.token });
+  if (!claim) return;
+
+  const ownsPublication = and(
+    eq(workspaceInputPublicationLeases.workspaceId, entry.workspaceId),
+    eq(workspaceInputPublicationLeases.token, token),
+  );
+  try {
+    const [capture] = await db.select({ files: workspaceInputCaptures.files, contentDigest: workspaceInputCaptures.contentDigest })
+      .from(workspaceInputCaptures)
+      .where(and(
+        eq(workspaceInputCaptures.workspaceId, entry.workspaceId),
+        sql`NOT EXISTS (SELECT 1 FROM ${executionCommands}
+          WHERE ${executionCommands.executionAssignmentId} = ${entry.assignmentId}
+            AND ${executionCommands.kind} = 'workspace.materialize')`,
+      ));
+    if (!capture) return;
+    if (workspaceEvidenceDigest(capture.files) !== capture.contentDigest)
+      throw new MaisterError("PRECONDITION", "Retained workspace input capture failed its digest check", {
+        details: { reason: "workspace_input_changed" },
+      });
+    const client = await hosts.forAssignment({ id: entry.assignmentId });
+    await queueWorkspaceInputs(db, {
+      client,
+      files: capture.files.map(({ path, base64, executable }) => ({
+        path,
+        bytes: Buffer.from(base64, "base64"),
+        ...(executable ? { executable: true } : {}),
+      })),
+      assertAuthority: async (tx) => {
+        await assertWorkspaceRunAuthority(tx, entry.runId);
+        const [renewed] = await tx.update(workspaceInputPublicationLeases)
+          .set({ expiresAt: publicationDeadline })
+          .where(and(ownsPublication, sql`${workspaceInputPublicationLeases.expiresAt} > clock_timestamp()`))
+          .returning({ token: workspaceInputPublicationLeases.token });
+        if (!renewed)
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "Another worker can resume workspace input publication", {
+            details: { reason: "workspace_input_publication_yielded" },
+          });
+      },
+    });
+  } finally {
+    await db.delete(workspaceInputPublicationLeases)
+      .where(ownsPublication);
+  }
+}
 
 function workspaceRecoveryOrder(after: SweepPosition | undefined) {
   const order = [asc(workspaces.createdAt), asc(workspaces.id)];
@@ -53,6 +118,7 @@ export async function recoverWorkspaceInputCaptures(
       workspaceInputCaptures,
       eq(workspaceInputCaptures.workspaceId, workspaces.id),
     )
+    .leftJoin(workspaceInputPublicationLeases, eq(workspaceInputPublicationLeases.workspaceId, workspaces.id))
     .innerJoin(
       executionAssignments,
       eq(executionAssignments.id, workspaces.preparationAssignmentId),
@@ -74,6 +140,7 @@ export async function recoverWorkspaceInputCaptures(
         isNotNull(executionAssignments.executionWorkspaceId),
         isNull(workspaces.workspaceMaterializationGeneration),
         isNull(workspaces.removedAt),
+        sql`(${workspaceInputPublicationLeases.workspaceId} IS NULL OR ${publicationExpired})`,
         sql`NOT EXISTS (SELECT 1 FROM ${executionCommands} command
         WHERE command.execution_assignment_id = ${executionAssignments.id}
         AND command.kind = 'workspace.materialize')`,
@@ -87,34 +154,13 @@ export async function recoverWorkspaceInputCaptures(
 
   for (const entry of ready) {
     try {
-      await assertWorkspaceRunAuthority(db, entry.runId);
-      const [capture] = await db
-        .select()
-        .from(workspaceInputCaptures)
-        .where(eq(workspaceInputCaptures.workspaceId, entry.workspaceId));
-      if (
-        !capture ||
-        workspaceEvidenceDigest(capture.files) !== capture.contentDigest
-      )
-        throw new MaisterError(
-          "PRECONDITION",
-          "Retained workspace input capture failed its digest check",
-          {
-            details: { reason: "workspace_input_changed" },
-          },
-        );
-      const client = await hosts.forAssignment({ id: entry.assignmentId });
-      await queueWorkspaceInputs(db, {
-        client,
-        files: capture.files.map(({ path, base64, executable }) => ({
-          path,
-          bytes: Buffer.from(base64, "base64"),
-          ...(executable ? { executable } : {}),
-        })),
-        assertAuthority: (tx) => assertWorkspaceRunAuthority(tx, entry.runId),
-      });
+      await publishWorkspaceInputCapture(db, hosts, entry);
     } catch (error) {
-      reportError(entry.runId, error);
+      reportError(entry.runId, isMaisterError(error) && error.details?.reason === "command_in_progress"
+        ? new MaisterError("EXECUTOR_UNAVAILABLE", "Workspace input publication awaits a retained upload", {
+          cause: error, details: { reason: "workspace_input_publication_busy" },
+        })
+        : error);
     }
   }
 }

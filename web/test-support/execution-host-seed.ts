@@ -51,7 +51,7 @@ export async function seedProject(
 }
 
 export async function seedRun(
-  db: NodePgDatabase,
+  db: Pick<NodePgDatabase, "execute">,
   input: {
     projectId: string;
     id?: string;

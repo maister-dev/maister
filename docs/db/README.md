@@ -25,6 +25,8 @@ migration that adds, replaces or drops a function or trigger, regenerate with
 `lib/db/__tests__/canonical-sql.integration.test.ts` (or `db:canonical-sql
 --check`) fails on drift.
 
+Stage D adds the host registry, request and placement ownership, and the committed inventory revision in the main lineage. The current [enrollment](../system-analytics/execution-host-enrollment.md), [placement](../system-analytics/execution-host-placement.md) and [inventory](../system-analytics/execution-host-inventory.md) contracts identify which table and writer own each transition.
+
 ## Files
 
 | File | Scope |

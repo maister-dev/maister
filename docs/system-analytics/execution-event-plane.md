@@ -1,5 +1,7 @@
 # Execution event plane
 
+The [Stage D extension](execution-host-channel.md) defines the outbound execution-host contract.
+
 [ACP context observations](acp-context.md) project from accepted session events through the versioned context consumer.
 
 **Status:** Implemented canonical Postgres authority, bounded referenced output, retained outbox/file accounting and autonomous projection (AB-01–04). The S1 release gate is in progress; durable command-owner reconciliation is Implemented — the prompt-owner recovery worker and the two continuation workers run in the production web boot (ADR-176).
@@ -411,8 +413,9 @@ cannot advance the cursor. Full raw payloads never enter the canonical event
 table or a general metadata DTO. A browser read of reconstructed output uses
 the same repository-content permission as the corresponding object download.
 
-Referenced-content reads retry only the host's `command_in_progress` refusal,
-at most five attempts with 100/200/300/400 ms abortable backoff inside the
+Referenced-content reads retry `command_in_progress` and outbound
+`execution_host_read_pressure`, with at most five attempts and
+100/200/300/400 ms abortable backoff inside the
 existing read deadline. Each refusal logs the event or command identity, object
 identity and whether the budget is exhausted. Command-output and session-content
 readers share this per-GET budget, so a whole-span retry cannot multiply it.
@@ -1085,6 +1088,8 @@ the matching receipt is applied once without a new host event.
 - **EDGE-EVT-14 (Implemented, 2026-09-28):** Several producers wait for frame capacity at once (unACKed pressure, the hard budget or physical headroom). A refused reservation wakes no other waiter, so one committed capacity change costs one reservation attempt per paused producer. Before the fix every refusal woke every listener, and each waiter's refusal made the others retry: one ACK cost 4 / 15 / 64 / 325 / 1 956 / 13 699 attempts for 2–7 waiters — about 10⁶ for the nine producers of the default caps — and the ADR-184 R20 control on ADR-183 alone pegged the host at 100% CPU once its nine producers paused at hard; with the fix the same control kept serving health through the pause and checkpointed all nine at the bound (`outbox-pressure-semantics.integration.test.ts` H6). No `MaisterError`: a paused producer stays paused until capacity frees or its bound checkpoints it.
 
 ## Linked artifacts
+
+- The [Stage D outbound channel](execution-host-channel.md) carries the same host outbox and absolute ACK across connection generations. A reconnect revalidates store continuity and lease ownership before a reply can advance acknowledged delivery.
 
 - [ADR-167](../decisions/adr-167.md) records ownership, transport, and deferred trust boundaries.
 - [`web/lib/execution-host/__tests__/event-plane-load.qualification.test.ts`](../../web/lib/execution-host/__tests__/event-plane-load.qualification.test.ts) is the opt-in R20 load control for batched ingest and the pausing subscriber (Implemented).

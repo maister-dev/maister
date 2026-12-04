@@ -1,0 +1,333 @@
+import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  qualifyControlSamples, qualifyControlTranscripts, validateArchivedStageDQualification, validateArchivedStageDScenarioQualification,
+  validateStageDQualification,
+} from "./stage-d-qualification.mjs";
+
+function measurements() {
+  return ["wss", "httpsPoll"].flatMap((mode) =>
+    ["dispatch", "cancel", "humanInput"].flatMap((operation) =>
+      Array.from({ length: 50 }, (_, index) => ({
+        mode, operation, commandId: `${mode}/${operation}/${index}`, outcome: "accepted",
+        rttMs: 25, elapsedMs: 400,
+        bulk: { kind: "range", bytes: 8388608, activeAtAcceptance: true },
+      })),
+    ),
+  );
+}
+
+test("rejects missing samples, duplicated receipts and late acceptance while preserving separate mode thresholds", () => {
+  const samples = measurements();
+  assert.equal(qualifyControlSamples(samples).length, 6);
+  assert.throws(() => qualifyControlSamples(samples.slice(1)), /Missing wss\/dispatch/u);
+  assert.throws(() => qualifyControlSamples([...samples, samples[0]]), /multiple measurements/u);
+  const late = samples.map((sample, index) => index >= 50 && index < 53 ? { ...sample, elapsedMs: 2100 } : sample);
+  assert.throws(() => qualifyControlSamples(late), /wss\/cancel exceeds the p95/u);
+  const afterBulk = samples.map((sample, index) => index === 50 ? { ...sample, bulk: { ...sample.bulk, activeAtAcceptance: false } } : sample);
+  assert.throws(() => qualifyControlSamples(afterBulk), /must overlap/u);
+});
+
+test("combines complete production mode transcripts only for the same Web and supervisor builds", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-control-transcripts-"));
+  const paths = [join(root, "wss.log"), join(root, "https.log")];
+  const samples = measurements();
+  const report = (mode, artifactBuild, webBuildId = "web-current") => JSON.stringify({
+    evidence: "stage-d-production-web-two-replicas", artifactBuild, webBuildId, controlledWorkloadSocket: false,
+    tls: true, proxyRejectedUpgrade: true, crossReplicaDiagnostics: true,
+    controlLoad: { fallbackAvailabilityMs: 1000, heldTransfers: 100, maxBufferedBytes: 65536 },
+    controlSamples: samples.filter((sample) => sample.mode === mode),
+  });
+  try {
+    await writeFile(paths[0], report("wss", "current"));
+    await writeFile(paths[1], report("httpsPoll", "different"));
+    await assert.rejects(qualifyControlTranscripts(paths), /same signed build/u);
+    await writeFile(paths[1], report("httpsPoll", "current", "web-different"));
+    await assert.rejects(qualifyControlTranscripts(paths), /same Web build/u);
+    await writeFile(paths[1], report("httpsPoll", "current"));
+    assert.equal((await qualifyControlTranscripts(paths)).control.length, 6);
+    await writeFile(paths[1], "Fixture stopped before cleanup");
+    await assert.rejects(qualifyControlTranscripts(paths), /completed production fixture/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("QL-HIN-03 requires every production and physical report with its candidate, topology and unmodified bytes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-stage-d-evidence-"));
+  const file = join(root, "evidence.json");
+  const revision = "a".repeat(40);
+  const attempt = "local-1";
+  const topology = "physical";
+  const pairs = [
+    ["D-A", "wss"], ["D-A", "httpsPoll"], ["D-B", "mixed"], ["D-C", "wssToHttps"],
+    ["D-C", "httpsToWss"], ["D-D", "mixed"], ["D-E", "httpsPoll"], ["D-F", "physical"],
+  ];
+  const scenarios = [];
+  try {
+    for (const [id, mode] of pairs) {
+      const directory = join(root, id, mode);
+      await mkdir(directory, { recursive: true });
+      const bytes = JSON.stringify({
+        id, mode, revision, attempt, topology, outcome: "passed",
+        productionWeb: true, packagedSupervisors: true,
+        artifacts: [1, 2, 3].map((n) => ({
+          hostId: `host-${n}`, buildId: `build-${n}`, sha256: "b".repeat(64),
+        })),
+        machines: [1, 2, 3].map((n) => ({
+          hostId: `host-${n}`, machineId: `machine-${n}`, networkId: `network-${n}`,
+          inboundBlocked: true, ...(n === 3 ? { mode: "httpsPoll", upgradeBlocked: true } : {}),
+        })),
+        networkTimings: [1, 2, 3].map((n) => ({ hostId: `host-${n}`, rttMs: 130,
+          elapsedMs: 450, mode: n === 3 ? "httpsPoll" : "wss", operation: "dispatch" })),
+      });
+      await writeFile(join(directory, "report.json"), bytes);
+      scenarios.push({ id, mode, sha256: createHash("sha256").update(bytes).digest("hex") });
+    }
+    const envelope = { schemaVersion: 1, revision, attempt, topology, cleanup: "passed", scenarios, proxyControlSamples: measurements() };
+    await writeFile(file, JSON.stringify({ ...envelope, scenarios: scenarios.slice(0, -1) }));
+    await assert.rejects(validateArchivedStageDQualification(file, revision, attempt), /complete matrix/u);
+    await writeFile(file, JSON.stringify(envelope));
+    await assert.rejects(validateStageDQualification(file, revision, attempt, { topology }), /historical|archived|scenario-specific/u);
+    assert.equal((await validateArchivedStageDQualification(file, revision, attempt)).topology, "physical");
+    await assert.rejects(validateArchivedStageDQualification(file, "c".repeat(40), attempt), /another candidate/u);
+    await writeFile(join(root, "D-F", "physical", "report.json"), "{}");
+    await assert.rejects(validateArchivedStageDQualification(file, revision, attempt), /checksum mismatch/u);
+    const thirdHostReport = join(root, "D-A", "wss", "report.json");
+    const thirdHost = JSON.parse(await readFile(thirdHostReport, "utf8"));
+    const incomplete = JSON.stringify({ ...thirdHost, artifacts: thirdHost.artifacts.slice(0, 2) });
+    await writeFile(thirdHostReport, incomplete);
+    const incompleteReport = { ...scenarios[0], sha256: createHash("sha256").update(incomplete).digest("hex") };
+    await writeFile(file, JSON.stringify({ ...envelope, scenarios: [incompleteReport, ...scenarios.slice(1)] }));
+    await assert.rejects(validateArchivedStageDQualification(file, revision, attempt), /D-A has too few observed artifact hosts/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("release evidence checks each outcome against signed builds and the scenario's own receipt and result", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "maister-stage-d-release-"));
+  const evidence = join(directory, "evidence.json");
+  const verificationKey = join(directory, "verification.pem");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const revision = "e".repeat(40);
+  const attempt = "observed-1";
+  const topology = "productionProxy";
+  const buildSuffix = "c6002328-2402-4cd6-8ad6-0cfb9d172c9a";
+  const webBuildId = `stage-d-${revision}-${buildSuffix}`;
+  const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  async function write(name, data) {
+    const bytes = JSON.stringify(data);
+    await writeFile(join(directory, name), bytes + "\n");
+    return { name, sha256: sha(bytes + "\n") };
+  }
+  const build = "stage-d-current";
+  let artifacts;
+  try {
+    await mkdir(join(directory, "artifacts"));
+    await mkdir(join(directory, "supervisor"));
+    await writeFile(verificationKey, publicKey.export({ type: "spki", format: "pem" }));
+    const archives = [];
+    for (const [buildId, release] of [[build, "0.1.0"], ["stage-d-narrow", "0.1.0-qualification.without-checkpoint.fixture"],
+      ["stage-d-incompatible", "0.1.0-qualification.unsupported-wire.fixture"]]) {
+      await write("supervisor/release-manifest.json", { schemaVersion: 1, revision, buildId, release,
+        target: "linux-x64", backend: { id: "host-process", version: "1" } });
+      const name = `maister-supervisor-${release}-linux-x64-${buildId}.tar.gz`;
+      const path = join(directory, "artifacts", name);
+      execFileSync("tar", ["-czf", path, "-C", directory, "supervisor/release-manifest.json"]);
+      const sha256 = sha(await readFile(path));
+      const checksum = Buffer.from(`${sha256}  ${name}\n`);
+      await writeFile(path + ".sha256", checksum);
+      await writeFile(path + ".sha256.sig", sign(null, checksum, privateKey));
+      archives.push({ name, sha256, buildId });
+    }
+    artifacts = [1, 2, 3].map((n) => ({ hostId: `host-${n}`, storeId: `store-${n}`, buildId: build, sha256: archives[0].sha256 }));
+    artifacts.push({ ...artifacts[0], buildId: archives[1].buildId, sha256: archives[1].sha256 });
+    artifacts.push({ ...artifacts[1], buildId: archives[1].buildId, sha256: archives[1].sha256 });
+    artifacts.push({ hostId: "protocol-host", storeId: "protocol-store", buildId: archives[2].buildId, sha256: archives[2].sha256 });
+    const controlSamples = measurements();
+    const writeControls = (buildId) => Promise.all(["wss", "httpsPoll"].map((mode) => write(mode === "wss" ? "wss-controls.log" : "https-controls.log", {
+      evidence: "stage-d-production-web-two-replicas", artifactBuild: build, webBuildId: buildId, controlledWorkloadSocket: false,
+      tls: true, proxyRejectedUpgrade: true, crossReplicaDiagnostics: true,
+      controlSamples: controlSamples.filter((sample) => sample.mode === mode),
+      controlLoad: { fallbackAvailabilityMs: 500, heldTransfers: 100, maxBufferedBytes: 65536 },
+    })));
+    const makeRun = (name, hostId, terminalSequence = "12") => {
+      const run = { requestId: `request-${name}`, runId: name, hostId, assignmentId: `assignment-${name}`,
+        commandId: `command-${name}`, epoch: 1 };
+      return { ...run, receipt: { commandId: run.commandId, assignmentId: run.assignmentId, epoch: 1,
+        acceptedAt: "2026-12-04T12:00:00Z", terminalSequence, terminalEventId: `event-${name}` },
+      result: { status: "Review", runId: name, terminalEventId: `event-${name}` } };
+    };
+    const retainedRun = makeRun("checkpointed", "host-2");
+    const checkpoint = { runId: retainedRun.runId, hostId: retainedRun.hostId, assignmentId: retainedRun.assignmentId,
+      epoch: retainedRun.epoch, commandId: "checkpoint" };
+    const cases = [
+      ...["wss", "httpsPoll"].map((mode) => ["D-A", mode, [makeRun(mode, "host-3")], {
+        newHostId: "host-3", priorOccupiedHostIds: ["host-1", "host-2"], queuedRequestId: `request-${mode}`,
+        dispatchedRunId: mode, inboundBlocked: true, deliveryMode: mode,
+        inventory: { supervisor: { release: "0.1.0", buildId: build }, backend: { id: "host-process", version: "1" },
+          daemonEnvironment: { os: "linux", version: "6.14", arch: "x64" },
+          executionEnvironment: { os: "linux", version: "6.14", arch: "x64" } },
+      }]),
+      ["D-B", "mixed", [makeRun("a", "host-1"), makeRun("b", "host-2"), makeRun("c", "host-1"), makeRun("d", "host-1")], {
+        initialRuns: [{ runId: "a", hostId: "host-1" }, { runId: "b", hostId: "host-2" }],
+        concurrencyOverlap: true, excessQueued: true, unauthorizedProjectRefused: true, pinnedHostId: "host-1", releasedSlotRunId: "c",
+        excessRunId: "d", excessRequestId: "request-d",
+      }],
+      ...["wssToHttps", "httpsToWss"].map((mode) => ["D-C", mode, [makeRun(mode, "host-1", "0"), makeRun("independent", "host-2")], {
+        recoveredRunId: mode, independentRunId: "independent", humanInput: { id: "input-1", runId: mode, delivered: true },
+        before: { hostId: "host-1", storeId: "store-1", mode: mode === "wssToHttps" ? "wss" : "httpsPoll", generation: "2" },
+        after: { hostId: "host-1", storeId: "store-1", mode: mode === "wssToHttps" ? "httpsPoll" : "wss", generation: "3" },
+        lostAcceptanceCommandId: `command-${mode}`, matchedReceiptCommandId: `command-${mode}`,
+        executionCount: 1, resultCount: 1, diffSha256: "5".repeat(64),
+      }]),
+      ["D-D", "mixed", [makeRun("upgrade", "host-1"), retainedRun], {
+        upgrade: { hostId: "host-1", storeId: "store-1", beforeBuild: archives[1].buildId, afterBuild: build,
+          compatibleRun: { runId: "upgrade", buildId: archives[1].buildId } },
+        incompatible: { hostId: "protocol-host", buildId: archives[2].buildId, status: 426, noDelivery: true },
+        revoked: { hostId: "host-1", status: 403, noDelivery: true },
+        narrow: { buildId: archives[1].buildId, storeId: "store-2", operations: ["project.facade.https-proof.v1"],
+          waiting: { ...checkpoint, state: "queued", reason: "waiting_for_transport_capability" },
+          recovered: { ...checkpoint, state: "succeeded", receipt: { ...retainedRun.receipt, commandId: checkpoint.commandId,
+            terminalEventId: "checkpoint-terminal" } }, checkpointRunRefused: true },
+      }],
+      ["D-E", "httpsPoll", [makeRun("fallback", "host-2")], {
+        fallbackRunId: "fallback", fallbackHostId: "host-2", mode: "httpsPoll", outstandingReceive: true, upgradeStatus: 403,
+      }],
+    ];
+    const envelope = { schemaVersion: 3, revision, attempt, topology, cleanup: "passed", webBuildId,
+      candidateBuildId: build, archives, source: { kind: "local" } };
+    async function publish(suppliedCases = cases, changes = {}) {
+      const observedWebBuildId = changes.webBuildId ?? webBuildId;
+      const qualification = {};
+      const scenarios = [];
+      const machineTranscripts = [];
+      for (const [id, mode, runs, facts] of suppliedCases) {
+        qualification[`${id}/${mode}`] = { runs, facts };
+        await mkdir(join(directory, id, mode), { recursive: true });
+        const report = await write(`${id}/${mode}/report.json`, {
+          id, mode, revision, attempt, topology: changes.topology ?? topology, outcome: "passed", productionWeb: true,
+          artifacts, runs, facts, transcript: id === "D-F" ? "physical.log" : "production.log",
+        });
+        scenarios.push({ id, mode, sha256: report.sha256 });
+        if (id === "D-F") {
+          machineTranscripts.push(await write("physical.log", { evidence: "stage-d-physical-operator", webBuildId: observedWebBuildId,
+            qualification: { "D-F/physical": { runs, facts } },
+            artifacts: artifacts.map(({ hostId, storeId, buildId }) => ({ hostId, storeId, buildId })) }));
+          for (const machine of facts.machines)
+            machineTranscripts.push(await write(machine.operatorReceipt, { evidence: "stage-d-physical-machine", revision, attempt, machine }));
+        }
+      }
+      const transcript = await write("production.log", { evidence: "stage-d-production-web-two-replicas", webBuildId: observedWebBuildId, qualification,
+        artifacts: artifacts.map(({ hostId, storeId, buildId }) => ({ hostId, storeId, buildId })) });
+      const controlLogs = await writeControls(observedWebBuildId);
+      await write("evidence.json", { ...envelope, ...changes, transcripts: [transcript, ...controlLogs, ...machineTranscripts], scenarios });
+    }
+    await publish();
+    const expected = { topology, verificationKey };
+    assert.equal((await validateStageDQualification(evidence, revision, attempt, expected)).source, "local");
+    await publish(cases, { source: { kind: "hosted", repository: "stage-d/fixture", runId: "42" } });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /independently verified hosted repository/u);
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, { ...expected, repository: "stage-d/fixture", runId: "41" }),
+      /different hosted workflow/u);
+    assert.equal((await validateStageDQualification(evidence, revision, attempt,
+      { ...expected, repository: "stage-d/fixture", runId: "42" })).source, "hosted");
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, { ...expected, topology: "physical" }), /differs/u);
+    await publish(cases, { topology: "physical" });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, { ...expected, topology: "physical" }), /operator verification key/u);
+    for (const [mutate, reason] of [
+      [(run) => { delete run.assignmentId; }, /assignmentId/u],
+      [(run) => { delete run.receipt; }, /must match/u],
+      [(run) => { run.receipt.terminalSequence = "00"; }, /terminal outbox sequence/u],
+      [(run) => { run.receipt.terminalSequence = 0; }, /terminal outbox sequence/u],
+      [(run) => { delete run.result; }, /result must correlate/u],
+      [(_run, facts) => { delete facts.before.mode; }, /both delivery modes/u],
+      [(_run, facts) => { delete facts.diffSha256; }, /verified diff/u],
+    ]) {
+      const modified = structuredClone(cases);
+      mutate(modified[3][2][0], modified[3][3]);
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), reason);
+    }
+    await t.test("refuses a failed Run in the third-host scenario", async () => {
+      const modified = structuredClone(cases);
+      modified[0][2][0].result.status = "Failed";
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /successful Run/u);
+    });
+    await t.test("refuses a checkpoint witness without assignment IDs", async () => {
+      const modified = structuredClone(cases);
+      delete modified[5][3].narrow.waiting.assignmentId;
+      delete modified[5][3].narrow.recovered.assignmentId;
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /checkpoint assignment/u);
+    });
+    await t.test("refuses a completed Run unrelated to mixed-version recovery", async () => {
+      const modified = structuredClone(cases);
+      modified[5][2] = [makeRun("unrelated", "host-2")];
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /observed Runs and owners/u);
+    });
+    await t.test("refuses a changed checkpoint epoch or a missing receipt", async () => {
+      const modified = structuredClone(cases);
+      const { recovered } = modified[5][3].narrow;
+      recovered.epoch += 1;
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /original Run, owner, assignment, epoch and command/u);
+      recovered.epoch -= 1;
+      delete recovered.receipt;
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /retained receipt must match/u);
+    });
+    await t.test("refuses evidence from a foreign or unbound Web build", async () => {
+      for (const wrongBuild of [`stage-d-${"a".repeat(40)}-${buildSuffix}`, "ordinary-next-build"]) {
+        await publish(cases, { webBuildId: wrongBuild });
+        await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /Web build.*revision/u);
+      }
+    });
+    await t.test("reads v2 only in historical mode", async () => {
+      const historical = structuredClone(cases);
+      const { narrow } = historical[5][3];
+      Object.assign(narrow, { beforeCommandId: checkpoint.commandId, recoveredCommandId: checkpoint.commandId,
+        beforeAssignmentId: checkpoint.assignmentId, recoveredAssignmentId: checkpoint.assignmentId });
+      await publish(historical, { schemaVersion: 2, webBuildId: "archived-web" });
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /schema v3/u);
+      assert.equal((await validateArchivedStageDScenarioQualification(evidence, revision, attempt, expected)).archivedSchemaVersion, 2);
+    });
+    const missingNarrow = structuredClone(cases);
+    delete missingNarrow[5][3].narrow;
+    await publish(missingNarrow);
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /mandatory downlevel/u);
+    const operator = generateKeyPairSync("ed25519");
+    const operatorKey = join(directory, "operator.pem");
+    await writeFile(operatorKey, operator.publicKey.export({ type: "spki", format: "pem" }));
+    const machines = artifacts.slice(0, 3).map(({ hostId, storeId, buildId }, index) => ({
+      hostId, storeId, buildId, machineId: `mac-${index}`, networkId: `network-${index}`, runId: `physical-${index}`,
+      mode: index === 2 ? "httpsPoll" : "wss", upgradeBlocked: index === 2, inboundBlocked: true,
+      webRestartRequired: false, adapterExecuted: true, rttMs: 120, dispatchMs: 700, operatorReceipt: `network-${index}.log`,
+    }));
+    const physical = [...cases, ["D-F", "physical", machines.map((machine) => makeRun(machine.runId, machine.hostId)), { machines }]];
+    const attestation = { topology: "physical", source: { kind: "operator" } };
+    const physicalExpectation = { topology: "physical", verificationKey, operatorKey };
+    await publish(physical, attestation);
+    await writeFile(evidence + ".sig", sign(null, await readFile(evidence), operator.privateKey));
+    assert.equal((await validateStageDQualification(evidence, revision, attempt, physicalExpectation)).source, "operator");
+    machines[1].networkId = machines[0].networkId;
+    await publish(physical, attestation);
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, physicalExpectation), /signed by its authorized operator/u);
+    await writeFile(evidence + ".sig", sign(null, await readFile(evidence), operator.privateKey));
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, physicalExpectation), /distinct networkId/u);
+    artifacts[0].sha256 = "f".repeat(64);
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /verified artifact bytes/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,7 @@
 # Task launch admission
 
+The [Stage D extension](execution-host-placement.md) defines the outbound execution-host contract.
+
 ## Purpose
 
 **Implemented — ADR-200.** Own explicit execution authority for a task revision, separately from its qualification assessment. Qualification remains the automatic root decision; a session-authenticated human Launch is a one-shot manual decision. [Persistence](../db/task-launch-domain.md) defines storage; qualification value/publication remains owned by [task qualification](task-qualification.md). Validation is local; the active implementation plan records outstanding combined qualification. This status does not imply a production upgrade.
@@ -108,6 +110,16 @@ Restart validation reconstructs that source through a closed registry.
 | Delegated task or as-plan child                                  | Admitted parent, exact child proof/input/relation and current plan target; bound token authority where applicable              | Global pool cap and parent fanout/depth/tree budget                                                                                       |
 | Consensus draft                                                  | V3 derived receipt for one pinned parent node attempt, round and participant                                                   | Agent pool cap; parent/attempt/child authority is checked again for each new create or prompt command                                     |
 | Taskless Flow-driving agent carrier                              | Only the private creator of one fresh generated carrier Task; immutable input witness, exact agent metadata and one allocation | Existing Flow execution limits; this finite procedure does not waive qualification for an incoming Task or future carrier revision        |
+
+One-time scheduled task fires use versioned placement when the project has Auto
+or an enrolled default host. The live claim and reservation authorize one
+ordinary request keyed by the fixed schedule reservation. Its private witness
+freezes the schedule revision, reservation and original claim fence. After a
+worker restart, source reconciliation validates that witness against the stored
+schedule and requires current qualification for the verified commit. Taking a
+slot preserves the reserved Run ID, attempt number and branch. Addressed
+preparation lets the selected supervisor allocate the physical workspace. A
+recovery worker rejoins the pending request and keeps the same Run identity.
 
 A queued child does not consume a live parent fanout slot. Active child Runs and
 preparing, unbound child intents consume that slot exactly once under the shared
@@ -419,6 +431,10 @@ current eligibility of the saved host. Direct project Flow launch checks the
 stored preference and configured project eligibility. The board picker lists
 the eligible display names with the default choice. Changing the host clears
 the effective preview until the server returns a token for the new selection.
+
+The draft preview reads settings in a read-only transaction. After preparing
+the preview, Web checks the viewer's current project grant in a short separate
+transaction before disclosing any active launch for that project and task.
 Interactive admission sends that token with the requested host ID. Entering
 the scheduling form returns to the default choice. Existing launch SSE shows
 the requested host separately from the first persisted dispatch. The board
@@ -491,6 +507,15 @@ Replacement uses a new intent key and requires quiescence of any prior owner.
 Revocation before dispatch holds the intent. A live revoked assignment can
 only reconcile or stop under its existing ownership and action authority.
 
+The Stage D receipt keeps the original operation response available on replay.
+Before first dispatch, replacing a source-verified intent cancels its existing
+reservation and creates a new source-pending request in one transaction. The
+historical request keeps its source witness, and its status links to the
+successor. Accepted and bound status responses can include a bounded queue
+reason for capacity, connectivity, repository access or readiness. The
+addressed owner rechecks current host capacity before the first preparation
+command is eligible for delivery.
+
 The picker shows the source of the suggested default before submission, keeps
 the saved choice while an intent is pending and exposes the actual host and
 epoch after dispatch. Use existing SSE refresh for pending reasons and actual
@@ -536,6 +561,8 @@ recovery repeats durable ownership without restoring retired authority.
 - Unknown old input or physical ownership: explicit compatibility hold; never infer success from missing metadata.
 
 ## Linked artifacts
+
+- [Stage D placement](execution-host-placement.md) defines the versioned request envelope. The original operation receipt remains replayable after promotion or cancellation. The authorized status resource reads the current state, and the predecessor protocol retains its existing frozen selection fields and digest.
 
 - [ADR-200](../decisions/adr-200.md), [persistence](../db/task-launch-domain.md), [preparation](agent-preparation.md).
 - [Web API](../api/web.openapi.yaml), [external API](../api/external/operations.openapi.yaml), [attention](../api/async/attention-stream.asyncapi.yaml).

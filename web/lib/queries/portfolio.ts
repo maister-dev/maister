@@ -602,9 +602,11 @@ export async function getPortfolio(
       hasReadyPlatformRunner(client),
       readProjectCapabilityRefs(client, projectIds),
     ]);
+  const placementByProject = new Map(visibleProjects.map((project) => [project.id, project]));
   const launchableFlowCount = onboardingFlowRows.filter((flow) =>
     isProjectFlowLaunchable({
       projectId: flow.projectId,
+      placementPolicy: placementByProject.get(flow.projectId),
       enabledRevisionId: flow.enabledRevisionId,
       enablementState: flow.enablementState,
       hasReadyRunner: hasReadyRunner && !flow.runnerUnavailable,

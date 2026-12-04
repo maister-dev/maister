@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -55,18 +57,22 @@ const nextConfig = {
 
 export default function configForPhase(phase) {
   const profile = process.env.MAISTER_BUILD_PROFILE ?? "default";
-  if (phase !== PHASE_PRODUCTION_BUILD || profile === "default") {
+  if (phase !== PHASE_PRODUCTION_BUILD) {
     return withNextIntl(nextConfig);
   }
+  const productionConfig = process.env.MAISTER_STAGE_D_BUILD === "1"
+    ? { ...nextConfig, generateBuildId: generateStageDBuildId }
+    : nextConfig;
+  if (profile === "default") return withNextIntl(productionConfig);
   if (profile !== "cold" && profile !== "cold-no-maps") {
     throw new RangeError(
       "MAISTER_BUILD_PROFILE must be default, cold, or cold-no-maps",
     );
   }
   return withNextIntl({
-    ...nextConfig,
+    ...productionConfig,
     experimental: {
-      ...nextConfig.experimental,
+      ...productionConfig.experimental,
       turbopackFileSystemCacheForBuild: false,
       ...(profile === "cold-no-maps" && {
         turbopackSourceMaps: false,
@@ -74,4 +80,12 @@ export default function configForPhase(phase) {
       }),
     },
   });
+}
+
+function generateStageDBuildId() {
+  const options = { cwd: repoRoot, encoding: "utf8" };
+  const revision = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], options).trim();
+  const changes = execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=normal"], options).trim();
+  if (changes) throw new Error("Stage D qualification requires a clean candidate checkout");
+  return `stage-d-${revision}-${randomUUID()}`;
 }

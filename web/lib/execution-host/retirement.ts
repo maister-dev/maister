@@ -2,16 +2,19 @@ import "server-only";
 
 import type { Db } from "./db";
 import type { ExecutionHosts } from "./client";
+import type { CommandRetirementRequest } from "./contracts";
 
 import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { executionHosts as defaultExecutionHosts } from "./client";
+import { transportForExecutionHost } from "./default-transport";
 import {
   promptReceiptAcceptance,
   settledPromptReceiptReceivedAt,
 } from "./prompt-receipt-acceptance";
 import { TERMINAL_COMMAND_STATES } from "./types";
+import { hostForAssignment } from "./resolver";
 
 import {
   executionCommands,
@@ -20,7 +23,7 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
@@ -28,6 +31,7 @@ import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 // Retirement is bounded by the SAME window the ledger already promises for a
 // legal retry. Widening it silently would widen the idempotency claim too.
 export const COMMAND_REPLAY_GRACE_DAYS = 7;
+const COMMAND_REPLAY_GRACE_MS = COMMAND_REPLAY_GRACE_DAYS * 24 * 60 * 60 * 1_000;
 
 const RETIREMENT_BATCH_SIZE = 100;
 
@@ -42,6 +46,7 @@ export type CommandProtectedReason =
   | "terminal_evidence_missing"
   | "terminal_event_unacked"
   | "run_retained"
+  | "workspace_lifecycle_evidence"
   | "replay_grace"
   | "host_evidence_missing"
   | "host_refused"
@@ -71,6 +76,7 @@ type Candidate = {
   id: string;
   runId: string;
   executionHostId: string;
+  executionAssignmentId: string;
   kind: string;
   ownerKind: string | null;
   assignmentEpoch: number;
@@ -86,6 +92,40 @@ type Candidate = {
   runStatus: string;
   runKind: string;
 };
+
+function retirementCandidates(db: Db) {
+  return db
+    .select({
+      id: executionCommands.id,
+      runId: executionCommands.runId,
+      executionHostId: executionCommands.executionHostId,
+      executionAssignmentId: executionCommands.executionAssignmentId,
+      kind: executionCommands.kind,
+      ownerKind: executionCommands.ownerKind,
+      assignmentEpoch: executionCommands.assignmentEpoch,
+      state: executionCommands.state,
+      applicationState: executionCommands.applicationState,
+      requestSha256: executionCommands.requestSha256,
+      terminalEvidenceSha256: executionCommands.terminalEvidenceSha256,
+      receiptReceivedAt: settledPromptReceiptReceivedAt,
+      completedAt: executionCommands.completedAt,
+      terminalEventId: executionCommands.terminalEventId,
+      terminalHostSequence: executionEvents.hostSequence,
+      ackConfirmedSequence: executionEventStreams.lastAckConfirmedSequence,
+      runStatus: runs.status,
+      runKind: runs.runKind,
+    })
+    .from(executionCommands)
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
+    .leftJoin(
+      executionEvents,
+      eq(executionEvents.id, executionCommands.terminalEventId),
+    )
+    .leftJoin(
+      executionEventStreams,
+      eq(executionEventStreams.id, executionEvents.eventStreamId),
+    );
+}
 
 // Every disqualifying fact is read in ONE keyset page so the scan cost is a
 // function of the page, not of how many rows happen to be protected.
@@ -111,36 +151,7 @@ async function loadCandidates(
     );
   }
 
-  const rows = await db
-    .select({
-      id: executionCommands.id,
-      runId: executionCommands.runId,
-      executionHostId: executionCommands.executionHostId,
-      kind: executionCommands.kind,
-      ownerKind: executionCommands.ownerKind,
-      assignmentEpoch: executionCommands.assignmentEpoch,
-      state: executionCommands.state,
-      applicationState: executionCommands.applicationState,
-      requestSha256: executionCommands.requestSha256,
-      terminalEvidenceSha256: executionCommands.terminalEvidenceSha256,
-      receiptReceivedAt: settledPromptReceiptReceivedAt,
-      completedAt: executionCommands.completedAt,
-      terminalEventId: executionCommands.terminalEventId,
-      terminalHostSequence: executionEvents.hostSequence,
-      ackConfirmedSequence: executionEventStreams.lastAckConfirmedSequence,
-      runStatus: runs.status,
-      runKind: runs.runKind,
-    })
-    .from(executionCommands)
-    .innerJoin(runs, eq(runs.id, executionCommands.runId))
-    .leftJoin(
-      executionEvents,
-      eq(executionEvents.id, executionCommands.terminalEventId),
-    )
-    .leftJoin(
-      executionEventStreams,
-      eq(executionEventStreams.id, executionEvents.eventStreamId),
-    )
+  const rows = await retirementCandidates(db)
     .where(and(...predicate))
     .orderBy(asc(executionCommands.completedAt), asc(executionCommands.id))
     .limit(opts.limit);
@@ -170,6 +181,8 @@ export function classifyCommandRetirement(
   if (!parkedLibrarian && !isTerminalRunStatus(row.runStatus)) {
     return "run_retained";
   }
+  if (["workspace.prepare", "workspace.materialize", "workspace.run", "workspace.cancel"].includes(row.kind))
+    return "workspace_lifecycle_evidence";
   if (row.completedAt.getTime() + opts.graceMs > opts.now.getTime()) {
     return "replay_grace";
   }
@@ -200,6 +213,49 @@ export function classifyCommandRetirement(
 
 function retirementPhase(state: string): "completed" | "rejected" {
   return state === "succeeded" ? "completed" : "rejected";
+}
+
+export async function readCommandRetirementProof(
+  db: Db,
+  hostId: string,
+  commandId: string,
+): Promise<CommandRetirementRequest> {
+  const [candidate] = await retirementCandidates(db).where(
+    and(
+      eq(executionCommands.id, commandId),
+      eq(executionCommands.executionHostId, hostId),
+      gt(executionCommands.attempts, 0),
+      inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
+    ),
+  );
+  if (!candidate?.completedAt)
+    throw new MaisterError(
+      "CONFLICT",
+      "The host has no terminal command retirement witness",
+      {
+        details: { reason: "retirement_evidence_missing", commandId },
+      },
+    );
+  const held = classifyCommandRetirement(
+    { ...candidate, completedAt: candidate.completedAt },
+    {
+      now: new Date(),
+      graceMs: COMMAND_REPLAY_GRACE_MS,
+    },
+  );
+  if (held)
+    throw new MaisterError(
+      "CONFLICT",
+      "The command is still needed for replay or reconciliation",
+      {
+        details: { reason: held, commandId },
+      },
+    );
+  return {
+    expectedRequestSha256: candidate.requestSha256,
+    expectedPhase: retirementPhase(candidate.state),
+    assignmentEpoch: candidate.assignmentEpoch,
+  };
 }
 
 // The tombstone: identity, digests and outcome disposition survive; the
@@ -278,7 +334,6 @@ export async function retireEligibleCommands(
   const hosts = opts.hosts ?? defaultExecutionHosts;
   const now = opts.now ?? new Date();
   const log = opts.logger ?? defaultLog;
-  const graceMs = COMMAND_REPLAY_GRACE_DAYS * 24 * 60 * 60 * 1000;
   const summary: CommandRetirementSummary = {
     examined: 0,
     retired: 0,
@@ -291,8 +346,6 @@ export async function retireEligibleCommands(
     limit: opts.limit ?? RETIREMENT_BATCH_SIZE,
     ...(opts.after ? { after: opts.after } : {}),
   });
-  const admin = hosts.local();
-
   for (const row of candidates) {
     if (isApplicationStopping()) break;
     summary.examined += 1;
@@ -315,7 +368,7 @@ export async function retireEligibleCommands(
         "command-retirement-protected",
       );
     };
-    const local = classifyCommandRetirement(row, { now, graceMs });
+    const local = classifyCommandRetirement(row, { now, graceMs: COMMAND_REPLAY_GRACE_MS });
 
     if (local) {
       note(local);
@@ -326,7 +379,12 @@ export async function retireEligibleCommands(
     let ack;
 
     try {
-      ack = await admin.retireCommand(row.id, {
+      const host = await hostForAssignment(
+        db,
+        { id: row.executionAssignmentId, executionHostId: row.executionHostId },
+        { logger: log, transport: hosts.transport },
+      );
+      ack = await transportForExecutionHost(host, hosts.transport).retireCommand(row.id, {
         expectedRequestSha256: row.requestSha256,
         expectedPhase: phase,
         assignmentEpoch: row.assignmentEpoch,
@@ -431,7 +489,7 @@ export async function reportUnreconciledCommands(
         lt(
           executionCommands.completedAt,
           new Date(
-            now.getTime() - COMMAND_REPLAY_GRACE_DAYS * 24 * 60 * 60 * 1000,
+            now.getTime() - COMMAND_REPLAY_GRACE_MS,
           ),
         ),
       ),

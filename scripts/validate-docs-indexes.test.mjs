@@ -114,7 +114,17 @@ const MEDIA = {
     ["preview-environments.md", "PVE-01", "EDGE-PVE-01"],
   ],
 };
-const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA];
+const STAGE_D = {
+  label: "Stage D execution hosts",
+  traceabilityFile: "execution-host-stage-d-traceability.md",
+  documents: [
+    ["execution-host-enrollment.md", "HEN-01", "EDGE-HEN-01"],
+    ["execution-host-channel.md", "HCH-01", "EDGE-HCH-01"],
+    ["execution-host-placement.md", "HPL-01", "EDGE-HPL-01"],
+    ["execution-host-inventory.md", "HIN-01", "EDGE-HIN-01"],
+  ],
+};
+const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

@@ -22,6 +22,10 @@ import {
 } from "./check-migrations";
 import { configureMigrationSession } from "./migration-session";
 import {
+  backfillStageDLaunchRequestPage,
+  STAGE_D_LAUNCH_REQUEST_VALIDATION,
+} from "./stage-d-launch-backfill";
+import {
   EXECUTION_AB_STAGES,
   EXECUTION_AB_STAGE_NAMES,
   isExecutionAbStage,
@@ -135,6 +139,22 @@ async function applyMainLineage(
       { migration: SCRATCH_VISIBILITY_CUTOVER },
       "scratch visibility cutover has no other database sessions",
     );
+  }
+
+  if (pending.includes(STAGE_D_LAUNCH_REQUEST_VALIDATION)) {
+    const expansionRoot = await createMigrationRootBefore(
+      MIGRATIONS_DIR,
+      STAGE_D_LAUNCH_REQUEST_VALIDATION,
+    );
+    try {
+      await migrate(db, { migrationsFolder: expansionRoot });
+    } finally {
+      await rm(expansionRoot, { force: true, recursive: true });
+    }
+
+    while (!(await backfillStageDLaunchRequestPage(db, 1000)).complete) {
+      // The cursor and mirrored rows commit together after each page.
+    }
   }
 
   await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
@@ -395,7 +415,6 @@ async function main(): Promise<void> {
       preM43MigrationRoot || preStageBMigrationRoot
         ? await findPendingMigrations(db)
         : pending;
-
     await applyMainLineage(db, pendingToApply);
 
     if (pendingToApply.length > 0) {

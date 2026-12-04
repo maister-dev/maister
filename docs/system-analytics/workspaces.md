@@ -1,5 +1,7 @@
 # Workspaces domain
 
+The [Stage D extension](execution-host-placement.md) defines the outbound execution-host contract.
+
 ## Purpose
 
 A **workspace** is the git worktree where a run executes. Every run
@@ -528,11 +530,19 @@ flowchart LR
 
 ## Host-owned workspaces Stage C (Implemented)
 
+The [Stage D placement contract](execution-host-placement.md) extends new workspace preparation to enrolled supervisors with a verified source binding. Existing shared or resumed work retains its original workspace host. The provisionally reserved Run ID becomes the assignment owner when the Run is inserted.
+
 [ADR-219](../decisions/adr-219.md) separates the project source, host-local
 materialization, logical Run workspace and physical incarnation. Web first
 commits owner and frozen input under an assignment. The host canonicalizes
 the physical root, checks the source and exact commit, and accepts at most one
 writer for the root. Its successful receipt supplies an opaque handle.
+
+After workspace preparation, one manager worker publishes the frozen input
+capture under a PostgreSQL lease on that capture. Renew the lease and verify
+current Run and grant authority before each object and before reserving
+materialization. Another worker can resume after expiry using the original
+object identities and digests. A busy upload leaves the bound Run waiting.
 
 | Mode | Physical ownership and compatibility |
 |---|---|

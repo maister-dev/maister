@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertProjectLaunchPlacementCurrent } from "@/lib/execution-host/project-placement";
+
 import type { ProjectAction } from "@/lib/authz";
 import type { Db } from "@/lib/execution-host/db";
 import type { taskLaunchIntents } from "@/lib/db/schema";
@@ -71,4 +73,6 @@ export async function assertTaskLaunchDispatchAuthority(
     intent.projectId,
     intent.effectiveExecutionHostId,
   );
+  if (intent.preparationIdentity?.version === 3 || intent.preparationIdentity?.version === 4)
+    await assertProjectLaunchPlacementCurrent(db, intent);
 }

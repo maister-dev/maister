@@ -50,7 +50,7 @@ import { OUTPUT_COORDINATOR_ENGINE_MIN } from "@/lib/config.schema";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { manifestDigest } from "@/lib/flows/digest";
 import {
   collectReferencedSchemaPaths,
@@ -1053,6 +1053,7 @@ export async function runRevisionSetup(opts: {
   db?: any;
   revisionId: string;
   installedPath: string;
+  projectId?: string;
   signal?: AbortSignal;
 }): Promise<"not_required" | "done" | "failed"> {
   const db = opts.db ?? getDb();
@@ -1061,6 +1062,7 @@ export async function runRevisionSetup(opts: {
     db,
     revision: opts.revisionId,
     target: opts.installedPath,
+    projectId: opts.projectId,
     signal: opts.signal,
   });
 
@@ -1201,9 +1203,10 @@ async function installFlowPluginImpl(
   } else if (execTrust === "trusted") {
     const setupStatus =
       rev.setupStatus === "pending" &&
-      projectFlowSetupOwner(projectId) === "manager"
+      (await readProjectFlowSetupOwner(db, projectId)) === "manager"
         ? await runRevisionSetup({
             db,
+            projectId,
             revisionId: rev.revisionId,
             installedPath: rev.installedPath,
             signal,

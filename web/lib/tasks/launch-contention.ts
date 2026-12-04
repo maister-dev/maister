@@ -9,3 +9,8 @@ export function isTaskLaunchContention(error: unknown): error is MaisterError {
       error.details?.reason === "delegation_execution_busy")
   );
 }
+
+/** Availability loss does not revoke the accepted source or its reservation. */
+export function isTaskLaunchAdmissionWait(error: unknown): error is MaisterError {
+  return isTaskLaunchContention(error) || (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE");
+}

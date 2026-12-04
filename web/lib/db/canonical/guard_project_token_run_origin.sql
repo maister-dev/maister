@@ -12,6 +12,12 @@ BEGIN
             AND owner.company_id IS NULL AND owner.local_package_id IS NULL
             AND owner.created_by_user_id=NEW.owner_user_id AND EXISTS (
               SELECT 1 FROM scratch_runs s WHERE s.run_id=owner.id AND s.launch_key IS NOT NULL
+            ))
+          OR (NEW.origin_kind='scratch_question' AND owner.run_kind='scratch'
+            AND owner.company_id IS NULL AND owner.local_package_id IS NULL
+            AND EXISTS (
+              SELECT 1 FROM scratch_runs s WHERE s.run_id=owner.id
+                AND s.project_id=NEW.project_id AND s.created_by_user_id=NEW.owner_user_id
             )))
     ) THEN
       RAISE EXCEPTION 'Machine token origin must match its actual run'
@@ -22,7 +28,7 @@ BEGIN
     IF ROW(NEW.origin_kind,NEW.bound_run_id) IS DISTINCT FROM ROW(OLD.origin_kind,OLD.bound_run_id)
       OR OLD.origin_kind IS NOT NULL AND ROW(NEW.project_id,NEW.token_kind,NEW.agent_id)
         IS DISTINCT FROM ROW(OLD.project_id,OLD.token_kind,OLD.agent_id)
-      OR OLD.origin_kind='product_scratch'
+      OR OLD.origin_kind IN ('product_scratch','scratch_question')
         AND ROW(NEW.name,NEW.owner_user_id,NEW.expires_at,NEW.scopes,NEW.token_hash)
           IS DISTINCT FROM ROW(OLD.name,OLD.owner_user_id,OLD.expires_at,OLD.scopes,OLD.token_hash) THEN
       RAISE EXCEPTION 'Machine token origin is immutable'

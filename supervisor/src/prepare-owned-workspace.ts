@@ -70,13 +70,14 @@ async function withRepositoryCache<T>(
         source,
       ]);
     }
+    // Check the saved binding before Git applies account-local URL rewrites.
     const origin = await executeWorkspaceGit([
       "-C",
       repositoryPath,
-      "remote",
-      "get-url",
-      "--all",
-      "origin",
+      "config",
+      "--local",
+      "--get-all",
+      "remote.origin.url",
     ]);
     if (origin !== source)
       throw workspaceRefused(

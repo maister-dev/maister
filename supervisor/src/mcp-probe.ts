@@ -37,6 +37,8 @@ export type McpProbeResult = {
 
 export type ProbeOptions = {
   timeoutMs?: number;
+  requiredTools?: readonly string[];
+  projectFacadeProof?: Readonly<{ proof: Record<string, unknown>; authorization: string; challenge: string }>;
   // Test seam: inject a transport (e.g. to spy on close for the deferred-release
   // regression) instead of building the real SDK transport from the request.
   createTransport?: (req: McpProbeRequest) => Transport;
@@ -109,7 +111,22 @@ export async function probeMcpServer(
     // On timeout the connect promise loses the race but keeps running; closing
     // the transport rejects it. Swallow that late rejection.
     connect.catch(() => {});
-    await withTimeout(timeoutMs, connect);
+    await withTimeout(timeoutMs, (async () => {
+      await connect;
+      if (!opts.requiredTools?.length) return;
+      const { tools } = await client.listTools();
+      const exposed = new Set(tools.map(({ name }) => name));
+      if (opts.requiredTools.some((name) => !exposed.has(name)))
+        throw new Error("The MCP process did not advertise its required tools");
+      if (opts.projectFacadeProof) {
+        const { proof, authorization, challenge } = opts.projectFacadeProof;
+        const witness = await client.callTool({ name: "maister_internal_facade_probe", arguments: { proof, authorization } });
+        if (witness.isError || !witness.structuredContent ||
+            typeof witness.structuredContent !== "object" ||
+            !("challenge" in witness.structuredContent) || witness.structuredContent.challenge !== challenge)
+          throw new Error("The installed MCP process could not verify the project binding with Web");
+      }
+    })());
 
     const info = client.getServerVersion();
 

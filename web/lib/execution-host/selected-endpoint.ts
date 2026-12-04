@@ -47,8 +47,12 @@ export function selectedEndpointAllowsProject(projectId: string, hostKey?: strin
 }
 
 /** Deferred Flow setup follows the project's addressed execution boundary. */
-export function projectFlowSetupOwner(projectId: string): "manager" | "selectedHost" {
-  return configuredSelectedExecutionEndpoint() && selectedEndpointAllowsProject(projectId)
+export function projectFlowSetupOwner(projectId: string, policy?: Readonly<{
+  executionHostAutoPlacement: boolean;
+  defaultExecutionHostId: string | null;
+}>): "manager" | "selectedHost" {
+  return policy?.executionHostAutoPlacement || policy?.defaultExecutionHostId ||
+    (configuredSelectedExecutionEndpoint() && selectedEndpointAllowsProject(projectId))
     ? "selectedHost"
     : "manager";
 }

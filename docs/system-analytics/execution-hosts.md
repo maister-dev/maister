@@ -1,5 +1,7 @@
 # Execution hosts domain
 
+The [Stage D extension](execution-host-channel.md) defines the outbound execution-host contract.
+
 **Current preparation boundary:** [agent workspace preparation](agent-preparation.md) owns the implemented durable preparation claim, baseline, first-command handoff and shared physical disposal fence. The execution/result contracts below continue after that boundary. Local validation does not establish deployed or live-provider qualification.
 
 > **Status: Implemented foundations; stabilization in progress** (AB-01–17 below).
@@ -966,6 +968,15 @@ Project eligibility, capabilities, liveness, capacity and drain have
 separate decisions. The [scheduler](scheduler.md#addressed-placement-stage-c)
 owns capacity and lease transitions.
 
+An enrolled connector that negotiates `capacity.local-claims.v1` records each
+assignment in its private, durable `slots.json` before relaying workspace
+preparation, the first workload or session creation. The slot limit comes from
+the local owner configuration. Replays use the recorded assignment's claim.
+When the local limit is reached, the connector asks Web for positive release
+evidence using its current delivery key. Web checks the exact host and
+assignment against its quiescence predicate. Unknown or ambiguously accepted
+work stays charged across a process restart or transport change.
+
 ### Workspace protocol 1
 
 An accepted workload records its native process group before the shell is
@@ -1221,10 +1232,20 @@ event ID. Web applies each event against its exact receipt. A replay without
 proof leaves the old receipt and claim in place.
 Workload and cancellation receipts with uncertain quiescence follow the
 same protocol. The supervisor rechecks the recorded process group, preserves
-the recorded workload result and never launches the command again.
-Web
-accepts the terminal event after assignment release only when the immutable
-manager command, retained owner, host receipt, and verified target agree.
+the recorded workload result and never launches the command again. When a
+cancellation proves that the same group has retired, the supervisor settles
+the workload's retained result before publishing the cancellation receipt.
+The original uncertain receipt remains readable by its event ID. Web accepts
+the terminal event after assignment release only when the immutable manager
+command, retained owner, host receipt, and verified target agree.
+Concurrent Stop, cleanup and recovery callers reuse the retained
+`session.delete` for the same assignment and session. Completion still
+requires the canonical session exit evidence.
+Concurrent uploads of the same object generation use one command ID. After
+an interrupted transfer, Web checks the retained receipt and may resume the
+restartable upload on an authorized lease using the original ID and exact
+declared bytes. The recovery sweep can fold a terminal receipt or requeue an
+unfinished upload. The original publisher supplies the bytes on retry.
 The normal Web promotion route uses this flow for manual branch delivery.
 It requires current project authority, a Review-ready Run and a clean
 addressed checkout. The Review panel reads the host's sealed diff. Its
@@ -1485,7 +1506,7 @@ poison index and snapshot. The scheduler head read omits the reverse seek.
 the boundary and snapshot. [C18 PostgreSQL coverage](../../web/lib/execution-host/events/__tests__/lag-read-model.integration.test.ts)
 exercises reverse navigation from a third page and an empty continuation.
 
-## Anonymized Active Slots telemetry and operational stop (Implemented — ADR-233)
+## Anonymized Active Slots telemetry and operational stop (Implemented — ADR-238)
 
 To preserve global concurrency governance and stuck-slot recovery without
 exposing private scratch contents to global administrators:
@@ -1557,9 +1578,11 @@ See [the governing contract](waits.md).
 
 ## Linked artifacts
 
+- Enrolled supervisor authority and version evidence are governed by [enrollment](execution-host-enrollment.md) and [inventory](execution-host-inventory.md). [Placement](execution-host-placement.md) governs the transition from an unresolved policy to the intent's concrete owner. [Delivery](execution-host-channel.md) governs WSS and authenticated HTTPS polling.
+
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
   amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
-  anonymized private-scratch Active Slots & stop (Implemented): [ADR-233](../decisions/adr-233.md).
+  anonymized private-scratch Active Slots & stop (Implemented): [ADR-238](../decisions/adr-238.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)

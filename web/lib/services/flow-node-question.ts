@@ -533,7 +533,14 @@ export async function reconcileFlowNodeQuestion(
   });
 
   if (!prepared) return false;
-  await prepared.deliver();
+  try {
+    await prepared.deliver();
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE" &&
+      (error.details?.reason === "waiting_for_transport_capability" || error.details?.reason === "execution_host_lease_unavailable"))
+      return false;
+    throw error;
+  }
   const active = await db.transaction(async (tx) => {
     const [run] = await tx
       .select()

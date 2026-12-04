@@ -133,6 +133,7 @@ export async function queueWorkspaceInputs(
   for (const [index, file] of [...files]
     .sort((left, right) => (left.path < right.path ? -1 : 1))
     .entries()) {
+    await assertAuthority(db);
     const reference = await publishInput(
       client,
       file.bytes,
@@ -146,6 +147,7 @@ export async function queueWorkspaceInputs(
       ...(file.executable ? { executable: true } : {}),
     });
   }
+  await assertAuthority(db);
   const manifest = await publishInput(
     client,
     Buffer.from(

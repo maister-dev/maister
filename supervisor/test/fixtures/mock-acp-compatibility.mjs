@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import {readFile} from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
+import path from "node:path";
 import { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { serveAgent } from "./acp-agent-app.mjs";
 
@@ -58,6 +62,8 @@ function modelState(currentModelId = "observed-model") {
 class CompatibilityAgent {
   constructor(connection) {
     this.connection = connection;
+    this.workspaces = new Map();
+    this.pendingQuestion = new Map();
   }
 
   async initialize() {
@@ -80,8 +86,10 @@ class CompatibilityAgent {
       throw new Error("newSession fallback must not run for Gemini resume");
     }
 
+    const sessionId = `compat-${randomUUID()}`;
+    this.workspaces.set(sessionId, params);
     return {
-      sessionId: `compat-${randomUUID()}`,
+      sessionId,
       models: modelState(),
     };
   }
@@ -92,13 +100,14 @@ class CompatibilityAgent {
     };
   }
 
-  async resumeSession() {
+  async resumeSession(params) {
     if (mode !== "opencode-resume") {
       throw new Error(
         "resumeSession is not supported in gemini-load-only mode",
       );
     }
 
+    this.workspaces.set(params.sessionId, params);
     return {
       models: modelState(),
     };
@@ -128,11 +137,91 @@ class CompatibilityAgent {
     return {};
   }
 
-  async cancel() {
+  async cancel(params) {
+    this.pendingQuestion.get(params.sessionId)?.();
     return {};
   }
 
+  async requestStageDAnswer(sessionId, session) {
+    const facade = session.mcpServers.find(({ name }) => name === "maister");
+    const env = Object.fromEntries(facade.env.map(({ name, value }) => [name, value]));
+    if (env.MAISTER_MCP_TOOLSET !== "flow-node" || !/^mai_[A-Za-z0-9_-]{43}$/.test(env.MAISTER_PROJECT_TOKEN) ||
+      !env.MAISTER_API_BASE_URL?.startsWith("https://") || process.env.MAISTER_CONNECTOR_STATE_DIRECTORY)
+      throw new Error("Expected the installed facade with one scoped project Run credential");
+
+    const client = new Client({ name: "stage-d-installed-run", version: "1" });
+    const stopped = Promise.withResolvers();
+    this.pendingQuestion.set(sessionId, stopped.resolve);
+    try {
+      await client.connect(new StdioClientTransport({
+        command: facade.command, args: facade.args, env: { ...process.env, ...env }, stderr: "inherit",
+      }));
+      const { tools } = await client.listTools();
+      if (tools.length !== 1 || tools[0].name !== "ask_human") throw new Error("Unexpected Flow question toolset");
+      const result = await client.callTool({ name: "ask_human", arguments: {
+        requestKey: "stage-d-qualified-answer",
+        question: "What marker should the enrolled supervisor append?",
+        schema: { schemaVersion: 1, fields: [{ name: "marker", type: "string", required: true, label: "Marker" }] },
+      } });
+      if (result.isError) throw new Error(`The scoped Flow facade refused the question: ${result.content.map(({ text }) => text).join(" ")}`);
+      await stopped.promise;
+      return { stopReason: "cancelled" };
+    } catch (error) {
+      process.stderr.write(`stage-d question fixture failed: ${error.message}\n`);
+      throw error;
+    } finally {
+      this.pendingQuestion.delete(sessionId);
+      await client.close();
+    }
+  }
+
   async prompt(params) {
+    const text = promptText(params);
+    if (text.includes("Stage D qualification: exercise permission and cancellation")) {
+      const stopped = Promise.withResolvers();
+      this.pendingQuestion.set(params.sessionId, stopped.resolve);
+      try {
+        const result = await this.connection.requestPermission({
+          sessionId: params.sessionId,
+          toolCall: { toolCallId: "stage-d-control", kind: "edit", title: "Stage D control latency probe" },
+          options: [{ optionId: "allow_once", kind: "allow_once", name: "Allow once" }],
+        });
+        if (result.outcome.outcome !== "selected" || result.outcome.optionId !== "allow_once")
+          throw new Error("Expected the operator's recorded permission answer");
+        await appendFile(path.join(this.workspaces.get(params.sessionId).cwd, "stage-d-proof.txt"), "Control permission applied\n");
+        await stopped.promise;
+        return { stopReason: "cancelled" };
+      } finally {
+        this.pendingQuestion.delete(params.sessionId);
+      }
+    }
+    if (text.includes("Stage D qualification: ask for a marker")) {
+      const session = this.workspaces.get(params.sessionId);
+      const answer = text.match(/Stage D marker [a-f0-9-]{36}/u)?.[0];
+      if (!answer) {
+        const barrier = process.env.MAISTER_FIXTURE_STAGE_D_QUESTION_BARRIER;
+        if (barrier) {
+          const until = performance.now() + 90_000;
+          for (;;) {
+            if ((await readFile(barrier, "utf8")).trim() === "release") break;
+            if (performance.now() >= until) throw new Error("Timed out waiting for the qualification question barrier");
+            await delay(50);
+          }
+        }
+        return this.requestStageDAnswer(params.sessionId, session);
+      }
+      await appendFile(path.join(session.cwd, "stage-d-proof.txt"), `${answer}\n`);
+      return { stopReason: "end_turn" };
+    }
+    if (process.argv.includes("--named-runner-access")) {
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: {
+          type: "text", text: process.argv.includes("--reject-model-access") ? "Sign in to continue" : "MAISTER_RUNNER_READY",
+        } },
+      });
+      return { stopReason: "end_turn" };
+    }
     if (process.argv.includes("--duplicate-first-capability-probe")) {
       if (toolNameForPrompt(params).startsWith("mcp__")) return { stopReason: "end_turn" };
       await this.connection.requestPermission({

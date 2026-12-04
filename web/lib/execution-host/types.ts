@@ -10,7 +10,7 @@ export { COMMAND_KINDS, type CommandKind };
 // for its CHECK constraints, so the wire, the ledger, and the schema can never
 // drift apart by hand-mirroring.
 
-export const EXECUTION_HOST_KINDS = ["local_direct"] as const;
+export const EXECUTION_HOST_KINDS = ["local_direct", "outbound"] as const;
 export type ExecutionHostKind = (typeof EXECUTION_HOST_KINDS)[number];
 
 export const EXECUTION_HOST_READINESS = [

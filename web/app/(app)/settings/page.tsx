@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 
 import { PageHeader } from "@/components/ui/page-header";
+import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
+import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
@@ -40,6 +42,7 @@ export default async function SettingsPage(): Promise<ReactElement> {
   const t = await getTranslations("settings");
   const user = await getSessionUser();
   const isAdmin = user !== null && hasActiveGlobalRole(user, "admin");
+  const personalHosts = user?.accountStatus === "active" ? await readPersonalHostInventory(getDb(), user) : null;
 
   const tools = isAdmin ? await hostToolStatus() : [];
   const diagnostics = isAdmin ? await getFreshPlatformDiagnostics() : null;
@@ -54,9 +57,21 @@ export default async function SettingsPage(): Promise<ReactElement> {
   return (
     <div className="w-full">
       <PageHeader className="mb-7" subtitle={t("sub")} title={t("title")} />
+      {personalHosts ? <PersonalExecutionHosts inventory={personalHosts} /> : null}
 
       {isAdmin ? (
         <>
+          <a
+            className="mb-5 block rounded-[16px] border border-line bg-paper px-7 py-5 hover:border-mute"
+            href="/admin/execution-host"
+          >
+            <span className="block text-[14px] font-semibold text-ink">
+              {t("executionHostsTitle")}
+            </span>
+            <span className="mt-1 block text-[12.5px] text-mute">
+              {t("executionHostsSub")}
+            </span>
+          </a>
           <a
             className="mb-5 block rounded-[16px] border border-line bg-paper px-7 py-5 hover:border-mute"
             href="/settings/company-grants"

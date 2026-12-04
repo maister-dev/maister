@@ -10,7 +10,8 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
-import { runs, tasks, taskLaunchIntents } from "@/lib/db/schema";
+import { runs, tasks, taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import {
   acceptAutomaticTaskLaunch,
   taskLaunchSettingsToken,
@@ -159,6 +160,57 @@ it("rejects a new intent at the SQL boundary when a v1 delivery run already owns
   await expectReservationRefusal(
     database.db.insert(taskLaunchIntents).values(launch.candidate).execute(),
   );
+});
+
+it("fences the predecessor's first transition after an ordinary source request becomes an intent", async () => {
+  const launch = await mixedLaunch();
+  const candidate = launch.candidate;
+  const db: Db = database.db;
+  await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.insert(taskLaunchRequests).values({
+      id: candidate.id,
+      projectId: candidate.projectId,
+      taskId: candidate.taskId,
+      principalKind: candidate.principalKind,
+      principalId: candidate.principalId,
+      operation: candidate.operation,
+      requestKey: candidate.requestKey,
+      payloadDigest: candidate.payloadDigest,
+      reservationLane: "ordinary",
+      policyVersion: 2,
+      policyKind: "anyEligible",
+      state: "pending_source",
+      stateVersion: 1n,
+      requestedAt: new Date(),
+      sourceDeadline: new Date(Date.now() + 60_000),
+      requestWitness: { taskRevision: candidate.taskRevision, requestedRef: "main", sourceRevision: "1" },
+    });
+  });
+
+  await expectReservationRefusal(insertLegacyRun(db, launch));
+  await expectReservationRefusal(
+    db.insert(taskLaunchIntents).values({
+      ...candidate, id: randomUUID(), requestKey: randomUUID(),
+    }).execute(),
+  );
+
+  await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.update(taskLaunchRequests).set({
+      state: "accepted", stateVersion: 2n,
+      sourceWitness: { commit: null, sourceRevision: "1", hostId: "fixture", binding: null },
+    })
+      .where(eq(taskLaunchRequests.id, candidate.id));
+    await tx.insert(taskLaunchIntents).values(candidate);
+  });
+  const claim = await db.execute(sql`
+    UPDATE task_launch_intents SET state = 'preparing' WHERE id = ${candidate.id}
+  `).then(() => null, (error: unknown) => pgErrorOf(error));
+  expect(claim).toMatchObject({ code: "23514", constraint: "stage_d_placement_writer" });
+  const [after] = await db.select({ state: taskLaunchIntents.state })
+    .from(taskLaunchIntents).where(eq(taskLaunchIntents.id, candidate.id));
+  expect(after.state).toBe("queued");
 });
 
 it.each(["intent", "legacy"] as const)(

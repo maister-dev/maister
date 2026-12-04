@@ -1,0 +1,493 @@
+import "server-only";
+
+import type { Db } from "./db";
+import type { ProjectDefaultRunnerReadiness } from "../../../runtime/execution-host-project-binding";
+
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
+import { approvedGitLocator, PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
+import {
+  isWorkspaceSourceRef,
+  workspaceEvidenceDigest,
+} from "../../../runtime/workspace-prepare";
+import {
+  executionHostEnrollments,
+  executionHostProjectGrants,
+  executionHosts,
+  projects,
+} from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { MaisterError } from "@/lib/errors";
+import { takeSchedulerLock } from "@/lib/scheduler";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { databaseNow } from "./enrollment/invitations";
+import { hasActiveDeliveryLease } from "./enrollment/session-lease";
+import { eligibleDirectHostIds } from "./project-preference";
+import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "./project-host-cursor";
+
+const log = pino({ name: "project-execution-host-bindings" });
+const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const revision = z.string().regex(/^(0|[1-9][0-9]{0,18})$/u);
+const projectPlacementSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("inherit") }),
+  z.strictObject({ kind: z.literal("anyEligible") }),
+  z.strictObject({ kind: z.literal("pinned"), executionHostId: id }),
+]);
+
+export const projectBindingMutation = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("setPolicy"),
+    placement: projectPlacementSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("approveBinding"),
+    binding: z.strictObject({
+      hostId: id,
+      repositoryId: id,
+      sourceRevision: revision,
+      offerId: revision.optional(),
+    }),
+  }),
+  z.strictObject({
+    kind: z.literal("removeBinding"),
+    hostId: id,
+    grantRevision: revision,
+  }),
+]);
+
+type Authority = Readonly<{ projectId: string; actorId: string }>;
+type Mutation = z.infer<typeof projectBindingMutation>;
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type Project = Pick<
+  typeof projects.$inferSelect,
+  | "id"
+  | "repoUrl"
+  | "mainBranch"
+  | "executionHostSourceRevision"
+  | "executionHostPreferenceRevision"
+  | "executionHostAutoPlacement"
+  | "defaultExecutionHostId"
+>;
+type HostBinding = {
+  host_id: string;
+  display_name: string;
+  personal: boolean;
+  offer_id: string | null;
+  grant_revision: string | null;
+  binding_digest: string | null;
+  applied_at: string | null;
+  runner_readiness: string;
+};
+type BindingRevision = {
+  kind: "offer" | "grant";
+  host_id: string;
+  revision: string;
+  removed: boolean;
+};
+
+function settingsConflict(reason: string, message: string): MaisterError {
+  return new MaisterError("CONFLICT", message, { details: { reason } });
+}
+
+function assertSettingsTag(ifMatch: string | null, current: string): void {
+  if (ifMatch !== current)
+    throw settingsConflict(
+      "settings_revision_mismatch",
+      "Refresh project host settings before changing placement or a binding",
+    );
+}
+
+function projectSourceQuery(db: Db, projectId: string) {
+  return db
+    .select({
+      id: projects.id,
+      repoUrl: projects.repoUrl,
+      mainBranch: projects.mainBranch,
+      executionHostSourceRevision: projects.executionHostSourceRevision,
+      defaultExecutionHostId: projects.defaultExecutionHostId,
+      executionHostAutoPlacement: projects.executionHostAutoPlacement,
+      executionHostPreferenceRevision: projects.executionHostPreferenceRevision,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+}
+
+async function readBindingRevisions(
+  db: Db,
+  projectId: string,
+): Promise<BindingRevision[]> {
+  const { rows } = await db.execute<BindingRevision>(sql`
+    WITH offers AS (
+      SELECT DISTINCT ON (host_id) 'offer' AS kind, host_id,
+        revision::text AS revision, withdrawn_at IS NOT NULL AS removed
+      FROM execution_host_project_offers
+      WHERE project_id = ${projectId}
+      ORDER BY host_id, execution_host_project_offers.revision DESC
+    ), grants AS (
+      SELECT DISTINCT ON (host_id) 'grant' AS kind, host_id,
+        revision::text AS revision, revoked_at IS NOT NULL AS removed
+      FROM execution_host_project_grants
+      WHERE project_id = ${projectId}
+      ORDER BY host_id, execution_host_project_grants.revision DESC
+    )
+    SELECT * FROM offers UNION ALL SELECT * FROM grants ORDER BY kind, host_id
+  `);
+  return rows;
+}
+
+async function lockProjectSource(
+  tx: Transaction,
+  projectId: string,
+): Promise<Project | undefined> {
+  const [project] = await projectSourceQuery(tx, projectId).for("update");
+  return project;
+}
+
+function readProjectBindings(
+  db: Db,
+  projectId: string,
+): Promise<HostBinding[]> {
+  return db
+    .execute<HostBinding>(
+      sql`
+    SELECT host.id AS host_id, host.display_name, (enrollment.owner_user_id IS NOT NULL) AS personal,
+      offer.revision::text AS offer_id, grant_row.revision::text AS grant_revision,
+      grant_row.binding_digest, grant_row.applied_at::text AS applied_at,
+      CASE
+        WHEN NOT ${hasActiveDeliveryLease(db, sql`host.id`)} THEN 'host_disconnected'
+        WHEN grant_row.binding_ack_generation IS DISTINCT FROM delivery.generation
+          OR grant_row.binding_ack_action IS DISTINCT FROM 'install' THEN 'binding_pending'
+        WHEN runner.id IS NULL THEN 'runner_unselected'
+        WHEN NOT runner.enabled THEN 'runner_disabled'
+        WHEN probe.expires_at IS NULL OR probe.expires_at <= statement_timestamp()
+          OR probe.checked_at < runner.updated_at THEN 'probe_pending'
+        ELSE coalesce(probe.reason, 'ready')
+      END AS runner_readiness
+    FROM execution_host_enrollments enrollment
+    JOIN execution_hosts host ON host.id = enrollment.host_id
+    JOIN projects project ON project.id = ${projectId}
+    LEFT JOIN execution_host_delivery delivery ON delivery.host_id = host.id
+    LEFT JOIN execution_host_observations observed ON observed.host_id = host.id
+    LEFT JOIN platform_runtime_settings platform ON platform.id = 'singleton'
+    LEFT JOIN platform_acp_runners runner ON runner.id = coalesce(project.default_runner_id, platform.default_runner_id)
+    LEFT JOIN execution_host_project_offers offer ON offer.host_id = host.id
+      AND offer.project_id = ${projectId} AND offer.withdrawn_at IS NULL
+    LEFT JOIN execution_host_project_grants grant_row ON grant_row.host_id = host.id
+      AND grant_row.project_id = ${projectId} AND grant_row.revoked_at IS NULL
+      AND grant_row.offer_revision IS NOT DISTINCT FROM offer.revision
+    LEFT JOIN execution_host_project_readiness probe ON probe.host_id = host.id
+      AND probe.project_id = project.id AND probe.grant_revision = grant_row.revision
+      AND probe.runner_id = runner.id AND probe.observation_id = observed.observation_id
+    LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
+    WHERE host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
+      AND (enrollment.owner_user_id IS NULL OR (offer.revision IS NOT NULL AND owner.account_status = 'active'))
+    ORDER BY host.id COLLATE "C"
+  `,
+    )
+    .then(({ rows }) => rows);
+}
+
+const defaultRunnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
+
+function bindingReadiness(row: HostBinding, state: string): ProjectDefaultRunnerReadiness | null {
+  if (state !== "applied") return null;
+  const readiness = defaultRunnerReadiness.safeParse(row.runner_readiness);
+  return readiness.success ? readiness.data : "probe_pending";
+}
+
+export function projectSource(
+  project: Pick<Project, "id" | "repoUrl" | "mainBranch" | "executionHostSourceRevision">,
+) {
+  const locator = approvedGitLocator(project.repoUrl);
+  const branch = `refs/heads/${project.mainBranch}`;
+  return {
+    repositoryId: project.id,
+    sourceRevision: project.executionHostSourceRevision.toString(),
+    locator,
+    origin: locator === null ? null : normalizePublicationOrigin(locator),
+    branch: isWorkspaceSourceRef(branch) ? branch : null,
+  };
+}
+
+export function bindingDigest(
+  project: Parameters<typeof projectSource>[0],
+  hostId: string,
+  offerId: string | null,
+): string {
+  return workspaceEvidenceDigest({
+    hostId,
+    offerId,
+    source: projectSource(project),
+  });
+}
+
+function projectBindingSettings(
+  project: Project,
+  rows: readonly HostBinding[],
+  revisions: readonly BindingRevision[],
+  displayRows: readonly HostBinding[] = [],
+) {
+  const source = projectSource(project);
+  const placement = project.executionHostAutoPlacement
+    ? { kind: "anyEligible" as const }
+    : project.defaultExecutionHostId
+    ? {
+        kind: "pinned" as const,
+        executionHostId: project.defaultExecutionHostId,
+      }
+    : { kind: "inherit" as const };
+  const preferenceRevision = String(project.executionHostPreferenceRevision);
+  const eligibilityRevision = workspaceEvidenceDigest({
+    source,
+    revisions,
+    hosts: rows.map((row) => [
+      row.host_id,
+      row.offer_id,
+      row.grant_revision,
+      row.binding_digest,
+      row.applied_at,
+    ]),
+  });
+  const bindings = displayRows.map((row) => {
+    const state = row.grant_revision === null
+        ? "offered"
+        : row.binding_digest !==
+            bindingDigest(project, row.host_id, row.offer_id)
+          ? "sourceChanged"
+          : row.applied_at
+            ? "applied"
+            : "pendingApply";
+    return {
+      hostId: row.host_id,
+      displayName: row.display_name,
+      offerId: row.offer_id,
+      repositoryId: source.repositoryId,
+      sourceRevision: source.sourceRevision,
+      grantRevision: row.grant_revision,
+      appliedAt: row.applied_at === null ? null : new Date(row.applied_at).toISOString(),
+      state,
+      defaultRunnerReadiness: bindingReadiness(row, state),
+    };
+  });
+  const sourceReason = !source.origin ? "portable_source_required" as const : !source.branch ? "invalid_source_branch" as const : null;
+  const sourceDetails = { repositoryId: source.repositoryId, sourceRevision: source.sourceRevision,
+    locator: source.origin ? source.locator : null, branch: source.branch, reason: sourceReason };
+  return {
+    body: { placement, preferenceRevision, eligibilityRevision, bindings, source: sourceDetails },
+    etag: `"${preferenceRevision}:${eligibilityRevision}"`,
+  };
+}
+
+export async function getProjectBindingSettings(
+  db: Db,
+  { projectId, actorId }: Authority,
+  url?: string,
+) {
+  return db.transaction(async (tx) => {
+    await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
+      "editSettings",
+    ]);
+    const [project] = await projectSourceQuery(tx, projectId);
+    if (!project)
+      throw settingsConflict(
+        "settings_revision_mismatch",
+        "Project host settings changed",
+      );
+    const scope = { projectId, actorId, audience: "settings" as const };
+    const after = url ? readProjectHostCursor(url, scope) : undefined;
+    const rows = await readProjectBindings(tx, projectId);
+    const eligible = after ? rows.filter(({ host_id }) => host_id > after.id) : rows;
+    const page = eligible.slice(0, projectHostPageLimit);
+    const tail = page.at(-1);
+    const directIds = await eligibleDirectHostIds(tx, project.id);
+    const directHosts = directIds.length ? await tx.select({ id: executionHosts.id, displayName: executionHosts.displayName })
+      .from(executionHosts).where(inArray(executionHosts.id, [...directIds])).orderBy(executionHosts.id) : [];
+    const pin = rows.find(({ host_id }) => host_id === project.defaultExecutionHostId);
+    const settings = projectBindingSettings(project, rows, await readBindingRevisions(tx, projectId), page);
+    return {
+      etag: settings.etag,
+      body: {
+        ...settings.body, directHosts,
+        pinnedHostLabel: pin?.display_name ?? directHosts.find(({ id }) => id === project.defaultExecutionHostId)?.displayName ?? null,
+        nextCursor: tail && eligible.length > page.length ? signProjectHostCursor(scope, { id: tail.host_id }) : null,
+        viewRevision: workspaceEvidenceDigest({ authority: settings.etag, directHosts,
+          states: rows.map(({ host_id, display_name, runner_readiness }) => [host_id, display_name, runner_readiness]) }),
+      },
+    };
+  }, { isolationLevel: "repeatable read" });
+}
+
+export type ProjectBindingSettings = Awaited<ReturnType<typeof getProjectBindingSettings>>["body"];
+
+async function setPlacement(
+  tx: Transaction,
+  project: Project,
+  hosts: readonly HostBinding[],
+  placement: z.infer<typeof projectPlacementSchema>,
+): Promise<bigint> {
+  const auto = placement.kind === "anyEligible";
+  const hostId = placement.kind === "pinned" ? placement.executionHostId : null;
+  const existingRevision = project.executionHostPreferenceRevision;
+  if (auto === project.executionHostAutoPlacement && hostId === project.defaultExecutionHostId)
+    return BigInt(existingRevision);
+  if (hostId) {
+    const grant = hosts.find((host) => host.host_id === hostId);
+    const approved = grant?.binding_digest &&
+      grant.binding_digest === bindingDigest(project, hostId, grant.offer_id);
+    if (!approved && !(await eligibleDirectHostIds(tx, project.id)).includes(hostId))
+      throw settingsConflict("host_ineligible", "Select a host approved for this project");
+  }
+  if (existingRevision === Number.MAX_SAFE_INTEGER)
+    throw settingsConflict("settings_revision_mismatch", "The project host preference revision is exhausted");
+  const revision = existingRevision + 1;
+  await tx.update(projects).set({
+    defaultExecutionHostId: hostId,
+    executionHostAutoPlacement: auto,
+    executionHostPreferenceRevision: revision,
+  }).where(eq(projects.id, project.id));
+  return BigInt(revision);
+}
+
+export async function changeProjectBinding(
+  db: Db,
+  authority: Authority,
+  ifMatch: string | null,
+  mutation: Mutation,
+): Promise<string> {
+  const { projectId, actorId } = authority;
+  if (!ifMatch || !/^"[1-9][0-9]{0,15}:[a-f0-9]{64}"$/u.test(ifMatch))
+    throw settingsConflict(
+      "settings_revision_mismatch",
+      "Use the current project host settings ETag",
+    );
+  const hostId =
+    mutation.kind === "approveBinding"
+      ? mutation.binding.hostId
+      : mutation.kind === "removeBinding" ? mutation.hostId : null;
+  const revision = await db.transaction(async (tx) => {
+    await takeSchedulerLock(tx);
+    await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
+      "editSettings",
+    ]);
+    const project = await lockProjectSource(tx, projectId);
+    if (!project)
+      throw settingsConflict(
+        "settings_revision_mismatch",
+        "Project host settings changed",
+      );
+    if (hostId)
+      await tx
+        .select({ hostId: executionHostEnrollments.hostId })
+        .from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, hostId))
+        .for("update");
+    const hosts = await readProjectBindings(tx, projectId);
+    const currentTag = projectBindingSettings(
+      project,
+      hosts,
+      await readBindingRevisions(tx, projectId),
+    ).etag;
+    if (mutation.kind === "setPolicy") {
+      assertSettingsTag(ifMatch, currentTag);
+      return setPlacement(tx, project, hosts, mutation.placement);
+    }
+    if (hostId === null) throw new Error("Missing project binding host");
+    const [previous] = await tx
+      .select()
+      .from(executionHostProjectGrants)
+      .where(
+        and(
+          eq(executionHostProjectGrants.hostId, hostId),
+          eq(executionHostProjectGrants.projectId, projectId),
+        ),
+      )
+      .orderBy(desc(executionHostProjectGrants.revision))
+      .limit(1);
+
+    if (mutation.kind === "removeBinding") {
+      if (!previous || mutation.grantRevision !== previous.revision.toString())
+        throw settingsConflict(
+          "binding_revision_mismatch",
+          "Refresh the binding revision before removing it",
+        );
+      if (previous.revokedAt) return previous.revision;
+      assertSettingsTag(ifMatch, currentTag);
+      await declareStageDHostRegistryWriter(tx);
+      await tx
+        .update(executionHostProjectGrants)
+        .set({ revokedAt: await databaseNow(tx) })
+        .where(
+          and(
+            eq(executionHostProjectGrants.hostId, hostId),
+            eq(executionHostProjectGrants.projectId, projectId),
+            eq(executionHostProjectGrants.revision, previous.revision),
+            isNull(executionHostProjectGrants.revokedAt),
+          ),
+        );
+      return previous.revision;
+    }
+
+    const host = hosts.find((candidate) => candidate.host_id === hostId);
+    if (!host || (mutation.binding.offerId ?? null) !== host.offer_id)
+      throw settingsConflict(
+        "host_offer_required",
+        "The host must be offered to this project before it can be approved",
+      );
+    const source = projectSource(project);
+    if (
+      !source.origin ||
+      !source.branch ||
+      mutation.binding.repositoryId !== source.repositoryId ||
+      mutation.binding.sourceRevision !== source.sourceRevision
+    )
+      throw settingsConflict(
+        "repo_binding_source_changed",
+        "Approve the project's current repository and source revision",
+      );
+    const digest = bindingDigest(project, hostId, host.offer_id);
+    if (previous?.revokedAt === null && previous.bindingDigest === digest)
+      return previous.revision;
+    assertSettingsTag(ifMatch, currentTag);
+    const now = await databaseNow(tx);
+    await declareStageDHostRegistryWriter(tx);
+    if (previous?.revokedAt === null)
+      await tx
+        .update(executionHostProjectGrants)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(executionHostProjectGrants.hostId, hostId),
+            eq(executionHostProjectGrants.projectId, projectId),
+            eq(executionHostProjectGrants.revision, previous.revision),
+            isNull(executionHostProjectGrants.revokedAt),
+          ),
+        );
+    const newRevision = (previous?.revision ?? 0n) + 1n;
+    await tx.insert(executionHostProjectGrants).values({
+      hostId,
+      projectId,
+      revision: newRevision,
+      approvedByUserId: actorId,
+      approvedAt: now,
+      offerRevision: host.offer_id === null ? null : BigInt(host.offer_id),
+      repositoryId: source.repositoryId,
+      sourceRevision: source.sourceRevision,
+      bindingDigest: digest,
+    });
+    return newRevision;
+  });
+  log.info(
+    {
+      hostId,
+      projectId,
+      actorId,
+      mutation: mutation.kind,
+      revision: revision.toString(),
+    },
+    "project execution host binding reconciled",
+  );
+  return revision.toString();
+}

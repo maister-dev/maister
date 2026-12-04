@@ -6,9 +6,11 @@ import type { Db } from "./db";
 import { createLocalDirectTransport } from "./transports/local-direct";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { getHostById } from "./hosts";
+import { getAssignmentById } from "./assignments";
 
 import { configuredEventStreamLagAgeMs } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 // The transport every implicit resolution uses when a caller injects none
 // (registrar, client factory, recovery). Tests that exercise production paths
@@ -29,9 +31,16 @@ export function pinnedExecutionHostTransport(endpoint: SelectedExecutionEndpoint
 
 /** Legacy and default assignments use the existing adapter, peers use their own origin. */
 export function transportForExecutionHost(
-  host: Pick<ExecutionHost, "hostKey" | "transport">,
+  host: Pick<ExecutionHost, "id" | "hostKey" | "transport">,
   defaultHostTransport: ExecutionHostTransport = defaultTransport(),
 ): ExecutionHostTransport {
+  if (host.transport.kind === "outbound") {
+    const create = applicationLifecycle()?.outboundExecutionHostTransport;
+    if (create) return create(host.id);
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The outbound supervisor has no active delivery transport", {
+      details: { reason: "host_channel_unavailable", hostKey: host.hostKey },
+    });
+  }
   if (host.transport.role !== "secondary") return defaultHostTransport;
   const peer = configuredAdditionalExecutionEndpoints().find((endpoint) => endpoint.hostKey === host.hostKey);
   if (!peer)
@@ -43,11 +52,28 @@ export function transportForExecutionHost(
 
 export async function transportForSelectedHostId(db: Db, hostId: string): Promise<ExecutionHostTransport> {
   const host = await getHostById(db, hostId);
-  if (!host || host.retiredAt || !configuredExecutionEndpointForHost(host.hostKey))
+  if (!host || host.retiredAt ||
+    (host.transport.kind === "local_direct" && !configuredExecutionEndpointForHost(host.hostKey)))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected supervisor no longer has its registered endpoint", {
       details: { reason: "host_identity_mismatch", hostId },
     });
   return transportForExecutionHost(host);
+}
+
+export async function readAssignedHostCommandReceipt(
+  db: Db,
+  assignmentId: string,
+  commandId: string,
+  defaultHostTransport: ExecutionHostTransport,
+) {
+  const assignment = await getAssignmentById(db, assignmentId);
+  const host = assignment && await getHostById(db, assignment.executionHostId);
+  if (!host)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original command assignment has no recorded supervisor", {
+      details: { reason: "host_missing", assignmentId },
+    });
+
+  return transportForExecutionHost(host, defaultHostTransport).getCommandReceipt(commandId);
 }
 
 export function setDefaultTransportForTests(

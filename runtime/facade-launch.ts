@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Resolve how to spawn the MAIster MCP facade stdio server, in priority order:
 //   1. explicit env override (split-host / custom deploy)
@@ -10,7 +11,7 @@ import path from "node:path";
 //      the workspace root
 // Returns null when nothing is runnable in this deployment; callers fail loud
 // only when the agent actually requires the facade.
-export function resolveFacadeLaunch(): {
+export function resolveFacadeLaunch(installedEntry?: URL): {
   command: string;
   args: string[];
 } | null {
@@ -22,6 +23,14 @@ export function resolveFacadeLaunch(): {
       args: process.env.MAISTER_MCP_FACADE_ARGS
         ? process.env.MAISTER_MCP_FACADE_ARGS.split(" ").filter(Boolean)
         : ["--stdio"],
+    };
+  }
+
+  if (installedEntry) {
+    if (!existsSync(installedEntry)) return null;
+    return {
+      command: process.execPath,
+      args: [fileURLToPath(installedEntry), "--stdio"],
     };
   }
 

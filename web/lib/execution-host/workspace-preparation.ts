@@ -18,6 +18,7 @@ import type { Db, ExecutionDbTransaction } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { WorkspaceInputFile } from "./workspace-inputs";
+import type { ExecutionHostRead } from "../../../runtime/execution-host-reads";
 
 import { randomUUID } from "node:crypto";
 
@@ -31,9 +32,12 @@ import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint
 import { encodeWorkspaceInputCapture } from "./workspace-input-capture";
 import { hostForAssignment } from "./resolver";
 import { lockCurrentSessionAssignment } from "./session-binding";
+import { WorkspaceEvidenceObjectSchema, WorkspaceStatusSchema } from "./workspace-prepare-schema";
 
 import { executionAssignments, runs, workspaceInputCaptures, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
+import { supervisorErrorToMaister } from "@/lib/supervisor-client";
 
 const log = pino({ name: "workspace-capture", level: process.env.LOG_LEVEL ?? "info" });
 
@@ -66,6 +70,7 @@ export async function readAddressedSharedRoot(
 }
 
 export function usesHostWorkspacePreparation(host: ExecutionHost): boolean {
+  if (host.kind === "outbound") return true;
   const protocol = host.capabilities.workspaceProtocol;
 
   return (
@@ -99,14 +104,15 @@ export async function observeSelectedWorkspaceRevision(
 export async function listAddressedWorkspaceRefs(
   repositoryId: string,
   cursor?: string,
-  transport = defaultTransport(),
+  transport?: ExecutionHostTransport,
 ): Promise<WorkspaceSourceRefPage> {
-  if (!configuredSelectedExecutionEndpoint() || !transport.listWorkspaceSourceRefs)
+  const source = transport ?? (configuredSelectedExecutionEndpoint() ? defaultTransport() : null);
+  if (!source?.listWorkspaceSourceRefs)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Selected host cannot list approved Git refs", {
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.listWorkspaceSourceRefs(repositoryId, cursor);
+  return source.listWorkspaceSourceRefs(repositoryId, cursor);
 }
 
 /** Observe the advertised tip and optionally verify a historical pin on its branch. */
@@ -114,15 +120,16 @@ export async function resolveAddressedWorkspaceRevision(
   repositoryId: string,
   branch: string,
   pinnedCommit?: string,
-  transport = defaultTransport(),
+  transport?: ExecutionHostTransport,
 ): Promise<WorkspaceRevisionObservation> {
-  if (!configuredSelectedExecutionEndpoint() || !transport.resolveWorkspaceRevision)
+  const source = transport ?? (configuredSelectedExecutionEndpoint() ? defaultTransport() : null);
+  if (!source?.resolveWorkspaceRevision)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Selected host cannot verify an approved Git revision", {
       details: { reason: "workspace_protocol_unsupported" },
     });
   const ref = branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
 
-  return transport.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
+  return source.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
 }
 
 type RetainedWorkspaceRead = Pick<
@@ -193,11 +200,57 @@ export async function lockWorkspaceCaptureSource(
   return assignment;
 }
 
+type RetainedWorkspaceTransport = Pick<
+  ExecutionHostTransport,
+  | "getWorkspaceStatus"
+  | "getWorkspaceChangeSummary"
+  | "getWorkspaceDiff"
+  | "getWorkspaceReviewFingerprint"
+  | "getWorkspaceRepositoryFiles"
+  | "getWorkspaceChangePreview"
+  | "getWorkspaceFileMedia"
+  | "captureWorkspaceAttachment"
+  | "getWorkspacePublicationTarget"
+  | "getWorkspacePullRequest"
+  | "getWorkspaceLog"
+>;
+
+function outboundWorkspaceReader(hostId: string): RetainedWorkspaceTransport {
+  async function read(request: ExecutionHostRead): Promise<unknown> {
+    const dispatch = applicationLifecycle()?.readExecutionHost;
+    if (!dispatch)
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host gateway is unavailable", {
+        details: { reason: "host_channel_unavailable", hostId },
+      });
+    const result = await dispatch(hostId, request);
+    if (result.status !== 200)
+      throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
+    return result.body;
+  }
+  return {
+    async getWorkspaceStatus(handle, generation) {
+      return WorkspaceStatusSchema.parse(await read({
+        operation: "getWorkspaceStatus", arguments: [handle, generation],
+      }));
+    },
+    async getWorkspaceDiff(handle, query) {
+      return WorkspaceEvidenceObjectSchema.parse(await read({
+        operation: "getWorkspaceDiff", arguments: [handle, query],
+      }));
+    },
+    async getWorkspaceLog(handle, query) {
+      return WorkspaceEvidenceObjectSchema.parse(await read({
+        operation: "getWorkspaceLog", arguments: [handle, query],
+      }));
+    },
+  };
+}
+
 async function resolveAddressedWorkspaceRead(
   db: Db,
   workspace: RetainedWorkspaceRead,
   transport: ExecutionHostTransport,
-): Promise<{ handle: string; generation: number; transport: ExecutionHostTransport }> {
+): Promise<{ handle: string; generation: number; transport: RetainedWorkspaceTransport }> {
   if (
     workspace.ownershipKind !== "host_owned" ||
     workspace.removedAt ||
@@ -221,6 +274,11 @@ async function resolveAddressedWorkspaceRead(
     },
     { transport },
   );
+  if (host.kind === "outbound") return {
+    handle: workspace.executionWorkspaceId,
+    generation: workspace.workspaceGeneration,
+    transport: outboundWorkspaceReader(host.id),
+  };
   if (!usesHostWorkspacePreparation(host))
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",

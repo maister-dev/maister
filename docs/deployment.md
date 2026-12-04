@@ -414,6 +414,76 @@ The proxy disables buffering on `/api/runs/` — the run-event SSE stream stalls
 behind a buffering proxy. (Caddy: `reverse_proxy 127.0.0.1:3000` with
 `flush_interval -1` for that path.)
 
+### Outbound supervisor TLS
+
+Expose `/api/execution-host/v1` on the same public HTTPS origin as Web. WebSocket Upgrade reaches the custom Web server on `/api/execution-host/v1/channel`. Keep the same origin reachable for authenticated HTTPS long polling and range transfers. Allow more than 25 seconds for an idle receive. Keep credential headers out of access logs and preserve TLS verification across both transports. The enrolled supervisor needs outbound access on port 443 and workload access to its approved Git and runner services. Its workload endpoint uses the local private socket.
+
+Keep the existing trusted-direct settings for retained direct supervisors. Drain and reconcile assignments before changing a host's configured transport. Back up PostgreSQL, enrolled connector identity, supervisor SQLite/WAL and workspace/runtime objects together. Retained Runs continue to reference their original execution host. See the [service and enrollment commands](supervisor.md#enroll-and-prepare-the-first-project-run).
+
+For a same-store conversion, drain the direct descriptor on all Web replicas.
+Wait for the execution slot, command receipts and event acknowledgements to
+settle. Stop the direct listener and start the installed private workload
+service on the same runtime store. Its account and worktree paths must retain
+access to that store and its Git configuration.
+
+```sh
+maister-supervisor prepare-conversion --instance https://maister.example.org
+```
+
+The command prints a public proof and keeps its key in the connector state.
+An instance administrator submits that proof as `directConversion` when
+[issuing an instance-owned invitation](api/web.openapi.yaml). Redeem it through
+the normal enrollment command on the same machine. The row retains its ID,
+workspace addresses and event stream. Remove the old direct descriptor after
+verification. Approve each required project in its settings, then resume the
+converted host from the admin inventory.
+
+#### Qualify the outbound path
+
+1. Record the Web revision and process start time. Bring up the candidate supervisors from verified artifacts and record each reported build, backend, environment and service account. Keep the supervisor listener private and confirm that incoming connections from outside the machine are blocked.
+2. Queue project work before enrolling the additional host. Approve only the intended project and verify that a free eligible slot starts the queued Run. Keep existing trusted-direct registrations during coexistence.
+3. Block WebSocket Upgrade at the TLS proxy and keep authenticated HTTPS working. Verify that the inventory reports the observed refusal and that the same host can receive work and human input over polling. Restore Upgrade and verify a single return to WSS after cooldown. Record the original host, assignment epoch, command ID, committed receipt, projected result and retained diff or object digest across the handover.
+4. In the production proxy lane, use at least 50 samples per operation and mode with RTT at most 100 ms. The target for idle dispatch is 2 seconds p95. While an 8 MiB range or full event batch is active, input and cancellation acceptance target 2 seconds p95 and 5 seconds maximum. Record separately when the child process stops and when HTTPS delivery becomes available after Upgrade refusal.
+5. Use three distinct execution machines and independent network paths for physical acceptance. Record TLS behavior, time, queue transition, slot counts and per-machine execution evidence with the same candidate build. Use a disposable approved private repository and a supported authenticated runner. Keep redacted evidence with the release. Local and container qualification cover their own topologies.
+
+The schema v3 evidence directory contains `evidence.json`, signed supervisor
+archives and checksum sidecars in `artifacts/`, source transcripts and a
+`report.json` for each scenario and transport. Each report matches an observed
+request, successful Run, assignment, native command receipt and projected
+result. Build Web from a clean candidate checkout with
+`MAISTER_STAGE_D_BUILD=1 pnpm --filter maister-web build` so the Next.js build ID
+identifies its exact source revision. Keep that build in place throughout the
+qualification run. Mixed-version qualification records a successful Run on the
+compatible pre-upgrade supervisor and a checkpoint queued under the narrower
+profile. It correlates successful recovery to the same Run, host, assignment,
+epoch and command using the native terminal receipt. It also records protocol
+and revoked-credential refusals. The operator's physical transcript records each machine's
+host and store identity, network observations, adapter execution and timings.
+Sign the physical envelope bytes with the authorized operator's Ed25519 key.
+Use `--archived-v2` with the original candidate and attempt to inspect a v2
+receipt under its historical criteria.
+
+Use the independently verified repository and workflow run ID when validating
+a hosted artifact. Verify the workflow's candidate SHA and attempt before
+trusting its archive verification key. Use the same candidate and attempt in
+both qualification commands.
+
+```sh
+node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
+  --topology productionProxy --verification-key "$RELEASE_VERIFICATION_KEY" \
+  --repository "$QUALIFICATION_REPOSITORY" --run-id "$QUALIFICATION_RUN_ID"
+node scripts/stage-d-qualification.mjs "$STAGE_D_PHYSICAL_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
+  --topology physical --verification-key "$RELEASE_VERIFICATION_KEY" --operator-key "$OPERATOR_VERIFICATION_KEY"
+```
+
+For rollback, run Web with `MAISTER_UPGRADE_MAINTENANCE=1` to pause new enrollment
+and Run admission while retaining host reconciliation and authorized reads.
+The compatible build must recognize the applied journal and retain the current
+writer capability. Returning to a pre-migration binary requires a quiesced
+restore of the corresponding PostgreSQL, supervisor state and workspace
+snapshot together. Record the exact candidate and topology in the
+[acceptance matrix](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
+
 ## 9. Firewall
 
 ```bash

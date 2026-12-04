@@ -64,6 +64,85 @@ The architectural decision and its trade-offs live in
 (package versions, cross-process resume cost) live in
 root `CLAUDE.md` §ACP Spike Findings (historical doc removed).
 
+## Versioned supervisor artifacts
+
+Build on the target OS and architecture with the workspace's supported Node runtime, locked dependencies and a C compiler. Check out the reviewed `supervisor-v<semver>` tag. The packaging command derives the release and full commit from that tag and requires a clean checkout at the same commit.
+
+```sh
+pnpm --filter @maister/supervisor package:release \
+  --tag "$SUPERVISOR_RELEASE_TAG" \
+  --output-dir "$SUPERVISOR_RELEASE_DIR" --signing-key-file "$SUPERVISOR_SIGNING_KEY_FILE"
+```
+
+The packaging command writes the archive, SHA-256 checksum and Ed25519 signature into a directory named for the build ID. CI qualification builds can supply `--release` and `--revision` explicitly. Publication remains an operator step. Verify the signature of the checksum with the separately trusted release key, then compare the checksum with the downloaded archive before extraction. The tree contains the Node entry point, its MCP stdio façade and their runtime dependencies. From any working directory, run `node /path/to/install/supervisor/dist/main.js --release-info` to read the embedded release, build ID, source revision, target and execution backend. During a normal installed launch, the supervisor uses the embedded release as its existing HTTP API version.
+
+Package a supervisor-only OCI image from the signed Linux archive. Select a Buildx builder that supports the OCI exporter with `BUILDX_BUILDER`.
+
+```sh
+pnpm --filter @maister/supervisor package:release-oci \
+  --archive "$SUPERVISOR_ARCHIVE" --verification-key "$SUPERVISOR_VERIFICATION_KEY_FILE" \
+  --signing-key-file "$SUPERVISOR_SIGNING_KEY_FILE" --output-dir "$SUPERVISOR_OCI_RELEASE_DIR"
+```
+
+The [release Dockerfile](../deploy/maister-supervisor.release.Dockerfile) verifies the archive signature, digest and platform before installing it. The command produces an OCI tar and a signed `oci-release.json` with its image digest, tar checksum, originating archive checksum and embedded build. Verify the receipt with the trusted release key and compare the tar checksum before importing. Confirm the registry digest against the receipt before offering it for installation. The supervisor runtime root is `/var/lib/maister`.
+
+On a systemd host, configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in `/etc/maister-supervisor/connector.env` as `NAME=value` lines. The connector unit and enrollment launcher use that configuration under the connector account. Use file mode `0600` for a proxy URL containing credentials. The CA bundle must be readable by the connector account.
+
+To upgrade a systemd installation, pause admission and confirm that the workload has finished or been safely parked. Stop the services with `maister-supervisor service stop`, then run the existing install command with `--upgrade` and the new signed candidate. The installer refuses to replace a build while any of its units are active and switches the `current` link atomically. Start the services, verify the observed build and resume admission. The workload store and connector state directories stay in place.
+
+### Enroll and prepare the first project Run
+
+1. In **Settings → Execution hosts**, issue an invitation for this instance. Copy the installation and enrollment commands and transfer the short-lived invitation to the operator through a restricted credential file. For a clean systemd host, supply the signed build for its architecture, the independently trusted verification key, and the trusted installer. Supply the approved build UUID through `--build-id` to check it during installation.
+2. Run the command against the installed service. It reads the invitation from stdin and establishes a durable credential. The runtime service and connector have separate identities and storage. The connector opens outbound TLS on port 443. Let the proxy pass WebSocket Upgrade and ordinary authenticated HTTPS.
+3. Check the host's software build, execution backend, daemon environment, active transport and slots in the inventory. A certificate, credential or protocol refusal requires correction. If the proxy returns an observed Upgrade refusal while authenticated HTTPS works, the connector uses HTTPS polling and later probes for WSS after its cooldown.
+4. For a personal host, offer the project from **Settings → Personal execution hosts**. A project administrator approves the repository binding in the project’s **Settings → Execution hosts**. Configure Git credentials and the runner's sign-in under the workload account. The approval identifies the source and its revision. The workload service resolves it with its own Git configuration.
+5. Choose **Any eligible supervisor** as the project default or pin a granted supervisor. A queued request can wait for source verification and then for a slot. The displayed assigned host owns the Run and its retained workspace across reconnects.
+
+Run the named runner smoke under the workload service account with the same
+working environment, adapter and credential references as the service. Supply
+the approved `runner` launch descriptor with `permissionPolicy` set to
+`default`. The check sends one bounded model request and records the matching
+profile digest after a successful reply. The connector learns the proof through
+supervisor diagnostics while credentials and response text stay local.
+A failed named check removes that runner's proof. Other runners using the
+adapter keep their own proof, and adapter compatibility retains its own check.
+
+```sh
+node "$MAISTER_SUPERVISOR_RELEASE/supervisor/dist/smoke-acp-adapter.mjs" \
+  --runner /path/to/approved-runner.json \
+  --cache "$MAISTER_RUNTIME_ROOT/adapter-smoke-cache.json" codex
+```
+
+Repeat the check after changing the runner profile or when project readiness
+asks for current evidence. Replace `codex` with the adapter in that descriptor.
+
+Use drain before planned maintenance. Revoke when the host should lose access. Retained commands and artifacts still carry their original ownership evidence. See [enrollment](system-analytics/execution-host-enrollment.md), [placement](system-analytics/execution-host-placement.md) and the [Stage D qualification record](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
+
+### Enrolled supervisor in Compose
+
+Set `MAISTER_SUPERVISOR_IMAGE` to the verified supervisor image reference pinned by digest. Run these commands from the MAIster release tools directory with the [enrolled Compose file](../deploy/compose.enrolled-supervisor.yml).
+
+```sh
+docker compose -f deploy/compose.enrolled-supervisor.yml up -d --wait workload
+docker compose -f deploy/compose.enrolled-supervisor.yml run --rm -T connector \
+  --connector-cli enroll --instance https://maister.example.org --invitation-stdin --slots 1 \
+  < /run/secrets/maister-invitation
+docker compose -f deploy/compose.enrolled-supervisor.yml up -d
+docker compose -f deploy/compose.enrolled-supervisor.yml run --rm -T connector --connector-cli status
+```
+
+The connector and workload have separate persistent volumes and share the connector-owned Unix socket. The connector alone mounts its credential volume. The workload UID receives the listening descriptor during activation and drops its startup capabilities before Node runs. Configure Git and agent credentials under the workload account through its private volume. Keep the Compose project name and all volumes when replacing the containers to preserve the enrolled identity. The definition publishes no supervisor port.
+
+### Enrolled supervisor on macOS
+
+Set up a system LaunchDaemon for each service so it can run before interactive login. Verify the native signed archive and extract it to a root-owned versioned directory. Configure both jobs to use that directory through a root-owned `current` symlink. Provision distinct local service accounts and private state directories owned by their respective accounts. The absolute Node executable and every containing directory must be readable and traversable by both accounts.
+
+- The workload job starts as root. Its wrapper creates a root-owned mode `0755` socket directory under `/private/var/run` on each boot, then uses `exec current/runtime/maister-workload-bootstrap SOCKET CONNECTOR_UID WORKLOAD_UID WORKLOAD_GID NODE current/supervisor/dist/main.js` with absolute paths. Set its `WorkingDirectory`, `HOME` and `MAISTER_RUNTIME_ROOT` to the persistent workload state directory.
+- The connector job uses `UserName` for the connector account and starts `NODE --use-system-ca --use-env-proxy current/supervisor/dist/main.js --connector`. Set `WorkingDirectory` and `HOME` to the connector state directory, `MAISTER_CONNECTOR_STATE_DIRECTORY` to the same directory, and `MAISTER_WORKLOAD_SOCKET` to the workload job's socket path. Use `RunAtLoad` and `KeepAlive` with `SuccessfulExit` set to false on both jobs.
+- Bootstrap the workload job with `launchctl bootstrap system` first. While it owns the socket, run the connector entry point as the connector account with the same environment and `--connector-cli enroll --instance https://maister.example.org --invitation-stdin --slots 1`. Redirect the invitation from a protected file on stdin. Bootstrap the connector job after enrollment.
+
+Configure the adapter's native sign-in and Git access under the workload account. The helper binds the socket for the connector account, passes it to the workload process and switches to the workload UID and GID before starting Node.
+
 ## HTTP API
 
 All routes return `application/json`. Error responses match

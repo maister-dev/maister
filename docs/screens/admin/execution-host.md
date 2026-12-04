@@ -4,7 +4,8 @@
 - **Route:** `/admin/execution-host`.
 - **Status:** Implemented (P0-7, 2026-09-22).
 - **Source:** `web/app/(app)/admin/execution-host/page.tsx`,
-  `web/components/admin/execution-host-status.tsx`, *(Implemented — ADR-233)*
+  `web/components/admin/execution-host-status.tsx`,
+  `web/components/admin/execution-host-invitation.tsx`,
   `web/components/admin/execution-host-active-slots.tsx`.
 - **Behavior:** [`../../system-analytics/execution-hosts.md`](../../system-analytics/execution-hosts.md),
   [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs).
@@ -30,9 +31,9 @@ the route can stream, and `requireGlobalRole("admin")` rechecks the same policy
 before the detailed collector. A global admin receives the page. An
 authenticated member/viewer, including a live-demoted prior admin session,
 receives literal HTTP 403 with no diagnostic payload. Anonymous access keeps
-the existing login boundary. The admin left rail and the admin form of the
-platform-status pill link here; non-admins receive only the coarse health-only
-lag decoration.
+the existing login boundary. Settings → Execution hosts, the admin left rail
+and the admin form of the platform-status pill link here. Other signed-in
+users receive the coarse health-only lag decoration.
 
 The scheduler panel links to `/admin/scheduler`; non-private run rows link to
 authorized run details (`title: null`, `href: null`, `canOpen: false` for
@@ -42,9 +43,22 @@ for global admins (`POST /api/admin/execution-host/slots/{runId}/stop`).
 Successful stops return `{ ok, runId, runStatus, supervisorStopped }` with
 only operational fields.
 
+The instance invitation form uses the [admin invitation API](../../api/execution-host-channel.openapi.yaml).
+The issue response supplies a one-time token. The form gives the operator a
+headless enrollment command that reads that token from standard input and
+starts the installed service. Cancellation sends the original invitation
+revision in `If-Match`.
+
+The host inventory shows 20 rows by default with first/next navigation. The page cursor is tied to the active administrator. The inventory stream sends revision pointers. The browser refreshes the authorized page on change and removes the inventory when it receives a scope reset. Drain and resume compare the displayed enrollment revision. Revocation confirmation names the host label and host key before sending the revision-checked request.
+
 ## Layout
 
-1. Host row: readiness/reason, key, boot, last seen, version and capabilities.
+1. The host row shows its readiness, key, boot, last contact and version.
+   Enrolled rows include connection state, the negotiated transport and any
+   observed Upgrade refusal, occupied and total slots, build, backend, daemon
+   and workload environments, and protocol versions. An offline row retains its
+   last transport and dated metadata observation. These fields describe a host
+   connection and its capabilities. Repository and runner readiness are separate.
 2. Stream row: state, manager watermarks, host head/unACKed/age/pressure,
    subscriber pauses and closes by reason (disconnect/protocol/floor/shutdown;
    "unavailable" when the host does not report them — Implemented, ADR-167

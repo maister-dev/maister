@@ -3,6 +3,7 @@ import type { RuntimeLimits } from "../../runtime-limits";
 // execution-host state store (temp dir) with a fake ACP adapter fixture.
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
+import { registerWorkloadProjectBindings } from "../../workload-project-bindings";
 import type { CommandEnvelope, CommandKind } from "../../types";
 import type { RuntimeEventSubscribers } from "../../runtime-event-subscribers";
 import type { DispatchStandRestart } from "../../stand-operations/contracts";
@@ -92,6 +93,7 @@ export type BootHostOptions = {
   producerPauseMaxMs?: number;
   logger?: Logger;
   hostState?: HostState;
+  enrolledWorkload?: true;
   runtimeEventSubscribers?: RuntimeEventSubscribers;
   // Full override (a custom spawn function without a binary override); wins
   // over `fixture` / `fixtureArgs`.
@@ -143,6 +145,9 @@ export async function bootHost(
     producerPauseMaxMs: opts.producerPauseMaxMs,
     spawnOverrides,
     hostState,
+    workspaceSources: opts.enrolledWorkload
+      ? registerWorkloadProjectBindings(app, hostState)
+      : undefined,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,
     dispatchStandRestart: opts.dispatchStandRestart,

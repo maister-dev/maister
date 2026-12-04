@@ -1,4 +1,5 @@
 import type { ImmutableObjectReference } from "../../runtime/command-evidence";
+import type { ServerResponse } from "node:http";
 import type { ReceiptAdmission } from "./outbox-budget";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
@@ -30,7 +31,10 @@ import { readSharedMediaProfiles } from "../../runtime/media-storage-profile";
 import { MAX_SHARED_MEDIA_BYTES, s3MediaStore, SharedMediaError } from "../../runtime/s3-media-store";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
+import {
+  EXECUTION_HOST_KEY_HEADER,
+  WORKLOAD_WEB_ORIGIN_HEADER,
+} from "../../runtime/execution-host-address";
 import {
   isMcpDistribution,
   type McpPreparationRequest,
@@ -100,6 +104,7 @@ import {
   WorkspaceRepositoryId,
   WorkspaceSourceQuery,
 } from "./workspace-source";
+import type { WorkspaceSources } from "./workspace-source";
 import { verifyWorkspaceSourcePin } from "./prepare-owned-workspace";
 import { registerWorkspacePreparation } from "./workspace-prepare-api";
 import { registerLivePreviewApi } from "./live-preview-api";
@@ -262,6 +267,8 @@ export type RegisterRoutesOptions = {
   registry: SessionRegistry;
   logger: Logger;
   runtimeRoot: string;
+  softwareRelease?: string;
+  workspaceSources?: WorkspaceSources;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
   steerTimeoutMs?: number;
@@ -486,6 +493,27 @@ function parseRuntimeEventCursor(
   return parsed.data;
 }
 
+async function waitForRuntimeEventAppend(
+  hostState: HostState,
+  streamId: string,
+  response: ServerResponse,
+): Promise<void> {
+  if (response.destroyed) return;
+  await new Promise<void>((resolve) => {
+    const stop = (): void => {
+      clearTimeout(deadline);
+      unsubscribe();
+      response.off("close", stop);
+      resolve();
+    };
+    const unsubscribe = hostState.subscribeRuntimeEvents((event) => {
+      if (event.streamId === streamId) stop();
+    });
+    const deadline = setTimeout(stop, 2_000);
+    response.once("close", stop);
+  });
+}
+
 async function findExecutablePath(binary: string): Promise<string | null> {
   const pathEntries = (process.env.PATH ?? "")
     .split(delimiter)
@@ -678,6 +706,7 @@ async function computeSupervisorDiagnostics(
   runtimeRoot: string,
   logger: Logger,
   startedAt: number,
+  softwareRelease: string,
 ): Promise<SupervisorDiagnosticsResponse> {
   const smokeCache = await readAdapterSmokeCache(
     adapterSmokeCachePath(runtimeRoot),
@@ -685,7 +714,7 @@ async function computeSupervisorDiagnostics(
 
   return {
     status: "ready",
-    version: SUPERVISOR_VERSION,
+    version: softwareRelease,
     checkedAt: new Date(startedAt).toISOString(),
     adapters: await Promise.all(
       listAdapterRuntimes().map((runtime) =>
@@ -720,6 +749,7 @@ async function smokeCacheVersion(
 
 export function registerRoutes(opts: RegisterRoutesOptions): void {
   const { app, registry, logger, runtimeRoot } = opts;
+  const softwareRelease = opts.softwareRelease ?? SUPERVISOR_VERSION;
   const killGraceMs = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const steerTimeoutMs = opts.steerTimeoutMs ?? STEER_ACP_TIMEOUT_MS;
   const producerPauseMaxMs = opts.producerPauseMaxMs ?? PRODUCER_PAUSE_MAX_MS;
@@ -2085,7 +2115,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         bootId: hostState.bootId,
         protocolVersion: EXECUTION_HOST_PROTOCOL_VERSION,
       },
-      version: SUPERVISOR_VERSION,
+      version: softwareRelease,
       uptimeMs: Math.max(0, Date.now() - SUPERVISOR_STARTED_AT_MS),
       checkedAt: new Date().toISOString(),
       sessions: countSessionsByStatus(registry.list()),
@@ -2115,7 +2145,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     });
   });
 
-  const workspaceSources = configuredWorkspaceSources();
+  const workspaceSources: WorkspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
   registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
     app, state: hostState, registry: workspaces, objects: runtimeObjects, events: runtimeEvents, runtimeRoot,
@@ -2141,6 +2171,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     return reply.status(200).send(await listWorkspaceSourceRefs(source, {
       repositoryId: repository.data,
       hostKey: hostState.hostKey,
+      bindingRevision: workspaceSources.revision?.(repository.data),
       cursor: query.data.cursor,
     }));
   });
@@ -2594,6 +2625,40 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     );
   });
 
+  app.get("/runtime-events/page", async (req, reply) => {
+    if (req.raw.socket.remoteAddress !== undefined) {
+      reply.status(404).send();
+      return;
+    }
+    const cursor = z.strictObject({
+      streamId: z.guid().optional(),
+      afterSequence: RuntimeEventSequenceSchema.optional(),
+    }).safeParse(req.query);
+    if (!cursor.success)
+      throw new SupervisorError("PRECONDITION", "Invalid runtime event page cursor", {
+        details: { reason: "invalid_event_sequence" },
+      });
+    const streamId = hostState.getRuntimeEventStreamId();
+    if (cursor.data.streamId && cursor.data.streamId !== streamId)
+      throw new SupervisorError("PRECONDITION", "Runtime event page names a different stream", {
+        details: { reason: "stream_identity_conflict" },
+      });
+    const afterSequence = cursor.data.afterSequence ?? null;
+    try {
+      let page = hostState.runtimeEventsAfter(streamId, afterSequence);
+      // Both the empty read and subscription run synchronously on the store's
+      // writer process. After wake, read the authoritative SQLite page again.
+      if (page.length === 0) {
+        await waitForRuntimeEventAppend(hostState, streamId, reply.raw);
+        if (reply.raw.destroyed) return reply;
+        page = hostState.runtimeEventsAfter(streamId, afterSequence);
+      }
+      return { streamId, events: page.map((row) => row.envelope) };
+    } catch (error) {
+      throw runtimeEventSupervisorError(error);
+    }
+  });
+
   // ADR-167 D5 amendment: the same retained envelopes the SSE replay serves,
   // as one bounded JSON page. No command filter — contiguity and source
   // binding are only provable over the whole range — and no ACK or prune.
@@ -2717,7 +2782,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       DIAGNOSTICS_STALE_WHILE_REVALIDATE_MS,
     now: Date.now,
     compute: (startedAt) =>
-      computeSupervisorDiagnostics(runtimeRoot, logger, startedAt),
+      computeSupervisorDiagnostics(runtimeRoot, logger, startedAt, softwareRelease),
     sourceVersion: () => smokeCacheVersion(runtimeRoot, logger),
     logger: logger.child({ component: "diagnostics.cache" }),
   });
@@ -3195,8 +3260,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               workspace.readOnlyCheckout || workspace.contextMounts?.length ||
               request.hooksConfig?.pathGuard),
           }) : undefined;
+          const workloadOrigin = req.headers[WORKLOAD_WEB_ORIGIN_HEADER];
           const workspaceMcpServers = workspaceSessionMcpServers(
-            hostState, request.executionWorkspaceId, request.mcpServers,
+            hostState,
+            request.executionWorkspaceId,
+            request.mcpServers,
+            opts.workspaceSources
+              ? (typeof workloadOrigin === "string" ? workloadOrigin : "")
+              : undefined,
           );
           const sessionId = randomUUID();
           const outputPaths: Partial<

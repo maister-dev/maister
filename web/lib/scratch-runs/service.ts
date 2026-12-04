@@ -71,6 +71,13 @@ import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
 import { hostForSelection } from "@/lib/execution-host/resolver";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import {
+  assertInteractiveProjectPlacement,
+  interactiveProjectPlacementPolicy,
+  prepareInteractiveProjectPlacement,
+  selectInteractiveProjectHost,
+} from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { assertProjectExecutionHost } from "@/lib/execution-host/project-preference";
 import {
@@ -101,6 +108,7 @@ import {
   resolveRunner,
   type RunnerCatalogEntry,
 } from "@/lib/acp-runners/resolve";
+import { loadAddressedRunnerCatalog, loadRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
@@ -665,7 +673,8 @@ function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
 async function resolveScratchRunner(
   db: Db,
   body: ScratchLaunchInput,
-  project: any,
+  project: typeof projects.$inferSelect,
+  runners: readonly RunnerCatalogEntry[],
 ): Promise<ScratchResolvedRunner> {
   const runtimeRows = await db
     .select()
@@ -680,7 +689,6 @@ async function resolveScratchRunner(
     );
   }
 
-  const runnerRows = await db.select().from(platformAcpRunners);
   const resolution = resolveRunner({
     launchOverrideRunnerId: body.runnerId,
     step: { runnerId: null },
@@ -688,7 +696,7 @@ async function resolveScratchRunner(
     platformFlow: { defaultRunnerId: null },
     project: { defaultRunnerId: project.defaultRunnerId },
     platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
-    runners: runnerRows.map(runnerCatalogEntry),
+    runners,
   });
 
   return {
@@ -1377,10 +1385,12 @@ export async function* launchScratchRunStaged(
       })
     : null;
 
+  const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
   const { executor, resolution: runnerResolution } = await resolveScratchRunner(
     db,
     args.body,
     project,
+    await (placementPolicy ? loadAddressedRunnerCatalog(db) : loadRunnerCatalog(db)),
   );
 
   await validateLinkedTask(db, args.body.linkedTaskId, project.id);
@@ -1409,22 +1419,21 @@ export async function* launchScratchRunStaged(
     reasoningEffort: policy.reasoningEffort,
     catalog,
   });
-  // ADR-166: the launch places the run on the local execution host; an
-  // unavailable host refuses the launch before any row or worktree exists.
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
-  const placementHost = project.defaultExecutionHostId
-    ? await hostForSelection(db, project.defaultExecutionHostId, {
-        transport: hosts.transport,
-      })
+  const runnerIds = [runnerResolution.runnerId];
+  let candidate = placementPolicy
+    ? await prepareInteractiveProjectPlacement(db, project, runnerIds, placementPolicy)
+    : null;
+  const selectedHostId = candidate?.hostId ?? project.defaultExecutionHostId;
+  let placementHost = selectedHostId
+    ? await hostForSelection(db, selectedHostId, { transport: hosts.transport })
     : await localHost({
         db,
         transport: hosts.transport,
         force: configuredSelectedExecutionEndpoint() !== null,
       });
-
-  assertProjectExecutionHost(project, placementHost);
+  if (!candidate) assertProjectExecutionHost(project, placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
-  const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
 
   await assertScratchCapacityAvailable({ db });
 
@@ -1435,12 +1444,11 @@ export async function* launchScratchRunStaged(
     runId,
     visibility: effectiveVisibility,
   });
+  const observeBase = (host: typeof placementHost) => observeSelectedWorkspaceRevision(
+    project.id, args.body.baseBranch, transportForExecutionHost(host, hosts.transport),
+  );
   const baseCommit = hostPreparesWorkspace
-    ? await observeSelectedWorkspaceRevision(
-        project.id,
-        args.body.baseBranch,
-        transportForExecutionHost(placementHost, hosts.transport),
-      )
+    ? await observeBase(placementHost)
     : await resolveVisibleProjectBase(
         {
           db,
@@ -1536,6 +1544,12 @@ export async function* launchScratchRunStaged(
           );
       }
       await assertScratchCapacityAvailableInTransaction(tx);
+      if (candidate && placementPolicy) {
+        if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun"])))
+          throw new MaisterError("UNAUTHORIZED", "Project launch authority changed");
+        await assertInteractiveProjectPlacement(tx, project, runnerIds, candidate, placementPolicy);
+      }
+
       resolvedBrainContext = await resolveLaunchBrainContext(tx, {
         projectId: project.id,
       });
@@ -1543,7 +1557,7 @@ export async function* launchScratchRunStaged(
       await tx.insert(runs).values({
         id: runId,
         runKind: "scratch",
-        executionDataPlaneMode,
+        executionDataPlaneMode: executionDataPlaneModeForHost(placementHost),
         taskId: null,
         projectId: project.id,
         brainContext: resolvedBrainContext,
@@ -1604,6 +1618,10 @@ export async function* launchScratchRunStaged(
         reason: "launch",
         host: placementHost,
       });
+      if (candidate) {
+        const reason = await reserveRunHostCapacity(tx, runId);
+        if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this scratch Run", { details: { reason } });
+      }
 
       if (localMaterialization) {
         await tx.insert(workspaces).values({
@@ -1696,8 +1714,27 @@ export async function* launchScratchRunStaged(
         "Selected supervisor preparation requires staged workspace attachments",
         { details: { reason: "workspace_protocol_unsupported" } },
       );
-    opts.signal?.throwIfAborted();
-    const reservation = await persistScratchRun(null);
+    const reserveAddressedScratch = async () => {
+      for (let attempt = 1; ; attempt++) {
+        opts.signal?.throwIfAborted();
+        try {
+          return await persistScratchRun(null);
+        } catch (error) {
+          if (placementPolicy?.kind !== "anyEligible" || attempt === 3 ||
+            !isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE" ||
+            !["launch_execution_host_capacity", "launch_execution_host_unavailable", "launch_execution_host_draining",
+              "host_pressured", "launch_runner_readiness_required", "project_binding_required",
+              "host_transport_operations_unavailable"].includes(String(error.details?.reason))) throw error;
+        }
+        candidate = await selectInteractiveProjectHost(db, project.id, runnerIds, placementPolicy);
+        placementHost = await hostForSelection(db, candidate.hostId, { transport: hosts.transport });
+        if (await observeBase(placementHost) !== baseCommit)
+          throw new MaisterError("CONFLICT", "The other supervisor observed a different Scratch base commit", {
+            details: { reason: "launch_workspace_changed" },
+          });
+      }
+    };
+    const reservation = await reserveAddressedScratch();
 
     if (typeof reservation !== "string") return reservation;
 

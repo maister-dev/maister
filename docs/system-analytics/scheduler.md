@@ -1,5 +1,7 @@
 # Scheduler service domain
 
+The [Stage D extension](execution-host-placement.md) defines the outbound execution-host contract.
+
 ## Purpose
 
 This domain (**Implemented**) covers MAIster's unified background clock: a
@@ -688,6 +690,8 @@ See [the governing contract](waits.md).
 
 ## Linked artifacts
 
+- [Stage D placement](execution-host-placement.md) describes the ordinary task reservation while source is pending, the provisional host debit, and its transfer to the Run assignment under the scheduler lock. Global Flow and agent limits still apply to the placement transaction.
+
 - Spec: [`../../.ai-factory/specs/feature-m24-scheduler-service.md`](../../.ai-factory/specs/feature-m24-scheduler-service.md).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml).
 - DB: [`../database-schema.md`](../database-schema.md),
@@ -720,8 +724,17 @@ See [the governing contract](waits.md).
 ## Permanent execution host loss
 
 Temporary unavailability keeps Run capacity and workspace ownership on the
-same supervisor. An active global administrator may record permanent
-isolation against the stable host key and last observed boot ID. The
+same supervisor. A queued first dispatch that already has an outbound owner
+requires that owner's active delivery lease. The scheduler can advance later
+eligible requests while the earlier dispatch waits, including installations
+with no configured direct-host capacity. A bound request whose Run has settled
+leaves the first-dispatch queue, including a Run stopped during preparation.
+An addressed cancellation with canonical quiescence evidence frees the original
+slot when it matches the workload, host, assignment, epoch and workspace
+generation. The original receipt remains available for reconciliation.
+
+An active global administrator may
+record permanent isolation against the stable host key and last observed boot ID. The
 transaction retires the host, holds unbound launch intents pinned to it and
 abandons its affected Runs. Their platform slots become available for fresh
 work. Original assignments and retained effects remain audit evidence.

@@ -5,6 +5,8 @@ import { getTranslations } from "next-intl/server";
 import { forbidden } from "next/navigation";
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
+import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
+import { ExecutionHostInventoryLive } from "@/components/admin/execution-host-inventory-live";
 import { isMaisterError } from "@/lib/errors";
 import { requireAdminExecutionHostStatus } from "@/lib/execution-host/admin-status";
 
@@ -49,10 +51,33 @@ export default async function AdminExecutionHostPage({
         </div>
       </header>
 
+      <ExecutionHostInventoryLive initialRevision={status.hostInventoryRevision}>
+      <ExecutionHostInvitation
+        copy={{
+          title: t("invitation.title"),
+          hostLabel: t("invitation.hostLabel"),
+          ownerId: t("invitation.ownerId"),
+          generate: t("invitation.generate"),
+          cancel: t("invitation.cancel"),
+          expiresAt: t("invitation.expiresAt"),
+          token: t("invitation.token"),
+          command: t("invitation.command"),
+          instructions: t("invitation.instructions"),
+          installation: t("invitation.installation"),
+          releaseBuild: t("invitation.releaseBuild"),
+          releaseInstructions: t("invitation.releaseInstructions"),
+          refused: t("invitation.refused"),
+          conflict: t("invitation.conflict"),
+          failed: t("invitation.failed"),
+          expired: t("invitation.expired"),
+          cancelled: t("invitation.cancelled"),
+        }}
+      />
       <ExecutionHostStatus
         poisonCursor={status.poisonCursor ?? undefined}
         status={status}
       />
+      </ExecutionHostInventoryLive>
     </div>
   );
 }

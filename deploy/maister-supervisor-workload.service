@@ -1,0 +1,27 @@
+[Unit]
+Description=MAIster enrolled supervisor host-process backend
+Requires=maister-supervisor-workload.socket
+After=maister-supervisor-workload.socket
+
+[Service]
+Type=exec
+User=maister-workload
+Group=maister-workload
+Sockets=maister-supervisor-workload.socket
+StateDirectory=maister-supervisor-workload
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/maister-supervisor-workload
+Environment=NODE_ENV=production
+Environment=HOME=/var/lib/maister-supervisor-workload
+Environment=MAISTER_RUNTIME_ROOT=/var/lib/maister-supervisor-workload
+Environment=PATH=/opt/maister-supervisor/current/supervisor/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/maister-supervisor/workload.env
+ExecStart=/usr/bin/env node /opt/maister-supervisor/current/supervisor/dist/main.js --workload-socket
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=30

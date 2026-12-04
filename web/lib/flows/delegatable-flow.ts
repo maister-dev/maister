@@ -12,7 +12,7 @@ import { hasReadyPlatformRunner } from "@/lib/acp-runners/ready-runner";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import {
   describeFlowLaunchabilityRefusal,
   evaluateFlowLaunchability,
@@ -163,7 +163,7 @@ export async function resolveDelegatableFlow(
     : [];
   const revision = revisionRows[0];
 
-  const verdict = evaluateFlowLaunchability(flow, revision ?? null, projectFlowSetupOwner(projectId));
+  const verdict = evaluateFlowLaunchability(flow, revision ?? null, await readProjectFlowSetupOwner(db, projectId));
 
   if (!verdict.ok) {
     refuse(

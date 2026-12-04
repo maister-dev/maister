@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { BoardLaunchDialogs, LaunchPopover } from "@/components/board/launch-popover";
 import { TaskLaunchHoldControl } from "@/components/board/task-launch-hold-control";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 
 const { router } = vi.hoisted(() => ({
   router: { refresh: vi.fn(), push: vi.fn() },
@@ -405,16 +406,23 @@ it("shows the actual supervisor after the launch card moves to another board col
   expect(document.activeElement).toBe(document.querySelector("[data-board]"));
 });
 
-it("uses the dedicated intentional concurrent launch operation rather than a bypass flag", async () => {
+it.each(["legacy", "pinned"] as const)("uses the dedicated concurrent operation with %s admission", async (profile) => {
+  const placement = { kind: "pinned", executionHostId: "enrolled-supervisor" };
+  const pending = {
+    schemaVersion: 2, requestId: "forced-request", stateVersion: 1, kind: "pendingSource",
+    requestedAt: "2026-11-03T09:00:00.000Z", deadline: "2026-11-03T09:10:00.000Z",
+    requestedRef: "refs/heads/main", reason: "waiting_for_source_verification", placement,
+  };
   const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url.startsWith("/api/runs/launch-options?"))
       return Response.json({
         ...options,
         activeLaunch: { ...receipt, intentId: "ordinary-request" },
+        ...(profile === "pinned" ? { placementV2: placement, enrolledChoices: [{ id: placement.executionHostId, displayName: "Build supervisor" }] } : {}),
         task: { ...options.task, flowId: "flow-1" },
       });
     if (url === "/api/task-launch-intents/concurrent")
-      return Response.json(receipt, { status: 202 });
+      return Response.json(profile === "pinned" ? pending : receipt, { status: 202 });
 
     throw new Error(`Unexpected request ${url}`);
   });
@@ -430,6 +438,50 @@ it("uses the dedicated intentional concurrent launch operation rather than a byp
   expect(JSON.parse(String(post![1]?.body))).not.toHaveProperty(
     "allowConcurrent",
   );
+  if (profile === "pinned") {
+    expect(new Headers(post?.[1]?.headers).get("content-type")).toBe(TASK_LAUNCH_V2_MEDIA_TYPE);
+    expect(JSON.parse(String(post![1]?.body))).toMatchObject({ placement });
+  }
+});
+
+it("finds a request from another tab and offers a new ordinary launch after its Run settles", async () => {
+  const placement = { kind: "anyEligible" };
+  const pending = {
+    schemaVersion: 2, requestId: "existing", stateVersion: 1, kind: "pendingSource",
+    requestedAt: "2026-11-03T09:00:00.000Z", deadline: "2026-11-03T09:10:00.000Z",
+    requestedRef: "refs/heads/main", reason: "waiting_for_source_verification", placement,
+  };
+  const source = { requestedRef: pending.requestedRef, deadline: pending.deadline };
+  let settled = false;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/runs/launch-options?"))
+      return Response.json({
+        ...options, placementV2: placement,
+        ...(!settled ? { activeVersionedLaunch: { schemaVersion: 1, receipt: pending, source } } : {}),
+      });
+    if (url === "/api/task-launch-intents/existing") {
+      expect(new Headers(init?.headers).get("accept")).toBe(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
+      return Response.json({
+        schemaVersion: 1, source, receipt: {
+          schemaVersion: 2, kind: "bound", requestId: "existing", intentId: "existing", stateVersion: 5,
+          placement, acceptedAt: pending.requestedAt, settingsDigest: "a".repeat(64), runId: "run-1", actualExecutionHostId: "host-1",
+        }, settlement: { runId: "run-1", originalRunId: "run-1", terminalOutcome: "Done" },
+      });
+    }
+    if (url === "/api/task-launch-intents") return Response.json({ ...pending, requestId: "next" }, { status: 202 });
+    throw new Error(`Unexpected request ${url}`);
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  await open();
+  expect(document.body.textContent).toContain("launch.stageDStatus.pendingSource");
+  settled = true;
+  await click("launch.stageDRefresh");
+  expect(document.body.textContent).toContain("launch.stageDStatus.settled");
+  expect(document.body.textContent).not.toContain("launch.stageDCancel");
+  await click("launch.stageDNewLaunch");
+  await click("launch.createRun");
+  expect(fetcher.mock.calls.filter(([url]) => url === "/api/task-launch-intents")).toHaveLength(1);
 });
 
 it("cancels a queued request using its observed state version without creating another launch", async () => {

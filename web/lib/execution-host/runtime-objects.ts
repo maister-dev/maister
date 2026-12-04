@@ -22,6 +22,7 @@ import {
 } from "../../../runtime/object-integrity";
 
 import { transportForExecutionHost } from "./default-transport";
+import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
 import {
   openQueuedRuntimeObjectResponse,
   openVerifiedRuntimeObjectResponse,
@@ -30,6 +31,7 @@ import { openSharedMediaContent } from "./shared-media-locations";
 
 import { executionHosts, executionRuntimeObjects, mediaPublications, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
 
@@ -359,6 +361,8 @@ async function openCatalogueObject(
   }
   const range = clampRangeToCatalogue(input.range, loaded.object.sizeBytes);
   const { sha256, generation, sizeBytes } = loaded.object;
+  const { executionHost } = loaded;
+  const outbound = executionHost.kind === "outbound";
   if (sizeBytes === null)
     throw integrityError(
       input.runId,
@@ -366,14 +370,26 @@ async function openCatalogueObject(
     );
 
   try {
-    const verified = await verify(async () => {
+    const verifyContent = () => verify(async () => {
+      async function openHostContent(): Promise<RuntimeObjectContentStream> {
+        const options = { range, signal: input.signal };
+        if (input.transportForHost) {
+          const transport = await input.transportForHost(executionHost);
+          return transport.openRuntimeObjectContent(input.objectId, options);
+        }
+        if (executionHost.kind === "outbound") {
+          const open = applicationLifecycle()?.openExecutionHostObject;
+          if (!open)
+            throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
+              details: { reason: "host_channel_unavailable" },
+            });
+          return open(executionHost.id, input.objectId, options);
+        }
+        return transportForExecutionHost(executionHost).openRuntimeObjectContent(input.objectId, options);
+      }
       const content = loaded.sharedPrimary
         ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-        : await (
-          input.transportForHost
-            ? await input.transportForHost(loaded.executionHost)
-            : defaultRuntimeObjectTransport(loaded.executionHost)
-        ).openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
+        : await openHostContent();
       try {
         if (
           content.reprDigest !== objectDigest(sha256) ||
@@ -399,7 +415,31 @@ async function openCatalogueObject(
       range,
       signal: input.signal,
     });
+    const verified = outbound && !input.transportForHost && !loaded.sharedPrimary
+      ? await retryBusyRuntimeObjectRead(verifyContent, { objectId: input.objectId, runId: input.runId }, input.signal)
+      : await verifyContent();
 
+    if (outbound) {
+      try {
+        const current = await getRuntimeObjectForRun(input);
+        if (
+          !current ||
+          current.object.state !== "available" ||
+          current.object.executionHostId !== loaded.object.executionHostId ||
+          current.object.generation !== loaded.object.generation ||
+          current.object.sizeBytes !== loaded.object.sizeBytes ||
+          current.object.sha256 !== loaded.object.sha256
+        )
+          throw new MaisterError(
+            "CONFLICT",
+            "The runtime object catalogue changed during transfer",
+            { details: { reason: "runtime_object_changed", runId: input.runId } },
+          );
+      } catch (error) {
+        await verified.body.cancel();
+        throw error;
+      }
+    }
     return { object: loaded.object, content: verified };
   } catch (error) {
     if (
@@ -413,23 +453,4 @@ async function openCatalogueObject(
     }
     throw error;
   }
-}
-
-function defaultRuntimeObjectTransport(
-  host: ExecutionHost,
-): ExecutionHostTransport {
-  if (host.kind !== "local_direct") {
-    throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
-      "runtime object host transport is not installed",
-      {
-        details: {
-          reason: "runtime_object_transport_unsupported",
-          executionHostId: host.id,
-        },
-      },
-    );
-  }
-
-  return transportForExecutionHost(host);
 }

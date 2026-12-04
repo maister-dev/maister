@@ -7,6 +7,7 @@ import { assertSupportedNode } from "../runtime/node-version";
 
 import {
   applicationLifecycle,
+  EXECUTION_HOST_WSS_PATH,
   quiesceApplication,
   waitForApplicationLifecycle,
 } from "./lib/server-lifecycle";
@@ -38,7 +39,10 @@ async function start(): Promise<void> {
   assertSupportedNode(process.versions.node);
   const rawPort = process.env.PORT ?? "3000";
   const port = Number(rawPort);
-  const host = process.argv.includes("--loopback") ? "127.0.0.1" : "0.0.0.0";
+  const dev = process.env.NODE_ENV === "development";
+  const host = process.argv.includes("--loopback")
+    ? "127.0.0.1"
+    : (process.env.MAISTER_WEB_BIND_ADDRESS ?? "0.0.0.0");
 
   if (
     !/^\d+$/.test(rawPort) ||
@@ -48,8 +52,21 @@ async function start(): Promise<void> {
   )
     throw new RangeError("PORT must be an integer between 1 and 65535");
   // Next fetches Server Action redirect results from this server's private origin.
-  process.env.__NEXT_PRIVATE_ORIGIN = `http://127.0.0.1:${port}`;
-  const app = next({ dev: false, hostname: host, port });
+  const privateHostname =
+    host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const privateAddress = privateHostname.includes(":")
+    ? `[${privateHostname}]`
+    : privateHostname;
+  process.env.__NEXT_PRIVATE_ORIGIN = `http://${privateAddress}:${port}`;
+  // Next installs its upgrade listener on the provided HTTP server. Keep a
+  // single listener on the listening server so an execution socket has one owner.
+  const nextUpgrades = createServer();
+  const app = next({
+    dev,
+    hostname: host,
+    port,
+    httpServer: nextUpgrades,
+  });
 
   await Promise.all([app.prepare(), waitForApplicationLifecycle(60_000)]);
   const handler = app.getRequestHandler();
@@ -58,6 +75,24 @@ async function start(): Promise<void> {
       log.error({ error }, "request-failed");
       if (!response.headersSent) response.writeHead(500);
       response.end();
+    });
+  });
+  server.on("upgrade", (request, socket, head) => {
+    if (request.url !== EXECUTION_HOST_WSS_PATH) {
+      if (!nextUpgrades.emit("upgrade", request, socket, head))
+        socket.destroy();
+      return;
+    }
+    const upgrade = applicationLifecycle()?.upgradeExecutionHost;
+    if (!upgrade) {
+      socket.end(
+        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+      );
+      return;
+    }
+    void upgrade(request, socket, head).catch((error: unknown) => {
+      log.error({ error }, "execution-host-upgrade-failed");
+      socket.destroy();
     });
   });
   let shuttingDown = false;

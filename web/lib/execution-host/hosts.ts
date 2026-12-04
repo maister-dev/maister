@@ -14,6 +14,9 @@ import {
   runs,
   type ExecutionHost,
 } from "@/lib/db/schema";
+import { declareExecutionHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+
+export { declareExecutionHostRegistryWriter };
 
 export const LOCAL_DIRECT_KIND = "local_direct" as const;
 
@@ -63,6 +66,7 @@ export type HostCapabilities = {
   workspaceSyncResolver?: 1;
   structuredAskMediaVersion?: 2;
   structuredAskFileRunners?: string[];
+  directProjectRunners?: Readonly<{ checkedAt: string; revisions: Readonly<Record<string, string>> }>;
   dataPlane?: {
     version: "execution-host-data-plane.v1";
     eventStream: boolean;
@@ -76,9 +80,6 @@ export type HostCapabilities = {
   } | null;
 };
 
-export async function declareExecutionHostRegistryWriter(db: Pick<Db, "execute">): Promise<void> {
-  await db.execute(sql`select set_config('maister.execution_host_registry_writer', 'v2', true)`);
-}
 
 export async function findActiveLocalHost(
   db: Db,
@@ -228,7 +229,7 @@ export async function markHostReadiness(
 }
 
 export async function retireHost(
-  tx: Db,
+  tx: Pick<Db, "execute" | "update">,
   id: string,
   now: Date = new Date(),
   logger: Logger = defaultLog,

@@ -1,5 +1,7 @@
 # Execution runtime objects
 
+The [Stage D extension](execution-host-channel.md) defines the outbound execution-host contract.
+
 **Status:** Implemented host registry, reserve/upload/delete routes, manager catalog and **safe content delivery (AB-12, S3.4)**; **Implemented native intent/seal reconciliation (AB-09, S3.1)**; **Implemented host seal/read verification (AB-13)**; **Implemented manager message-integrity (AB-15, S3.3)**; **Implemented crash-gap recovery (S3.5)**; **Implemented fair retention with delivery and reference holds (AB-14, S3.6)**. Bytes remain host-owned and manager locators remain opaque.
 
 
@@ -13,6 +15,17 @@ artifact association.
 Operational agent semantics are **Implemented** in the [operational lifecycle](operational-agent-lifecycle.md),
 [result contract](operational-agent-results.md) and [definition contract](operational-agents.md).
 They preserve this domain's existing code-delivery behavior.
+
+An enrolled host with the WSS object-read capability sends a retained object
+range on a secondary socket. Web authorizes the opaque object ID against the
+Run and serves the transfer from the Web process that owns the host's delivery
+lease. The socket requires a single-use ticket signed by the active attachment.
+Web verifies the response and spools it before sending bytes to the caller.
+The command channel stays available while the separate byte stream is active.
+The socket owner can also send a whole input object in one window of up to
+8 MiB. The supervisor verifies its declaration and seals it using the original
+upload command and receipt. The signed ticket authorizes only the byte stream.
+See the [WSS frames contract](../api/async/execution-host-channel.asyncapi.yaml).
 
 ## Domain entities
 
@@ -210,12 +223,16 @@ without inventing a durable host corruption event or changing the catalogue.
 
 Internal consumers of command output and session content
 (`prompt-output.ts`, `events/session-content.ts`) take an independent safe
-path: they bound the object to 2 MiB, compare the catalogue metadata with the
-immutable reference, refuse ranges and length mismatches, and hash every
-received byte against the reference before decoding.
+path: they bound the object to 2 MiB, check its identity against the immutable
+reference, refuse ranges and length mismatches, and hash every received byte
+against the reference before decoding. Prompt output checks the generation
+and digest in the strong ETag. The private command manifest and response
+take their transfer identity from the receipt and verified manifest
+respectively, including when relayed across Web replicas.
 Their content GET admission uses the shared bounded retry contract in
 [the event plane](execution-event-plane.md):
-only `command_in_progress` is retried; prompt POST admission and integrity or
+`command_in_progress` and `execution_host_read_pressure` allow a retry of the
+same immutable read. Prompt POST admission, integrity failures and
 authorization refusals keep their original failure paths.
 
 The filesystem inventory classifies these specific operations as
@@ -309,6 +326,8 @@ authorized and revoked read paths against the selected host.
 - An interrupted upload discards private temporary bytes and retries from zero with its original command ID; a sealed registry row can synthesize the missing receipt/event after restart.
 
 ## Linked artifacts
+
+- [Stage D channel transfers](execution-host-channel.md) use scoped bounded data delivery on either transport. Object identity, ranges and digest verification stay with the Run and its original owner. Transfer activity uses independent connections from the delivery of control operations.
 
 - [ADR-167](../decisions/adr-167.md) records object ownership and retained Stage C repository boundary.
 - [Artifacts](artifacts.md) owns artifact validity and manager-owned locator metadata.

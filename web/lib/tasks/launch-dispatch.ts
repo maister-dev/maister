@@ -1,5 +1,7 @@
 import "server-only";
 
+import { effectiveTaskLaunchHostId, releaseUnboundTaskLaunchReservation } from "@/lib/execution-host/project-placement";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchClaim } from "./launch-dispatch-claim";
 import type { TaskLaunchReceipt } from "./launch-types";
@@ -15,6 +17,7 @@ import {
 import {
   claimTaskLaunchIntent,
   lockedTaskLaunchClaim,
+  reacquireTaskLaunchLeaseForDeferral,
   renewTaskLaunchClaim,
 } from "./launch-dispatch-claim";
 import {
@@ -28,7 +31,7 @@ import {
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
 import { launchRefusal } from "./launch-resolution";
-import { isTaskLaunchContention } from "./launch-contention";
+import { isTaskLaunchAdmissionWait, isTaskLaunchContention } from "./launch-contention";
 
 import {
   launchAcceptedTaskAgentRun,
@@ -109,7 +112,7 @@ async function settlePreparationFailure(
       .for("update");
 
     if (!current) return;
-    const reason = current.effectiveExecutionHostId &&
+    const reason = effectiveTaskLaunchHostId(current) &&
       ["network", "timeout", "http", "host_missing", "host_not_ready"].includes(causeReason)
       ? "launch_execution_host_unavailable"
       : causeReason;
@@ -134,6 +137,8 @@ async function settlePreparationFailure(
       .returning();
 
     const integrityLimit = readWorkspaceIntegrityLimit(error);
+    if (!retry && !current.runId && (claim.identity.version === 3 || claim.identity.version === 4))
+      await releaseUnboundTaskLaunchReservation(tx, current.id);
 
     await emitTaskLaunchChanged(
       tx,
@@ -347,6 +352,8 @@ export async function deferQueuedTaskLaunchIntent(
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await lockTaskLaunchReservation(tx, initial.taskId);
+    if (initial.state === "preparing" && (initial.runId || initial.originalRunId)) return;
+    if (!await reacquireTaskLaunchLeaseForDeferral(tx, initial)) return;
     const reason =
       isMaisterError(error) && typeof error.details?.reason === "string"
         ? error.details.reason
@@ -366,15 +373,7 @@ export async function deferQueuedTaskLaunchIntent(
         and(
           eq(taskLaunchIntents.id, intentId),
           eq(taskLaunchIntents.stateVersion, initial.stateVersion),
-          or(
-            eq(taskLaunchIntents.state, "queued"),
-            and(
-              eq(taskLaunchIntents.state, "preparing"),
-              isNull(taskLaunchIntents.runId),
-              isNull(taskLaunchIntents.originalRunId),
-              sql`${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()`,
-            ),
-          ),
+          eq(taskLaunchIntents.state, initial.state),
         ),
       )
       .returning();
@@ -437,8 +436,11 @@ export async function holdQueuedTaskLaunchIntent(
       )
       .returning();
 
-    if (held)
+    if (held) {
+      if (held.preparationIdentity?.version === 3 || held.preparationIdentity?.version === 4)
+        await releaseUnboundTaskLaunchReservation(tx, held.id);
       await emitTaskLaunchChanged(tx, held, { type: "system", id: null });
+    }
 
     return held;
   });
@@ -472,7 +474,7 @@ export async function prepareTaskLaunchIntent(
     claim = await claimTaskLaunchIntent(db, intentId);
   } catch (error) {
     if (pgErrorOf(error)) throw error;
-    if (isTaskLaunchContention(error))
+    if (isTaskLaunchAdmissionWait(error))
       await deferQueuedTaskLaunchIntent(db, intentId, error);
     else await holdQueuedTaskLaunchIntent(db, intentId, error);
 

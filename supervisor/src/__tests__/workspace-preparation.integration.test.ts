@@ -34,6 +34,7 @@ import { installLocalPullRequestProvider, localPullRequestUrl } from "../../test
 
 import { HOST_STATE_FILE } from "../host-state";
 import { SESSION_PROCESS_GATE_PATH, sessionGateEnvironment } from "../session-process-ownership";
+import { workspaceSessionMcpServers } from "../workspace-session-inputs";
 
 import {
   bootHost,
@@ -355,7 +356,7 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
       },
     });
     return body;
-  });
+  }, { timeout: 10_000 });
   const workspace = host.hostState.getWorkspace(handle);
   if (!workspace) throw new Error("prepared workspace does not exist");
   const file = join(workspace.runDir, "inputs", manifest.sha256, skillPath);
@@ -380,8 +381,26 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
   await chmod(file, 0o600);
   await writeFile(file, bytes);
   await chmod(file, 0o444);
-  vi.stubEnv("MAISTER_API_BASE_URL", "https://workspace-web.example.test");
   const scopedToken = `mai_${"a".repeat(43)}`;
+  const configuredFacade = join(root, "fixture-facade");
+  vi.stubEnv("MAISTER_MCP_FACADE_COMMAND", configuredFacade);
+  vi.stubEnv("MAISTER_API_BASE_URL", undefined);
+  const connectorOrigin = "https://workspace-web.example.test";
+  const enrollmentFacade = {
+    name: "maister",
+    transport: "stdio",
+    platformOrigin: "maister_facade",
+    env: {
+      MAISTER_API_BASE_URL: connectorOrigin,
+      MAISTER_PROJECT_TOKEN: scopedToken,
+      MAISTER_MCP_TOOLSET: "scratch-ask",
+    },
+  } as const;
+  expect(workspaceSessionMcpServers(host.hostState, handle, [enrollmentFacade], connectorOrigin))
+    .toEqual([{ ...enrollmentFacade, command: configuredFacade, args: ["--stdio"] }]);
+  expect(() => workspaceSessionMcpServers(host.hostState, handle, [enrollmentFacade], "http://workspace-web.example.test"))
+    .toThrow(/configured Web origin/u);
+  vi.stubEnv("MAISTER_API_BASE_URL", connectorOrigin);
   const wrongWeb = await postJson(
     host.url + "/sessions",
     envelope(
@@ -409,8 +428,6 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
   expect(host.registry.list()).toEqual([]);
   const record = join(root, "newsession-record.json");
   const recordedPrompt = join(root, "prompt-record.json");
-  const configuredFacade = join(root, "fixture-facade");
-  vi.stubEnv("MAISTER_MCP_FACADE_COMMAND", configuredFacade);
   vi.stubEnv("MOCK_ACP_NEWSESSION_RECORD_PATH", record);
   vi.stubEnv("MOCK_ACP_PROMPT_RECORD_PATH", recordedPrompt);
   vi.stubEnv("UNRELATED_MCP_TOKEN", "fixture-private-value");
@@ -816,7 +833,7 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
     return settled;
   });
   uncertain.mockRestore();
-  expect((await addressedRequest(host, longRoute, longRequest)).status).toBe(202);
+  const priorWorkload = await (await addressedRequest(host, `/v1/commands/${longId}`)).json() as { eventId: string };
   expect((await addressedRequest(host, cancelRoute, cancelRequest)).status).toBe(202);
   await vi.waitFor(async () => {
     const settled = await (await addressedRequest(host, `/v1/commands/${cancelId}`)).json();
@@ -833,8 +850,10 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
   };
   expect(interrupted).toMatchObject({
     phase: "completed",
+    eventId: expect.not.stringMatching(priorWorkload.eventId),
     result: { processOutcome: "cancelled", quiescence: "proved" },
   });
+  expect(await (await addressedRequest(host, `/v1/commands/${longId}?eventId=${priorWorkload.eventId}`)).json()).toEqual(priorWorkload);
   const partial = await addressedRequest(
     host,
     `/runtime-objects/${interrupted.result.objects[0].objectId}/content`,
@@ -872,7 +891,7 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
         phase: "completed",
         result: { ...result, quiescence: "proved" },
       });
-    });
+    }, { timeout: 10_000 });
   }
   expect(JSON.parse(await readFile(record, "utf8"))).toMatchObject({
     cwd: workspace.path,

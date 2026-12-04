@@ -39,6 +39,20 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0[4-9]|[12]\d|3[0-5])$/,
     testRoots: ["web", "supervisor", "mcp", "scripts"],
   },
+  "stage-d": {
+    label: "Stage D execution hosts",
+    planPath: ".ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md",
+    documents: [
+      "execution-host-enrollment.md",
+      "execution-host-channel.md",
+      "execution-host-placement.md",
+      "execution-host-inventory.md",
+    ],
+    prefixes: ["HEN", "HCH", "HPL", "HIN"],
+    matrixPath: "docs/system-analytics/execution-host-stage-d-traceability.md",
+    implementationPhases: /^T(?:0\d|1\d|2[0-4])$/,
+    testRoots: ["web", "supervisor", "mcp", "scripts"],
+  },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
     planPath: ".ai-factory/plans/oidc_provider_support_plan.md",

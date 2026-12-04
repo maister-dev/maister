@@ -1,5 +1,7 @@
 # Platform ACP runner catalog domain
 
+The [Stage D extension](execution-host-enrollment.md) defines the outbound execution-host contract.
+
 See [context window guidance](acp-context.md) for the non-blocking Claude-compatible provider advisory.
 
 ## Purpose
@@ -291,6 +293,8 @@ stateDiagram-v2
 ```
 
 ## Process flows
+
+For enrolled supervisors, [Stage D readiness](execution-host-enrollment.md) ties a runner check to the named project, runner configuration, applied binding, negotiated workload profile and current observed build. The owner configures native credentials under the workload account. A live connection alone is insufficient for admission.
 
 ### Create (admin → POST)
 

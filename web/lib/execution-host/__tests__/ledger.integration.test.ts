@@ -18,7 +18,7 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   getAssignmentById,
   mintAssignment,
@@ -324,6 +324,31 @@ describe("ledger + deliverer (fake transport)", () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0].state).toBe("fenced");
+  });
+
+  it("IT-HCH-05 keeps a question checkpoint and its original assignment while the active profile lacks checkpoints", async () => {
+    const { runId, assignment, client } = await bound();
+    const created = await client.createSession(CREATE_PAYLOAD);
+    const checkpoint = await db.transaction((tx) => client.prepareQuestionCheckpoint(tx, created.sessionId, null));
+    const before = fake.callsOf("checkpointSession").length;
+    fake.failOnce("checkpointSession", new MaisterError("EXECUTOR_UNAVAILABLE", "Active delivery profile lacks checkpoints", {
+      details: { reason: "waiting_for_transport_capability", operation: "checkpointSession" },
+    }));
+
+    await expect(checkpoint.deliver()).rejects.toMatchObject({ details: { reason: "waiting_for_transport_capability" } });
+    expect(await getCommand(db, checkpoint.commandId)).toMatchObject({
+      state: "queued", executionAssignmentId: assignment.id, executionHostId: assignment.executionHostId,
+      lastError: { details: { reason: "waiting_for_transport_capability" } },
+    });
+    expect(await getAssignmentById(db, assignment.id)).toMatchObject({ state: "active", epoch: assignment.epoch });
+
+    const recovered = await db.transaction((tx) => client.prepareQuestionCheckpoint(tx, created.sessionId, checkpoint.commandId));
+    await recovered.deliver();
+    expect(await rowsOfKind(runId, "session.checkpoint")).toMatchObject([
+      { id: checkpoint.commandId, state: "succeeded", executionAssignmentId: assignment.id },
+    ]);
+    expect(fake.callsOf("checkpointSession").slice(before).map(({ envelope }) => envelope?.command.id))
+      .toEqual([checkpoint.commandId, checkpoint.commandId]);
   });
 
   it("L6: admission — released fences create locally but sends checkpoint; superseded fences everything", async () => {

@@ -16,6 +16,7 @@ import {
   scheduledTaskLaunchEvents,
   scheduledTaskLaunches,
   taskLaunchIntents,
+  taskLaunchRequests,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { worktreesRoot } from "@/lib/instance-config";
@@ -57,7 +58,7 @@ type StaleDispatch = {
   reservation: ScheduledLaunchReservation;
   scheduledForAt: Date;
   scheduledLaunchId: string;
-  acceptedIntentId: string | null;
+  hasLaunchOperation: boolean;
 };
 
 type DispatchSummary = {
@@ -128,6 +129,7 @@ async function reclaimOneStaleDispatch(input: {
       claimFence: number;
       claimId: string;
       id: string;
+      revision: number;
       launchRequest: { baseCommit?: string };
       projectId: string;
       requestHash: string;
@@ -137,6 +139,7 @@ async function reclaimOneStaleDispatch(input: {
     }>(sql`
       SELECT
         l.id,
+        l.revision,
         l.project_id AS "projectId",
         l.request_hash AS "requestHash",
         l.claim_id AS "claimId",
@@ -244,12 +247,18 @@ async function reclaimOneStaleDispatch(input: {
           sql`${taskLaunchIntents.settingsSnapshot}->'serverExecution'->>'kind'='scheduled_task' AND ${taskLaunchIntents.settingsSnapshot}->'serverExecution'->'execution'->'scheduledReservation'->>'id'=${storedReservation.id}`,
         ),
       );
+    const [request] = await tx.select({ id: taskLaunchRequests.id }).from(taskLaunchRequests).where(and(
+      eq(taskLaunchRequests.policyVersion, 2), eq(taskLaunchRequests.operation, "launch"),
+      eq(taskLaunchRequests.principalKind, "system"), eq(taskLaunchRequests.principalId, `scheduled_task:${row.id}:${row.revision}`),
+      eq(taskLaunchRequests.projectId, row.projectId), eq(taskLaunchRequests.requestKey, storedReservation.id),
+    ));
+    const hasLaunchOperation = Boolean(accepted ?? request);
     const claimFence = row.claimFence + 1;
 
     await tx
       .update(scheduledTaskLaunchAttempts)
       .set({
-        ...(accepted ? {} : { state: "Reserved" as const }),
+        ...(hasLaunchOperation ? {} : { state: "Reserved" as const }),
         claimFence,
         updatedAt: input.now,
       })
@@ -280,7 +289,7 @@ async function reclaimOneStaleDispatch(input: {
     });
 
     return {
-      acceptedIntentId: accepted?.id ?? null,
+      hasLaunchOperation,
       scheduledLaunchId: row.id,
       projectId: row.projectId,
       projectRepoPath: row.projectRepoPath,
@@ -462,7 +471,7 @@ async function dispatchRecoveredStale(input: {
   stale: StaleDispatch;
   now: Date;
 }): Promise<"Launched" | "RetryWaiting" | "Failed" | "Dispatching"> {
-  if (input.stale.acceptedIntentId) {
+  if (input.stale.hasLaunchOperation) {
     const result = await dispatchClaimedScheduledLaunch({
       projectId: input.stale.projectId,
       claimId: input.stale.claimId,

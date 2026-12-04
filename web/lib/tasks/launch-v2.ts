@@ -1,0 +1,637 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
+import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
+import type { TokenTaskLaunchPrincipal } from "./launch-token";
+import type { TaskLaunchServerSource, TaskLaunchServerSourceSnapshot } from "./launch-server-source";
+import type { TaskLaunchLifecycle, TaskLaunchV2Receipt } from "./launch-v2-receipt";
+
+import { randomUUID } from "node:crypto";
+
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { projects, taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequests, tasks } from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
+import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
+import { eligibleDirectHostIds, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "@/lib/execution-host/project-host-cursor";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
+import { assertScheduledTaskLaunchClaim, scheduledTaskLaunchWitness } from "@/lib/scheduled-launches/launch-authority";
+import { takeSchedulerLock } from "@/lib/scheduler";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
+import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
+import { cancelInteractiveTaskLaunch, cancelLockedTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
+import { interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
+import {
+  assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
+} from "./launch-token";
+import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
+import {
+  launchRefusal,
+  taskLaunchPolicyNeutralPreview,
+  taskLaunchSettingsMetadataToken,
+} from "./launch-resolution";
+import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
+import { assertTaskLaunchServerSource } from "./launch-server-source";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema } from "./launch-v2-receipt";
+
+export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
+const sourceWindowMs = 10 * 60_000;
+type LaunchEnvelope = typeof taskLaunchRequests.$inferSelect;
+type PlacementSelection = Pick<TaskLaunchV2Request, "placement" | "executionHostId">;
+type PlacementProject = typeof projects.$inferSelect;
+type Replacement = Readonly<{ requestId: string; expectedStateVersion: number }>;
+type TokenAudit = (tx: Db) => Promise<void>;
+type LaunchActor = Readonly<{
+  kind: "session_user";
+  principal: InteractiveTaskLaunchPrincipal;
+  reservationLane?: "concurrent";
+}> | Readonly<{
+  kind: "project_token";
+  principal: TokenTaskLaunchPrincipal;
+  recordAudit: TokenAudit;
+}> | Readonly<{
+  kind: "system";
+  principalId: "scheduler";
+}> | Readonly<{
+  kind: "system";
+  principalId: `scheduled_task:${string}`;
+  source: TaskLaunchServerSource;
+  claimId: string;
+}>;
+const terminalWitnessSchema = z.strictObject({
+  reason: z.string().min(1).max(128),
+  requestKey: z.string().max(256).optional(),
+  actorId: z.string().min(1).optional(),
+  successorRequestId: z.string().min(1).max(128).optional(),
+});
+
+export function acceptsTaskLaunchV2(request: Request): boolean {
+  return acceptsTaskLaunchMedia(request, taskLaunchV2MediaType);
+}
+
+export function acceptsTaskLaunchLifecycle(request: Request): boolean {
+  return acceptsTaskLaunchMedia(request, TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
+}
+
+function acceptsTaskLaunchMedia(request: Request, expectedMedia: string): boolean {
+  return (request.headers.get("accept") ?? "").split(",").some((option) => {
+    const [media, ...parameters] = option.toLowerCase().split(";");
+    return media.trim() === expectedMedia &&
+      !parameters.some((parameter) => /^q\s*=\s*0(?:\.0*)?$/u.test(parameter.trim()));
+  });
+}
+
+export function taskLaunchLifecycleResponse(body: unknown): NextResponse {
+  return NextResponse.json(body, {
+    headers: { "Content-Type": TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, "Cache-Control": "private, no-store", Vary: "Accept" },
+  });
+}
+
+export function hasTaskLaunchV2Body(request: Request): boolean {
+  return request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === taskLaunchV2MediaType;
+}
+
+export function requiresTaskLaunchV2Receipt(): NextResponse {
+  return NextResponse.json({
+    code: "PRECONDITION",
+    message: "This request requires versioned task launch receipts",
+    details: { reason: "receipt_requires_v2" },
+  }, { status: 406, headers: { "Cache-Control": "no-store", Vary: "Accept" } });
+}
+
+export function taskLaunchV2Response(body: unknown, status = 200, location?: string): NextResponse {
+  return NextResponse.json(body, {
+    status,
+    headers: {
+      "Content-Type": taskLaunchV2MediaType,
+      "Cache-Control": "no-store",
+      Vary: "Accept",
+      ...(location ? { Location: location } : {}),
+    },
+  });
+}
+
+export function readTaskLaunchPlacementOptions(request: Request): PlacementSelection {
+  const params = new URL(request.url).searchParams;
+  if (params.getAll("placement").length > 1 || params.getAll("executionHostId").length > 1)
+    throw launchRefusal("launch_options_invalid", "CONFIG");
+  const placement = params.get("placement");
+  const executionHostId = params.get("executionHostId") ?? undefined;
+  if (placement === null) return { executionHostId };
+  if (placement === "anyEligible" && executionHostId === undefined)
+    return { placement: { kind: "anyEligible" } };
+  const pinned = taskLaunchPlacementSchema.safeParse({ kind: placement, executionHostId });
+  if (placement !== "pinned" || !pinned.success)
+    throw launchRefusal("launch_options_invalid", "CONFIG");
+  return { placement: pinned.data };
+}
+
+async function resolvePolicy(
+  db: Db,
+  project: PlacementProject,
+  input: PlacementSelection,
+): Promise<TaskLaunchPlacementPolicy> {
+  if (input.placement) return input.placement;
+  const pinned = input.executionHostId ?? project.defaultExecutionHostId;
+  if (pinned) return { kind: "pinned", executionHostId: pinned };
+  if (project.executionHostAutoPlacement) return { kind: "anyEligible" };
+  const direct = await resolveTaskLaunchPlacement(db, project, undefined);
+  if (direct) return { kind: "pinned", executionHostId: direct.selection.effectiveExecutionHostId };
+  throw launchRefusal("host_ineligible", "PRECONDITION");
+}
+
+function placementToken(metadataToken: string, project: PlacementProject, placement: TaskLaunchPlacementPolicy): string {
+  return workspaceEvidenceDigest({
+    version: 2,
+    metadataToken,
+    projectId: project.id,
+    preferenceRevision: project.executionHostPreferenceRevision,
+    sourceRevision: project.executionHostSourceRevision.toString(),
+    placement,
+  });
+}
+
+async function assertPinnedPolicyScope(
+  db: Db,
+  project: PlacementProject,
+  policy: TaskLaunchPlacementPolicy,
+): Promise<void> {
+  if (policy.kind !== "pinned") return;
+  const hostId = policy.executionHostId;
+  if ((await eligibleDirectHostIds(db, project.id)).includes(hostId)) return;
+  const { rows } = await db.execute<{ allowed: boolean }>(sql`
+    SELECT true AS allowed
+    FROM execution_host_project_grants scope
+    JOIN execution_host_enrollments enrollment ON enrollment.host_id = scope.host_id
+    JOIN execution_hosts host ON host.id = scope.host_id
+    LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
+    LEFT JOIN execution_host_project_offers offer ON offer.host_id = scope.host_id
+      AND offer.project_id = scope.project_id AND offer.revision = scope.offer_revision
+    WHERE scope.host_id = ${hostId} AND scope.project_id = ${project.id}
+      AND scope.source_revision = ${project.executionHostSourceRevision.toString()}
+      AND scope.revoked_at IS NULL AND host.retired_at IS NULL
+      AND enrollment.credential_revoked_at IS NULL
+      AND (enrollment.owner_user_id IS NULL OR (owner.account_status = 'active'
+        AND offer.revision IS NOT NULL AND offer.withdrawn_at IS NULL))
+    LIMIT 1
+  `);
+  if (!rows[0]?.allowed) throw launchRefusal("host_ineligible", "PRECONDITION");
+}
+
+async function prepareTaskLaunchV2Preview(
+  db: Db,
+  taskId: string,
+  input: Partial<TaskLaunchRequest> & PlacementSelection,
+) {
+  const { project, metadataToken, rawMetadata, task } = await taskLaunchPolicyNeutralPreview(db, taskId, input);
+  const policy = await resolvePolicy(db, project, input);
+  await assertPinnedPolicyScope(db, project, policy);
+  return {
+    taskId,
+    taskRevision: task.revision,
+    settingsToken: placementToken(metadataToken, project, policy),
+    placement: policy,
+    metadataToken,
+    rawMetadata,
+  };
+}
+
+export async function taskLaunchV2Preview(
+  db: Db,
+  taskId: string,
+  input: Partial<TaskLaunchRequest> & PlacementSelection,
+) {
+  const { metadataToken: _metadataToken, rawMetadata: _rawMetadata, ...snapshot } =
+    await prepareTaskLaunchV2Preview(db, taskId, input);
+  return snapshot;
+}
+
+/** Project-authorized labels for a launch picker. No credential or connection facts are exposed. */
+export async function projectEnrolledLaunchChoices(
+  db: Db, project: Pick<PlacementProject, "id" | "executionHostSourceRevision">, actorId: string, url?: string,
+) {
+  const scope = { actorId, projectId: project.id, audience: "launch" as const };
+  const after = url ? readProjectHostCursor(url, scope) : undefined;
+  const { rows } = await db.execute<{ id: string; displayName: string }>(sql`
+    SELECT host.id, host.display_name AS "displayName"
+    FROM execution_host_project_grants scope
+    JOIN execution_host_enrollments enrollment ON enrollment.host_id = scope.host_id
+    JOIN execution_hosts host ON host.id = scope.host_id
+    LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
+    LEFT JOIN execution_host_project_offers offer ON offer.host_id = scope.host_id
+      AND offer.project_id = scope.project_id AND offer.revision = scope.offer_revision
+    WHERE scope.project_id = ${project.id}
+      AND scope.source_revision = ${project.executionHostSourceRevision.toString()}
+      AND scope.revoked_at IS NULL AND host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
+      AND (enrollment.owner_user_id IS NULL OR (owner.account_status = 'active'
+        AND offer.revision IS NOT NULL AND offer.withdrawn_at IS NULL))
+      ${after ? sql`AND (host.display_name, host.id) > (${after.displayName}, ${after.id})` : sql``}
+    ORDER BY host.display_name, host.id LIMIT ${projectHostPageLimit + 1}
+  `);
+  const hosts = rows.slice(0, projectHostPageLimit);
+  const last = hosts.at(-1);
+  return { hosts, nextCursor: last && rows.length > hosts.length ? signProjectHostCursor(scope, last) : null };
+}
+
+function storedPlacement(row: LaunchEnvelope): TaskLaunchPlacementPolicy {
+  return taskLaunchPlacementSchema.parse(row.policyKind === "pinned"
+    ? { kind: "pinned", executionHostId: row.policyHostId }
+    : { kind: row.policyKind });
+}
+
+function initialRequestReceipt(row: LaunchEnvelope): Extract<TaskLaunchV2Receipt, { kind: "pendingSource" }> {
+  const requestedRef = row.requestWitness?.requestedRef;
+  if (typeof requestedRef !== "string" || !row.sourceDeadline)
+    throw new Error("A project launch has no original source request");
+  return {
+    schemaVersion: 2 as const, requestId: row.id, stateVersion: 1,
+    kind: "pendingSource" as const, requestedAt: row.requestedAt.toISOString(),
+    deadline: row.sourceDeadline.toISOString(), placement: storedPlacement(row),
+    requestedRef, reason: "waiting_for_source_verification",
+  };
+}
+
+async function requestLifecycle(db: Db, row: LaunchEnvelope): Promise<TaskLaunchLifecycle> {
+  const { requestedRef, deadline } = initialRequestReceipt(row);
+  const project = (
+    receipt: TaskLaunchV2Receipt,
+    settlement?: TaskLaunchLifecycle["settlement"],
+  ): TaskLaunchLifecycle => ({
+    schemaVersion: 1, receipt, source: { requestedRef, deadline }, ...(settlement ? { settlement } : {}),
+  });
+  const base = { schemaVersion: 2 as const, requestId: row.id, stateVersion: Number(row.stateVersion) };
+  if (row.state === "cancelled" || row.state === "expired" || row.state === "held" || row.state === "replaced") {
+    const terminal = terminalWitnessSchema.parse(row.terminalWitness);
+    return project({
+      ...base, kind: row.state, reason: terminal.reason,
+      ...(terminal.successorRequestId ? { successorRequestId: terminal.successorRequestId } : {}),
+    });
+  }
+  if (row.state === "pending_source") return project(initialRequestReceipt(row));
+  const [accepted] = await db.select({
+    id: taskLaunchIntents.id, state: taskLaunchIntents.state, reason: taskLaunchIntents.reason,
+    stateVersion: taskLaunchIntents.stateVersion,
+    acceptedAt: taskLaunchIntents.acceptedAt, settingsDigest: taskLaunchIntents.settingsDigest,
+    runId: taskLaunchIntents.runId, hostId: taskLaunchHostReservations.hostId,
+    originalRunId: taskLaunchIntents.originalRunId, terminalOutcome: taskLaunchIntents.terminalOutcome,
+  }).from(taskLaunchIntents).leftJoin(taskLaunchHostReservations,
+    eq(taskLaunchHostReservations.intentId, taskLaunchIntents.id),
+  ).where(eq(taskLaunchIntents.id, row.id));
+  if (!accepted) throw new Error("An accepted project launch has no immutable intent");
+  const current = { ...base, stateVersion: base.stateVersion + accepted.stateVersion - 1 };
+  if (accepted.state === "cancelled") {
+    const [successor] = await db.select({ id: taskLaunchRequests.id }).from(taskLaunchRequests).where(and(
+      eq(taskLaunchRequests.projectId, row.projectId), eq(taskLaunchRequests.taskId, row.taskId),
+      eq(taskLaunchRequests.operation, "replace"), eq(taskLaunchRequests.policyVersion, 2),
+      sql`${taskLaunchRequests.requestWitness}->'replacement'->>'requestId' = ${row.id}`,
+    )).limit(1);
+    if (successor) return project({ ...current, kind: "replaced", reason: "launch_replaced", successorRequestId: successor.id });
+  }
+  if (accepted.state === "cancelled" || accepted.state === "held" || accepted.state === "failed")
+    return project({ ...current, kind: accepted.state, reason: accepted.reason ?? "launch_unavailable" });
+  const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(accepted.reason);
+  const placed = {
+    ...current, intentId: accepted.id,
+    acceptedAt: accepted.acceptedAt.toISOString(), settingsDigest: accepted.settingsDigest,
+    placement: storedPlacement(row), runId: accepted.runId,
+    ...(queueReason.success ? { queueReason: queueReason.data } : {}),
+  };
+  const receipt = accepted.hostId ? { ...placed, kind: "bound" as const, actualExecutionHostId: accepted.hostId }
+    : { ...placed, kind: "accepted" as const, actualExecutionHostId: null };
+  if (accepted.state !== "settled") return project(receipt);
+  if (!accepted.originalRunId || !accepted.terminalOutcome)
+    throw new Error("A settled versioned launch is missing its original Run or terminal outcome");
+  return project(receipt, {
+    originalRunId: accepted.originalRunId, runId: accepted.runId, terminalOutcome: accepted.terminalOutcome,
+  });
+}
+
+async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2Receipt> {
+  return (await requestLifecycle(db, row)).receipt;
+}
+
+/** Called only after the current project's launch authority has been checked. */
+export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskId: string): Promise<TaskLaunchLifecycle | null> {
+  const [row] = await db.select({ envelope: taskLaunchRequests }).from(taskLaunchRequests)
+    .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
+    .where(and(
+      eq(taskLaunchRequests.projectId, projectId), eq(taskLaunchRequests.taskId, taskId),
+      eq(taskLaunchRequests.policyVersion, 2), eq(taskLaunchRequests.reservationLane, "ordinary"),
+      sql`(${taskLaunchRequests.state} IN ('pending_source','held') OR ${taskLaunchRequests.state} = 'accepted'
+        AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
+    )).limit(1);
+  return row ? requestLifecycle(db, row.envelope) : null;
+}
+
+export async function versionedTaskLaunchForUser(db: Db, requestId: string, userId: string) {
+  return (await versionedTaskLaunchLifecycleForUser(db, requestId, userId))?.receipt ?? null;
+}
+
+export async function versionedTaskLaunchLifecycleForUser(db: Db, requestId: string, userId: string) {
+  return db.transaction((tx) => readVersionedTaskLaunch(tx, requestId, (projectId) => assertTaskLaunchReadAuthority(tx, projectId, userId)));
+}
+
+export async function versionedTaskLaunchForToken(db: Db, requestId: string, token: TokenTaskLaunchPrincipal) {
+  return (await readVersionedTaskLaunch(db, requestId, (projectId) => assertTaskLaunchTokenReadAuthority(db, token, projectId)))?.receipt ?? null;
+}
+
+export async function versionedTaskLaunchForTokenWrite(db: Db, requestId: string, token: TokenTaskLaunchPrincipal) {
+  return (await readVersionedTaskLaunch(db, requestId, (projectId) => assertTaskLaunchTokenAuthority(db, token, projectId, ["launchRun"])))?.receipt ?? null;
+}
+
+async function readVersionedTaskLaunch(db: Db, requestId: string, authorize: (projectId: string) => Promise<void>) {
+  const [row] = await db.select().from(taskLaunchRequests)
+    .where(and(eq(taskLaunchRequests.id, requestId), eq(taskLaunchRequests.policyVersion, 2)));
+  if (!row) return null;
+  try {
+    await authorize(row.projectId);
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED")
+      throw launchRefusal("launch_not_found", "PRECONDITION");
+    throw error;
+  }
+  return requestLifecycle(db, row);
+}
+
+export function acceptVersionedInteractiveTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  request: TaskLaunchV2Request,
+  requestKey: string,
+  replacement?: Replacement,
+) {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  return acceptVersionedTaskLaunch(db, { kind: "session_user", principal }, request, requestKey, replacement);
+}
+
+export function acceptVersionedConcurrentTaskLaunch(
+  db: Db, principal: InteractiveTaskLaunchPrincipal, request: TaskLaunchV2Request, requestKey: string,
+) {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  return acceptVersionedTaskLaunch(db, { kind: "session_user", principal, reservationLane: "concurrent" }, request, requestKey);
+}
+
+export async function acceptVersionedTokenTaskLaunch(
+  db: Db,
+  principal: TokenTaskLaunchPrincipal,
+  request: TaskLaunchV2Request,
+  requestKey: string,
+  recordAudit: TokenAudit,
+  replacement?: Replacement,
+) {
+  await assertTaskLaunchTokenAuthentication(db, principal);
+  return acceptVersionedTaskLaunch(db, { kind: "project_token", principal, recordAudit }, request, requestKey, replacement);
+}
+
+function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId: string): Promise<void> {
+  if (actor.kind === "session_user") return assertTaskLaunchUserAuthority(db, projectId, actor.principal.userId, ["launchRun"]);
+  if (actor.kind === "project_token") return assertTaskLaunchTokenAuthority(db, actor.principal, projectId, ["launchRun"]);
+  if ("source" in actor) {
+    if (actor.source.snapshot.projectId !== projectId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+    return assertScheduledTaskLaunchClaim(db, actor.source, actor.claimId);
+  }
+  return schedulerTaskLaunchAuthority().assert(db, projectId, ["launchRun"]);
+}
+
+/** Keep the verified source receipt immutable and cancel the accepted intent in the successor transaction. */
+async function replaceVersionedRequest(
+  tx: Db, actor: LaunchActor, task: typeof tasks.$inferSelect, replacement: Replacement, requestId: string,
+): Promise<void> {
+  const [prior] = await tx.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, task.id),
+    eq(taskLaunchRequests.projectId, task.projectId), eq(taskLaunchRequests.policyVersion, 2),
+  )).for("update");
+  if (!prior) throw launchRefusal("launch_state_changed");
+  if (prior.state === "accepted") {
+    if (actor.kind === "system") throw launchRefusal("launch_state_changed");
+    const authority = actor.kind === "session_user"
+      ? interactiveTaskLaunchAuthority(actor.principal) : tokenTaskLaunchAuthority(actor.principal);
+    await lockTaskLaunchBoundRun(tx, prior.id);
+    const [intent] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, prior.id)).for("update");
+    if (!intent) throw launchRefusal("launch_state_changed");
+    if (requiresLaunchUnattended(intent.settingsSnapshot.executionPolicy))
+      await authority.assert(tx, task.projectId, ["launchRun", "launchUnattended"]);
+    const intentRevision = replacement.expectedStateVersion - Number(prior.stateVersion) + 1;
+    await cancelLockedTaskLaunch(tx, intent, { expectedStateVersion: intentRevision, receipt: null, actor: authority.actor });
+    return;
+  }
+  if (!["pending_source", "held"].includes(prior.state) || prior.stateVersion !== BigInt(replacement.expectedStateVersion))
+    throw launchRefusal("launch_state_changed");
+
+  await tx.update(taskLaunchRequests).set({
+    state: "replaced", stateVersion: prior.stateVersion + 1n,
+    terminalWitness: { reason: "launch_replaced", successorRequestId: requestId },
+  }).where(eq(taskLaunchRequests.id, prior.id));
+}
+
+export async function acceptVersionedSchedulerTaskLaunch(db: Db, taskId: string, requestKey: string) {
+  const preview = await prepareTaskLaunchV2Preview(db, taskId, {});
+  return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler" }, {
+    taskId, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  }, requestKey);
+}
+
+export async function acceptVersionedScheduledTaskLaunch(
+  db: Db,
+  source: TaskLaunchServerSource,
+  claimId: string,
+  selection: Omit<TaskLaunchRequest, "expectedTaskRevision" | "expectedSettingsToken">,
+) {
+  assertTaskLaunchServerSource(source);
+  const witness = scheduledTaskLaunchWitness(source);
+  if (selection.taskId !== source.snapshot.taskId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const request = interactiveTaskLaunchV2BodySchema.parse({
+    ...selection, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  });
+  return acceptVersionedTaskLaunch(db, {
+    kind: "system", principalId: `scheduled_task:${source.snapshot.id}`, source, claimId,
+  }, request, witness.reservationId);
+}
+
+/** Schedule recovery looks up its original envelope before any new settings or setup work. */
+export async function findVersionedScheduledTaskLaunch(db: Db, scope: TaskLaunchServerSourceSnapshot, reservationId: string): Promise<TaskLaunchV2Receipt | null> {
+  const [row] = await db.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.taskId, scope.taskId), eq(taskLaunchRequests.projectId, scope.projectId),
+    eq(taskLaunchRequests.principalKind, "system"), eq(taskLaunchRequests.principalId, `scheduled_task:${scope.id}`),
+    eq(taskLaunchRequests.operation, "launch"), eq(taskLaunchRequests.policyVersion, 2),
+    eq(taskLaunchRequests.requestKey, reservationId),
+  ));
+  return row ? requestReceipt(db, row) : null;
+}
+
+async function acceptVersionedTaskLaunch(
+  db: Db,
+  actor: LaunchActor,
+  request: TaskLaunchV2Request,
+  requestKey: string,
+  replacement?: Replacement,
+) {
+  const principalId = actor.kind === "session_user" ? actor.principal.userId
+    : actor.kind === "project_token" ? actor.principal.origin.tokenId : actor.principalId;
+  const [scope] = await db.select({ projectId: tasks.projectId }).from(tasks)
+    .where(eq(tasks.id, request.taskId));
+  if (!scope) throw launchRefusal("launch_not_found", "PRECONDITION");
+  await db.transaction((tx) => assertVersionedLaunchActor(tx, actor, scope.projectId));
+  const operation = replacement ? "replace" : "launch";
+  let reservationLane: LaunchEnvelope["reservationLane"] = actor.kind === "session_user" ? actor.reservationLane ?? "ordinary" : "ordinary";
+  if (replacement) {
+    const [predecessor] = await db.select({ lane: taskLaunchRequests.reservationLane }).from(taskLaunchRequests)
+      .where(and(eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, request.taskId),
+        eq(taskLaunchRequests.projectId, scope.projectId), eq(taskLaunchRequests.policyVersion, 2)));
+    if (!predecessor || predecessor.lane === "concurrent" && actor.kind !== "session_user")
+      throw launchRefusal("launch_state_changed");
+    reservationLane = predecessor.lane;
+  }
+  const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
+  const original = scheduledSource ? { request, scheduledSource } : replacement ? { request, replacement } : request;
+  const payloadDigest = versionedLaunchPayloadDigest(original, reservationLane);
+  const existing = (connection: Db) => connection.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.projectId, scope.projectId),
+    eq(taskLaunchRequests.principalKind, actor.kind),
+    eq(taskLaunchRequests.principalId, principalId),
+    eq(taskLaunchRequests.operation, operation),
+    eq(taskLaunchRequests.requestKey, requestKey),
+  ));
+  const replay = async (tx: Db, row: LaunchEnvelope) => {
+    if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest)
+      throw launchRefusal("launch_request_key_conflict");
+    if (actor.kind === "project_token") await actor.recordAudit(tx);
+    return initialRequestReceipt(row);
+  };
+  const [prior] = await existing(db);
+  if (prior) return db.transaction(async (tx) => {
+    await assertVersionedLaunchActor(tx, actor, scope.projectId);
+    return replay(tx, prior);
+  });
+  const prepared = await prepareTaskLaunchV2Preview(db, request.taskId, request);
+  if (prepared.settingsToken !== request.expectedSettingsToken)
+    throw launchRefusal("launch_settings_changed");
+  const receipt = await db.transaction(async (tx) => {
+    await takeSchedulerLock(tx);
+    await lockTaskLaunchReservation(tx, request.taskId);
+    await assertVersionedLaunchActor(tx, actor, scope.projectId);
+    const [race] = await existing(tx);
+    if (race) return replay(tx, race);
+    assertUpgradeMaintenanceAllows("run_admission");
+    if (reservationLane === "ordinary") {
+      await assertNoPendingSourceReservation(tx, request.taskId, replacement?.requestId);
+      const [legacy] = await tx.select({ id: taskLaunchIntents.id }).from(taskLaunchIntents)
+        .where(and(eq(taskLaunchIntents.taskId, request.taskId), inArray(taskLaunchIntents.state, ["queued", "preparing", "run_bound", "held"]),
+          replacement ? sql`${taskLaunchIntents.id} <> ${replacement.requestId}` : undefined)).limit(1);
+      if (legacy) throw launchRefusal("launch_already_reserved");
+    }
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, request.taskId)).for("update");
+    if (!task || task.revision !== request.expectedTaskRevision || task.projectId !== scope.projectId)
+      throw launchRefusal("launch_input_changed");
+    if (task.queuePaused) throw launchRefusal("queue_paused", "PRECONDITION");
+    const [project] = await tx.select().from(projects).where(and(
+      eq(projects.id, task.projectId),
+      isNull(projects.archivedAt),
+    ));
+    if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
+    const policy = await resolvePolicy(tx, project, request);
+    if (
+      placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
+      (await taskLaunchSettingsMetadataToken(tx, task.id, request)) !== prepared.rawMetadata
+    )
+      throw launchRefusal("launch_settings_changed");
+    await assertPinnedPolicyScope(tx, project, policy);
+    const now = await databaseNow(tx);
+    await declareStageDPlacementWriter(tx);
+    const requestId = randomUUID();
+    if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId);
+    const [created] = await tx.insert(taskLaunchRequests).values({
+      id: requestId, taskId: task.id, projectId: task.projectId, principalKind: actor.kind,
+      principalId, operation, requestKey, payloadDigest,
+      state: "pending_source", stateVersion: 1n, reservationLane, policyVersion: 2,
+      policyKind: policy.kind, policyHostId: policy.kind === "pinned" ? policy.executionHostId : null,
+      requestedAt: now, sourceDeadline: new Date(now.getTime() + sourceWindowMs),
+      requestWitness: {
+        request, requestedRef: request.baseBranch ?? task.baseBranch ?? project.mainBranch,
+        sourceRevision: project.executionHostSourceRevision.toString(),
+        preferenceRevision: project.executionHostPreferenceRevision,
+        metadataToken: prepared.metadataToken,
+        ...(replacement ? { replacement } : {}),
+        ...(scheduledSource ? { scheduledSource } : {}),
+        ...(actor.kind === "project_token" ? { tokenOrigin: actor.principal.origin } : {}),
+      },
+    }).returning();
+    if (actor.kind === "project_token") await actor.recordAudit(tx);
+    return initialRequestReceipt(created);
+  });
+  runEventWakeBus.wakeProjection();
+  return receipt;
+}
+
+export function versionedLaunchPayloadDigest(original: unknown, reservationLane: LaunchEnvelope["reservationLane"]): string {
+  return workspaceEvidenceDigest(reservationLane === "concurrent" ? { original, reservationLane } : original);
+}
+
+export function cancelVersionedInteractiveTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  requestId: string,
+  expectedStateVersion: number,
+  requestKey: string,
+) {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  return cancelVersionedTaskLaunch(db, { kind: "session_user", principal }, requestId, expectedStateVersion, requestKey);
+}
+
+export function cancelVersionedTokenTaskLaunch(
+  db: Db, principal: TokenTaskLaunchPrincipal, requestId: string, expectedStateVersion: number,
+  requestKey: string, recordAudit: TokenAudit,
+) {
+  return cancelVersionedTaskLaunch(db, { kind: "project_token", principal, recordAudit }, requestId, expectedStateVersion, requestKey);
+}
+
+async function cancelVersionedTaskLaunch(
+  db: Db, actor: Exclude<LaunchActor, { kind: "system" }>, requestId: string, expectedStateVersion: number, requestKey: string,
+) {
+  const actorId = actor.kind === "session_user" ? actor.principal.userId : actor.principal.origin.tokenId;
+  const [scope] = await db.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.id, requestId), eq(taskLaunchRequests.policyVersion, 2),
+  ));
+  if (!scope) return null;
+  if (scope.state === "accepted") {
+    const request = { expectedStateVersion: expectedStateVersion - Number(scope.stateVersion) + 1 };
+    if (actor.kind === "session_user") await cancelInteractiveTaskLaunch(db, actor.principal, requestId, request, requestKey);
+    else await cancelTokenTaskLaunch(db, actor.principal, requestId, request, requestKey, { recordSuccessAudit: actor.recordAudit });
+    return requestReceipt(db, scope);
+  }
+  return db.transaction(async (tx) => {
+    await takeSchedulerLock(tx);
+    await lockTaskLaunchReservation(tx, scope.taskId);
+    await assertVersionedLaunchActor(tx, actor, scope.projectId);
+    const [current] = await tx.select().from(taskLaunchRequests)
+      .where(eq(taskLaunchRequests.id, requestId)).for("update");
+    if (current.state === "cancelled") {
+      const prior = terminalWitnessSchema.parse(current.terminalWitness);
+      if (prior.requestKey === requestKey && prior.actorId === actorId &&
+        current.stateVersion === BigInt(expectedStateVersion) + 1n) {
+        if (actor.kind === "project_token") await actor.recordAudit(tx);
+        return requestReceipt(tx, current);
+      }
+    }
+    if (!["pending_source", "held"].includes(current.state) || current.stateVersion !== BigInt(expectedStateVersion))
+      throw new MaisterError("CONFLICT", "The task launch changed before cancellation", {
+        details: { reason: "launch_settings_changed" },
+      });
+    await declareStageDPlacementWriter(tx);
+    const [cancelled] = await tx.update(taskLaunchRequests).set({
+      state: "cancelled", stateVersion: current.stateVersion + 1n,
+      terminalWitness: { reason: "launch_cancelled", requestKey, actorId },
+    }).where(eq(taskLaunchRequests.id, current.id)).returning();
+    if (actor.kind === "project_token") await actor.recordAudit(tx);
+    return requestReceipt(tx, cancelled);
+  });
+}

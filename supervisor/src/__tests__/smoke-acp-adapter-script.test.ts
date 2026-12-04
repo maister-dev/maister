@@ -1,10 +1,14 @@
+import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+import { readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
   smokeAdapter,
   summarizeCapabilityEnforcementProbe,
@@ -98,6 +102,41 @@ describe("smoke ACP adapter CLI helpers", () => {
         .splice(0)
         .map((dir) => rm(dir, { recursive: true, force: true })),
     );
+  });
+
+  it("persists evidence for the named model only while the workload account can answer", async () => {
+    const binaryPath = await fixtureBinary(fixturePath, ["--named-runner-access"]);
+    cleanupDirs.push(dirname(binaryPath));
+    const runner = {
+      version: 1, runnerId: "named-opencode", adapter: "opencode", capabilityAgent: "opencode",
+      model: "observed-model", provider: { kind: "agent_native" }, permissionPolicy: "default",
+    };
+    const runnerPath = join(dirname(binaryPath), "runner.json");
+    const cachePath = join(dirname(binaryPath), "smoke.json");
+    await writeFile(runnerPath, JSON.stringify(runner), { mode: 0o600 });
+    const cli = fileURLToPath(new URL("../../scripts/smoke-acp-adapter.ts", import.meta.url));
+    const otherRunner = { ...runner, runnerId: "other-opencode" };
+    const otherRunnerPath = join(dirname(binaryPath), "other-runner.json");
+    await writeFile(otherRunnerPath, JSON.stringify(otherRunner), { mode: 0o600 });
+    const invoke = (binary: string, profile?: string) => promisify(execFile)(process.execPath, [
+      "--import", "tsx", cli, ...(profile ? ["--runner", profile] : []), "--cache", cachePath, "opencode",
+    ], { env: { ...process.env, MAISTER_ADAPTER_BINARY_OPENCODE: binary } });
+    await invoke(binaryPath);
+    const baseline = (await readAdapterSmokeCache(cachePath)).entries.opencode;
+    expect(baseline).toMatchObject({ status: "ok" });
+    await invoke(binaryPath, otherRunnerPath);
+    await invoke(binaryPath, runnerPath);
+    expect((await readAdapterSmokeCache(cachePath)).entries.opencode?.attestedRunnerProfiles).toEqual([
+      { profileDigest: runnerSmokeProfileDigest(runner), checkedAt: expect.any(String) },
+      { profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) },
+    ]);
+    const refused = await fixtureBinary(fixturePath, ["--named-runner-access", "--reject-model-access"]);
+    cleanupDirs.push(dirname(refused));
+    await expect(invoke(refused, runnerPath)).rejects.toMatchObject({ code: 1 });
+    expect((await readAdapterSmokeCache(cachePath)).entries.opencode).toEqual({
+      ...baseline,
+      attestedRunnerProfiles: [{ profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) }],
+    });
   });
 
   it("produces ok read-only-session evidence after read, write, and unknown permission probes", async () => {

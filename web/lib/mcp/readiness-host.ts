@@ -11,11 +11,12 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { projects } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { executionHosts } from "@/lib/execution-host";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import { resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
-import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { getHostById } from "@/lib/execution-host/hosts";
+import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { referencedEnvNames } from "@/lib/mcp/value-grammar";
 
 // ADR-179 (D18): the ONE place the two host READS behind MCP readiness happen.
@@ -45,13 +46,13 @@ function causeOf(err: unknown): string {
 export async function mcpAdminForProject(
   projectId: string,
 ): Promise<Pick<HostAdminClient, "diagnostics" | "checkEnvRefs" | "probeMcp">> {
-  if (!configuredSelectedExecutionEndpoint()) return executionHosts.local();
   const db = getDb();
   const [project] = await db
     .select({
       id: projects.id,
       defaultExecutionHostId: projects.defaultExecutionHostId,
       executionHostPreferenceRevision: projects.executionHostPreferenceRevision,
+      executionHostAutoPlacement: projects.executionHostAutoPlacement,
     })
     .from(projects)
     .where(eq(projects.id, projectId))
@@ -65,6 +66,22 @@ export async function mcpAdminForProject(
         details: { projectId },
       },
     );
+  const pinned = project.defaultExecutionHostId ? await getHostById(db, project.defaultExecutionHostId) : null;
+  if (project.executionHostAutoPlacement || pinned?.kind === "outbound") {
+    const ids = await launchSourceHostIds(db, project.id, pinned?.kind === "outbound"
+      ? { kind: "pinned", executionHostId: pinned.id } : { kind: "anyEligible" });
+    for (const id of ids) {
+      try {
+        await readLaunchSourceHost(db, project.id, id);
+        return await transportForSelectedHostId(db, id);
+      } catch (error) {
+        if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
+      }
+    }
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "No authorized project supervisor can check MCP readiness", {
+      details: { reason: "launch_source_host_unavailable", projectId },
+    });
+  }
   const placement = await resolveTaskLaunchPlacement(db, project, undefined);
 
   return placement

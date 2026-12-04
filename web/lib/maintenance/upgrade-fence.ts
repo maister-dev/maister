@@ -17,6 +17,7 @@ export const UPGRADE_MAINTENANCE_ENV = "MAISTER_UPGRADE_MAINTENANCE";
 const TRUTHY = ["1", "true", "on", "yes"];
 
 export type UpgradeFencedOperation =
+  | "host_enrollment"
   // A new run entering the concurrency budget: launch, queue promotion, scratch
   // and package-assistant turns.
   | "run_admission"

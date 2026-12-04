@@ -13,6 +13,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { NextRequest } from "next/server";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -46,6 +47,8 @@ import { respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
+import * as lifecycle from "@/lib/server-lifecycle";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
 const exec = promisify(execFile);
 
@@ -387,6 +390,62 @@ async function launchManualTaskFlow(
 }
 
 describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
+  it("IT-EDGE-HPL-10 places taskless Agent and Flow carrier launches through the project route", async () => {
+    await pool.query("UPDATE projects SET repo_url=$2, execution_host_auto_placement=true WHERE id=$1",
+      [projectId, "https://git.example.test/taskless.git"]);
+    const standalonePath = path.join(agentsRoot, "maister-agents", "standalone.md");
+    await writeFile(standalonePath, (await readFile(path.join(agentsRoot, "maister-agents", "driver.md"), "utf8"))
+      .replace("flow: bugfix\n", ""));
+    await pool.query(`INSERT INTO agents
+      (id, package_name, version_label, origin, name, description, workspace, mode, triggers, risk_tier, source_path)
+      VALUES ('pkg:standalone','pkg','v1.0.0','git','Standalone','fixture','worktree','session','["manual"]','read_only',$1)`, [standalonePath]);
+    await pool.query("INSERT INTO agent_project_links (id,agent_id,project_id) VALUES ($1,'pkg:standalone',$2)", [randomUUID(), projectId]);
+    const slug = `p-${projectId.slice(0, 8)}`;
+    const { POST } = await import("@/app/api/projects/[slug]/agents/[agentId]/launch/route");
+    const launch = (agentId: string) => POST(new NextRequest(
+      `http://localhost/api/projects/${slug}/agents/${encodeURIComponent(agentId)}/launch`,
+      { method: "POST", headers: { origin: "http://localhost" } },
+    ), { params: Promise.resolve({ slug, agentId: encodeURIComponent(agentId) }) });
+    for (const id of ["pkg:driver", "pkg:standalone"])
+      expect((await launch(id)).status).toBe(503);
+    expect((await pool.query("SELECT id FROM tasks WHERE project_id=$1", [projectId])).rows).toEqual([]);
+    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+
+    const { hostId } = await seedReadyProjectSupervisor(testDatabase.db, {
+      projectId, adminId: actorUserId, runnerId: "afl-runner", slots: 2,
+    });
+    const { fake } = await fakeExecutionHosts(testDatabase.db);
+    const base = (await exec("git", ["-C", repoPath, "rev-parse", "refs/heads/main"])).stdout.trim();
+    vi.spyOn(lifecycle, "applicationLifecycle").mockReturnValue({
+      quiesce: () => {}, drain: async () => {},
+      outboundExecutionHostTransport: (ownerId) => {
+        expect(ownerId).toBe(hostId);
+        return { ...fake.transport, observeWorkspaceRevision: async () => base };
+      },
+    });
+    const started = [];
+    for (const id of ["pkg:driver", "pkg:standalone"]) {
+      const response = await launch(id);
+      const raw = await response.text();
+      expect(response.status, raw).toBe(202);
+      started.push(JSON.parse(raw).runId);
+    }
+    const { rows } = await pool.query(`
+      SELECT run.run_kind, run.agent_id, run.trigger_source, task.agent_id AS task_agent_id,
+        assignment.execution_host_id, command.kind, command.attempts
+      FROM runs run JOIN execution_assignments assignment ON assignment.run_id=run.id
+      JOIN execution_host_slot_reservations slot ON slot.assignment_id=assignment.id
+      JOIN execution_commands command ON command.execution_assignment_id=assignment.id
+      LEFT JOIN tasks task ON task.id=run.task_id WHERE run.id=ANY($1) ORDER BY run.run_kind
+    `, [started]);
+    expect(rows).toEqual([
+      { run_kind: "agent", agent_id: "pkg:standalone", trigger_source: "manual", task_agent_id: null,
+        execution_host_id: hostId, kind: "workspace.prepare", attempts: 0 },
+      { run_kind: "flow", agent_id: "pkg:driver", trigger_source: "manual", task_agent_id: "pkg:driver",
+        execution_host_id: hostId, kind: "workspace.prepare", attempts: 0 },
+    ]);
+  });
+
   it("IT-UX-01 UX-IT01 a task-bound launch creates a run_kind='flow' run carrying agent_id + flowId on the agent's same-package flow", async () => {
     const taskRes = await pool.query(
       `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "stage") VALUES ($1, $2, 1, 't', 'p', 'Backlog', 'Backlog') RETURNING id`,

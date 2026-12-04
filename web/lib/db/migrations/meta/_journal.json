@@ -3172,6 +3172,195 @@
       "when": 1796372860351,
       "tag": "0456_attention_activity_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 457,
+      "version": "7",
+      "when": 1796372860352,
+      "tag": "0457_stage_d_host_registry",
+      "breakpoints": true
+    },
+    {
+      "idx": 458,
+      "version": "7",
+      "when": 1796372860353,
+      "tag": "0458_stage_d_launch_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 459,
+      "version": "7",
+      "when": 1796372860354,
+      "tag": "0459_stage_d_validate_launch_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 460,
+      "version": "7",
+      "when": 1796372860355,
+      "tag": "0460_stage_d_invitation_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 461,
+      "version": "7",
+      "when": 1796372860356,
+      "tag": "0461_stage_d_enrollment_challenges",
+      "breakpoints": true
+    },
+    {
+      "idx": 462,
+      "version": "7",
+      "when": 1796372860357,
+      "tag": "0462_stage_d_rotation_proofs",
+      "breakpoints": true
+    },
+    {
+      "idx": 463,
+      "version": "7",
+      "when": 1796372860358,
+      "tag": "0463_stage_d_session_offers",
+      "breakpoints": true
+    },
+    {
+      "idx": 464,
+      "version": "7",
+      "when": 1796372860359,
+      "tag": "0464_stage_d_owner_unpair",
+      "breakpoints": true
+    },
+    {
+      "idx": 465,
+      "version": "7",
+      "when": 1796372860360,
+      "tag": "0465_stage_d_wss_attachment_fence",
+      "breakpoints": true
+    },
+    {
+      "idx": 466,
+      "version": "7",
+      "when": 1796372860361,
+      "tag": "0466_stage_d_read_relay",
+      "breakpoints": true
+    },
+    {
+      "idx": 467,
+      "version": "7",
+      "when": 1796372860362,
+      "tag": "0467_stage_d_delivery_nonces",
+      "breakpoints": true
+    },
+    {
+      "idx": 468,
+      "version": "7",
+      "when": 1796372860363,
+      "tag": "0468_stage_d_https_transfer_window",
+      "breakpoints": true
+    },
+    {
+      "idx": 469,
+      "version": "7",
+      "when": 1796372860364,
+      "tag": "0469_stage_d_https_input_transfer",
+      "breakpoints": true
+    },
+    {
+      "idx": 470,
+      "version": "7",
+      "when": 1796372860365,
+      "tag": "0470_stage_d_binding_ack",
+      "breakpoints": true
+    },
+    {
+      "idx": 471,
+      "version": "7",
+      "when": 1796372860366,
+      "tag": "0471_stage_d_run_token_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 472,
+      "version": "7",
+      "when": 1796372860367,
+      "tag": "0472_stage_d_scratch_question_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 473,
+      "version": "7",
+      "when": 1796372860368,
+      "tag": "0473_stage_d_repository_source_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 474,
+      "version": "7",
+      "when": 1796372860369,
+      "tag": "0474_stage_d_automatic_project_default",
+      "breakpoints": true
+    },
+    {
+      "idx": 475,
+      "version": "7",
+      "when": 1796372860370,
+      "tag": "0475_stage_d_source_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 476,
+      "version": "7",
+      "when": 1796372860371,
+      "tag": "0476_stage_d_concrete_preparation_owner",
+      "breakpoints": true
+    },
+    {
+      "idx": 477,
+      "version": "7",
+      "when": 1796372860372,
+      "tag": "0477_stage_d_inventory_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 478,
+      "version": "7",
+      "when": 1796372860373,
+      "tag": "0478_stage_d_addressed_run_binding",
+      "breakpoints": true
+    },
+    {
+      "idx": 479,
+      "version": "7",
+      "when": 1796372860374,
+      "tag": "0479_stage_d_workspace_input_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 480,
+      "version": "7",
+      "when": 1796372860375,
+      "tag": "0480_stage_d_direct_host_conversion",
+      "breakpoints": true
+    },
+    {
+      "idx": 481,
+      "version": "7",
+      "when": 1796372860376,
+      "tag": "0481_stage_d_idle_resume_pool",
+      "breakpoints": true
+    },
+    {
+      "idx": 482,
+      "version": "7",
+      "when": 1796383072702,
+      "tag": "0482_stage_d_launch_policy_writer",
+      "breakpoints": true
+    },
+    {
+      "idx": 483,
+      "version": "7",
+      "when": 1796387510522,
+      "tag": "0483_stage_d_interactive_runner_demand",
+      "breakpoints": true
     }
   ]
 }

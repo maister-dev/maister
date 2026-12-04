@@ -3,16 +3,18 @@ import "server-only";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { Db } from "@/lib/execution-host/db";
 import type { RuntimeEventWireEnvelope } from "@/lib/execution-host/runtime-events";
+import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { and, eq, gt, is, isNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, is, isNull, lt, or, sql } from "drizzle-orm";
 import { NodePgTransaction } from "drizzle-orm/node-postgres";
 import pino, { type Logger } from "pino";
 
 import { IngestBuffer, ingestBatchLimits } from "./batching";
 import { ingestRuntimeEventBatch } from "./ingest";
+import { lockEventDeliveryLease } from "./outbound-delivery";
 import { runEventWakeBus } from "./run-wake";
 
 import { MaisterError } from "@/lib/errors";
@@ -62,6 +64,18 @@ export type RuntimeEventStreamClaim = {
   streamId: string;
   afterSequence: string | undefined;
   acknowledgedThrough: string | undefined;
+};
+
+export type RuntimeEventConsumerTransport = Pick<
+  ExecutionHostTransport,
+  "streamRuntimeEvents"
+> & {
+  acknowledgeRuntimeEvents(
+    watermark: Parameters<
+      ExecutionHostTransport["acknowledgeRuntimeEvents"]
+    >[0],
+    claim: { owner: string },
+  ): ReturnType<ExecutionHostTransport["acknowledgeRuntimeEvents"]>;
 };
 
 export type RuntimeEventConsumerSummary = {
@@ -167,14 +181,18 @@ export async function recordConfirmedRuntimeEventAck(input: {
   owner: string;
   throughSequence: string;
   now?: Date;
+  delivery?: ActiveDeliveryLease;
 }): Promise<boolean> {
   const now = input.now ?? new Date();
   const through = BigInt(input.throughSequence);
 
   return input.db.transaction(async (tx) => {
+    if (input.delivery) await lockEventDeliveryLease(tx, input.delivery);
     const rows = await tx
       .select({
         claimOwner: executionEventStreams.claimOwner,
+        claimExpiresAt: executionEventStreams.claimExpiresAt,
+        state: executionEventStreams.state,
         lastContiguousSequence: executionEventStreams.lastContiguousSequence,
         lastAckConfirmedSequence:
           executionEventStreams.lastAckConfirmedSequence,
@@ -187,7 +205,10 @@ export async function recordConfirmedRuntimeEventAck(input: {
 
     if (
       !stream ||
+      stream.state !== "active" ||
       stream.claimOwner !== input.owner ||
+      !stream.claimExpiresAt ||
+      stream.claimExpiresAt <= now ||
       stream.lastContiguousSequence === null ||
       through > stream.lastContiguousSequence
     ) {
@@ -248,7 +269,8 @@ async function recordConsumerFailure(input: {
     .set({
       nextRetryAt: input.retryAt,
       lastError: details,
-      claimExpiresAt: input.now,
+      claimExpiresAt: sql`CASE WHEN ${executionEventStreams.claimOwner} = ${input.owner}
+        THEN ${input.now} ELSE ${executionEventStreams.claimExpiresAt} END`,
     })
     .where(where)
     .returning({ id: executionEventStreams.id });
@@ -274,7 +296,8 @@ type BufferedEnvelope = {
 export async function consumeRuntimeEventStreamOnce(input: {
   db: Db;
   executionHostId: string;
-  transport: ExecutionHostTransport;
+  transport: RuntimeEventConsumerTransport;
+  delivery?: ActiveDeliveryLease;
   owner: string;
   maxEvents?: number;
   signal?: AbortSignal;
@@ -308,10 +331,10 @@ export async function consumeRuntimeEventStreamOnce(input: {
   const acknowledge = async (
     through: string,
   ): Promise<"confirmed" | "unrecorded"> => {
-    const ack = await input.transport.acknowledgeRuntimeEvents({
-      streamId: claim!.streamId,
-      throughSequence: through,
-    });
+    const ack = await input.transport.acknowledgeRuntimeEvents(
+      { streamId: claim!.streamId, throughSequence: through },
+      { owner: input.owner },
+    );
 
     if (
       ack.streamId !== claim!.streamId ||
@@ -328,6 +351,7 @@ export async function consumeRuntimeEventStreamOnce(input: {
       owner: input.owner,
       throughSequence: ack.acknowledgedThrough,
       now: now(),
+      delivery: input.delivery,
     });
 
     if (!recorded) return "unrecorded";
@@ -406,6 +430,7 @@ export async function consumeRuntimeEventStreamOnce(input: {
           db: input.db,
           executionHostId: input.executionHostId,
           envelopes: batch.map((frame) => frame.envelope),
+          delivery: input.delivery,
           claim: claim
             ? {
                 streamRowId: claim.streamRowId,
@@ -504,6 +529,7 @@ export async function consumeRuntimeEventStreamOnce(input: {
 type ConsumerLoop = {
   controller: AbortController;
   promise: Promise<void>;
+  sessionId?: string;
   /** Last time this loop ingested or acknowledged anything. A loop that is
    * reconnect-spinning never advances it, which is the only way a caller can
    * tell a wedged consumer from a healthy idle one. A pass now stays open under
@@ -538,7 +564,8 @@ globalThis.__maisterRuntimeEventConsumers = consumers;
 export function startRuntimeEventConsumer(input: {
   db: Db;
   executionHostId: string;
-  transport: ExecutionHostTransport;
+  transport: RuntimeEventConsumerTransport;
+  delivery?: ActiveDeliveryLease;
   logger?: Logger;
 }): () => void {
   if (is(input.db, NodePgTransaction))
@@ -556,7 +583,10 @@ export function startRuntimeEventConsumer(input: {
   if (existing) {
     // A live entry used to be proof enough, so a loop that could never make
     // progress again was never replaced and every re-activation was a no-op.
-    if (!runtimeEventConsumerStalled(existing, Date.now()))
+    if (
+      existing.sessionId === input.delivery?.sessionId &&
+      !runtimeEventConsumerStalled(existing, Date.now())
+    )
       return () => existing.controller.abort();
     (input.logger ?? defaultLog).warn(
       {
@@ -575,6 +605,7 @@ export function startRuntimeEventConsumer(input: {
     controller,
     promise: Promise.resolve(),
     lastProgressAt: Date.now(),
+    sessionId: input.delivery?.sessionId,
   };
   const promise = (async (): Promise<void> => {
     let delayMs = RECONNECT_MIN_MS;
@@ -611,6 +642,13 @@ export function startRuntimeEventConsumer(input: {
           summary.reconnectRequired ? "reconnect" : "progress",
         );
       } catch (error) {
+        if (
+          input.delivery &&
+          error instanceof MaisterError &&
+          (error.details?.reason === "stale_generation" ||
+            error.details?.reason === "execution_host_gateway_draining")
+        )
+          break;
         logger.warn(
           {
             hostId: input.executionHostId,

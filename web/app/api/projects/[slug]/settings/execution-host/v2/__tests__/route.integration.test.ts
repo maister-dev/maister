@@ -1,0 +1,379 @@
+import { randomUUID } from "node:crypto";
+
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+
+import { closeDb } from "@/lib/db/client";
+import {
+  executionHostEnrollments,
+  executionHostProjectGrants,
+  executionHosts,
+  projects,
+  tasks,
+} from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { bindingDigest } from "@/lib/execution-host/project-bindings";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import {
+  addProjectMember,
+  seedActiveUser,
+} from "@/test-support/librarian-seed";
+import {
+  startMainPostgresTestDb,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
+import { and, eq, sql } from "drizzle-orm";
+
+const auth = vi.hoisted(() => ({ userId: "" }));
+
+vi.mock("@/lib/authz", async (original) => {
+  const actual = await original<typeof import("@/lib/authz")>();
+  return {
+    ...actual,
+    requireActiveSession: () => actual.requireActiveUserById(auth.userId),
+  };
+});
+
+let database: StartedPostgresTestDb;
+beforeAll(async () => {
+  database = await startMainPostgresTestDb({
+    databaseName: "stage_d_project_binding",
+  });
+  vi.stubEnv("DB_URL", database.databaseUrl);
+  vi.stubEnv("AUTH_URL", "https://maister.test");
+  vi.stubEnv("AUTH_SECRET", randomUUID());
+});
+afterAll(async () => {
+  await closeDb();
+  vi.unstubAllEnvs();
+  await database?.stop();
+});
+
+it("authorizes only the approved project source and rechecks the offer revision on a new binding", async () => {
+  const { GET, PATCH } = await import("../route");
+  const { PUT: offer, DELETE: withdraw } =
+    await import("@/app/api/me/execution-hosts/[id]/offers/[projectId]/route");
+  const owner = await seedActiveUser(database.db);
+  const projectAdmin = await seedActiveUser(database.db);
+  const project = await seedProjectRow(database.db);
+  await database.db
+    .update(projects)
+    .set({ repoUrl: "https://git.example.test/team/project.git" })
+    .where(eq(projects.id, project.id));
+  await addProjectMember(database.db, {
+    projectId: project.id,
+    userId: owner,
+    role: "member",
+  });
+  await addProjectMember(database.db, {
+    projectId: project.id,
+    userId: projectAdmin,
+    role: "owner",
+  });
+  const hostId = randomUUID();
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx
+      .insert(executionHosts)
+      .values({
+        id: hostId,
+        hostKey: `eh_${randomUUID()}`,
+        displayName: "Personal host",
+        kind: "outbound",
+        transport: { kind: "outbound" },
+        readiness: "unknown",
+      });
+    await tx
+      .insert(executionHostEnrollments)
+      .values({
+        hostId,
+        instanceId: randomUUID(),
+        ownerUserId: owner,
+        storeId: randomUUID(),
+      });
+  });
+  const origin = "https://maister.test";
+  const settingsUrl = `${origin}/api/projects/${project.slug}/settings/execution-host/v2`;
+  const params = { params: Promise.resolve({ slug: project.slug }) };
+  const offerParams = {
+    params: Promise.resolve({ id: hostId, projectId: project.id }),
+  };
+  const offerUrl = `${origin}/api/me/execution-hosts/${hostId}/offers/${project.id}`;
+  function settings() {
+    return GET(new Request(settingsUrl), params);
+  }
+  function change(revision: string, binding: unknown) {
+    return PATCH(
+      new Request(settingsUrl, {
+        method: "PATCH",
+        headers: {
+          origin,
+          "if-match": revision,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(binding),
+      }),
+      params,
+    );
+  }
+  const requested = {
+    kind: "approveBinding",
+    binding: {
+      hostId,
+      repositoryId: project.id,
+      sourceRevision: "1",
+      offerId: "1",
+    },
+  };
+
+  auth.userId = owner;
+  expect((await settings()).status).toBe(403);
+  auth.userId = projectAdmin;
+  const beforeOffer = await settings();
+  expect(beforeOffer.status).toBe(200);
+  expect(await beforeOffer.json()).toMatchObject({
+    placement: { kind: "inherit" },
+    bindings: [],
+  });
+  const unofferedTag = beforeOffer.headers.get("etag");
+  if (!unofferedTag) throw new Error("The settings response has no revision");
+  expect((await change(unofferedTag, requested)).status).toBe(409);
+
+  auth.userId = owner;
+  expect(
+    (
+      await offer(
+        new Request(offerUrl, {
+          method: "PUT",
+          headers: { origin, "if-match": '"0"' },
+        }),
+        offerParams,
+      )
+    ).status,
+  ).toBe(200);
+  auth.userId = projectAdmin;
+  const available = await settings();
+  expect(await available.json()).toMatchObject({
+    bindings: [{ hostId, offerId: "1", sourceRevision: "1", state: "offered" }],
+  });
+  const offeredTag = available.headers.get("etag");
+  if (!offeredTag) throw new Error("The offer response has no revision");
+  expect(offeredTag).not.toBe(unofferedTag);
+  expect((await change(unofferedTag, requested)).status).toBe(409);
+  expect(
+    (
+      await change(offeredTag, {
+        ...requested,
+        binding: { ...requested.binding, repositoryId: randomUUID() },
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await change(offeredTag, {
+        ...requested,
+        binding: { ...requested.binding, sourceRevision: "2" },
+      })
+    ).status,
+  ).toBe(409);
+  await database.db
+    .update(projects)
+    .set({ repoUrl: "/private/web-only/repository" })
+    .where(eq(projects.id, project.id));
+  const localOnly = await settings();
+  const localOnlyTag = localOnly.headers.get("etag");
+  if (!localOnlyTag) throw new Error("The local-only response has no revision");
+  const localJson = await localOnly.json();
+  expect(localJson.source).toMatchObject({ locator: null, reason: "portable_source_required" });
+  expect(JSON.stringify(localJson)).not.toContain("/private/web-only/repository");
+  expect((await change(localOnlyTag, {
+    ...requested,
+    binding: { ...requested.binding, sourceRevision: "2" },
+  })).status).toBe(409);
+  await database.db
+    .update(projects)
+    .set({ repoUrl: "https://git.example.test/team/project.git" })
+    .where(eq(projects.id, project.id));
+  const currentRequest = {
+    ...requested, binding: { ...requested.binding, sourceRevision: "3" },
+  };
+  const currentOffer = (await settings()).headers.get("etag");
+  if (!currentOffer) throw new Error("The restored source has no revision");
+  expect((await change(offeredTag, currentRequest)).status).toBe(409);
+  const approved = await change(currentOffer, currentRequest);
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toEqual({ revision: "1" });
+  expect(await (await change(currentOffer, currentRequest)).json()).toEqual({
+    revision: "1",
+  });
+  const pending = await settings();
+  expect(await pending.json()).toMatchObject({
+    bindings: [
+      { hostId, state: "pendingApply", grantRevision: "1", appliedAt: null },
+    ],
+  });
+  const { mintAssignment } = await import("@/lib/execution-host/assignments");
+  const { issueOrchestratorRunToken } = await import("@/lib/agents/tokens");
+  const { verifyToken } = await import("@/lib/tokens/verify");
+  const runId = await seedRun(database.db, { projectId: project.id, runKind: "flow" });
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await mintAssignment(tx, { runId, hostId, reason: "launch" });
+  });
+  async function recordLocalBinding(revision: bigint): Promise<void> {
+    await database.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.update(executionHostProjectGrants).set({
+        appliedAt: new Date(),
+        bindingAckGeneration: 1n,
+        bindingAckAction: "install",
+      }).where(and(
+        eq(executionHostProjectGrants.hostId, hostId),
+        eq(executionHostProjectGrants.revision, revision),
+      ));
+    });
+  }
+  await recordLocalBinding(1n);
+  expect(await (await settings()).json()).toMatchObject({
+    bindings: [{ hostId, state: "applied", defaultRunnerReadiness: "host_disconnected" }],
+  });
+  const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
+  await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
+  const approvedTag = (await settings()).headers.get("etag");
+  if (!approvedTag) throw new Error("The approval response has no revision");
+  const removal = { kind: "removeBinding", hostId, grantRevision: "1" };
+  expect(await (await change(approvedTag, removal)).json()).toEqual({
+    revision: "1",
+  });
+  await expect(verifyToken(credential.secret)).rejects.toMatchObject({ kind: "revoked" });
+  expect(await (await change(approvedTag, removal)).json()).toEqual({
+    revision: "1",
+  });
+  const removed = await settings();
+  expect(await removed.json()).toMatchObject({
+    bindings: [{ hostId, offerId: "1", state: "offered" }],
+  });
+  const removedTag = removed.headers.get("etag");
+  if (!removedTag) throw new Error("The removal response has no revision");
+  expect(removedTag).not.toBe(currentOffer);
+  expect((await change(currentOffer, currentRequest)).status).toBe(409);
+  expect(await (await change(removedTag, currentRequest)).json()).toEqual({
+    revision: "2",
+  });
+  await recordLocalBinding(2n);
+  await expect(verifyToken(credential.secret)).rejects.toMatchObject({ kind: "revoked" });
+
+  auth.userId = owner;
+  expect(
+    (
+      await withdraw(
+        new Request(offerUrl, {
+          method: "DELETE",
+          headers: { origin, "if-match": '"1"' },
+        }),
+        offerParams,
+      )
+    ).status,
+  ).toBe(200);
+  auth.userId = projectAdmin;
+  const withdrawn = await settings();
+  expect(await withdrawn.json()).toMatchObject({ bindings: [] });
+  const withdrawnTag = withdrawn.headers.get("etag");
+  if (!withdrawnTag) throw new Error("The withdrawal response has no revision");
+  expect(withdrawnTag).not.toBe(unofferedTag);
+  expect((await change(withdrawnTag, currentRequest)).status).toBe(409);
+  const { GET: readLegacy, PATCH: changeLegacy } = await import("../../route");
+  const legacyUrl = settingsUrl.slice(0, -3);
+  const previousLegacy = await readLegacy(new Request(legacyUrl), params);
+  const legacyTag = previousLegacy.headers.get("etag");
+  if (!legacyTag) throw new Error("The legacy preference has no revision");
+
+  const auto = await change(withdrawnTag, { kind: "setPolicy", placement: { kind: "anyEligible" } });
+  expect(auto.status).toBe(200);
+  const automatic = await settings();
+  expect(await automatic.json()).toMatchObject({ placement: { kind: "anyEligible" } });
+  const hiddenFromLegacy = await readLegacy(new Request(legacyUrl), params);
+  expect(hiddenFromLegacy.status).toBe(409);
+  expect(hiddenFromLegacy.headers.get("location")).toBe(new URL(settingsUrl).pathname);
+  expect((await changeLegacy(new Request(legacyUrl, {
+    method: "PATCH",
+    headers: { origin, "if-match": legacyTag, "content-type": "application/json" },
+    body: JSON.stringify({ defaultExecutionHostId: null }),
+  }), params)).status).toBe(409);
+
+  const automaticTag = automatic.headers.get("etag");
+  if (!automaticTag) throw new Error("The automatic preference has no revision");
+  expect((await change(automaticTag, { kind: "setPolicy", placement: { kind: "inherit" } })).status).toBe(200);
+  expect((await readLegacy(new Request(legacyUrl), params)).status).toBe(200);
+});
+
+it("IT-EDGE-HBI-01 shows the approved source and reaches the 101st supervisor with a project-wide ETag", async () => {
+  const { GET, PATCH } = await import("../route");
+  const project = await seedProjectRow(database.db);
+  const original = await seedActiveUser(database.db);
+  const second = await seedActiveUser(database.db);
+  for (const userId of [original, second])
+    await addProjectMember(database.db, { projectId: project.id, userId, role: "owner" });
+  const locator = "git@git.example.test:team/execution.git";
+  await database.db.update(projects).set({ repoUrl: locator, mainBranch: "review/approved" }).where(eq(projects.id, project.id));
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.execute(sql`INSERT INTO execution_hosts (id, host_key, display_name, kind, transport)
+      SELECT 'stage-d-page-' || lpad(value::text,3,'0'), 'eh_stage_d_page_' || value,
+        'Supervisor ' || lpad(value::text,3,'0'), 'outbound', '{"kind":"outbound"}'
+      FROM generate_series(1,101) AS value`);
+    await tx.execute(sql`INSERT INTO execution_host_enrollments (host_id, instance_id, store_id)
+      SELECT id, 'pagination-fixture', gen_random_uuid() FROM execution_hosts WHERE id LIKE 'stage-d-page-%'`);
+  });
+  auth.userId = original;
+  const origin = "https://maister.test";
+  const url = `${origin}/api/projects/${project.slug}/settings/execution-host/v2`;
+  const context = { params: Promise.resolve({ slug: project.slug }) };
+  const initial = await GET(new Request(url), context);
+  const body = await initial.json();
+  expect(initial.status, JSON.stringify(body)).toBe(200);
+  expect(body.source).toMatchObject({ locator, branch: "refs/heads/review/approved", sourceRevision: expect.any(String), reason: null });
+  const nextUrl = `${url}?cursor=${encodeURIComponent(body.nextCursor)}`;
+  const pageTwo = await GET(new Request(nextUrl), context);
+  expect(pageTwo.status).toBe(200);
+  const currentTag = initial.headers.get("etag");
+  if (!currentTag) throw new Error("Missing project-wide ETag");
+  expect(pageTwo.headers.get("etag")).toBe(currentTag);
+  const found = (await pageTwo.json()).bindings.find(({ hostId }: { hostId: string }) => hostId === "stage-d-page-101");
+  expect(found).toMatchObject({ state: "offered" });
+  auth.userId = second;
+  expect((await GET(new Request(nextUrl), context)).status).toBe(400);
+  auth.userId = original;
+  const mutate = (tag: string, data: unknown) => PATCH(new Request(url, {
+    method: "PATCH", headers: { origin, "if-match": tag, "content-type": "application/json" }, body: JSON.stringify(data),
+  }), context);
+  expect((await mutate(currentTag, { kind: "approveBinding", binding: {
+    hostId: found.hostId, repositoryId: project.id, sourceRevision: body.source.sourceRevision,
+  } })).status).toBe(200);
+  const [sourceProject] = await database.db.select().from(projects).where(eq(projects.id, project.id));
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHostProjectGrants).values(Array.from({ length: 100 }, (_, index) => {
+      const hostId = `stage-d-page-${String(index + 1).padStart(3, "0")}`;
+      return { hostId, projectId: project.id, revision: 1n, approvedByUserId: original,
+        repositoryId: project.id, sourceRevision: body.source.sourceRevision, bindingDigest: bindingDigest(sourceProject, hostId, null) };
+    }));
+  });
+  const taskId = randomUUID();
+  await database.db.insert(tasks).values({ id: taskId, projectId: project.id,
+    title: "Launch with a paged pin", prompt: "Use the selected supervisor.", number: 1 });
+  const { GET: launchHosts } = await import("@/app/api/task-launch-intents/hosts/route");
+  const hostsUrl = `${origin}/api/task-launch-intents/hosts?taskId=${taskId}`;
+  const firstChoices = await (await launchHosts(new Request(hostsUrl))).json();
+  expect(firstChoices.hosts).toHaveLength(100);
+  const lastChoices = await launchHosts(new Request(`${hostsUrl}&cursor=${encodeURIComponent(firstChoices.nextCursor)}`));
+  expect(await lastChoices.json()).toEqual({ hosts: [{ id: found.hostId, displayName: "Supervisor 101" }], nextCursor: null });
+  expect((await launchHosts(new Request(`${hostsUrl}&cursor=${encodeURIComponent(body.nextCursor)}`))).status).toBe(400);
+  const pin = { kind: "setPolicy", placement: { kind: "pinned", executionHostId: found.hostId } };
+  expect((await mutate(currentTag, pin)).status).toBe(409);
+  const fresh = (await GET(new Request(nextUrl), context)).headers.get("etag");
+  if (!fresh) throw new Error("Missing refreshed ETag");
+  expect((await mutate(fresh, pin)).status).toBe(200);
+  const pinnedTag = (await GET(new Request(url), context)).headers.get("etag");
+  if (!pinnedTag) throw new Error("Missing saved placement ETag");
+  expect((await mutate(pinnedTag, { kind: "removeBinding", hostId: found.hostId, grantRevision: "1" })).status).toBe(200);
+});

@@ -1,0 +1,1 @@
+CREATE INDEX "runs_idle_resume_pool_idx" ON "runs" USING btree ("run_kind","resume_requested_at") WHERE "runs"."status"='NeedsInputIdle' AND "runs"."resume_requested_at" IS NOT NULL;

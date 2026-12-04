@@ -59,6 +59,7 @@ import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
 import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import { authorizeCompanyPermissionConsent } from "@/lib/assignments/company-ownership";
 import { reconcilePromptCommand } from "@/lib/execution-host/prompt-reconciliation";
+import { readAssignedHostCommandReceipt } from "@/lib/execution-host/default-transport";
 import { readPromptOutput } from "@/lib/execution-host/prompt-output";
 
 export const PERMISSION_RESUME_PROMPT =
@@ -300,7 +301,8 @@ export async function prepareFlowPermissionResult(
   // is nothing to hand forward. The ordinary resume claim withdraws the void
   // intent and re-delivers the stored answer to the resumed session.
   if (isRefusedPermissionDelivery(input)) return null;
-  const receipt = await transport.getCommandReceipt(input.id);
+  const lookupReceipt = (id: string) => readAssignedHostCommandReceipt(db, input.executionAssignmentId, id, transport);
+  const receipt = await lookupReceipt(input.id);
 
   if (!receipt) {
     if (
@@ -312,7 +314,7 @@ export async function prepareFlowPermissionResult(
       db,
       commandId: source.data.flowPrompt.commandId,
       signal: AbortSignal.timeout(RECONCILE_RECEIPT_TIMEOUT_MS),
-      lookupReceipt: (id) => transport.getCommandReceipt(id),
+      lookupReceipt,
     });
     const command = evidence.command;
 
@@ -365,7 +367,7 @@ export async function prepareFlowPermissionResult(
     db,
     commandId: source.data.flowPrompt.commandId,
     signal,
-    lookupReceipt: (id) => transport.getCommandReceipt(id),
+    lookupReceipt,
   });
   const command = evidence.command;
 

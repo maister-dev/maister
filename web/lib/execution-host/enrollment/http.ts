@@ -1,0 +1,70 @@
+import "server-only";
+
+import pino from "pino";
+
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { isMaisterError } from "@/lib/errors";
+
+import { EnrollmentProblem } from "./problem";
+
+const log = pino({ name: "execution-host-enrollment-http" });
+
+export function enrollmentJson(body: unknown, status: number): Response {
+  return Response.json(body, {
+    status,
+    headers: { "Cache-Control": "private, no-store" },
+  });
+}
+
+export function enrollmentError(
+  error: unknown,
+  operation:
+    | "challenge"
+    | "enroll"
+    | "rotate"
+    | "session"
+    | "unpair"
+    | "receive"
+    | "transfer"
+    | "slotReleases"
+    | "facadeProbe"
+    | "send",
+): Response {
+  if (error instanceof EnrollmentProblem) {
+    const response = enrollmentJson(
+      { reason: error.reason, message: error.message },
+      error.status,
+    );
+    if (error.status === 429) response.headers.set("Retry-After", "5");
+    if (error.status === 503) response.headers.set("Retry-After", "2");
+    return response;
+  }
+  if (isMaisterError(error)) {
+    if (error.code === "UNAUTHORIZED")
+      return enrollmentJson(
+        { reason: "invitation_authority_changed", message: error.message },
+        403,
+      );
+    if (error.details?.reason === "json_body_too_large")
+      return enrollmentJson(
+        { reason: "enrollment_body_too_large", message: error.message },
+        413,
+      );
+    if (error.code === "CONFIG")
+      return enrollmentJson(
+        { reason: "invalid_enrollment_request", message: error.message },
+        400,
+      );
+  }
+  log.error(
+    { operation, ...queryErrorDiagnostics(error) },
+    "execution host enrollment request failed",
+  );
+  return enrollmentJson(
+    {
+      reason: "enrollment_unavailable",
+      message: "The enrollment service is temporarily unavailable",
+    },
+    503,
+  );
+}

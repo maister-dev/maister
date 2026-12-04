@@ -120,6 +120,48 @@ function validateInteractiveTarget(
 export const interactiveTaskLaunchBodySchema = interactiveFields.superRefine(
   validateInteractiveTarget,
 );
+export const taskLaunchPlacementSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("anyEligible") }),
+  z.strictObject({
+    kind: z.literal("pinned"),
+    executionHostId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u),
+  }),
+]);
+export type TaskLaunchPlacementPolicy = z.infer<typeof taskLaunchPlacementSchema>;
+
+const placementField = { placement: taskLaunchPlacementSchema.optional() };
+const externalTaskLaunchV2Fields = taskLaunchFieldsSchema.extend(placementField);
+const taskLaunchV2Fields = interactiveFields.extend(placementField);
+type PlacementFields = z.infer<typeof externalTaskLaunchV2Fields>;
+function validateV2Placement(value: Pick<PlacementFields, "placement" | "executionHostId">, ctx: z.RefinementCtx): void {
+  if (value.placement && value.executionHostId)
+    ctx.addIssue({ code: "custom", path: ["placement"], message: "Specify one host placement policy" });
+}
+export const externalTaskLaunchV2BodySchema = externalTaskLaunchV2Fields.superRefine((value, ctx) => {
+  validateTaskLaunchTarget(value, ctx);
+  validateV2Placement(value, ctx);
+});
+export const externalTaskLaunchV2ReplaceSchema = externalTaskLaunchV2Fields.extend({
+  expectedStateVersion: z.number().int().positive(),
+}).superRefine((value, ctx) => {
+  validateTaskLaunchTarget(value, ctx);
+  validateV2Placement(value, ctx);
+});
+const storedLaunchTokenId = z.string().min(1).max(256);
+export const storedTaskLaunchTokenOriginSchema = z.strictObject({
+  version: z.literal(1), kind: z.literal("token"), tokenId: storedLaunchTokenId,
+  tokenKind: z.enum(["project", "user", "agent", "librarian"]), projectId: storedLaunchTokenId.nullable(),
+  ownerUserId: storedLaunchTokenId.nullable(), agentId: storedLaunchTokenId.nullable(),
+  boundRunId: storedLaunchTokenId.nullable(), librarianTurnId: storedLaunchTokenId.nullable(),
+});
+function validateInteractiveV2Target(value: z.infer<typeof taskLaunchV2Fields>, ctx: z.RefinementCtx): void {
+  validateInteractiveTarget(value, ctx);
+  validateV2Placement(value, ctx);
+}
+export const interactiveTaskLaunchV2BodySchema = taskLaunchV2Fields.superRefine(validateInteractiveV2Target);
+export type TaskLaunchV2Request = z.infer<typeof interactiveTaskLaunchV2BodySchema>;
+export const interactiveTaskLaunchV2ReplaceSchema = taskLaunchV2Fields
+  .extend({ expectedStateVersion: z.number().int().positive() }).superRefine(validateInteractiveV2Target);
 export const interactiveTaskLaunchReplaceBodySchema = interactiveFields
   .extend({
     expectedStateVersion: z.number().int().positive(),
@@ -132,7 +174,8 @@ export const interactiveRunLaunchPreviewSchema = interactiveFields.pick({
   relaunchOfRunId: true,
   packageVersions: true,
   flowRunnerDraft: true,
-}).extend({ branchCursor: z.string().min(1).max(512).optional() });
+}).extend({ branchCursor: z.string().min(1).max(512).optional(), ...placementField })
+  .superRefine(validateV2Placement);
 
 export type TaskLaunchRequest = z.infer<typeof interactiveTaskLaunchBodySchema>;
 

@@ -14,6 +14,7 @@ import type {
 import type { SchedulerClockStatus } from "@/types/scheduler";
 import type { DurableWorkerState } from "@/lib/workers/health";
 import type { ExecutionObservabilitySummary } from "@/lib/execution-host/events/lag-observation";
+import type { ExecutionHostEnvironment } from "../../../runtime/execution-host-descriptor";
 
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -34,6 +35,7 @@ import {
   HOST_SPAN_SETTLED_WINDOW_HOURS,
 } from "@/types/execution-host-observability";
 import { RUNTIME_EVENT_CLOSE_REASONS } from "@/types/platform-status";
+import { ExecutionHostActions } from "./execution-host-actions";
 
 type Tone = "good" | "warn" | "danger" | "neutral";
 type Translate = Awaited<ReturnType<typeof getTranslations>>;
@@ -72,7 +74,7 @@ function Badge({
       )}
     >
       <span aria-hidden>{TONE_GLYPH[tone]}</span>
-      {children}
+      <span>{children}</span>
     </span>
   );
 }
@@ -127,15 +129,125 @@ function verdictTone(verdict: string): Tone {
   return "neutral";
 }
 
+function environmentLabel(environment: ExecutionHostEnvironment): string {
+  return [environment.os, environment.version, environment.arch, environment.substrate]
+    .filter(Boolean).join(" · ");
+}
+
+function HostConnection({ host, format }: { host: AdminExecutionHostRow; format: Format }): ReactElement {
+  const { t, missing } = format;
+  const outbound = host.outbound;
+  if (!outbound) return <>{t("hosts.direct")}</>;
+  const fallback = outbound.descriptor?.transportFallback;
+  const reason = outbound.connectionReason && outbound.connectionReason !== "missing_run_operations"
+    ? outbound.connectionReason
+    : outbound.descriptor?.storeContinuity ?? outbound.connectionReason ?? outbound.descriptor?.incompatibility;
+
+  return (
+    <>
+      <Badge tone={outbound.connected ? "good" : "neutral"}>
+        {t(outbound.connected ? "hosts.connected" : "hosts.offline")}
+      </Badge>
+      {outbound.transport && (
+        <div className="mt-1 text-xs text-mute">
+          {t(outbound.connected ? "hosts.activeTransport" : "hosts.lastTransport", {
+            transport: t(`hosts.transport.${outbound.transport}`),
+          })}
+        </div>
+      )}
+      <details className="mt-1 text-xs text-mute">
+        <summary className="cursor-pointer">{t("hosts.identity")}</summary>
+        <dl className="mt-1 grid gap-1">
+          <div>
+            <dt>{t("hosts.storeId")}</dt>
+            <dd className="break-all font-mono">{outbound.storeId ?? missing}</dd>
+          </div>
+          <div>
+            <dt>{t("hosts.sessionId")}</dt>
+            <dd className="break-all font-mono">{outbound.sessionId ?? missing}</dd>
+          </div>
+        </dl>
+      </details>
+      <div className="mt-1 text-xs text-mute">
+        {t("hosts.slots", { occupied: outbound.occupiedSlots, total: outbound.totalSlots ?? missing })}
+      </div>
+      <div className="mt-1 text-xs text-mute">{t("hosts.readyProjects", { count: outbound.readyProjects })}</div>
+      {fallback && (
+        <div className="mt-1 text-xs text-mute">
+          {fallback.observedStatus === undefined
+            ? t("hosts.fallbackUnavailable")
+            : t("hosts.fallbackStatus", { status: fallback.observedStatus })}
+        </div>
+      )}
+      {reason && <p className="mt-1 text-xs text-amber">{t(`hosts.connectionReason.${reason}`)}</p>}
+      {outbound.missingRunOperations.length > 0 && (
+        <details className="mt-1 text-xs text-mute">
+          <summary className="cursor-pointer">{t("hosts.missingRunOperations")}</summary>
+          <ul className="mt-1 space-y-1 break-all font-mono">
+            {outbound.missingRunOperations.map((operation) => <li key={operation}>{operation}</li>)}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+function HostRelease({ host, format }: { host: AdminExecutionHostRow; format: Format }): ReactElement {
+  const { t, time, missing } = format;
+  const descriptor = host.outbound?.descriptor;
+
+  return (
+    <>
+      {host.version ?? missing}
+      {descriptor?.supervisor && (
+        <div className="mt-1 break-all font-mono text-xs text-mute">{descriptor.supervisor.buildId}</div>
+      )}
+      {descriptor && (
+        <div className="mt-2 grid gap-1 text-xs text-mute">
+          <dl className="grid gap-1">
+            <div>
+              <dt className="font-semibold">{t("hosts.backend")}</dt>
+              <dd>{descriptor.backend ? `${descriptor.backend.id} ${descriptor.backend.version}` : missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.daemonEnvironment")}</dt>
+              <dd>{descriptor.daemonEnvironment ? environmentLabel(descriptor.daemonEnvironment) : missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.executionEnvironment")}</dt>
+              <dd>{descriptor.executionEnvironment ? environmentLabel(descriptor.executionEnvironment) : missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.protocol")}</dt>
+              <dd>{descriptor.negotiatedWireVersion ?? missing}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t("hosts.supportedProtocols")}</dt>
+              <dd>{descriptor.supportedWireVersions?.join(", ") || missing}</dd>
+            </div>
+          </dl>
+          <div>{t("hosts.observedAt", { value: time(host.outbound?.observedAt ?? null) })}</div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function HostsPanel({
   hosts,
   selectedHost,
   additionalHosts = [],
+  nextCursor,
+  currentCursor,
+  total,
   format,
 }: {
   hosts: AdminExecutionHostStatus["hosts"];
   selectedHost: AdminExecutionHostStatus["selectedHost"];
   additionalHosts?: AdminExecutionHostStatus["additionalHosts"];
+  nextCursor?: string | null;
+  currentCursor?: string | null;
+  total?: number;
   format: Format;
 }): ReactElement {
   const { t, time } = format;
@@ -183,6 +295,7 @@ function HostsPanel({
             <thead className="text-mute">
               <tr>
                 <th className="px-5 py-3">{t("fields.host")}</th>
+                <th className="px-3 py-3">{t("hosts.connection")}</th>
                 <th className="px-3 py-3">{t("fields.readiness")}</th>
                 <th className="px-3 py-3">{t("fields.reason")}</th>
                 <th className="px-3 py-3">{t("fields.boot")}</th>
@@ -210,6 +323,20 @@ function HostsPanel({
                     <div className="mt-1 font-mono text-[11px] text-mute">
                       {host.hostKey} · {host.id}
                     </div>
+                    {host.outbound?.ownerLabel ? <div className="mt-1 text-xs text-mute">{host.outbound.ownerLabel}</div> : null}
+                    {host.outbound && host.outbound.connectionReason !== "revoked" ? (
+                      <ExecutionHostActions id={host.id}
+                        revision={host.outbound.revision} draining={host.outbound.connectionReason === "draining"}
+                        copy={{
+                          drain: t("hosts.drain"),
+                          resume: t("hosts.resume"),
+                          revoke: t("hosts.revoke"),
+                          confirmRevoke: t("hosts.confirmRevoke", { label: host.displayName, hostKey: host.hostKey }),
+                          confirm: t("hosts.confirm"),
+                          back: t("hosts.back"),
+                          actionFailed: t("hosts.actionFailed"),
+                        }} />
+                    ) : null}
                     <details className="mt-2 max-w-[320px] text-[11px] text-mute">
                       <summary className="cursor-pointer font-sans font-semibold">
                         {t("fields.capabilities")}
@@ -219,6 +346,7 @@ function HostsPanel({
                       </pre>
                     </details>
                   </td>
+                  <td className="px-3 py-3"><HostConnection host={host} format={format} /></td>
                   <td className="px-3 py-3">
                     <Badge tone={readinessTone(host.readiness)}>
                       {t(`readiness.${host.readiness}`)}
@@ -250,13 +378,13 @@ function HostsPanel({
                   <td className="px-3 py-3 font-mono text-xs">
                     {host.bootId ?? "—"}
                   </td>
-                  <td className="px-3 py-3">{host.version ?? "—"}</td>
+                  <td className="px-3 py-3"><HostRelease host={host} format={format} /></td>
                   <td className="px-5 py-3">{time(host.lastSeenAt)}</td>
                 </tr>
               ))}
               {hosts.length === 0 ? (
                 <tr>
-                  <td className="px-5 py-6 text-mute" colSpan={6}>
+                  <td className="px-5 py-6 text-mute" colSpan={7}>
                     {t("hosts.empty")}
                   </td>
                 </tr>
@@ -265,6 +393,11 @@ function HostsPanel({
           </table>
         </div>
       )}
+      {total !== undefined ? <p className="border-t border-line px-5 py-3 text-xs text-mute">{t("hosts.count", { total })}</p> : null}
+      <CursorPager labels={{ ariaLabel: t("hosts.title"), first: t("hosts.first"), next: t("hosts.next") }}
+        firstHref={currentCursor ? "/admin/execution-host" : undefined}
+        nextHref={nextCursor ? `/admin/execution-host?hostsAfter=${encodeURIComponent(nextCursor)}` : undefined}
+        surface="panel" />
     </Panel>
   );
 }
@@ -846,6 +979,9 @@ export async function ExecutionHostStatus({
         format={format}
         hosts={status.hosts}
         selectedHost={status.selectedHost}
+        currentCursor={status.hostPageCursor}
+        nextCursor={status.hostNextCursor}
+        total={status.hostTotal}
       />
 
       {status.activeSlots ? (
