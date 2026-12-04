@@ -42,9 +42,50 @@ export async function holdDatabaseWrite(input: {
     )
     .join(" AND ");
   const owner = await input.pool.connect();
+  let ownerError: Error | undefined;
   let reached: number | null = null;
   let disposed = false;
-  let closed = false;
+  let closing: Promise<void> | undefined;
+
+  const onOwnerError = (error: Error): void => {
+    ownerError ??= error;
+  };
+
+  // pg-pool removes its idle error listener while the barrier owns this socket.
+  owner.on("error", onOwnerError);
+
+  async function closeOwner(): Promise<void> {
+    let unlocked = false;
+
+    try {
+      if (ownerError) throw ownerError;
+      await owner.query("SELECT pg_advisory_unlock_all()");
+      unlocked = true;
+    } finally {
+      owner.release(!unlocked || ownerError !== undefined);
+      owner.off("error", onOwnerError);
+    }
+  }
+
+  async function cleanup(): Promise<void> {
+    const errors: unknown[] = [];
+
+    try {
+      await closeOwner();
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await input.pool.query(`DROP FUNCTION IF EXISTS ${name}() CASCADE`);
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(errors, `${input.caseId}: database barrier cleanup failed`, {
+        cause: errors[0],
+      });
+  }
 
   try {
     await owner.query("SELECT pg_advisory_lock($1::int, $2::int)", [
@@ -62,16 +103,23 @@ export async function holdDatabaseWrite(input: {
       key,
     });
   } catch (error) {
-    await owner.query("SELECT pg_advisory_unlock_all()");
-    owner.release();
-    await input.pool.query(`DROP FUNCTION IF EXISTS ${name}() CASCADE`);
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `${input.caseId}: arming database barrier and cleanup failed`,
+        { cause: error },
+      );
+    }
     throw error;
   }
   async function release(): Promise<void> {
-    if (disposed || reached === null)
+    if (closing || disposed || reached === null)
       throw new FaultBarrierError(
         `${input.caseId}: database barrier unreached/already released`,
       );
+    if (ownerError) throw ownerError;
     disposed = true;
     await owner.query("SELECT pg_advisory_unlock($1::int, $2::int)", [
       namespace,
@@ -87,6 +135,7 @@ export async function holdDatabaseWrite(input: {
     async awaitReached(timeoutMs = 30_000) {
       reached = await poll(
         async () => {
+          if (ownerError) throw ownerError;
           const result = await input.pool.query<{ pid: number }>(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = $1::oid AND objid = $2::oid AND NOT granted ORDER BY pid",
             [namespace, key],
@@ -128,22 +177,16 @@ export async function holdDatabaseWrite(input: {
 
       return reached;
     },
-    async close() {
-      if (closed) return;
-      closed = true;
-      const incomplete = !disposed;
+    close() {
+      closing ??= (async () => {
+        await cleanup();
+        if (!disposed)
+          throw new FaultBarrierError(
+            `${input.caseId}: database barrier closed without disposition`,
+          );
+      })();
 
-      try {
-        await owner.query("SELECT pg_advisory_unlock_all()");
-      } finally {
-        owner.release();
-        await input.pool.query(`DROP TRIGGER IF EXISTS ${name} ON ${table}`);
-        await input.pool.query(`DROP FUNCTION IF EXISTS ${name}()`);
-      }
-      if (incomplete)
-        throw new FaultBarrierError(
-          `${input.caseId}: database barrier closed without disposition`,
-        );
+      return closing;
     },
   };
 }

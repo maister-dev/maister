@@ -52,6 +52,15 @@ test("isolation CI uses four independent serial VM parts and a failure-closed co
   const production = job.steps.find((step) => step.run?.includes("run-isolation-ci-stage.mjs part"));
 
   assert.equal(production["timeout-minutes"], 40);
+  const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
+  const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
+
+  assert.equal(coreCapture.if, "matrix.part == 4");
+  assert.equal(coreCapture.id, "postgres_crash_capture");
+  assert.equal(symbolize.if, "failure() && steps.postgres_crash_capture.outcome == 'success'");
+  assert(job.steps.indexOf(coreCapture) < job.steps.indexOf(production));
+  assert(job.steps.indexOf(production) < job.steps.indexOf(symbolize));
+  assert(job.steps.indexOf(symbolize) < job.steps.indexOf(cleanup));
   assert.match(production.run, /remaining=\$\(\( 3240 - elapsed \)\)/u);
   assert.match(production.run, /remaining" -gt 2340; then remaining=2340/u);
   assert.match(production.run, /gtimeout --signal=TERM --kill-after=30s/u);

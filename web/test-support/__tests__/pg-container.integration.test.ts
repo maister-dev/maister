@@ -12,7 +12,7 @@ import { readMigrationFiles, type MigrationConfig } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pino from "pino";
-import { Pool } from "pg";
+import { Client, Pool } from "pg";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -20,8 +20,10 @@ import {
   startBarePostgresTestDb,
   startMainAndBrainPostgresTestDb,
   startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "../pg-container";
+import { holdDatabaseWrite } from "../fault-barriers";
 import { migrateTestDatabase } from "../migrate-test-database";
 import {
   INVOCATION_CONTAINER_LABEL,
@@ -918,6 +920,78 @@ describe("shared Testcontainers Postgres helper", () => {
       if (!stopped) await database.stop();
     }
   });
+
+  it.each(["termination", "crash"] as const)("drops the database clone after a barrier backend %s", async (fault) => {
+    const template = await startMainPostgresTestDbTemplate({
+      databaseName: "test_support_disconnect_teardown",
+    });
+
+    try {
+      const database = await template.createDatabase();
+      await database.pool.query("CREATE TABLE disconnect_probe (state text)");
+      const barrier = await holdDatabaseWrite({
+        pool: database.pool,
+        caseId: "disconnect-teardown",
+        table: "disconnect_probe",
+        matches: { state: "blocked" },
+      });
+      const idleClient = await database.pool.connect();
+      const idle = await idleClient.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+      idleClient.release();
+      const { rows: owners } = await database.pool.query<{ pid: number }>(
+        `SELECT pid FROM pg_locks
+         WHERE locktype = 'advisory' AND granted AND classid = 5252`,
+      );
+
+      expect(owners).toHaveLength(1);
+      const ownerPid = String(owners[0].pid);
+
+      if (fault === "crash") {
+        const result = await database.container.exec([
+          "sh", "-c", 'kill -s KILL "$1"', "sh", ownerPid,
+        ]);
+
+        expect(result.exitCode, result.output).toBe(0);
+      } else {
+        const control = new Client({ connectionString: database.databaseUrl });
+
+        await control.connect();
+        try {
+          for (const pid of [ownerPid, idle.rows[0].pid]) {
+            const terminated = await control.query(
+              "SELECT pg_terminate_backend($1, 5000) AS stopped",
+              [pid],
+            );
+
+            expect(terminated.rows).toEqual([{ stopped: true }]);
+          }
+        } finally {
+          await control.end();
+        }
+      }
+
+      const failure: unknown = await barrier.close().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await database.stop();
+      expect(database.pool.totalCount).toBe(0);
+      expect(failure instanceof AggregateError ? failure.cause : failure)
+        .toMatchObject({ message: expect.stringMatching(/terminating connection|Connection terminated/) });
+
+      const next = await template.createDatabase();
+
+      try {
+        expect((await next.pool.query("SELECT 1 AS ready")).rows).toEqual([{ ready: 1 }]);
+      } finally {
+        await next.stop();
+      }
+    } finally {
+      await template.stop();
+    }
+  }, 30_000);
 
   it("stops the container when its already-closed pool rejects teardown", async () => {
     const database = await startBarePostgresTestDb({

@@ -11,7 +11,7 @@ import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pino from "pino";
-import { type ClientBase, type Pool } from "pg";
+import { type ClientBase, type Pool, type PoolConfig } from "pg";
 import { getContainerRuntimeClient } from "testcontainers";
 
 import { probeContainerRuntimeDaemon } from "./docker-runtime-probe";
@@ -34,10 +34,10 @@ import { pgErrorOf } from "@/lib/db/pg-error";
 import * as mainSchema from "@/lib/db/schema";
 import {
   closePostgresPool as closeTestPool,
-  createPostgresPool as createTestPool,
+  createPostgresPool,
 } from "@/lib/db/pool-lifecycle";
 
-export { closeTestPool, createTestPool };
+export { closeTestPool };
 
 const MAIN_MIGRATIONS_FOLDER = "./lib/db/migrations";
 // Drizzle delimits statements within a migration file with this exact marker
@@ -114,6 +114,20 @@ function asSafeCause(cause: unknown): string {
   }
 
   return "container runtime is unavailable";
+}
+
+export function createTestPool(options: PoolConfig): ReturnType<typeof createPostgresPool> {
+  const pool = createPostgresPool(options);
+
+  // pg-pool has already removed the idle client when it reports this event.
+  pool.on("error", (error: Error) => {
+    logger.warn(
+      { code: pgErrorOf(error)?.code, safeCause: asSafeCause(error) },
+      "idle test database connection lost",
+    );
+  });
+
+  return pool;
 }
 
 function maskedEndpoint(databaseUrl: string): string {
@@ -279,6 +293,11 @@ async function allocatePostgresContainer(
 
   try {
     const postgres = new PostgreSqlContainer(PGVECTOR_IMAGE);
+    if (process.env.MAISTER_TEST_POSTGRES_CORES_DIR) {
+      const coreLimit = 512 * 1024 * 1024;
+
+      postgres.withUlimits({ core: { soft: coreLimit, hard: coreLimit } });
+    }
     const storageConfigured =
       storage.storageKind === "tmpfs"
         ? postgres.withTmpFs({ [postgresStorage.storagePath]: "rw,size=512m" })

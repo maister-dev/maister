@@ -5,9 +5,11 @@ import type { RealWeb } from "./real-web";
 import type { StartedPostgresTestDb } from "./pg-container";
 import type { SupervisorFaultProxy } from "./supervisor-fault-proxy";
 
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import pino from "pino";
 import { getContainerRuntimeClient } from "testcontainers";
@@ -31,6 +33,7 @@ import { readLaunchResult } from "@/e2e/_seed/launch-stream";
 
 const log = pino({ name: "production-fault-fixture" });
 const POSTGRES_LOG_LIMIT_BYTES = 64 * 1024;
+const execFileAsync = promisify(execFile);
 
 type PostgresFaultDiagnostics = {
   containerId: string;
@@ -99,6 +102,32 @@ function postgresLogTail(bytes: Buffer): {
   };
 }
 
+async function preservePostgresCrashCore(
+  containerId: string,
+  imageId: string,
+  logTail: string,
+): Promise<void> {
+  const directory = process.env.MAISTER_TEST_POSTGRES_CORES_DIR;
+  const pid = [...logTail.matchAll(/server process \(PID (\d+)\) was terminated by signal 11\b/gu)].at(-1)?.[1];
+
+  if (!directory || !pid) return;
+  const destination = path.join(directory, `${containerId}-${pid}`);
+
+  try {
+    // The postmaster logs the signal after reaping the backend and its core.
+    await execFileAsync("docker", [
+      "cp",
+      `${containerId}:/var/lib/postgresql/data/postgres.core.${pid}`,
+      `${destination}.part`,
+    ], { timeout: 20_000 });
+    await writeFile(`${destination}.image`, `${imageId}\n`, { mode: 0o600 });
+    await rename(`${destination}.part`, `${destination}.core`);
+    log.info({ containerId, imageId, pid }, "preserved PostgreSQL crash core for local symbolization");
+  } catch (error) {
+    log.warn({ containerId, imageId, pid, err: error }, "PostgreSQL crash core capture failed");
+  }
+}
+
 async function postgresDiagnostics(
   database: StartedPostgresTestDb,
 ): Promise<PostgresFaultDiagnostics> {
@@ -121,6 +150,10 @@ async function postgresDiagnostics(
   if (inspection.Id !== containerId)
     throw new Error("PostgreSQL diagnostic container identity differs");
 
+  const snapshot = postgresLogTail(bytes);
+
+  await preservePostgresCrashCore(containerId, inspection.Image, snapshot.logTail);
+
   return {
     containerId,
     databaseName: decodeURIComponent(
@@ -139,7 +172,7 @@ async function postgresDiagnostics(
       finishedAt: inspection.State.FinishedAt,
     },
     restartCount: inspection.RestartCount,
-    ...postgresLogTail(bytes),
+    ...snapshot,
   };
 }
 

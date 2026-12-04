@@ -1474,6 +1474,13 @@ AT-17. Browser half stays open under S5.3.
 
 The mandatory workflow runs once per pull-request update and on master pushes, using the runtime matrix and disjoint A/B partitions specified above. Superseded runs are cancelled. Missing files, empty discovery, failed or skipped cases fail each leg. The same runner owns the serial `isolation` slice (AT-16 core, above) and the AT-12 browser lane is `pnpm --filter maister-web test:e2e:execution-ab` (`playwright.execution-ab.config.ts`: a REAL supervisor started by `e2e/execution-ab-global-setup.ts` behind the production server from `e2e/web-server.ts`; `e2e/execution-ab-content.spec.ts`). The real-supervisor fixture refuses to start without a process invocation, so the lane's wrapper `web/e2e/run.ts` mints one the way the A/B runner does and replaces any caller-supplied `MAISTER_TEST_WORKTREE_INVOCATION_ID`; the Playwright process, the web server, the supervisor and its adapters all carry the tag and are released through the same `releaseInvocation` as the A/B lanes when the lane ends. Browser and production-fixture lanes run sequentially on a host, with fixed sources for the duration of each run, because they share build artifacts and the configured resource budget. The isolation slice is wired to the mandatory four-part `execution-isolation` macOS Intel matrix (25/8/14/10 cases) and combined gate; each part retains the 39-minute production budget and independent preflight. Hosted qualification requires all four reports from the same source SHA. The browser lane stays with S5.3. A separate mandatory image job builds the pinned Dockerfile, exercises real binary HTTP and runs `web/scripts/smoke-production-image.ts` through the default image ENTRYPOINT/CMD with a migrated PostgreSQL container. It verifies HTTP readiness, SIGTERM completion and no remaining web PostgreSQL sessions. The browser runtime/image matrix remains part of S5.3.
 
+Intel part 4 enables bounded PostgreSQL core dumps inside its disposable Colima
+guest. For a reported backend `SIGSEGV`, the fault fixture preserves the matching
+core in a private runner directory before dropping the database. The workflow
+uses the recorded image and matching PGDG build ID to symbolize it before runtime
+cleanup. The diagnostics artifact contains the bounded backtrace without frame
+arguments or local variables. Core files stay outside the artifact directory.
+
 Admin browser specs are opt-in alternatives in `AUTHED_SPEC`; discovery is a
 contract because any omitted filename falls into the unauthenticated Chromium
 project. `admin-execution-host.spec.ts` and `admin-scheduler.spec.ts` are named

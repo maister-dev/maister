@@ -341,6 +341,15 @@ jobs:
           trap 'status=$?; printf "preflight_exit_code=%s\npreflight_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT
           node scripts/run-isolation-ci-stage.mjs preflight ${{ matrix.part }} 2>&1 | tee "$MAISTER_TEST_EVIDENCE_DIR/preflight.log"
           echo "preflight_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
+      - name: Enable PostgreSQL crash capture in the part 4 guest
+        id: postgres_crash_capture
+        if: matrix.part == 4
+        shell: bash
+        run: |
+          core_dir="$RUNNER_TEMP/maister-postgres-cores"
+          install -d -m 700 "$core_dir"
+          colima --profile maister-s52 ssh -- sudo sysctl -w 'kernel.core_pattern=postgres.core.%p'
+          echo "MAISTER_TEST_POSTGRES_CORES_DIR=$core_dir" >> "$GITHUB_ENV"
       - name: Run the selected serial production isolation part
         timeout-minutes: 40
         shell: bash
@@ -372,6 +381,10 @@ jobs:
           name: execution-isolation-part-${{ matrix.part }}-of-4-raw-reports
           path: ${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json
           if-no-files-found: error
+      - name: Symbolize PostgreSQL crash cores before runtime cleanup
+        if: failure() && steps.postgres_crash_capture.outcome == 'success'
+        timeout-minutes: 4
+        run: bash scripts/capture-postgres-backtrace.sh
       - name: Stop the job-owned container runtime
         if: always()
         timeout-minutes: 5
