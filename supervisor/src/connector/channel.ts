@@ -15,6 +15,7 @@ import {
   sign,
 } from "node:crypto";
 import { Agent } from "node:https";
+import { setTimeout as scheduleTimeout } from "node:timers";
 import { setTimeout } from "node:timers/promises";
 
 import pino from "pino";
@@ -95,23 +96,21 @@ const activeShape = z.strictObject({
 });
 
 class WssUpgradeUnavailable extends Error {
-  constructor(readonly status?: number) {
+  constructor(
+    readonly status?: number,
+    cause?: Error,
+  ) {
     super(
       status
         ? `WebSocket Upgrade refused (HTTP ${status})`
-        : "WebSocket Upgrade timed out",
+        : "WebSocket Upgrade ended without a response",
+      { cause },
     );
   }
 }
 
-const proxyRefusals = new Set([200, 400, 403, 404, 405, 426, 501]);
-const authoritativeRefusals = new Set([
-  "credential_revoked",
-  "host_owner_inactive",
-  "instance_mismatch",
-  "incompatible_wire_version",
-  "duplicate_host_connection",
-  "duplicate_socket_attachment",
+const proxyRefusals = new Set([
+  200, 400, 403, 404, 405, 426, 501, 502, 503, 504,
 ]);
 const pollHoldDownMs = 5 * 60_000;
 const probeSeparationMs = 30_000;
@@ -119,6 +118,21 @@ const maxProbeBackoffMs = 60 * 60_000;
 const upgradeFailure = z.object({
   reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
 });
+
+function isCredentialRefusal(error: unknown): error is ConnectorRequestError {
+  return error instanceof ConnectorRequestError && (error.status === 401 || error.status === 403);
+}
+
+function isTerminalChannelError(error: unknown): boolean {
+  return (
+    error instanceof ConnectorTlsError ||
+    (error instanceof ConnectorRequestError && (
+      error.status === 400 ||
+      error.status === 426 ||
+      error.reason === "workload_store_conflict"
+    ))
+  );
+}
 
 async function signedSessionRequest(
   origin: string,
@@ -392,10 +406,7 @@ async function connectSocket(
           } catch {
             // Intercepting proxies can return plain text or HTML.
           }
-          if (
-            proxyRefusals.has(status) &&
-            (!reason || !authoritativeRefusals.has(reason))
-          )
+          if (proxyRefusals.has(status) && !reason)
             reject(new WssUpgradeUnavailable(status));
           else reject(new ConnectorRequestError(status, reason, "upgrade"));
           request.destroy();
@@ -424,11 +435,15 @@ async function connectSocket(
       throw new ConnectorTlsError(
         `WebSocket TLS certificate validation failed for ${origin}`,
       );
-    if (
-      error instanceof Error &&
-      error.message === "Opening handshake has timed out"
-    )
-      throw new WssUpgradeUnavailable();
+    if (!signal.aborted && error instanceof Error) {
+      const failure: NodeJS.ErrnoException = error;
+      if (
+        failure.code === "ECONNRESET" || failure.code === "EPIPE" ||
+          error.message === "Opening handshake has timed out" ||
+          error.message === "Gateway closed the WSS attachment during upgrade"
+      )
+        throw new WssUpgradeUnavailable(undefined, error);
+    }
     throw error;
   }
 }
@@ -454,6 +469,33 @@ async function preferredSocket(
       );
       await setTimeout(150 + Math.random() * 200, undefined, { signal });
     }
+  }
+}
+
+async function waitForWssClosure(
+  connection: SocketCandidate,
+  delivery: DeliverySession,
+): Promise<void> {
+  const { socket, closed } = connection;
+  const { generation, heartbeatInterval, sessionId } = delivery.active;
+  let timeout: NodeJS.Timeout | undefined;
+  const renewDeadline = (): void => {
+    clearTimeout(timeout);
+    timeout = scheduleTimeout(() => {
+      log.warn(
+        { sessionId, generation, heartbeatInterval },
+        "WebSocket heartbeat expired; reconnecting",
+      );
+      socket.terminate();
+    }, heartbeatInterval * 2 + 250).unref();
+  };
+  socket.on("ping", renewDeadline);
+  renewDeadline();
+  try {
+    await closed;
+  } finally {
+    clearTimeout(timeout);
+    socket.off("ping", renewDeadline);
   }
 }
 
@@ -538,6 +580,7 @@ async function pollWithUpgradeProbes(
         nextProbeAt = Date.now() + probeSeparationMs;
       } catch (error) {
         if (probeSignal.aborted) return;
+        if (isTerminalChannelError(error) || isCredentialRefusal(error)) throw error;
         activating = false;
         consecutiveSuccesses = 0;
         failures = Math.min(failures + 1, 8);
@@ -788,7 +831,7 @@ export async function runConnectorChannel(): Promise<void> {
             if (connection) {
               if (fallback)
                 await saveConnectorFallback(directory, scope, undefined);
-              await connection.closed;
+              await waitForWssClosure(connection, delivery);
             } else {
               const replacement = await pollWithUpgradeProbes({
                 ...activationContext,
@@ -811,7 +854,7 @@ export async function runConnectorChannel(): Promise<void> {
                 previousDelivery = replacement.delivery;
                 if (sessionSignal.aborted) connection.socket.terminate();
                 await saveConnectorFallback(directory, scope, undefined);
-                await connection.closed;
+                await waitForWssClosure(connection, replacement.delivery);
               }
             }
           } finally {
@@ -829,20 +872,12 @@ export async function runConnectorChannel(): Promise<void> {
         }
       } catch (error) {
         if (stop.signal.aborted) return;
-        if (error instanceof ConnectorTlsError) throw error;
         if (
           error instanceof ConnectorRequestError &&
           error.reason === "stale_delivery_generation"
         )
           previousDelivery = undefined;
-        if (
-          error instanceof ConnectorRequestError &&
-          (error.status === 426 ||
-            error.status === 400 ||
-            (error.status === 403 && !state.rotation) ||
-            error.reason === "workload_store_conflict")
-        )
-          throw error;
+        if (isTerminalChannelError(error) || (!state.rotation && isCredentialRefusal(error))) throw error;
         log.warn(
           {
             hostId: scope.hostId,

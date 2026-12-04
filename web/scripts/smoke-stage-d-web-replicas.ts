@@ -14,7 +14,7 @@ import { parseArgs, promisify } from "node:util";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { Client } from "pg";
 
-import { readWssReply } from "../../runtime/execution-host-control";
+import { EXECUTION_HOST_CONTROL_PROTOCOL, readWssReply } from "../../runtime/execution-host-control";
 import { deliveryRequestPaths } from "../../runtime/execution-host-http-proof";
 import { OBJECT_DATA_PROTOCOL } from "../../runtime/execution-host-object-transfer";
 import { HOST_CONTROL_MAX_BYTES } from "../../runtime/execution-host-reads";
@@ -47,6 +47,7 @@ const { values } = parseArgs({ options: {
   "narrow-profile-release-dir": { type: "string" },
   "control-samples": { type: "string" },
   "control-mode": { type: "string" },
+  "blackhole-wss": { type: "boolean" },
 } });
 const samplesPerMode = values["control-samples"] ? Number(values["control-samples"]) : 0;
 const controlMode = values["control-mode"];
@@ -68,6 +69,8 @@ assert(!values["direct-coexistence-release"] || values["third-host"] && !values[
   "Mixed direct and outbound qualification needs the HTTPS partition-recovery case");
 assert(!values["convert-direct"] || values["direct-coexistence-release"],
   "Direct conversion needs a populated direct predecessor");
+assert(!values["blackhole-wss"] || values["release-dir"] && !values["third-host"],
+  "The half-open WSS topology needs one installed supervisor");
 
 async function readFaultProxyBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -222,6 +225,9 @@ try {
   let apiPort = secondPort;
   let denyUpgrade = false;
   let firstUpgradeRefusalAt: number | undefined;
+  const controlTunnels = new Set<() => void>();
+  let blackholeUpgradeAttempts = 0;
+  let halfOpenSince: number | undefined;
   const pollCounts = { batches: 0, empty: 0, refused: 0 };
   let loseAcceptanceSession: { session_id: string; generation: string } | undefined;
   const lostAcceptances: { correlationId: string; sessionId: string; generation: string }[] = [];
@@ -291,10 +297,22 @@ try {
     requested.upgrade += 1;
     if (denyUpgrade) {
       firstUpgradeRefusalAt ??= performance.now();
+      if (halfOpenSince !== undefined) {
+        blackholeUpgradeAttempts += 1;
+        if (blackholeUpgradeAttempts === 2) {
+          socket.destroy();
+          return;
+        }
+        if (blackholeUpgradeAttempts >= 3) {
+          socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+          return;
+        }
+      }
       const body = "<html><body>Upgrade refused by policy</body></html>";
       socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
       return;
     }
+    let blackholed = false;
     const backend = connect(upgradePort, "127.0.0.1", () => {
       const forwarded = { ...incoming.headers, ...headers };
       backend.write([
@@ -307,9 +325,19 @@ try {
       if (incoming.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) controlBulk.observe(socket);
       socket.pipe(backend);
     });
-    backend.on("error", () => socket.destroy());
+    const blackhole = (): void => {
+      blackholed = true;
+      backend.unpipe(socket).resume();
+      socket.unpipe(backend).resume();
+    };
+    if (incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL)
+      controlTunnels.add(blackhole);
+    backend.on("error", () => { if (!blackholed) socket.destroy(); });
     socket.on("error", () => backend.destroy());
-    socket.once("close", () => backend.destroy());
+    socket.once("close", () => {
+      controlTunnels.delete(blackhole);
+      backend.destroy();
+    });
   });
   await listen(tls, 0);
   servers.push(tls);
@@ -750,7 +778,12 @@ try {
   firstUpgradeRefusalAt = undefined;
   denyUpgrade = true;
   apiPort = firstPort;
-  await stop(second);
+  if (values["blackhole-wss"]) {
+    assert.equal(controlTunnels.size, 1, "Expected one live control tunnel before partition");
+    const [blackhole] = controlTunnels;
+    halfOpenSince = performance.now();
+    blackhole();
+  } else await stop(second);
   await expect.poll(readLease, { timeout: 25_000 }).toMatchObject({
     host_id: lease.host_id, generation: String(BigInt(successor.generation) + 1n), mode: "httpsPoll",
   });
@@ -761,6 +794,16 @@ try {
   assert(polledLease);
   assert(firstUpgradeRefusalAt !== undefined);
   const fallbackAvailabilityMs = performance.now() - firstUpgradeRefusalAt;
+  const halfOpenRecovery = halfOpenSince === undefined ? undefined : {
+    elapsedMs: performance.now() - halfOpenSince,
+    upgradeAttempts: blackholeUpgradeAttempts,
+  };
+  if (halfOpenRecovery) {
+    assert(halfOpenRecovery.elapsedMs <= 20_000, "The daemon must recover a half-open WSS tunnel within 20 seconds");
+    assert.equal(halfOpenRecovery.upgradeAttempts, 3, "HTML, reset and 502 must share the bounded Upgrade budget");
+    assert.equal(polledLease.boot_id, successor.boot_id);
+    assert.equal(polledLease.store_id, successor.store_id);
+  }
   if (samplesPerMode) assert(fallbackAvailabilityMs <= 20_000, "HTTPS delivery must become available within 20 seconds of Upgrade refusal");
   const polledGeneration = polledLease.generation;
   await expect(row.getByText(/Active: HTTPS long polling/u)).toBeVisible({ timeout: 15_000 });
@@ -1115,6 +1158,7 @@ try {
     ...(answeredQuestion ? { answeredQuestion } : {}),
     ...(retainedCheckpoint ? { retainedCheckpoint } : {}),
     ...(controlSamples.length ? { controlSamples, controlLoad: { fallbackAvailabilityMs, pollCounts, ...controlBulk.observation() } } : {}),
+    ...(halfOpenRecovery ? { halfOpenRecovery } : {}),
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(directCoexistence ? { directCoexistence } : {}),
     ...(directConversion ? { directConversion } : {}),
