@@ -56,6 +56,8 @@ import { isFencedError } from "@/lib/execution-host/deliverer";
 import { isUnsettledPromptQuarantine } from "@/lib/execution-host/prompt-evidence";
 import { MaisterError } from "@/lib/errors";
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
+import { interpretSessionUpdate } from "@/lib/run-transcript/transcript";
+import { journalFlowAssistantTurnAction } from "@/lib/studio/flow-assistant/turn";
 
 const log = pino({
   name: "scratch-prompt-owner",
@@ -236,11 +238,25 @@ export async function prepareScratchPrompt(input: {
   outcome: PromptOwnerOutcome;
 }): Promise<PreparedPromptOwner> {
   const { ref, command, outcome } = input;
+  const packageTurn =
+    outcome.state === "succeeded" &&
+    outcome.response.stopReason === "end_turn" &&
+    "localPackageId" in ref
+      ? ref
+      : null;
 
-  if (outcome.state === "succeeded")
-    // The transcript projection owns the reply text; this owner owns the
-    // dialog transition, so the verified span is consumed without decoding.
-    for await (const event of outcome.events) void event;
+  let assistantEventId: string | undefined;
+
+  if (outcome.state === "succeeded") {
+    for await (const event of outcome.events) {
+      if (
+        packageTurn &&
+        event.eventType === "session.update" &&
+        interpretSessionUpdate(event.payload?.update)?.kind === "text"
+      )
+        assistantEventId = event.runSequence?.toString();
+    }
+  }
 
   return {
     apply: async (tx) => {
@@ -309,6 +325,14 @@ export async function prepareScratchPrompt(input: {
       }
       if (outcome.state === "succeeded" && ref.variant === "message")
         await markScratchQuestionDelivered(tx, ref.runId, ref.messageId);
+      if (packageTurn && assistantEventId)
+        await journalFlowAssistantTurnAction(tx, {
+          runId: ref.runId,
+          localPackageId: packageTurn.localPackageId,
+          lockGeneration: packageTurn.lockGeneration,
+          actionId: packageTurn.postprocessActionId,
+          assistantEventId,
+        });
       await settleScratchQuestion(
         tx,
         ref.runId,
@@ -348,8 +372,14 @@ export async function prepareScratchPrompt(input: {
     // turn, and the owner application awaits this hook (C27). The queued row
     // is durable, so a process that dies first leaves it for the next send.
     afterCommit: async () => {
-      const { wakeQueuedScratchDispatch } = await import("./service");
+      const { applyRecordedPackageTurn, wakeQueuedScratchDispatch } =
+        await import("./service");
 
+      if (packageTurn) {
+        await applyRecordedPackageTurn(input.db, ref.runId, packageTurn);
+
+        return;
+      }
       wakeQueuedScratchDispatch(input.db, ref.runId);
     },
   };

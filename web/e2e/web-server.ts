@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { resolvePostgresDbUrl } from "../lib/db/postgres-url";
 import { invocationFromEnvironment } from "../test-support/process-invocation";
-import { buildProductionWeb, startRealWeb } from "../test-support/real-web";
+import { startRealWeb } from "../test-support/real-web";
 
 const invocation = invocationFromEnvironment();
 const port = Number(process.env.PORT);
@@ -21,8 +21,6 @@ if (!runtimeRoot || !worktreesRoot || !supervisorUrl)
     "E2E web server requires runtime/worktree roots and supervisor URL",
   );
 
-// Compile once before Chromium starts; route visits must not grow a dev compiler.
-await buildProductionWeb(path.join(invocation.directory, "e2e-next-build.log"));
 let web = await startRealWeb({
   port,
   databaseUrl: resolvePostgresDbUrl(),

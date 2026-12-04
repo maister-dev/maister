@@ -44,10 +44,7 @@ export default auth(async (req) => {
     const { hasActiveGlobalRoleById } = await import("@/lib/authz");
 
     if (!(await hasActiveGlobalRoleById(userId, "admin"))) {
-      return NextResponse.rewrite(
-        new URL(EXECUTION_HOST_DENIED_PATH, nextUrl),
-        { status: 403 },
-      );
+      return NextResponse.rewrite(new URL(EXECUTION_HOST_DENIED_PATH, nextUrl));
     }
   }
 

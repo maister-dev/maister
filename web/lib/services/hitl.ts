@@ -2178,7 +2178,8 @@ async function handlePermissionResponse(
           .select({ id: runs.id })
           .from(runs)
           .where(eq(runs.id, runId))
-          .for("update");
+          // Refusal classification depends on Run state and leaves its key intact.
+          .for("no key update");
         const lockedHitl = await lockHitlRow(tx, hitlRequestId);
 
         if (lockedHitl?.respondedAt) {

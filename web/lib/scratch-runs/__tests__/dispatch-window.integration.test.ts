@@ -723,8 +723,15 @@ async function assertRecoveredPackageAction(
         id: string;
         state: string;
         lock_generation: string;
+        journaled_before_application: boolean;
       }>(
-        "SELECT id, state, lock_generation FROM flow_assistant_actions WHERE run_id = $1",
+        `SELECT a.id, a.state, a.lock_generation, EXISTS (
+           SELECT 1 FROM execution_commands c
+           WHERE c.run_id = a.run_id AND c.kind = 'session.prompt'
+             AND c.owner_ref->>'postprocessActionId' = a.id
+             AND a.created_at <= c.completion_applied_at
+         ) AS journaled_before_application
+         FROM flow_assistant_actions a WHERE a.run_id = $1`,
         [runId],
       );
 
@@ -739,6 +746,7 @@ async function assertRecoveredPackageAction(
   expect(action).toHaveLength(1);
   expect(action[0]!.id).toBe(ref.postprocessActionId);
   expect(action[0]!.lock_generation).toBe(ref.lockGeneration);
+  expect(action[0]!.journaled_before_application).toBe(true);
   expect(intent.payload.prompt).toContain("maister-package.yaml");
   expect(intent.payload.prompt).toContain("edit");
   expect(action[0]!.state).toBe("applied");
@@ -838,7 +846,9 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
   let oldReleased = false;
   let permissionReleased = false;
   let terminalReleased = false;
+  let inputReleased = false;
   let oldTerminal: FaultBarrier | undefined;
+  let oldInput: FaultBarrier | undefined;
   const launching = fixture
     .launchScratch(
       'fixture-output:{"bytes":0,"text":"successor result","permission":true}',
@@ -912,16 +922,64 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       parkingDeadline - Date.now(),
       "canonical permission while the parked exit and prompt terminal are held",
     );
-    const responding = fixture.api(
-      `/api/runs/${request.run_id}/hitl/${request.id}/respond`,
+
+    oldInput = fixture.proxy.arm(
       {
+        caseId: "s3-parked-input-refusal",
+        method: "POST",
+        path: /^\/sessions\/[^/]+\/input$/,
+        assignmentEpoch: 1,
+      },
+      "hold-response",
+    );
+    const responding = fixture
+      .api(`/api/runs/${request.run_id}/hitl/${request.id}/respond`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ optionId: "allow" }),
-      },
-    );
+      })
+      .then(
+        (response) => ({ response }),
+        (error: unknown) => ({ error }),
+      );
 
-    expect((await responding).status).toBe(202);
+    expect((await oldInput.awaitReached(15_000)).status).toBe(410);
+    const foreignKeyReader = await fixture.database.pool.connect();
+
+    try {
+      await foreignKeyReader.query("BEGIN");
+      await foreignKeyReader.query(
+        "SELECT id FROM runs WHERE id=$1 FOR KEY SHARE",
+        [request.run_id],
+      );
+      oldInput.release();
+      inputReleased = true;
+      await poll(
+        async () => {
+          const { rows } = await fixture!.database.pool.query<{
+            done: boolean;
+          }>(
+            `SELECT r.status = 'NeedsInputIdle' AND a.state = 'released' AS done
+             FROM runs r JOIN execution_assignments a ON a.run_id = r.id
+             WHERE r.id = $1 AND a.epoch = 1`,
+            [request.run_id],
+          );
+
+          return rows[0]?.done ? true : null;
+        },
+        15_000,
+        "checkpoint committed while the Run key is referenced by event writers",
+      );
+      await foreignKeyReader.query("SELECT 1");
+    } finally {
+      await foreignKeyReader.query("ROLLBACK");
+      foreignKeyReader.release();
+    }
+
+    const response = await responding;
+
+    if ("error" in response) throw response.error;
+    expect(response.response.status).toBe(202);
     const successorAdapter = await adapterPrompt(1);
     const before = await fixture.database.pool.query(
       `SELECT r.status,s.dialog_status,i.assignment_epoch FROM runs r
@@ -988,6 +1046,8 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       oldPermission.ownedProcessKilled();
     if (!terminalReleased && oldTerminal?.observations.length)
       oldTerminal.ownedProcessKilled();
+    if (!inputReleased && oldInput?.observations.length)
+      oldInput.ownedProcessKilled();
     await launching;
   }
 }, 240_000);

@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type { HostState, SessionProcessObligation } from "./host-state";
 import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { SessionRecord } from "./types";
+import type { Logger } from "pino";
 
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +13,7 @@ import {
   processGroupAbsent,
 } from "../../runtime/process-group";
 
+import { DEFAULT_ACP_HANDSHAKE_TIMEOUT_MS } from "./acp-client";
 import { waitForChildExit } from "./execution-fence";
 import {
   readHostProcessContext,
@@ -79,6 +81,7 @@ export function startGatedSessionProcess(
     binary: string;
     arguments: readonly string[];
     environment: NodeJS.ProcessEnv;
+    logger: Logger;
   }>,
 ): Promise<void> {
   const { child, record, state, registry } = input;
@@ -195,16 +198,24 @@ export function startGatedSessionProcess(
         },
       );
     };
-    const timer = setTimeout(
-      () =>
-        finish(
-          new SupervisorError(
-            "EXECUTOR_UNAVAILABLE",
-            "Session gate did not complete its bounded startup handoff",
-          ),
+    const timeoutMs = DEFAULT_ACP_HANDSHAKE_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      input.logger.warn(
+        {
+          runId: record.runId,
+          commandId: record.createdByCommandId,
+          waitingFor: authorized ? "adapter_spawn" : "gate_ready",
+          timeoutMs,
+        },
+        "session-gate-handoff-timed-out",
+      );
+      finish(
+        new SupervisorError(
+          "EXECUTOR_UNAVAILABLE",
+          "Session gate did not complete its bounded startup handoff",
         ),
-      5_000,
-    );
+      );
+    }, timeoutMs);
 
     child.on("message", onMessage);
     child.once("disconnect", onDisconnect);

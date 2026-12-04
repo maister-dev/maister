@@ -17,19 +17,27 @@ export type SeededProject = { id: string; slug: string; repoPath: string };
 
 export async function seedProjectRow(
   db: NodePgDatabase,
-  input: { repoPath?: string; slug?: string } = {},
+  input: {
+    id?: string;
+    slug?: string;
+    name?: string;
+    repoPath?: string;
+    taskKey?: string;
+  } = {},
 ): Promise<SeededProject> {
-  const projectId = randomUUID();
+  const projectId = input.id ?? randomUUID();
   const short = projectId.replace(/-/g, "").slice(0, 8);
   const slug = input.slug ?? `eh-${short}`;
+  const name = input.name ?? `EH ${short}`;
   const repoPath = input.repoPath ?? `/tmp/eh-${short}`;
+  const taskKey = input.taskKey ?? `E${short.slice(0, 5).toUpperCase()}`;
 
   // Raw, naming only these columns: migration-replay suites seed a schema that
   // predates later `projects` columns, and a drizzle insert emits every column
   // (a defaulted one as DEFAULT) — which does not exist yet there.
   await db.execute(sql`
     INSERT INTO "projects" ("id", "slug", "name", "repo_path", "maister_yaml_path", "task_key")
-    VALUES (${projectId}, ${slug}, ${`EH ${short}`}, ${repoPath}, '/tmp/m.yaml', ${`E${short.slice(0, 5).toUpperCase()}`})
+    VALUES (${projectId}, ${slug}, ${name}, ${repoPath}, '/tmp/m.yaml', ${taskKey})
   `);
 
   return { id: projectId, slug, repoPath };

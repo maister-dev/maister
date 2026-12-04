@@ -383,16 +383,18 @@ export async function runE2eInvocation(
       ),
       ...e2eInvocation.environment,
     };
-    const librarianLane = arguments_.some((argument) =>
-      /(?:^|[=/])playwright\.librarian\.config\.ts$/.test(argument),
-    );
 
-    if (librarianLane && !arguments_.includes("--list")) {
+    // Keep compilation outside Playwright's server readiness deadline.
+    if (
+      !arguments_.some((argument) =>
+        ["--list", "--help", "-h"].includes(argument),
+      )
+    ) {
       const buildExit = await runE2eChild(
         {
           program: process.execPath,
           args: ["--import", "tsx", "e2e/build-web.ts"],
-          label: "Librarian production build",
+          label: "Production Web build",
         },
         childEnvironment,
         signal,
