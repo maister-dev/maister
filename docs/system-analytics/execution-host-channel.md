@@ -28,7 +28,7 @@ WSS supports addressed workspace preparation and versioned workspace receipts. T
 
 The Web workspace reader uses the original owner's active lease for retained status and Git diff requests. The socket owner requires the recorded workspace generation and checks it again before returning a successful response. The host seals the diff as an opaque object. Web verifies its bytes through the negotiated data lane before returning the diff.
 
-The HTTPS read profile activates after three Upgrade-only refusals or timeouts and a fresh signed HTTPS offer. A healthy poll session stays on HTTPS. A reconnect within five minutes uses the observed fallback again. A later reconnect tries WSS first. Migration [0445](../../web/lib/db/migrations/0445_stage_d_delivery_nonces.sql) records single-use request proofs. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
+The HTTPS read profile activates after three Upgrade-only refusals or timeouts and a fresh signed HTTPS offer. A healthy poll session stays on HTTPS. A reconnect within five minutes uses the observed fallback again. A later reconnect tries WSS first. Migration [0445](../../web/lib/db/migrations/0445_stage_d_delivery_nonces.sql) records single-use request proofs. Each session retains at most 4,096 live proofs across receive, event, reply and heartbeat traffic. Proof timestamps must be within 30 seconds of database time. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
 
 ## Process flows
 

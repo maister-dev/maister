@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { qualifyControlSamples, validateStageDQualification } from "./stage-d-qualification.mjs";
+import { qualifyControlSamples, qualifyControlTranscripts, validateStageDQualification } from "./stage-d-qualification.mjs";
 
 function measurements() {
   return ["wss", "httpsPoll"].flatMap((mode) =>
@@ -27,6 +27,30 @@ test("rejects missing samples, duplicated receipts and late acceptance while pre
   assert.throws(() => qualifyControlSamples(late), /wss\/cancel exceeds the p95/u);
   const afterBulk = samples.map((sample, index) => index === 50 ? { ...sample, bulk: { ...sample.bulk, activeAtAcceptance: false } } : sample);
   assert.throws(() => qualifyControlSamples(afterBulk), /must overlap/u);
+});
+
+test("combines complete production mode transcripts only for the same Web and supervisor builds", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-control-transcripts-"));
+  const paths = [join(root, "wss.log"), join(root, "https.log")];
+  const samples = measurements();
+  const report = (mode, artifactBuild, webBuildId = "web-current") => JSON.stringify({
+    evidence: "stage-d-production-web-two-replicas", artifactBuild, webBuildId, controlledWorkloadSocket: false,
+    tls: true, proxyRejectedUpgrade: true, crossReplicaDiagnostics: true,
+    controlSamples: samples.filter((sample) => sample.mode === mode),
+  });
+  try {
+    await writeFile(paths[0], report("wss", "current"));
+    await writeFile(paths[1], report("httpsPoll", "different"));
+    await assert.rejects(qualifyControlTranscripts(paths), /same signed build/u);
+    await writeFile(paths[1], report("httpsPoll", "current", "web-different"));
+    await assert.rejects(qualifyControlTranscripts(paths), /same Web build/u);
+    await writeFile(paths[1], report("httpsPoll", "current"));
+    assert.equal((await qualifyControlTranscripts(paths)).control.length, 6);
+    await writeFile(paths[1], "Fixture stopped before cleanup");
+    await assert.rejects(qualifyControlTranscripts(paths), /completed production fixture/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("QL-HIN-03 requires every production and physical report with its candidate, topology and unmodified bytes", async () => {

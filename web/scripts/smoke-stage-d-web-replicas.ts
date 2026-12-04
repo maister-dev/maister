@@ -41,8 +41,12 @@ const { values } = parseArgs({ options: {
   "verify-checkpoint-placement": { type: "boolean" },
   "narrow-profile-release-dir": { type: "string" },
   "control-samples": { type: "string" },
+  "control-mode": { type: "string" },
 } });
 const samplesPerMode = values["control-samples"] ? Number(values["control-samples"]) : 0;
+const controlMode = values["control-mode"];
+assert(!controlMode || samplesPerMode && (controlMode === "wss" || controlMode === "httpsPoll"),
+  "Control mode requires a sample count and must be wss or httpsPoll");
 assert(!values["control-samples"] || values["release-dir"] && !values["third-host"] &&
   Number.isSafeInteger(samplesPerMode) && samplesPerMode > 0 && samplesPerMode <= 50,
   "Control sampling requires an installed supervisor and 1 through 50 samples per mode");
@@ -218,6 +222,14 @@ try {
       headers: { ...incoming.headers, ...headers },
     });
     upstream.on("response", (reply) => {
+      if (samplesPerMode && incoming.method === "GET" &&
+          incoming.url?.startsWith("/api/execution-host/v1/transfers/")) {
+        const began = performance.now();
+        reply.once("end", () => console.log(JSON.stringify({
+          event: "stage-d-input-transfer", status: reply.statusCode,
+          bytes: reply.headers["content-length"], elapsedMs: performance.now() - began,
+        })));
+      }
       response.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.pipe(response);
     });
@@ -365,7 +377,12 @@ try {
 
   function startConnector(args: readonly string[], env: NodeJS.ProcessEnv): ChildProcess {
     const connector = launch([...args, "--connector"], env);
-    connector.stdout.resume();
+    connector.stdout.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString().split("\n")) {
+        if (/"level":(?:40|50|60),/u.test(line))
+          process.stdout.write(line + "\n");
+      }
+    });
     children.push(connector);
     return connector;
   }
@@ -567,7 +584,7 @@ try {
     );
     assert(object, "The packaged supervisor must seal the real Flow input bytes");
     bulkObject = { runId: bulkRunId, objectId: object.id, sha256: object.sha256 };
-    await sampleControl("wss", probeTasks.slice(0, samplesPerMode));
+    if (controlMode !== "httpsPoll") await sampleControl("wss", probeTasks.slice(0, samplesPerMode));
   }
   const busyOwners = busyRuns.length === 0 ? [] : (await database.pool.query<{ id: string; execution_host_id: string }>(
     `SELECT run.id, assignment.execution_host_id FROM runs run
@@ -722,7 +739,7 @@ try {
       loseAcceptanceSession = undefined;
     } else assert.equal((await readLease())?.generation, polledGeneration);
   }
-  if (bulkObject) await sampleControl("httpsPoll", probeTasks.slice(samplesPerMode));
+  if (bulkObject && controlMode !== "wss") await sampleControl("httpsPoll", probeTasks.slice(samplesPerMode));
   let answeredQuestion: { runId: string; questionId: string } | undefined;
   let retainedCheckpoint: { commandId: string; assignmentId: string; generation: string } | undefined;
   if (values["workload-question"] && projectId && installed) {

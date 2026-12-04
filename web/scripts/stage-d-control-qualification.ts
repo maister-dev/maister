@@ -24,6 +24,7 @@ export type ControlSample = Readonly<{
   rttMs: number;
   elapsedMs: number;
   settledMs: number;
+  queuedToAcceptanceMs?: number;
   bulk?: BulkWitness;
 }>;
 
@@ -84,7 +85,7 @@ async function waitForCommand(
 ): Promise<ObservedCommand> {
   const read = async () => (await database.pool.query<ObservedCommand>(
     `SELECT id,run_id,execution_host_id FROM execution_commands
-      WHERE run_id=$1 AND kind=$2 AND state='succeeded' ORDER BY created_at LIMIT 1`, [runId, kind],
+      WHERE run_id=$1 AND kind=$2 AND attempts>0 ORDER BY created_at LIMIT 1`, [runId, kind],
   )).rows[0];
   await expect.poll(read, { timeout: 15_000, intervals: [25, 50, 100] }).toBeDefined();
   const result = await read();
@@ -106,14 +107,16 @@ export async function measureInstalledControl(options: Readonly<{
 }>): Promise<ControlSample[]> {
   const { page, database, mode, origin, object, hostId } = options;
   const sqlite = new DatabaseSync(options.nativeStatePath, { readOnly: true });
-  const receipt = sqlite.prepare("SELECT run_id,phase,received_at,completed_at FROM command_receipts WHERE command_id=?");
+  const receipt = sqlite.prepare("SELECT run_id,phase,http_status,received_at,completed_at FROM command_receipts WHERE command_id=?");
   const checkout = sqlite.prepare("SELECT path FROM workspaces WHERE run_id=? AND released_at IS NULL");
   const samples: ControlSample[] = [];
 
   async function observe(command: ObservedCommand, operation: Operation, since: number, rttMs: number): Promise<ControlSample> {
+    await expect.poll(() => receipt.get(command.id)?.phase, { timeout: 10_000, intervals: [25, 50, 100] }).toBe("completed");
     const identity = receipt.get(command.id);
     assert.equal(command.execution_host_id, hostId);
     assert(identity && identity.run_id === command.run_id && identity.phase === "completed", "Expected the durable native receipt");
+    assert(typeof identity.http_status === "number" && identity.http_status >= 200 && identity.http_status < 300);
     const elapsedMs = Date.parse(String(identity.received_at)) - since;
     const settledMs = Date.parse(String(identity.completed_at)) - since;
     assert(elapsedMs >= 0 && settledMs >= elapsedMs, "Native receipt clock must follow the originating action");
@@ -143,29 +146,55 @@ export async function measureInstalledControl(options: Readonly<{
     for (const taskId of options.taskIds) {
       const rttMs = await options.rtt();
       const requestId = await submitProbe(page, taskId, origin);
-      const binding = async () => (await database.pool.query<{ run_id: string; accepted_at: Date }>(
-        `SELECT run_id,accepted_at FROM task_launch_intents WHERE id=$1 AND run_id IS NOT NULL`, [requestId],
+      const binding = async () => (await database.pool.query<{ run_id: string; accepted_at: Date; reserved_at: Date }>(
+        `SELECT intent.run_id,intent.accepted_at,slot.reserved_at
+           FROM task_launch_intents intent JOIN task_launch_host_reservations debit ON debit.intent_id=intent.id
+           JOIN execution_host_slot_reservations slot ON slot.assignment_id=debit.assignment_id
+           WHERE intent.id=$1 AND intent.run_id IS NOT NULL`, [requestId],
       )).rows[0];
       await expect.poll(binding, { timeout: 15_000, intervals: [25, 50, 100] }).toBeDefined();
       const admitted = await binding();
       assert(admitted);
       const runId = admitted.run_id;
       const prepare = await waitForCommand(database, runId, "workspace.prepare");
-      samples.push(await observe(prepare, "dispatch", admitted.accepted_at.getTime(), rttMs));
+      const dispatch = await observe(prepare, "dispatch", admitted.reserved_at.getTime(), rttMs);
+      samples.push({ ...dispatch,
+        queuedToAcceptanceMs: dispatch.elapsedMs + admitted.reserved_at.getTime() - admitted.accepted_at.getTime(),
+      });
 
       const permission = async () => (await database.pool.query<{ id: string }>(
         "SELECT id FROM hitl_requests WHERE run_id=$1 AND kind='permission' AND responded_at IS NULL", [runId],
       )).rows[0];
-      await expect.poll(permission, { timeout: 20_000 }).toBeDefined();
+      try {
+        await expect.poll(permission, { timeout: 20_000 }).toBeDefined();
+      } catch (error) {
+        const { rows: commands } = await database.pool.query(
+          `SELECT c.kind,c.state,c.attempts,c.transport_state,c.application_state,
+            coalesce(c.last_error->'details'->>'reason',c.last_error->>'reason') AS reason,
+            lease.generation,lease.mode,lease.closed_at IS NOT NULL AS closed
+           FROM execution_commands c LEFT JOIN execution_host_delivery lease ON lease.host_id=c.execution_host_id
+           WHERE c.run_id=$1 ORDER BY c.created_at`, [runId],
+        );
+        const { rows: relays } = await database.pool.query(
+          `SELECT request->>'operation' AS operation,state,transfer_claimed,
+             expires_at > statement_timestamp() AS still_current
+           FROM execution_host_read_relays
+           WHERE host_id=$1 ORDER BY created_at DESC LIMIT 16`, [hostId],
+        );
+        console.log(JSON.stringify({ event: "stage-d-control-permission-timeout", runId, commands, relays }));
+        throw error;
+      }
       const input = await permission();
       assert(input);
-      const humanInput = await withRange(async () => {
+      const { humanInput, reply: inputResponse } = await withRange(async () => {
         const requestedAt = Date.now();
-        const reply = await page.request.post(`/api/runs/${runId}/hitl/${input.id}/respond`, { headers: { origin }, data: { optionId: "allow_once" } });
-        assert(reply.ok(), await reply.text());
+        const reply = page.request.post(`/api/runs/${runId}/hitl/${input.id}/respond`, { headers: { origin }, data: { optionId: "allow_once" } });
+        void reply.catch(() => undefined);
         const command = await waitForCommand(database, runId, "session.input");
-        return observe(command, "humanInput", requestedAt, rttMs);
+        return { humanInput: await observe(command, "humanInput", requestedAt, rttMs), reply };
       });
+      const answered = await inputResponse;
+      assert(answered.ok(), await answered.text());
       const bulk = { kind: "range", bytes: MAX_OBJECT_RESPONSE_BYTES, activeAtAcceptance: true } as const;
       samples.push({ ...humanInput, bulk });
       await expect.poll(async () => {
@@ -183,18 +212,18 @@ export async function measureInstalledControl(options: Readonly<{
           "Stop must succeed or report that the original session still needs verified teardown");
         return false;
       }
-      let finalized = false;
-      const { cancel, requestedAt } = await withRange(async () => {
+      const { cancel, requestedAt, finalized } = await withRange(async () => {
         const requestedAt = Date.now();
-        finalized = await stop();
+        const finalized = stop();
+        void finalized.catch(() => undefined);
         const command = await waitForCommand(database, runId, "session.delete");
-        return { cancel: await observe(command, "cancel", requestedAt, rttMs), requestedAt };
+        return { cancel: await observe(command, "cancel", requestedAt, rttMs), requestedAt, finalized };
       });
       await expect.poll(async () => (await database.pool.query(
         `SELECT 1 FROM execution_events WHERE run_id=$1 AND source='host'
           AND event_type='session.exited'`, [runId],
       )).rowCount, { timeout: 15_000 }).toBe(1);
-      if (!finalized) await expect.poll(stop, { timeout: 15_000 }).toBe(true);
+      if (!(await finalized)) await expect.poll(stop, { timeout: 15_000 }).toBe(true);
       const { rowCount } = await database.pool.query("SELECT id FROM execution_commands WHERE run_id=$1 AND kind='session.delete'", [runId]);
       assert.equal(rowCount, 1, "An addressed Stop must reconcile its original native retirement");
       samples.push({ ...cancel, settledMs: Date.now() - requestedAt, bulk });

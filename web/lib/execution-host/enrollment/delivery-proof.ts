@@ -25,7 +25,9 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Delivery = typeof executionHostDelivery.$inferSelect;
 export type PollScope = Readonly<{ sessionId: string; generation: string }>;
 export const POLL_PROOF_TTL_MS = 30_000;
-const maxLiveProofs = 256;
+// A busy poller concurrently acknowledges events, heartbeats and workload
+// commands. Reserve replay history for their combined authenticated traffic.
+const maxLiveProofs = 4_096;
 
 function unauthorized(): EnrollmentProblem {
   return new EnrollmentProblem(
@@ -152,7 +154,7 @@ export async function authorizeDeliveryRequest(
       ORDER BY expires_at LIMIT 64 FOR UPDATE SKIP LOCKED
     )
   `);
-  const liveProofs = await tx
+  const [proofAtLimit] = await tx
     .select({ nonce: executionHostDeliveryNonces.nonce })
     .from(executionHostDeliveryNonces)
     .where(
@@ -161,8 +163,9 @@ export async function authorizeDeliveryRequest(
         gt(executionHostDeliveryNonces.expiresAt, now),
       ),
     )
-    .limit(maxLiveProofs);
-  if (liveProofs.length >= maxLiveProofs)
+    .offset(maxLiveProofs - 1)
+    .limit(1);
+  if (proofAtLimit)
     throw new EnrollmentProblem(
       429,
       "delivery_proof_limit",

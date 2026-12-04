@@ -55,6 +55,27 @@ export function qualifyControlSamples(samples) {
   return summary;
 }
 
+export async function qualifyControlTranscripts(files) {
+  assert(files.length > 0, "Supply at least one production control transcript");
+  const runs = await Promise.all(files.map(async (file) => {
+    const events = (await readFile(file, "utf8")).split("\n").flatMap((line) => {
+      if (!line.startsWith('{"evidence":"stage-d-production-web-two-replicas"')) return [];
+      return [JSON.parse(line)];
+    });
+    assert.equal(events.length, 1, `Expected one completed production fixture in ${file}`);
+    const [report] = events;
+    assert.equal(report.controlledWorkloadSocket, false, "Control qualification requires a packaged native workload");
+    assert(report.tls && report.proxyRejectedUpgrade && report.crossReplicaDiagnostics, "The production TLS proxy witness is incomplete");
+    requireNonEmpty(report.artifactBuild, "The controls must identify the installed build");
+    requireNonEmpty(report.webBuildId, "The controls must identify the production Web build");
+    assert(Array.isArray(report.controlSamples), "The production fixture has no control samples");
+    return report;
+  }));
+  assert.equal(new Set(runs.map((run) => run.artifactBuild)).size, 1, "Control transcripts must use the same signed build");
+  assert.equal(new Set(runs.map((run) => run.webBuildId)).size, 1, "Control transcripts must use the same Web build");
+  return { buildId: runs[0].artifactBuild, webBuildId: runs[0].webBuildId, control: qualifyControlSamples(runs.flatMap((run) => run.controlSamples)) };
+}
+
 export async function validateStageDQualification(file, expectedRevision, expectedAttempt) {
   assert(revision.test(expectedRevision), "The expected candidate revision must be supplied");
   requireNonEmpty(expectedAttempt, "The expected qualification attempt must be supplied");
@@ -117,5 +138,8 @@ export async function validateStageDQualification(file, expectedRevision, expect
 if (import.meta.main) {
   const [, , path, candidate, attempt] = process.argv;
   assert(path, "Usage: node scripts/stage-d-qualification.mjs EVIDENCE_JSON CANDIDATE_SHA ATTEMPT");
-  process.stdout.write(JSON.stringify(await validateStageDQualification(resolve(path), candidate, attempt)) + "\n");
+  const report = path === "--proxy-controls"
+    ? await qualifyControlTranscripts(process.argv.slice(3))
+    : await validateStageDQualification(resolve(path), candidate, attempt);
+  process.stdout.write(JSON.stringify(report) + "\n");
 }
