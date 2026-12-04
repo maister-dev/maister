@@ -139,7 +139,9 @@ function HostConnection({ host, format }: { host: AdminExecutionHostRow; format:
   const outbound = host.outbound;
   if (!outbound) return <>{t("hosts.direct")}</>;
   const fallback = outbound.descriptor?.transportFallback;
-  const reason = outbound.connectionReason ?? outbound.descriptor?.incompatibility;
+  const reason = outbound.connectionReason && outbound.connectionReason !== "missing_run_operations"
+    ? outbound.connectionReason
+    : outbound.descriptor?.storeContinuity ?? outbound.connectionReason ?? outbound.descriptor?.incompatibility;
 
   return (
     <>

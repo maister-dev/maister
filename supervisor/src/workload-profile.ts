@@ -2,7 +2,9 @@ import { z } from "zod";
 
 import { executionHostWssOperations } from "../../runtime/execution-host-control";
 import { SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS } from "../../runtime/execution-host-hello";
+import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import type { SupervisorRelease } from "./release-manifest";
+import type { ExecutionHostOutboxContinuity } from "../../runtime/execution-host-hello";
 
 export const WORKLOAD_PROFILE_PATH = "/_workload/profile/v1";
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
@@ -21,6 +23,11 @@ export const workloadProfileShape = z.strictObject({
   }).optional(),
   supportedWireVersions: z.array(z.number().int().positive()).min(1).max(16),
   operations: z.array(identifier).max(128),
+  outboxContinuity: z.strictObject({
+    streamId: z.uuid(),
+    nextSequence: z.string().refine(isRuntimeEventWatermark),
+    acknowledgedThrough: z.string().refine(isRuntimeEventWatermark).nullable(),
+  }).optional(),
 });
 
 export type WorkloadProfile = z.infer<typeof workloadProfileShape>;
@@ -29,6 +36,7 @@ type WorkloadIdentity = Pick<WorkloadProfile, "hostKey" | "storeId" | "bootId">;
 export function describeHostProcessWorkload(
   identity: WorkloadIdentity,
   release: SupervisorRelease | null,
+  outboxContinuity: ExecutionHostOutboxContinuity,
 ): WorkloadProfile {
   return {
     profileVersion: 1,
@@ -41,5 +49,6 @@ export function describeHostProcessWorkload(
     } } : {}),
     supportedWireVersions: [...SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS],
     operations: [...executionHostWssOperations],
+    outboxContinuity,
   };
 }

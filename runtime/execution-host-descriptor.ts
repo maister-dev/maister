@@ -20,4 +20,5 @@ export type ExecutionHostDescriptor = Readonly<{
   source: "direct" | "enrolled";
   incompatibility?:
     "incompatible_wire_version" | "required_profile_unsupported";
+  storeContinuity?: "workload_store_rewound";
 }>;

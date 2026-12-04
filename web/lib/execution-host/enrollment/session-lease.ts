@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
+import type { ExecutionHostOutboxContinuity } from "../../../../runtime/execution-host-hello";
 import type { Db } from "@/lib/execution-host/db";
 import type { SQLWrapper } from "drizzle-orm";
 
@@ -17,6 +18,7 @@ import {
   verifyCurrentSessionAuthorization,
 } from "../../../../runtime/execution-host-http-proof";
 import {
+  executionEventStreams,
   executionHostCredentials,
   executionHostDelivery,
   executionHostEnrollments,
@@ -57,6 +59,31 @@ type Handover = z.infer<typeof sessionHandoverInput>;
 type Activation = z.infer<typeof sessionActivateInput> | Handover;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Delivery = typeof executionHostDelivery.$inferSelect;
+
+const rewoundStoreReadOperations = new Set<string>([
+  "health", "capabilities", "diagnostics", "getCommandReceipt", "getWorkspaceCommandReceipt",
+]);
+
+async function workloadStoreRewound(
+  tx: Transaction,
+  hostId: string,
+  frontier: ExecutionHostOutboxContinuity,
+): Promise<boolean> {
+  const [stream] = await tx.select({
+    id: executionEventStreams.streamId,
+    received: executionEventStreams.lastReceivedSequence,
+    confirmed: executionEventStreams.lastAckConfirmedSequence,
+  }).from(executionEventStreams).where(and(
+    eq(executionEventStreams.executionHostId, hostId),
+    eq(executionEventStreams.state, "active"),
+  )).limit(1);
+  if (!stream || (stream.received === null && stream.confirmed === null)) return false;
+
+  return stream.id !== frontier.streamId ||
+    (stream.received !== null && BigInt(frontier.nextSequence) <= stream.received) ||
+    (stream.confirmed !== null && (frontier.acknowledgedThrough === null ||
+      BigInt(frontier.acknowledgedThrough) < stream.confirmed));
+}
 
 export type WssAttachment = Readonly<{
   attachmentId: string;
@@ -347,6 +374,15 @@ export async function activateDeliverySession(
         : offer.gatewayId;
     if (!gatewayId)
       throw new Error("Active execution host session has no gateway");
+
+    const hello = offer.hello;
+    const sameLiveWorkload = current?.bootId === hello.bootId && !current.closedAt &&
+      current.expiresAt > now && current.effectiveOperations.includes("streamRuntimeEvents");
+    const rewound = hello.outboxContinuity && !sameLiveWorkload &&
+      await workloadStoreRewound(tx, scope.hostId, hello.outboxContinuity);
+    const effectiveOperations = rewound
+      ? offer.effectiveOperations.filter((operation) => rewoundStoreReadOperations.has(operation))
+      : offer.effectiveOperations;
     const delivery = {
       generation: (current?.generation ?? 0n) + 1n,
       credentialGeneration: credential.generation,
@@ -355,7 +391,7 @@ export async function activateDeliverySession(
       gatewayId,
       mode: offer.mode,
       wireVersion: offer.wireVersion,
-      effectiveOperations: offer.effectiveOperations,
+      effectiveOperations,
       attemptId: input.attemptId,
       attemptDigest: witness,
       successorPublicKey,
@@ -377,7 +413,6 @@ export async function activateDeliverySession(
       throw new Error(
         "Postgres did not return the active execution-host delivery",
       );
-    const hello = offer.hello;
     const observation = {
       observationId: hello.observationId,
       observedAt: now,
@@ -392,6 +427,7 @@ export async function activateDeliverySession(
         supportedWireVersions: hello.supportedWireVersions,
         negotiatedWireVersion: offer.wireVersion,
         capabilities: hello.capabilities,
+        ...(rewound ? { storeContinuity: "workload_store_rewound" as const } : {}),
       },
       ownerSlots: hello.ownerSlots,
     };
@@ -410,7 +446,7 @@ export async function activateDeliverySession(
         lastSeenAt: now,
         updatedAt: now,
         readiness: "unknown",
-        readinessReason: "reconciling",
+        readinessReason: rewound ? "workload_store_rewound" : "reconciling",
       })
       .where(eq(executionHosts.id, scope.hostId));
     if (current?.mode === "httpsPoll")

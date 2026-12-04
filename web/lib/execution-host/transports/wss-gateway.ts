@@ -91,6 +91,11 @@ import {
   readRuntimeObjectMetadata,
 } from "@/lib/execution-host/runtime-object-metadata";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
+import {
+  OUTBOUND_RECEIPT_UNPROVEN,
+  recordOutboundPreflightRefusal,
+  wasProvenUnsent,
+} from "@/lib/execution-host/outbound-command-continuity";
 import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
   attachWssOffer,
@@ -515,15 +520,18 @@ export function createExecutionHostWssGateway(
     const lease = await readActiveDeliveryLease(db, hostId);
 
     if (!lease) {
-      throw unavailable(
-        "execution_host_lease_unavailable",
-        "The original execution host has no active delivery lease",
-      );
+      const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host has no active delivery lease", {
+        details: { reason: "execution_host_lease_unavailable", transport: "not_sent" },
+      });
+      await recordOutboundPreflightRefusal(db, request.arguments[0], refusal);
+      throw refusal;
     }
     if (!lease.effectiveOperations.includes(request.operation)) {
-      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host is waiting for a capable transport", {
-        details: { reason: "waiting_for_transport_capability", hostId, operation: request.operation, mode: lease.mode },
+      const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host is waiting for a capable transport", {
+        details: { reason: "waiting_for_transport_capability", transport: "not_sent", hostId, operation: request.operation, mode: lease.mode },
       });
+      await recordOutboundPreflightRefusal(db, request.arguments[0], refusal);
+      throw refusal;
     }
     const delivery =
       lease.mode === "wss" && lease.gatewayId === gatewayId
@@ -585,6 +593,7 @@ export function createExecutionHostWssGateway(
     // reconciler before entering this transport with an existing command.
     if (
       command.kind.startsWith("workspace.") ||
+      wasProvenUnsent(command) ||
       (command.attempts < 2 &&
         command.transportState !== "unknown" &&
         command.transportState !== "reconciliation_required")
@@ -603,7 +612,8 @@ export function createExecutionHostWssGateway(
         error,
       );
     }
-    if (result.status === 404) return;
+    if (result.status === 404)
+      throw unknownCommandOutcome(request.operation, OUTBOUND_RECEIPT_UNPROVEN);
     if (result.status !== 200)
       throw unknownCommandOutcome(
         request.operation,
@@ -912,6 +922,8 @@ export function createExecutionHostWssGateway(
           bytes,
         );
     } catch (error) {
+      if (error instanceof MaisterError && error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN)
+        throw error;
       throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
     }
     if (result.status >= 400)

@@ -28,6 +28,7 @@ import {
   promptEnvelopeFromCommand,
 } from "./command-request";
 import { classifyPromptTransportFailure } from "./prompt-transport";
+import { holdOutboundCommandForReceipt, wasProvenUnsent } from "./outbound-command-continuity";
 import { lostStreamHostIds } from "./events/stream-health";
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { getHostById, STALE_ASSIGNMENT_RUN_STATUSES } from "./hosts";
@@ -650,6 +651,13 @@ export async function recoverExecutionCommands(
       // exact immutable v2 request while its original assignment is current.
       const pending = evidence.command;
 
+      if (host.kind === "outbound" && evidence.disposition === "waiting" &&
+          evidence.receiptRead === "missing" && !wasProvenUnsent(pending)) {
+        await holdOutboundCommandForReceipt(db, pending, at);
+        summary.skippedInFlight += 1;
+        return;
+      }
+
       if (
         evidence.disposition === "waiting" &&
         evidence.receiptRead === "missing" &&
@@ -754,7 +762,8 @@ export async function recoverExecutionCommands(
       return;
     }
 
-    if (row.state === "queued" && !isAttemptedSteer(row)) {
+    if (row.state === "queued" && !isAttemptedSteer(row) &&
+        (host.kind !== "outbound" || wasProvenUnsent(row))) {
       await redeliver(row);
 
       return;
@@ -789,6 +798,11 @@ export async function recoverExecutionCommands(
     const receipt = await transport.getCommandReceipt(open.id);
 
     if (!receipt) {
+      if (host.kind === "outbound" && !wasProvenUnsent(open)) {
+        await holdOutboundCommandForReceipt(db, open, at);
+        summary.skippedInFlight += 1;
+        return;
+      }
       // W2 with no receipt: the host never saw it. A `delivering` row goes
       // back to `queued` first (the deliverer claims from `queued` only), then
       // follows W1; an `accepted` row without a receipt cannot be re-sent.

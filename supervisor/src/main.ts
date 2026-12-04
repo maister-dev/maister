@@ -275,7 +275,13 @@ export async function start(
     });
     app.get(WORKLOAD_PROFILE_PATH, async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
-      return reply.send(describeHostProcessWorkload(identity, release));
+      const { streamId, sequence } = hostState.nextRuntimeEventPosition();
+      const { acknowledgedThrough } = hostState.runtimeEventOutboxStats();
+      return reply.send(describeHostProcessWorkload(identity, release, {
+        streamId,
+        nextSequence: sequence,
+        acknowledgedThrough,
+      }));
     });
     app.get("/_workload/conversion", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();

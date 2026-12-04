@@ -26,6 +26,7 @@ import { canReconcileWorkspaceCommand } from "../../../runtime/workspace-prepare
 
 import { getAssignmentById } from "./assignments";
 import { casTransition, claimDelivering, markAccepted } from "./commands";
+import { holdOutboundCommandForReceipt, wasProvenUnsent } from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
@@ -371,9 +372,13 @@ export async function recoverWorkspacePreparation(
     );
   };
   const retained =
-    command.state === "queued"
+    command.state === "queued" && (host.kind !== "outbound" || wasProvenUnsent(command))
       ? null
       : await transport.getWorkspaceCommandReceipt(command.id);
+  if (!retained && host.kind === "outbound" && !wasProvenUnsent(command)) {
+    await holdOutboundCommandForReceipt(db, command, at);
+    return false;
+  }
   const unconfirmedWorkload = retained?.phase === "completed" &&
     (retained.operationId === "stageCRunWorkload" || retained.operationId === "stageCCancelWorkload") &&
     retained.result.quiescence === "uncertain";

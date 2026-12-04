@@ -13,6 +13,12 @@ export type ExecutionHostFallback = Readonly<{
   observedStatus?: number;
 }>;
 
+export type ExecutionHostOutboxContinuity = Readonly<{
+  streamId: string;
+  nextSequence: string;
+  acknowledgedThrough: string | null;
+}>;
+
 export type ExecutionHostHello = Readonly<{
   helloVersion: 1;
   instanceId: string;
@@ -24,6 +30,7 @@ export type ExecutionHostHello = Readonly<{
   capabilities: readonly string[];
   ownerSlots: number;
   transportFallback?: ExecutionHostFallback;
+  outboxContinuity?: ExecutionHostOutboxContinuity;
 }> &
   Pick<
     ExecutionHostDescriptor,

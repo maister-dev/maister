@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: MAIster outbound execution-host channel
   version: 1.0.0
-  description: Designed under ADR-233. All operations require same-instance TLS. MachineProof never accepts
+  description: Execution-host channel under ADR-238. All operations require same-instance TLS. MachineProof never accepts
     a browser cookie. A command reply asserting acceptance carries the original durable receipt. A
     generic HTTP response cannot establish execution or negotiation.
 paths:
@@ -1489,6 +1489,22 @@ components:
           type: integer
           minimum: 0
           maximum: 1024
+        outboxContinuity:
+          type: object
+          additionalProperties: false
+          description: Store-local event frontier signed with the hello. A changed or regressed stream restricts the successor lease to diagnostics and receipt reconciliation.
+          required: [streamId, nextSequence, acknowledgedThrough]
+          properties:
+            streamId:
+              type: string
+              format: uuid
+            nextSequence:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+            acknowledgedThrough:
+              type: string
+              nullable: true
+              pattern: ^(0|[1-9][0-9]{0,18})$
         transportFallback:
           type: object
           additionalProperties: false

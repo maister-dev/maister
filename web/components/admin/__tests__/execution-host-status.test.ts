@@ -14,6 +14,7 @@ vi.mock("next-intl/server", () => ({
             .map(([name, value]) => `${name}=${String(value)}`)
             .join(",")})`,
 }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
 
@@ -178,6 +179,25 @@ async function pressureCells(streams: readonly StreamRow[]): Promise<string[]> {
 }
 
 describe("ExecutionHostStatus", () => {
+  it("shows a store rewind until revocation takes precedence, with the same occupied slot", async () => {
+    if ("unavailable" in status.hosts) throw new Error("Expected a registered host fixture");
+    for (const connectionReason of ["missing_run_operations", "revoked"] as const) {
+      const markup = renderToStaticMarkup(await ExecutionHostStatus({ status: {
+        ...status,
+        hosts: [{ ...status.hosts[0], kind: "outbound", outbound: {
+          connectionReason, connected: connectionReason !== "revoked", transport: "httpsPoll",
+          sessionId: null, storeId: "original-store", observedAt: sampledAt,
+          descriptor: { source: "enrolled", storeContinuity: "workload_store_rewound" },
+          occupiedSlots: 1, totalSlots: 2, revision: "2", ownerLabel: null, readyProjects: 0,
+          missingRunOperations: ["createSession"],
+        } }],
+      } }));
+      expect(markup).toContain("hosts.slots(occupied=1,total=2)");
+      const reason = connectionReason === "revoked" ? "revoked" : "workload_store_rewound";
+      expect(markup).toContain(`hosts.connectionReason.${reason}`);
+    }
+  });
+
   it("distinguishes the configured supervisor from a visible foreign registration", async () => {
     const matched = renderToStaticMarkup(
       await ExecutionHostStatus({

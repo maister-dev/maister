@@ -740,6 +740,7 @@ export async function runConnectorChannel(): Promise<void> {
               }
             : {}),
           ...(profile ? { backend: profile.backend } : {}),
+          ...(profile?.outboxContinuity ? { outboxContinuity: profile.outboxContinuity } : {}),
         };
         const prepare = async (
           mode: ExecutionHostMode,

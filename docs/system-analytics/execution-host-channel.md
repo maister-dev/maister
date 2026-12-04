@@ -28,7 +28,7 @@ WSS supports addressed workspace preparation and versioned workspace receipts. T
 
 The Web workspace reader uses the original owner's active lease for retained status and Git diff requests. The socket owner requires the recorded workspace generation and checks it again before returning a successful response. The host seals the diff as an opaque object. Web verifies its bytes through the negotiated data lane before returning the diff.
 
-The HTTPS read profile activates after three Upgrade-only refusals or timeouts and a fresh signed HTTPS offer. A healthy poll session stays on HTTPS. A reconnect within five minutes uses the observed fallback again. A later reconnect tries WSS first. Migration [0467](../../web/lib/db/migrations/0467_stage_d_delivery_nonces.sql) records single-use request proofs. Each session retains at most 4,096 live proofs across receive, event, reply and heartbeat traffic. Proof timestamps must be within 30 seconds of database time. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
+The HTTPS profile can activate after three Upgrade-only refusals, resets or timeouts and a fresh same-origin signed HTTPS offer. An untyped gateway 502, 503 or 504 can be an Upgrade-only refusal. A typed service refusal retains its reason. Rejected credentials, incompatible versions and certificate errors stop the attempt. WSS closes its own socket after two authenticated heartbeat intervals plus a small scheduling allowance without a gateway ping. The signed reconnect can hand over the same assignment before the old lease expires. A healthy poll session uses persisted cooldown and requires two successful WSS probes at least 30 seconds apart before promotion. Migration [0467](../../web/lib/db/migrations/0467_stage_d_delivery_nonces.sql) records single-use request proofs. Each session retains at most 4,096 live proofs across receive, event, reply and heartbeat traffic. Proof timestamps must be within 30 seconds of database time. One nonce owns the held receive, and an authenticated replacement can supersede it after a network interruption. Replies and heartbeat requests run independently of the receive.
 
 ## Process flows
 
@@ -82,9 +82,21 @@ header it must match the offer.
 A live handover signs the expected generation and replacement offer with the
 previous delivery key. The new lease starts reconciling, while the old receive
 and reply paths lose authority. The successor key can read the committed
-activation if both POST replies are lost. Before retrying an ambiguous
-session command, Web checks the original receipt and rejects contradictory
-identity or digest evidence.
+activation if both POST replies are lost. Web compares the private store's
+signed stream frontier with its last committed and confirmed cursors. A
+regressed frontier permits diagnostics and scoped receipt reads while it
+withholds work and preserves the owner's slot. A matching frontier covers only
+observed events. A command can have taken effect before producing one.
+Upgrade Web before installing supervisors that send the optional frontier in
+their hello. Older supervisor pairs continue using the frozen wire-v1 profile
+and the same receipt rule.
+
+After uncertain delivery, Web requires a matching retained receipt or positive
+evidence of refusal before transmission. A 404 from the authenticated owner
+alone leaves the original command in reconciliation with its assignment and
+debit. Web can still fold independently retained evidence. The permanent-loss
+procedure handles unresolved evidence when the original store cannot be
+restored.
 
 A Flow with an ACP action or gate requires the session checkpoint operation in
 its active profile. Placement checks the compiled, accepted revision, including

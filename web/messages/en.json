@@ -4739,7 +4739,8 @@
         "draining": "Draining. New Runs are paused.",
         "missing_run_operations": "This connection lacks required Run operations. Use a supervisor and transport with Run support.",
         "incompatible_wire_version": "Upgrade the supervisor or MAIster to a shared wire protocol version.",
-        "required_profile_unsupported": "The negotiated profile is missing required execution operations."
+        "required_profile_unsupported": "The negotiated profile is missing required execution operations.",
+        "workload_store_rewound": "The workload store is behind MAIster’s saved event position. Restore the current store or reconcile the lost host before resuming work."
       },
       "backend": "Execution backend",
       "daemonEnvironment": "Supervisor environment",

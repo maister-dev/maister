@@ -8,6 +8,7 @@ import { Agent, createServer as httpsServer, request as httpsRequest } from "nod
 import { connect, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
@@ -48,6 +49,7 @@ const { values } = parseArgs({ options: {
   "control-samples": { type: "string" },
   "control-mode": { type: "string" },
   "blackhole-wss": { type: "boolean" },
+  "restore-workload-store": { type: "boolean" },
 } });
 const samplesPerMode = values["control-samples"] ? Number(values["control-samples"]) : 0;
 const controlMode = values["control-mode"];
@@ -71,6 +73,8 @@ assert(!values["convert-direct"] || values["direct-coexistence-release"],
   "Direct conversion needs a populated direct predecessor");
 assert(!values["blackhole-wss"] || values["release-dir"] && !values["third-host"],
   "The half-open WSS topology needs one installed supervisor");
+assert(!values["restore-workload-store"] || values["release-dir"] && !values["third-host"],
+  "The SQLite rewind scenario needs one installed supervisor");
 
 async function readFaultProxyBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -599,6 +603,17 @@ try {
   const lease = await readLease();
   assert(lease);
   assert.equal(lease?.mode, "wss");
+  const storedState = values["restore-workload-store"] && installed
+    ? { path: join(installed.env.MAISTER_RUNTIME_ROOT!, ".maister", "execution-host", "state.sqlite"), snapshot: join(root, "prior-state.sqlite") }
+    : undefined;
+  if (storedState) {
+    const native = new DatabaseSync(storedState.path, { readOnly: true });
+    try {
+      await backup(native, storedState.snapshot);
+    } finally {
+      native.close();
+    }
+  }
   const row = settings.getByRole("row").filter({ hasText: "Replica-owned supervisor" });
   await expect(row).toContainText(lease.host_id);
   if (installed) {
@@ -1015,6 +1030,47 @@ try {
     });
     await expect(row.getByText("Slots: 0 / 2", { exact: true })).toBeVisible({ timeout: 10_000 });
   }
+  let rewoundStore: { hostId: string; beforeBootId: string; afterBootId: string; generation: string } | undefined;
+  if (storedState && installed) {
+    const before = await readLease();
+    assert(before && connection.workloadProcess && runId && projectId);
+    const readFrontier = async () => (await database.pool.query<{ last_ack_confirmed_sequence: string }>(
+      `SELECT last_ack_confirmed_sequence FROM execution_event_streams
+       WHERE execution_host_id=$1 AND state='active'`, [before.host_id],
+    )).rows[0]?.last_ack_confirmed_sequence;
+    await expect.poll(readFrontier, { timeout: 15_000 }).toMatch(/^\d+$/u);
+    const [busyTitle] = await seedBusyHostTasks(database, installed.fixture);
+    const request = await submitInstalledRun(page, projectId, busyTitle);
+    const unsettledRun = await waitForOccupiedSlot(database, request.requestId, before.host_id);
+    const acknowledged = await readFrontier();
+    const accepted = await runningCommand(unsettledRun);
+    expect(accepted).toEqual([expect.objectContaining({ state: "accepted" })]);
+    await stop(connector);
+    await stop(connection.workloadProcess);
+    await expect.poll(readLease, { timeout: 15_000 }).toBeUndefined();
+    for (const extension of ["-wal", "-shm"]) await rm(storedState.path + extension, { force: true });
+    await cp(storedState.snapshot, storedState.path, { force: true });
+    await rm(installed.socketPath, { force: true });
+    connection.workloadProcess = await startArchivedWorkload(installed);
+    connector = startConnector(connectorArgs, connectorEnvironment);
+    const generation = String(BigInt(before.generation) + 1n);
+    await expect.poll(readLease, { timeout: 20_000 }).toMatchObject({
+      host_id: before.host_id, store_id: before.store_id, generation,
+    });
+    const after = await readLease();
+    assert(after);
+    assert.notEqual(after.boot_id, before.boot_id);
+    await expect(row.getByText(/workload store is behind MAIster/u)).toBeVisible();
+    await expect(row.getByText("Slots: 1 / 2", { exact: true })).toBeVisible();
+    const { rows } = await database.pool.query<{ effective_operations: string[] }>(
+      "SELECT effective_operations FROM execution_host_delivery WHERE host_id=$1", [before.host_id],
+    );
+    assert(rows[0].effective_operations.includes("getCommandReceipt"));
+    assert(!rows[0].effective_operations.includes("sendWorkspaceWorkload"));
+    assert.equal(await readFrontier(), acknowledged);
+    assert.deepEqual(await runningCommand(unsettledRun), accepted);
+    rewoundStore = { hostId: before.host_id, beforeBootId: before.boot_id, afterBootId: after.boot_id, generation };
+  }
   await row.getByRole("button", { name: "Revoke", exact: true }).click();
   await expect(row.getByRole("status")).toContainText(hostKey);
   await row.getByRole("button", { name: "Confirm revocation" }).click();
@@ -1159,6 +1215,7 @@ try {
     ...(retainedCheckpoint ? { retainedCheckpoint } : {}),
     ...(controlSamples.length ? { controlSamples, controlLoad: { fallbackAvailabilityMs, pollCounts, ...controlBulk.observation() } } : {}),
     ...(halfOpenRecovery ? { halfOpenRecovery } : {}),
+    ...(rewoundStore ? { rewoundStore } : {}),
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(directCoexistence ? { directCoexistence } : {}),
     ...(directConversion ? { directConversion } : {}),

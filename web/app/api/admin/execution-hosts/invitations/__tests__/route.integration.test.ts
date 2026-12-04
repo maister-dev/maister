@@ -40,6 +40,7 @@ import {
 } from "../../../../../../../runtime/object-integrity";
 import {
   executionCommands,
+  executionEventStreams,
   executionHostProjectGrants,
   executionHostProjectReadiness,
   executionRuntimeObjects,
@@ -202,7 +203,7 @@ it("pages a scoped execution host inventory and closes its live projection on ad
   }
 }, 15_000);
 
-it("recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
+it("IT-HCH-02 recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
   const connector = await connectorFixtureEntry();
   const { POST: issue } = await import("../route");
   const { POST: challenge } =
@@ -581,6 +582,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     const promptId = randomUUID();
     let promptReceiptDigest = "0".repeat(64);
     let promptReceiptReads = 0;
+    let promptReceiptMissing = false;
     const hostSessionId = randomUUID();
     let sessionInventoryReads = 0;
     let ownershipWitness = true;
@@ -822,6 +824,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }
       if (request.url === `/commands/${promptId}`) {
         promptReceiptReads++;
+        if (promptReceiptMissing) {
+          response.writeHead(404).end();
+          return;
+        }
         response.end(
           JSON.stringify({
             receiptVersion: 2,
@@ -1249,7 +1255,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     }
     const descriptor = await observedDescriptor();
     expect(descriptor).toMatchObject({ backend: workloadBackend, negotiatedWireVersion: 1 });
-    expect(descriptor.capabilities).not.toContain("future-provider-only");
+    expect(descriptor?.capabilities).not.toContain("future-provider-only");
     if (connector.manifest) {
       const { release, buildId, revision } = connector.manifest;
       expect(await observedDescriptor()).toMatchObject({
@@ -2573,11 +2579,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     });
     if (!retriedPrompt?.requestSha256)
       throw new Error("The committed prompt has no request digest");
+    promptReceiptMissing = true;
+    await expect(requestingGateway.startPrompt(receipt.hostId, promptId)).rejects.toMatchObject({
+      details: { reason: "command_receipt_continuity_unproven" },
+    });
+    expect(promptFrames).toEqual([addressedPrompt, addressedPrompt]);
+    promptReceiptMissing = false;
     promptReceiptDigest = retriedPrompt.requestSha256;
     await expect(
       requestingGateway.startPrompt(receipt.hostId, promptId),
     ).resolves.toEqual({ state: "accepted", commandId: promptId });
-    expect(promptReceiptReads).toBe(2);
+    expect(promptReceiptReads).toBe(3);
     expect(promptFrames).toEqual([addressedPrompt, addressedPrompt]);
     await vi.waitFor(async () => {
       const heldPoll = await database.pool.query(
@@ -2631,8 +2643,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     await run(["set-slots", "3"], certFile);
     await vi.waitFor(async () => {
       const restricted = await observedDescriptor();
-      expect(restricted.backend).toBeUndefined();
-      expect(restricted.capabilities?.toSorted()).toEqual(["capabilities", "diagnostics", "health"]);
+      expect(restricted?.backend).toBeUndefined();
+      expect(restricted?.capabilities?.toSorted()).toEqual(["capabilities", "diagnostics", "health"]);
     }, { timeout: 20_000 });
     holdDiagnostics = true;
     const heldRead = diagnostics(
@@ -3499,7 +3511,36 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       sessionId: active.sessionId,
       generation: "3",
     });
-    const closed = once(activeSocket.wire, "close", {
+    const streamId = randomUUID();
+    await database.db.insert(executionEventStreams).values({
+      id: randomUUID(), executionHostId: credential.hostId, streamId, state: "active",
+      lastReceivedSequence: 8n, lastContiguousSequence: 8n, lastAckConfirmedSequence: 8n,
+    });
+    const restored = await (await (await makeOffer({
+      ...offerHello, bootId: "restored-same-store", observationId: randomUUID(),
+      capabilities: ["health", "diagnostics", "getCommandReceipt", "cancelPrompt", "streamRuntimeEvents"],
+      outboxContinuity: { streamId, nextSequence: "6", acknowledgedThrough: "5" },
+    }))()).json();
+    const restoredSocket = await attach(ports[0], restored.offerId);
+    const restoredAttempt = randomUUID();
+    const restoredActivation = await activate(restored.offerId, restoredSocket.attachmentId, restoredAttempt, {
+      expectedGeneration: active.generation,
+      previousProof: sign(null, deliveryHandoverProofBytes({
+        instanceId, hostId: credential.hostId, current: activeScope, offerId: restored.offerId,
+        attachmentId: restoredSocket.attachmentId, successorPublicKey: replacementPublicKey,
+      }), replacement.privateKey).toString("base64url"),
+    });
+    expect(restoredActivation.status).toBe(200);
+    const reconciler = await restoredActivation.json();
+    expect(reconciler).toMatchObject({ generation: "4", effectiveOperations: ["health", "diagnostics", "getCommandReceipt"] });
+    const { rows: [fenced] } = await database.pool.query(
+      `SELECT h.readiness_reason, stream.last_ack_confirmed_sequence, command.state
+       FROM execution_hosts h JOIN execution_event_streams stream ON stream.execution_host_id=h.id
+       JOIN execution_commands command ON command.execution_host_id=h.id
+       WHERE h.id=$1 AND command.execution_assignment_id=$2`, [credential.hostId, busyAssignmentId],
+    );
+    expect(fenced).toEqual({ readiness_reason: "workload_store_rewound", last_ack_confirmed_sequence: "8", state: "accepted" });
+    const closed = once(restoredSocket.wire, "close", {
       signal: AbortSignal.timeout(4000),
     });
     const revokeNow = () =>
@@ -3516,7 +3557,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     const revoked = await revokeNow();
     expect(revoked.status).toBe(200);
     expect(await revoked.json()).toEqual({ revision: "3" });
-    expect((await recover(attempt, replacement.privateKey)).status).toBe(403);
+    expect((await recover(restoredAttempt, replacement.privateKey)).status).toBe(403);
     const revokedAt = performance.now();
     expect((await closed)[0]).toBe(1008);
     expect(performance.now() - revokedAt).toBeLessThan(2000);
@@ -3547,7 +3588,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
           [credential.hostId],
         )
       ).rows,
-    ).toEqual([{ generation: "3", closed: true }]);
+    ).toEqual([{ generation: "4", closed: true }]);
   } finally {
     await Promise.all(gateways.map((gateway) => gateway.shutdown()));
     await Promise.all(

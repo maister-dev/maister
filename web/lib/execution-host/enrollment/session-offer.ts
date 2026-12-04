@@ -18,7 +18,7 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../../runtime/execution-host-hello";
-import { executionHostPollReadOperations } from "../../../../runtime/execution-host-reads";
+import { executionHostPollReadOperations, isRuntimeEventWatermark } from "../../../../runtime/execution-host-reads";
 import {
   executionHostPollControlOperations,
   executionHostWssOperations,
@@ -70,6 +70,13 @@ const executionHostHello = z.strictObject({
     .max(128)
     .refine((values) => new Set(values).size === values.length),
   ownerSlots: z.number().int().min(0).max(1024),
+  outboxContinuity: z.strictObject({
+    streamId: z.uuid(),
+    nextSequence: z.string().refine(isRuntimeEventWatermark),
+    acknowledgedThrough: z.string().refine(isRuntimeEventWatermark).nullable(),
+  }).refine(({ nextSequence, acknowledgedThrough }) =>
+    acknowledgedThrough === null || BigInt(acknowledgedThrough) < BigInt(nextSequence),
+  ).optional(),
   transportFallback: z
     .strictObject({
       reason: z.literal("upgrade_unavailable_observed"),
