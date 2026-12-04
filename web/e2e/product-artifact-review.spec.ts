@@ -193,6 +193,9 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
       await expect(
         reader.getByRole("button", { name: "Send feedback" }),
       ).toHaveCount(0);
+      await expect(reader.getByTestId("run-stream-liveness")).toHaveText(
+        "Live",
+      );
       await withE2EDb((pool) =>
         pool.query("UPDATE project_members SET role='viewer' WHERE id=$1", [
           grantId,
@@ -203,9 +206,15 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
       );
 
       expect(forbidden.status()).toBe(403);
-      await reader.reload();
+      // The attention stream revalidates the page after a membership change.
+      await expect(
+        reader.getByRole("heading", { name: "404", exact: true }),
+      ).toBeVisible();
       await expect(
         reader.getByRole("heading", { name: "Shared conversation" }),
+      ).toHaveCount(0);
+      await expect(
+        reader.locator("iframe[title='Pricing prototype']"),
       ).toHaveCount(0);
     } finally {
       await recipient.close();
