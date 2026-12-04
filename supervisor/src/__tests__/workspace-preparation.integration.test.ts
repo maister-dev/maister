@@ -833,7 +833,7 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
     return settled;
   });
   uncertain.mockRestore();
-  expect((await addressedRequest(host, longRoute, longRequest)).status).toBe(202);
+  const priorWorkload = await (await addressedRequest(host, `/v1/commands/${longId}`)).json() as { eventId: string };
   expect((await addressedRequest(host, cancelRoute, cancelRequest)).status).toBe(202);
   await vi.waitFor(async () => {
     const settled = await (await addressedRequest(host, `/v1/commands/${cancelId}`)).json();
@@ -850,8 +850,10 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
   };
   expect(interrupted).toMatchObject({
     phase: "completed",
+    eventId: expect.not.stringMatching(priorWorkload.eventId),
     result: { processOutcome: "cancelled", quiescence: "proved" },
   });
+  expect(await (await addressedRequest(host, `/v1/commands/${longId}?eventId=${priorWorkload.eventId}`)).json()).toEqual(priorWorkload);
   const partial = await addressedRequest(
     host,
     `/runtime-objects/${interrupted.result.objects[0].objectId}/content`,

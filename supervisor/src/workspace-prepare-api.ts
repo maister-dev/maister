@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
-import type { HostState, CommandReceiptRow } from "./host-state";
+import type { HostState, CommandReceiptRow, SettledReceiptRow } from "./host-state";
 import type { CommandFence } from "./types";
 import type { WorkspaceRegistry } from "./workspace-registry";
 import type {
   MaterializedWorkspaceInputs,
   PreparedWorkspace,
+  WorkspaceAssignmentOwner,
   WorkspaceCommandBinding,
   WorkspaceCommandRequest,
   WorkspacePrepareRequest,
@@ -506,6 +507,51 @@ export function registerWorkspacePreparation(args: {
       stateRow.operationClaimId === dispositionId;
   }
 
+  function persistTerminal(
+    row: SettledReceiptRow,
+    payload: WorkspaceTerminalPayload,
+    completedAt: string,
+  ): void {
+    if (row.assignmentId === null)
+      throw new SupervisorError("ACP_PROTOCOL", "Workspace receipt has no retained assignment provenance");
+    state.putReceiptWithRuntimeEvent({ ...row, completedAt }, {
+      terminal: true,
+      draft: {
+        runId: row.runId,
+        assignmentId: row.assignmentId,
+        assignmentEpoch: row.epoch,
+        hostSessionId: null,
+        eventType: "workspace.command.terminal",
+        occurredAt: completedAt,
+        payload,
+      },
+    });
+  }
+
+  function settleStoppedWorkload(
+    receipt: CommandReceiptRow,
+    owner: WorkspaceAssignmentOwner,
+    result: WorkspaceWorkloadResult,
+  ): void {
+    if (receipt.phase !== "completed" || !receipt.eventId || !receipt.requestDigest ||
+      !isUnconfirmedWorkspaceReceipt(receipt) || result.quiescence !== "proved" ||
+      state.getReceipt(receipt.commandId)?.eventId !== receipt.eventId) return;
+    const binding = receiptBinding(receipt);
+    if (binding.operationId !== WORKSPACE_RUN_OPERATION) return;
+
+    assertCurrent(receipt);
+    const outcomeSha256 = workspaceEvidenceDigest({ result });
+    persistTerminal({
+      ...receipt,
+      phase: "completed",
+      body: { ...(receipt.body as object), result, outcomeSha256,
+        workspaceProcessRetired: true, priorWorkspaceReceipt: receipt },
+    }, {
+      ...binding, owner, commandId: receipt.commandId, requestSha256: receipt.requestDigest,
+      phase: "completed", outcomeSha256,
+    }, new Date().toISOString());
+  }
+
   async function finish(
     row: CommandReceiptRow,
     effect: WorkspaceEffect,
@@ -594,7 +640,7 @@ export function registerWorkspacePreparation(args: {
       ? state.getReceipt(row.commandId)?.body as
           { workspaceProcess?: unknown; workspaceProcessRetired?: unknown } | undefined
       : undefined;
-    state.putReceiptWithRuntimeEvent(
+    persistTerminal(
       {
         ...row,
         phase: phase === "completed" ? "completed" : "rejected",
@@ -615,20 +661,9 @@ export function registerWorkspacePreparation(args: {
               }
             : {}),
         },
-        completedAt,
       },
-      {
-        terminal: true,
-        draft: {
-          runId: row.runId,
-          assignmentId: row.assignmentId,
-          assignmentEpoch: row.epoch,
-          hostSessionId: null,
-          eventType: "workspace.command.terminal",
-          occurredAt: completedAt,
-          payload,
-        },
-      },
+      payload,
+      completedAt,
     );
     if (request.owner.kind === "workspaceOperation")
       logger.info({
@@ -1267,6 +1302,8 @@ export function registerWorkspacePreparation(args: {
                     request.payload.generation,
                   )
                 : undefined;
+          if (receipt && retained)
+            settleStoppedWorkload(receipt, request.owner, retained);
 
           return {
             targetCommandId,

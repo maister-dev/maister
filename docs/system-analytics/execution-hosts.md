@@ -1232,10 +1232,12 @@ event ID. Web applies each event against its exact receipt. A replay without
 proof leaves the old receipt and claim in place.
 Workload and cancellation receipts with uncertain quiescence follow the
 same protocol. The supervisor rechecks the recorded process group, preserves
-the recorded workload result and never launches the command again.
-Web
-accepts the terminal event after assignment release only when the immutable
-manager command, retained owner, host receipt, and verified target agree.
+the recorded workload result and never launches the command again. When a
+cancellation proves that the same group has retired, the supervisor settles
+the workload's retained result before publishing the cancellation receipt.
+The original uncertain receipt remains readable by its event ID. Web accepts
+the terminal event after assignment release only when the immutable manager
+command, retained owner, host receipt, and verified target agree.
 The normal Web promotion route uses this flow for manual branch delivery.
 It requires current project authority, a Review-ready Run and a clean
 addressed checkout. The Review panel reads the host's sealed diff. Its
