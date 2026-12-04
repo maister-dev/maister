@@ -341,7 +341,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     };
     const db = getDb() as Db;
     const snapshot = await readLaunchOptions(db, user, selection);
-    const result = await finalizeLaunchOptions(db, snapshot);
+    const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
 
     return NextResponse.json(result.options);
   } catch (err) {
@@ -402,7 +402,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
 
-    const result = await finalizeLaunchOptions(db, snapshot);
+    const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: parsed.data.taskId });
 
     return NextResponse.json(result, {
       headers: { "Cache-Control": "no-store" },
@@ -823,14 +823,8 @@ async function readLaunchOptions(
   const launchPreview = previewFence || versioned
     ? await taskLaunchPreviewState(client, task.id)
     : await taskLaunchPreview(db, task.id, selection);
-  const activeVersionedLaunch = await client.transaction(async (tx) => {
-    await assertTaskLaunchUserAuthority(tx, project.id, user.id, ["launchRun"]);
-    return activeVersionedTaskLaunch(tx, task.id);
-  });
-
   const options = {
     ...launchPreview,
-    ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
     ...(enrolledChoicesCursor ? { enrolledChoicesCursor } : {}),
     enforcementRefusal,
     runnerSlots,
@@ -963,6 +957,7 @@ async function finalizeLaunchOptions(
     projectId,
     repoPath,
   }: Awaited<ReturnType<typeof readLaunchOptions>>,
+  viewer: Readonly<{ userId: string; taskId: string }>,
 ) {
   // Only the trusted immutable reference leaves the transaction. Git/asset
   // reads cannot hold a database snapshot open.
@@ -988,10 +983,15 @@ async function finalizeLaunchOptions(
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
+  const activeVersionedLaunch = await db.transaction(async (tx) => {
+    await assertTaskLaunchUserAuthority(tx, projectId, viewer.userId, ["launchRun"]);
+    return activeVersionedTaskLaunch(tx, projectId, viewer.taskId);
+  });
 
   return {
     options: {
       ...options,
+      ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
       ...(previewFence && !versioned
         ? {
             settingsToken: bindTaskLaunchPlacementToken(

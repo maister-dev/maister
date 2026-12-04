@@ -44,7 +44,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     try {
       const active = await db.transaction(async (tx) => {
         await assertTaskLaunchUserAuthority(tx, task.projectId, user.id, ["launchRun"]);
-        return lifecycle ? activeVersionedTaskLaunch(tx, selection.taskId) : null;
+        return lifecycle ? activeVersionedTaskLaunch(tx, task.projectId, selection.taskId) : null;
       });
       if (lifecycle) {
         const preview = await taskLaunchV2Preview(db, selection.taskId, { ...selection, ...placement });

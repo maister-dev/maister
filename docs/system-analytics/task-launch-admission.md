@@ -431,6 +431,10 @@ current eligibility of the saved host. Direct project Flow launch checks the
 stored preference and configured project eligibility. The board picker lists
 the eligible display names with the default choice. Changing the host clears
 the effective preview until the server returns a token for the new selection.
+
+The draft preview reads settings in a read-only transaction. After preparing
+the preview, Web checks the viewer's current project grant in a short separate
+transaction before disclosing any active launch for that project and task.
 Interactive admission sends that token with the requested host ID. Entering
 the scheduling form returns to the default choice. Existing launch SSE shows
 the requested host separately from the first persisted dispatch. The board

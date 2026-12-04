@@ -319,11 +319,12 @@ async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2
 }
 
 /** Called only after the current project's launch authority has been checked. */
-export async function activeVersionedTaskLaunch(db: Db, taskId: string): Promise<TaskLaunchLifecycle | null> {
+export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskId: string): Promise<TaskLaunchLifecycle | null> {
   const [row] = await db.select({ envelope: taskLaunchRequests }).from(taskLaunchRequests)
     .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
     .where(and(
-      eq(taskLaunchRequests.taskId, taskId), eq(taskLaunchRequests.policyVersion, 2), eq(taskLaunchRequests.reservationLane, "ordinary"),
+      eq(taskLaunchRequests.projectId, projectId), eq(taskLaunchRequests.taskId, taskId),
+      eq(taskLaunchRequests.policyVersion, 2), eq(taskLaunchRequests.reservationLane, "ordinary"),
       sql`(${taskLaunchRequests.state} IN ('pending_source','held') OR ${taskLaunchRequests.state} = 'accepted'
         AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
     )).limit(1);
