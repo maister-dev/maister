@@ -6,11 +6,13 @@
 
 An instance administrator invites a machine to this MAIster instance. Host authority and project access have separate lifetimes. Git credentials and adapter subscriptions stay with the host workload identity.
 
+An expired or cancelled invitation is replaceable only after the instance proves it was never consumed. The connector clears that pending exchange and retains the local store and any pending conversion. An ambiguous reply retains its key and attempt. A replay of a consumed invitation can recover the original credential after the invitation deadline. The handoff identifies the intended signed systemd build and the independently trusted verification key.
+
 ## Domain entities
 
 An invitation records the issuer, instance, owner, secret digest, expiry and redemption. A stable host row owns credential generations. A personal offer, project grant and approved repository revision own separate authority. A readiness observation names the host, runner, build, boot, applied revision and effective operations. [Consolidated ERD](../db/erd.dbml)
 
-Migration [0457](../../web/lib/db/migrations/0457_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0460](../../web/lib/db/migrations/0460_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0461](../../web/lib/db/migrations/0461_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
+Migration [0457](../../web/lib/db/migrations/0457_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0460](../../web/lib/db/migrations/0460_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0461](../../web/lib/db/migrations/0461_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Outbound registry mutations declare both the selected-peer and the Stage D writer capabilities within the owning transaction. Direct-only registry writers continue to use the selected-peer capability. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
 
 Migration [0480](../../web/lib/db/migrations/0480_stage_d_direct_host_conversion.sql)
 allows an instance-owned invitation to carry a public same-store conversion

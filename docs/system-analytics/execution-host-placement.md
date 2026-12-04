@@ -44,6 +44,8 @@ grant needs a new authorized decision. The readiness worker refreshes evidence
 
 ### Wire compatibility
 
+A predecessor transaction cannot insert a fresh legacy intent while the project requires automatic placement or inherits an enrolled pin. The insert checks the current project row before creating its request envelope. The fence preserves existing v1 requests and projects that still use legacy placement. The current admission path can authorize an explicit direct pin.
+
 An omitted placement inherits at submission. A legacy host ID explicitly pins. Stage D accepts an additional closed policy through the [v2 launch codec](../../runtime/task-launch-v2.schema.json). Select the v2 HTTP representation using its media type on create, preview, cancel, replace and read. The corresponding write sends that Content-Type. Web returns Vary on Accept. MCP projects the same v2 launch and receipt shapes while preserving the current tool grammar for legacy calls. The scoped request key persists the HTTP or MCP operation receipt separately from the mutable status representation. A replay reauthorizes disclosure and returns the saved response. A v1-only reader gets a typed 406 on a v2-only request. An unrepresentable v1 write fails before creating a reservation. Legacy settings preserve the existing ETag and null inheritance while their preference remains representable.
 
 ## Expectations

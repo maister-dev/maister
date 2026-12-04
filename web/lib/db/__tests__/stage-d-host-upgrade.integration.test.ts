@@ -10,6 +10,10 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { expect, it } from "vitest";
+import { Client } from "pg";
+
+import { declareWriterCapability } from "@/lib/db/writer-capability";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
 import {
   assertDatabaseNotAheadOfBinary,
@@ -97,6 +101,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
   let predecessorRoot: string | null = null;
   let expansionRoot: string | null = null;
   let worktreeRoot: string | null = null;
+  const legacyWriter = new Client({ connectionString: fixture.databaseUrl });
 
   try {
     predecessorRoot = await createMigrationRootBefore(
@@ -105,6 +110,8 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     );
     await migrate(fixture.db, { migrationsFolder: predecessorRoot });
     await declareCurrentTestDatabaseWriter(fixture);
+    await legacyWriter.connect();
+    await declareWriterCapability(legacyWriter);
     worktreeRoot = await mkdtempReal("maister-stage-d-launch-history-");
     const launchFixture = await seedTaskLaunchFixture(fixture, worktreeRoot);
     async function acceptLegacyIntent(number: number) {
@@ -161,7 +168,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       const requestKey = randomUUID();
       const intentId = randomUUID();
       // Exercise the predecessor INSERT shape without asking the current binary to read later schema columns.
-      await fixture.pool.query(`INSERT INTO task_launch_intents
+      await legacyWriter.query(`INSERT INTO task_launch_intents
         (id,project_id,task_id,principal_kind,principal_id,launch_source,operation,request_key,payload_digest,
           task_revision,input_revision,input_digest,input_snapshot,settings_digest,settings_snapshot,basis,due_at)
         VALUES ($1,$2,$3,'system','scheduler','scheduler','launch',$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
@@ -355,6 +362,18 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         )
       ).rows,
     ).toEqual([{ assignment_id: acceptedAssignment }]);
+    await fixture.pool.query(
+      "UPDATE projects SET execution_host_auto_placement=true WHERE id = $1",
+      [launchFixture.projectId],
+    );
+    await expect(acceptLegacyIntent(3)).rejects.toMatchObject({
+      code: "23514",
+      constraint: "stage_d_launch_policy_writer",
+    });
+    expect((await fixture.pool.query(
+      "SELECT count(*)::int AS count FROM task_launch_requests WHERE project_id=$1",
+      [launchFixture.projectId],
+    )).rows).toEqual([{ count: 2 }]);
     const rejectedWriter = await fixture.db
       .transaction(async (tx) => {
         await declareExecutionHostRegistryWriter(tx);
@@ -371,7 +390,44 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       code: "23514",
       constraint: "stage_d_host_registry_writer",
     });
+
+    const enrolledHost = randomUUID();
+    await fixture.db.transaction(async (tx) => {
+      await declareExecutionHostRegistryWriter(tx);
+      await tx.execute(sql`
+        UPDATE execution_hosts SET retired_at = now() WHERE host_key = 'eh_stage_d_peer'
+      `);
+      await tx.execute(sql`
+        UPDATE execution_hosts SET retired_at = now(), transport = '{"kind":"local_direct","role":"secondary"}'
+        WHERE id = ${host}
+      `);
+    });
+    await fixture.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`
+        INSERT INTO execution_hosts (id, host_key, kind, display_name, transport)
+        VALUES (${enrolledHost}, 'eh_stage_d_outbound', 'outbound', 'Outbound', '{"kind":"outbound"}')
+      `);
+    });
+    await fixture.pool.query(
+      "UPDATE projects SET execution_host_auto_placement=false, default_execution_host_id=$2 WHERE id=$1",
+      [launchFixture.projectId, enrolledHost],
+    );
+    await expect(acceptLegacyIntent(4)).rejects.toMatchObject({
+      code: "23514",
+      constraint: "stage_d_launch_policy_writer",
+    });
+    await fixture.pool.query(
+      "UPDATE projects SET default_execution_host_id=NULL WHERE id=$1",
+      [launchFixture.projectId],
+    );
+    const compatible = await acceptLegacyIntent(5);
+    expect((await fixture.pool.query(
+      "SELECT request_key, policy_version FROM task_launch_requests WHERE id=$1",
+      [compatible.intent.intentId],
+    )).rows).toEqual([{ request_key: compatible.requestKey, policy_version: 1 }]);
   } finally {
+    await legacyWriter.end();
     await fixture.stop();
     if (predecessorRoot)
       await rm(predecessorRoot, { recursive: true, force: true });

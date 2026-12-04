@@ -599,8 +599,16 @@ jobs:
           archives=("$candidate"/*.tar.gz)
           # Use the job's supported Node binary on the disposable systemd runner.
           sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
+          if sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
+              --release-dir "$candidate" --build-id "${candidates[1]##*/}" \
+              --verification-key "$fixture_dir/release-verification.pem" >"$fixture_dir/wrong-build.log" 2>&1; then
+            echo 'The installer accepted a different signed build from the build pin' >&2
+            exit 1
+          fi
+          grep -F 'The signed candidate does not match the requested build ID' "$fixture_dir/wrong-build.log"
           sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \
-            --release-dir "$candidate" --verification-key "$fixture_dir/release-verification.pem"
+            --release-dir "$candidate" --build-id "${candidate##*/}" \
+            --verification-key "$fixture_dir/release-verification.pem"
           sudo systemd-analyze verify maister-supervisor-workload.socket maister-supervisor-workload.service maister-supervisor-connector.service
           sudo systemctl start maister-supervisor-workload.socket maister-supervisor-workload.service
           sudo -u maister-connector timeout 15 sh -ec '

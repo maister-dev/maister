@@ -2,8 +2,23 @@ CREATE OR REPLACE FUNCTION public.guard_stage_d_launch_envelope()
  RETURNS trigger
  LANGUAGE plpgsql
 AS $function$
-DECLARE envelope task_launch_requests%ROWTYPE;
+DECLARE
+  envelope task_launch_requests%ROWTYPE;
+  project_requires_placement boolean;
 BEGIN
+  IF TG_OP = 'INSERT' AND current_setting('maister.stage_d_placement_writer', true) IS DISTINCT FROM 'v1' THEN
+    SELECT p.execution_host_auto_placement OR h.kind = 'outbound'
+      INTO project_requires_placement
+      FROM projects p
+      LEFT JOIN execution_hosts h ON h.id = p.default_execution_host_id
+      WHERE p.id = NEW.project_id
+      FOR SHARE OF p;
+    IF project_requires_placement THEN
+      RAISE EXCEPTION 'Current project policy requires a Stage D launch writer'
+        USING ERRCODE = '23514', CONSTRAINT = 'stage_d_launch_policy_writer';
+    END IF;
+  END IF;
+
   SELECT * INTO envelope FROM task_launch_requests WHERE id = NEW.id FOR UPDATE;
   IF FOUND THEN
     IF ROW(envelope.task_id, envelope.project_id, envelope.principal_kind, envelope.principal_id,

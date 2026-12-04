@@ -411,12 +411,17 @@ try {
     await settings.goto("/settings");
     await settings.getByRole("link", { name: /^Execution hosts/u }).click();
     await settings.getByLabel("Host name").fill(label);
+    if (artifact)
+      await settings.getByLabel("Supervisor release build ID (optional)").fill(artifact.manifest.buildId);
     const invitationResponse = settings.waitForResponse((response) => response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/api/admin/execution-hosts/invitations", { timeout: 25_000 });
     await settings.getByRole("button", { name: "Generate one-time invitation" }).click();
     assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
     const invitation = settings.getByLabel("Invitation token");
     await expect(invitation).toBeVisible({ timeout: 15_000 });
+    if (artifact) {
+      await expect(settings.getByText(`--build-id '${artifact.manifest.buildId}'`, { exact: false })).toBeVisible();
+    }
 
     const socketPath = artifact?.socketPath ?? join(root, "workload.sock");
     let workloadProcess: ChildProcess | undefined;

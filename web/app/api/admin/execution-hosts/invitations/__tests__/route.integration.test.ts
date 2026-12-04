@@ -47,6 +47,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { storePromptRequest } from "@/lib/execution-host/command-request";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
 import { redactPayload } from "@/lib/execution-host/redact";
@@ -230,7 +231,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     "INSERT INTO users (id, email, role, account_status) VALUES ($1, $2, 'admin', 'active')",
     [actorId, `${actorId}@example.test`],
   );
-  const result = await issue(
+  const issueInvitation = () => issue(
     new Request(origin + "/api/admin/execution-hosts/invitations", {
       method: "POST",
       headers: { origin, "content-type": "application/json" },
@@ -240,8 +241,19 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       }),
     }),
   );
+  const result = await issueInvitation();
   expect(result.status).toBe(201);
   const { invitation, inviteId } = await result.json();
+  const expired = await (await issueInvitation()).json();
+  await database.pool.query(
+    "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE id=$1",
+    [expired.inviteId],
+  );
+  const cancelled = await (await issueInvitation()).json();
+  const { DELETE: cancel } = await import("../[inviteId]/route");
+  expect((await cancel(new Request(origin + "/api/admin/execution-hosts/invitations/" + cancelled.inviteId, {
+    method: "DELETE", headers: { origin, "if-match": '"1"' },
+  }), { params: Promise.resolve({ inviteId: cancelled.inviteId }) })).status).toBe(200);
   const root = await mkdtemp(join(tmpdir(), "enroll-"));
   const notifications = () =>
     new Client({
@@ -418,6 +430,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           if (isEnrollment) {
             redemptionStatuses.push(reply.status);
             if (reply.status === 201) {
+              await database.pool.query(
+                "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE id=$1",
+                [inviteId],
+              );
               request.socket.destroy();
               return;
             }
@@ -1095,7 +1111,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     workload.listen(workloadSocket);
     await once(workload, "listening");
 
-    const run = (args: string[], trusted?: string) => {
+    const run = (args: string[], trusted?: string, token = invitation) => {
       const child = exec(
         process.execPath,
         [
@@ -1125,7 +1141,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         },
       );
       child.child.stdin?.end(
-        args[0] === "enroll" ? invitation + "\n" : undefined,
+        args[0] === "enroll" ? token + "\n" : undefined,
       );
       return child;
     };
@@ -1137,10 +1153,17 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       "--slots",
       "2",
     ];
+    await expect(run(args, certFile, expired.invitation)).rejects.toMatchObject({
+      stderr: expect.stringContaining("invitation_expired"),
+    });
+    await expect(run(args, certFile, cancelled.invitation)).rejects.toMatchObject({
+      stderr: expect.stringContaining("invitation_cancelled"),
+    });
+    expect(redemptionStatuses).toEqual([403, 403]);
     await expect(run(args)).rejects.toMatchObject({
       stderr: expect.stringContaining("TLS certificate validation failed"),
     });
-    expect(redemptionStatuses).toEqual([]);
+    expect(redemptionStatuses).toEqual([403, 403]);
     const file = join(root, "state.json");
     const pending = await readFile(file, "utf8");
     expect(pending).not.toContain(invitation);
@@ -1150,7 +1173,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       slots: 2,
     });
     const receipt = JSON.parse((await run(args, certFile)).stdout);
-    expect(redemptionStatuses).toEqual([201, 200]);
+    expect(redemptionStatuses).toEqual([403, 403, 201, 200]);
     expect(
       (
         await database.pool.query(
@@ -2659,6 +2682,16 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       label: "Racing worker",
       owner: { kind: "instance" },
     });
+  await database.db.transaction(async (tx) => {
+    await declareExecutionHostRegistryWriter(tx);
+    await tx.execute(sql`
+      INSERT INTO execution_hosts (id, host_key, kind, display_name, transport)
+      VALUES (${randomUUID()}, 'eh_legacy_primary_stage_d', 'local_direct',
+              'Stage C primary', '{"kind":"local_direct"}'),
+             (${randomUUID()}, 'eh_legacy_peer_stage_d', 'local_direct',
+              'Stage C secondary', '{"kind":"local_direct","role":"secondary"}')
+    `);
+  });
   const issued = await create();
   expect(issued.status).toBe(201);
   const { invitation, inviteId } = await issued.json();
@@ -2767,15 +2800,11 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
      expires_at=now()-interval '1 minute' WHERE id=$1`,
     [expired.inviteId],
   );
-  expect(
-    (
-      await send(
-        enroll,
-        enrollPath,
-        await prove(contenders[0], expired.invitation),
-      )
-    ).status,
-  ).toBe(401);
+  const expiredProof = await send(
+    enroll, enrollPath, await prove(contenders[0], expired.invitation),
+  );
+  expect(expiredProof.status).toBe(403);
+  expect(await expiredProof.json()).toMatchObject({ reason: "invitation_expired" });
 
   const { DELETE: cancel } = await import("../[inviteId]/route");
   const cancelledInvite = await (await create()).json();

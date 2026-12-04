@@ -20,7 +20,6 @@ import { MaisterError } from "@/lib/errors";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
-import { declareExecutionHostRegistryWriter } from "./hosts";
 import { assertCapacityOwnerQuiescent } from "./host-capacity";
 
 const defaultLog = pino({
@@ -175,7 +174,6 @@ export async function mintAssignment(
   let row: ExecutionAssignment;
 
   try {
-    await declareExecutionHostRegistryWriter(tx);
     await declareStageDHostRegistryWriter(tx);
     [row] = await tx
       .insert(executionAssignments)

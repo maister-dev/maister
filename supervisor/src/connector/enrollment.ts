@@ -74,7 +74,7 @@ export class ConnectorRequestError extends Error {
   constructor(
     readonly status: number,
     readonly reason: string | undefined,
-    operation: string,
+    readonly operation: string,
   ) {
     super(
       `Host credential ${operation} rejected (HTTP ${status}${reason ? `, ${reason}` : ""})`,
@@ -403,9 +403,23 @@ export async function enrollConnector(
   }
 
   const pending = enrollment;
-  const credential = await retryCredentialExchange(token.instanceId, () =>
-    exchangeKey(pending, invitation),
-  );
+  let credential: Awaited<ReturnType<typeof exchangeKey>>;
+  try {
+    credential = await retryCredentialExchange(token.instanceId, () =>
+      exchangeKey(pending, invitation),
+    );
+  } catch (error) {
+    if (
+      error instanceof ConnectorRequestError &&
+      error.operation === "enroll" &&
+      error.status === 403 &&
+      (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")
+    ) {
+      await saveConnectorState(directory, { ...state, slots, enrollment: undefined });
+      log.info({ instanceId: token.instanceId, reason: error.reason }, "cleared unconsumed host enrollment");
+    }
+    throw error;
+  }
   await saveConnectorState(directory, {
     ...state,
     pendingConversion: undefined,

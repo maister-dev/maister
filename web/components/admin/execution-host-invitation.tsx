@@ -25,6 +25,9 @@ type Copy = Readonly<
     | "token"
     | "command"
     | "instructions"
+    | "installation"
+    | "releaseBuild"
+    | "releaseInstructions"
     | "refused"
     | "conflict"
     | "failed"
@@ -47,6 +50,7 @@ export function ExecutionHostInvitation({
 }): ReactElement {
   const [label, setLabel] = useState("");
   const [ownerId, setOwnerId] = useState("");
+  const [buildId, setBuildId] = useState("");
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<keyof Copy | null>(null);
@@ -116,12 +120,20 @@ export function ExecutionHostInvitation({
   }
 
   const commandOrigin = issued?.instanceOrigin.replaceAll("'", `'"'"'`);
+  const installBuild = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(buildId)
+    ? `'${buildId}'`
+    : '"${SUPERVISOR_BUILD_ID:?Set the approved release build UUID}"';
 
   return (
     <section className="space-y-3 rounded-[14px] border border-line bg-paper px-5 py-4">
       <h2 className="text-[17px] font-semibold text-ink">{copy.title}</h2>
       {issued ? (
         <div className="space-y-3 text-sm">
+          <div>
+            <div>{copy.installation}</div>
+            <p className="text-mute">{copy.releaseInstructions}</p>
+            <pre className="mt-1 overflow-x-auto rounded bg-ivory p-2">{`sudo node /path/to/trusted/maister-supervisor.mjs install-service --release-dir /path/to/signed-candidate --verification-key /path/to/trusted-key.pem --build-id ${installBuild}`}</pre>
+          </div>
           <p className="text-mute">{copy.instructions}</p>
           <label className="block">
             {copy.token}
@@ -171,6 +183,16 @@ export function ExecutionHostInvitation({
             {copy.ownerId}
             <input maxLength={128} value={ownerId} onChange={(event) => setOwnerId(event.target.value)}
               className="mt-1 block rounded border border-line px-3 py-2" />
+          </label>
+          <label>
+            {copy.releaseBuild}
+            <input
+              value={buildId}
+              maxLength={36}
+              pattern="[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+              onChange={(event) => setBuildId(event.target.value.trim().toLowerCase())}
+              className="mt-1 block rounded border border-line px-3 py-2 font-mono"
+            />
           </label>
           <button
             type="submit"

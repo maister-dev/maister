@@ -211,7 +211,7 @@ function requireStoppedSupervisor() {
   }
 }
 
-async function installService(releaseDir, verificationKey, upgrade) {
+async function installService(releaseDir, verificationKey, upgrade, expectedBuild) {
   requireLinuxAdministrator();
   process.umask(0o022);
   await mkdir(releases, { recursive: true });
@@ -229,6 +229,8 @@ async function installService(releaseDir, verificationKey, upgrade) {
   if (archives.length !== 1)
     throw new Error("Provide one signed candidate build directory");
   const [archiveName] = archives;
+  if (expectedBuild && !archiveName.endsWith(`-${expectedBuild}.tar.gz`))
+    throw new Error("The signed candidate does not match the requested build ID");
   const stage = await mkdtemp(join(releases, ".install-"));
   try {
     const candidate = join(stage, archiveName);
@@ -369,6 +371,7 @@ async function main() {
       options: {
         "release-dir": { type: "string" },
         "verification-key": { type: "string" },
+        "build-id": { type: "string" },
         upgrade: { type: "boolean", default: false },
       },
     });
@@ -377,10 +380,14 @@ async function main() {
         "install-service requires --release-dir and --verification-key",
       );
     }
+    const expectedBuild = values["build-id"];
+    if (expectedBuild !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(expectedBuild))
+      throw new Error("Provide the build UUID from the signed supervisor release");
     await installService(
       resolve(values["release-dir"]),
       resolve(values["verification-key"]),
       values.upgrade,
+      expectedBuild,
     );
     return;
   }

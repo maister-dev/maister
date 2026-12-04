@@ -277,23 +277,19 @@ export async function redeemInvitation(db: Db, input: Proof) {
         )
       )
         throw invalidProof();
-      if (invite.revokedAt)
-        throw new EnrollmentProblem(
-          403,
-          "invitation_cancelled",
-          "Ask an administrator for a new invitation",
-        );
       await lockInvitationPrincipals(
         tx,
         invite.issuedByUserId,
         invite.ownerUserId,
       );
       const now = await databaseNow(tx);
-      if (
-        challenge.expiresAt <= now ||
-        (!invite.consumedAt && invite.expiresAt <= now)
-      )
-        throw invalidProof();
+      if (challenge.expiresAt <= now) throw invalidProof();
+      if (!invite.consumedAt && (invite.revokedAt || invite.expiresAt <= now))
+        throw new EnrollmentProblem(
+          403,
+          invite.revokedAt ? "invitation_cancelled" : "invitation_expired",
+          "Ask an administrator for a new invitation",
+        );
 
       // Deleting the challenge and mutating the invitation must commit together.
       await tx

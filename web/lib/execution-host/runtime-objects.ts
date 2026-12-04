@@ -370,7 +370,7 @@ async function openCatalogueObject(
     );
 
   try {
-    const verified = await verify(async () => {
+    const verifyContent = () => verify(async () => {
       async function openHostContent(): Promise<RuntimeObjectContentStream> {
         const options = { range, signal: input.signal };
         if (input.transportForHost) {
@@ -389,9 +389,7 @@ async function openCatalogueObject(
       }
       const content = loaded.sharedPrimary
         ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-        : !input.transportForHost && outbound
-          ? await retryBusyRuntimeObjectRead(openHostContent, { objectId: input.objectId, runId: input.runId }, input.signal)
-          : await openHostContent();
+        : await openHostContent();
       try {
         if (
           content.reprDigest !== objectDigest(sha256) ||
@@ -417,6 +415,9 @@ async function openCatalogueObject(
       range,
       signal: input.signal,
     });
+    const verified = outbound && !input.transportForHost && !loaded.sharedPrimary
+      ? await retryBusyRuntimeObjectRead(verifyContent, { objectId: input.objectId, runId: input.runId }, input.signal)
+      : await verifyContent();
 
     if (outbound) {
       try {
