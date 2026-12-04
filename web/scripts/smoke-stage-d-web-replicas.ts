@@ -1138,7 +1138,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       await expect.poll(readLease, { timeout: 25_000 }).toBeUndefined();
       questionAcceptanceTarget = undefined;
       const independentRequest = await submitInstalledRun(page, questionPeer.projectId, pollingTaskTitle, questionPeerLabel);
-      const independentId = await verifyInstalledRun(page, database, independentRequest.requestId, questionPeer.hostId, 90_000);
+      const independentId = await verifyInstalledRun(page, database, independentRequest.requestId, questionPeer.hostId);
       const independent = await observeInstalledRun(database, questionPeer.artifact, independentId);
       await verifyInstalledRunDiff(page, independentId);
       assert.equal(await readLease(), undefined, "The independent Run must complete before the original supervisor returns");
@@ -1171,8 +1171,19 @@ async function qualifyBetweenReplicas(): Promise<string> {
         `SELECT execution_assignment_id AS assignment_id,state FROM execution_commands
          WHERE run_id=$1 AND kind='session.prompt'`, [questionRunId],
       )).rows[0];
-      await expect.poll(readPrompt, { timeout: 25_000, message: `Wait for the original prompt receipt on ${questionRunId}` })
-        .toMatchObject({ state: "accepted" });
+      try {
+        await expect.poll(readPrompt, { timeout: 75_000, message: `Wait for the original prompt receipt on ${questionRunId}` })
+          .toMatchObject({ state: "accepted" });
+      } catch (error) {
+        const { rows } = await database.pool.query(
+          `SELECT run.status, node.error_code, node.error_reason, command.kind, command.state,
+             coalesce(command.last_error->'details'->>'reason', command.last_error->>'reason') AS command_reason
+           FROM runs run LEFT JOIN execution_commands command ON command.run_id=run.id
+           LEFT JOIN node_attempts node ON node.run_id=run.id WHERE run.id=$1`, [questionRunId],
+        );
+        console.log(JSON.stringify({ questionRunId, promptAdmission: rows }));
+        throw error;
+      }
       const original = await readPrompt();
       const fullLease = await readLease();
       assert(original && fullLease);

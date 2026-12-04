@@ -161,7 +161,8 @@ function proveRun(run, artifacts) {
   const receipt = run.receipt;
   assert(receipt?.commandId === run.commandId && receipt.assignmentId === run.assignmentId &&
     receipt.epoch === run.epoch, "The retained receipt must match the command, assignment and epoch");
-  assert(Number.isFinite(Date.parse(receipt.acceptedAt)) && /^[1-9]\d*$/u.test(receipt.terminalSequence),
+  assert(Number.isFinite(Date.parse(receipt.acceptedAt)) && typeof receipt.terminalSequence === "string" &&
+    /^(0|[1-9]\d*)$/u.test(receipt.terminalSequence),
     "A durable host acceptance time and terminal outbox sequence are required");
   requireNonEmpty(receipt.terminalEventId, "The retained receipt must identify the terminal event");
   assert(run.result?.runId === run.runId && closedResultStates.includes(run.result.status) &&

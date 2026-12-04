@@ -77,12 +77,23 @@ test.describe("Manual task admission through the real browser and controlled pro
   test("rediscovers and replaces an Auto source-pending launch after a lost reply", async ({ page, browser }) => {
     const selected = await createTask(page, "Wait for a supervisor", "Verify the repository before placing this Run");
     await page.goto(`/projects/${fixture.slug}?tab=settings`);
-    await page.getByRole("button", { name: "Default placement" }).click();
-    await page.getByRole("option", { name: "Any eligible supervisor" }).click();
-    const committed = page.waitForResponse((response) => response.request().method() === "PATCH" &&
-      new URL(response.url()).pathname.endsWith("/settings/execution-host/v2"));
-    await page.getByRole("button", { name: "Save placement" }).click();
-    expect((await committed).status()).toBe(200);
+    const settingsPath = `/api/projects/${fixture.slug}/settings/execution-host/v2`;
+    const savePlacement = async () => {
+      await page.getByRole("button", { name: "Default placement" }).click();
+      await page.getByRole("option", { name: "Any eligible supervisor" }).click();
+      const committed = page.waitForResponse((response) => response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === settingsPath);
+      await page.getByRole("button", { name: "Save placement" }).click();
+      return committed;
+    };
+    let placement = await savePlacement();
+    if (placement.status() === 409) {
+      // The admin inventory suite can enroll an instance host between the GET and PATCH.
+      expect(await placement.json()).toMatchObject({ details: { reason: "settings_revision_mismatch" } });
+      await page.reload();
+      placement = await savePlacement();
+    }
+    expect(placement.status()).toBe(200);
 
     await page.goto(`/projects/${fixture.slug}`);
     const dialog = await openLaunch(page, selected.title);

@@ -43,7 +43,7 @@ function tableNameOf(table: unknown): TableName {
   throw new Error(`unknown table: ${tableName}`);
 }
 
-const fakeDb = {
+const fakeQueries = {
   execute: async () => ({ rows: [] }),
   select: () => ({
     from: (table: unknown) => ({
@@ -60,6 +60,11 @@ const fakeDb = {
         ),
     }),
   }),
+};
+
+const fakeDb = {
+  ...fakeQueries,
+  transaction: <T>(work: (db: typeof fakeQueries) => Promise<T>): Promise<T> => work(fakeQueries),
 };
 
 vi.mock("@/lib/authz", async (importOriginal) => ({
@@ -99,6 +104,14 @@ vi.mock("@/lib/tasks/launch-preview", () => ({
     qualification: null,
     activeLaunch: null,
   }),
+}));
+vi.mock("@/lib/tasks/launch-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-authority")>()),
+  assertTaskLaunchUserAuthority: async () => undefined,
+}));
+vi.mock("@/lib/tasks/launch-v2", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-v2")>()),
+  activeVersionedTaskLaunch: async () => null,
 }));
 vi.mock("@/lib/tasks/launch-package-selection", () => ({
   selectedTaskLaunchRevision: async (
@@ -488,6 +501,7 @@ function seedBase(): void {
         targetBranch: null,
       },
       archivedAt: null,
+      executionHostSourceRevision: 0n,
     },
   ];
   state.flows = [

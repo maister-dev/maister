@@ -232,8 +232,11 @@ export async function measureInstalledControl(options: Readonly<{
           AND event_type='session.exited'`, [runId],
       )).rowCount, { timeout: 15_000 }).toBe(1);
       if (!(await finalized)) await expect.poll(stop, { timeout: 15_000 }).toBe(true);
-      const { rowCount } = await database.pool.query("SELECT id FROM execution_commands WHERE run_id=$1 AND kind='session.delete'", [runId]);
-      assert.equal(rowCount, 1, "An addressed Stop must reconcile its original native retirement");
+      const { rows } = await database.pool.query<{ id: string; target_session_id: string; state: string }>(
+        "SELECT id,target_session_id,state FROM execution_commands WHERE run_id=$1 AND kind='session.delete'", [runId],
+      );
+      assert.equal(rows.length, 1, `An addressed Stop must reconcile its original native retirement for ${runId}: ${JSON.stringify(rows)}`);
+      assert.equal(rows[0].id, cancel.commandId);
       samples.push({ ...cancel, settledMs: Date.now() - requestedAt, bulk });
       for (const sample of samples.slice(-3)) console.log(JSON.stringify({ event: "stage-d-control-sample", ...sample }));
     }

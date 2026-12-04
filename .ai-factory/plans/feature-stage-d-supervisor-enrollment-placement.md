@@ -18,7 +18,7 @@ Ship installation, **both** transports, recovery, placement and inventory togeth
 
 ## Roadmap linkage and source evidence
 
-The branch is rebased onto master `9debf605a`. Stage D uses ADR-238 and PostgreSQL migrations 0457–0481. Historical qualification receipts retain the source and build identities they observed.
+The initial Stage D implementation used master `9debf605a`, ADR-238 and PostgreSQL migrations 0457–0481. The [review remediation record](../FIX_PLAN.md) tracks the later master rebase, forward migrations and candidate-specific local evidence. Historical qualification receipts retain the source and build identities they observed.
 
 **Milestone** “Connect developer execution hosts to an existing Web instance (Stage D).” Stage C established host-owned execution. Stage D takes that boundary across networks and assigns eligible work without editing a peer list. [Roadmap](../ROADMAP.md) · [Stage C design inputs](../reviews/stage-c-workspace-multihost-aif-plan-prompt.md)
 

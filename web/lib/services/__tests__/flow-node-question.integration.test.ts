@@ -591,9 +591,12 @@ it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from th
           .set({ flowReconciledAt: new Date(0) })
           .where(eq(hitlRequests.id, reviewQuestion));
 
-        return recoverFlowNodeQuestions(db, installed.hosts);
-      })
-      .toBe(1);
+        await recoverFlowNodeQuestions(db, installed.hosts);
+        const [question] = await db.select({ state: hitlRequests.activationState })
+          .from(hitlRequests).where(eq(hitlRequests.id, reviewQuestion));
+        return question?.state;
+      }, { timeout: 15_000 })
+      .toBe("active");
     expect(
       (await db.select().from(runs).where(eq(runs.id, runId)))[0].status,
     ).toBe("Running");

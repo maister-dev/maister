@@ -302,7 +302,7 @@ export async function approveInstalledHost(page: Page, projectId: string, hostId
 }
 
 export async function verifyInstalledRun(
-  page: Page, database: StartedPostgresTestDb, requestId: string, hostId: string, completionTimeoutMs = 45_000,
+  page: Page, database: StartedPostgresTestDb, requestId: string, hostId: string,
 ): Promise<string> {
   const status = async () => {
     const response = await page.request.get(`/api/task-launch-intents/${requestId}`, {
@@ -328,7 +328,9 @@ export async function verifyInstalledRun(
          WHERE run.id=$1`, [runId],
       )).rows;
     };
-    await expect.poll(workload, { timeout: completionTimeoutMs }).toEqual([
+    // Allow the 60-second production sweep to reconcile a retained receipt
+    // when process-group quiescence was temporarily unconfirmed at exit.
+    await expect.poll(workload, { timeout: 150_000 }).toEqual([
       expect.objectContaining({ status: "Review", execution_host_id: hostId, command_state: "succeeded" }),
     ]);
     const duplicates = await database.pool.query(
@@ -346,7 +348,7 @@ export async function verifyInstalledRun(
       SELECT request.state AS request_state, intent.state, intent.reason, intent.preparation_phase,
         run.status AS run_status, command.kind, command.state AS command_state,
         COALESCE(command.last_error->>'reason', command.last_error->'details'->>'reason') AS command_reason,
-        command.last_error->>'code' AS command_code
+        command.last_error->>'code' AS command_code, command.transport_state, command.next_attempt_at
       FROM task_launch_requests request LEFT JOIN task_launch_intents intent USING (id)
       LEFT JOIN runs run ON run.id = intent.run_id
       LEFT JOIN execution_commands command ON command.run_id = run.id

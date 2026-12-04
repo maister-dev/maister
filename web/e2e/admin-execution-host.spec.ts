@@ -371,7 +371,8 @@ test("E2E-HIN-02 shows an offline supervisor's last build and fallback transport
     });
     const upgraded = page.getByRole("row").filter({ hasText: upgradedBuild });
     await expect(upgraded).toContainText(hostId);
-    await page.getByRole("link", { name: "Следующая страница" }).click();
+    await page.getByRole("navigation", { name: "Хосты", exact: true })
+      .getByRole("link", { name: "Следующая страница" }).click();
     await expect(page.getByText(`Inventory history ${olderHosts.at(-1)}`, { exact: true })).toBeVisible();
   } finally {
     await withStageDHostFixtureTransaction(async (client) => {

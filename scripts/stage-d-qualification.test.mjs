@@ -154,11 +154,11 @@ test("release evidence checks each outcome against signed builds and the scenari
       controlSamples: controlSamples.filter((sample) => sample.mode === mode),
       controlLoad: { fallbackAvailabilityMs: 500, heldTransfers: 100, maxBufferedBytes: 65536 },
     })));
-    const makeRun = (name, hostId) => {
+    const makeRun = (name, hostId, terminalSequence = "12") => {
       const run = { requestId: `request-${name}`, runId: name, hostId, assignmentId: `assignment-${name}`,
         commandId: `command-${name}`, epoch: 1 };
       return { ...run, receipt: { commandId: run.commandId, assignmentId: run.assignmentId, epoch: 1,
-        acceptedAt: "2026-12-04T12:00:00Z", terminalSequence: "12", terminalEventId: `event-${name}` },
+        acceptedAt: "2026-12-04T12:00:00Z", terminalSequence, terminalEventId: `event-${name}` },
       result: { status: "Review", runId: name, terminalEventId: `event-${name}` } };
     };
     const cases = [
@@ -174,7 +174,7 @@ test("release evidence checks each outcome against signed builds and the scenari
         concurrencyOverlap: true, excessQueued: true, unauthorizedProjectRefused: true, pinnedHostId: "host-1", releasedSlotRunId: "c",
         excessRunId: "d", excessRequestId: "request-d",
       }],
-      ...["wssToHttps", "httpsToWss"].map((mode) => ["D-C", mode, [makeRun(mode, "host-1"), makeRun("independent", "host-2")], {
+      ...["wssToHttps", "httpsToWss"].map((mode) => ["D-C", mode, [makeRun(mode, "host-1", "0"), makeRun("independent", "host-2")], {
         recoveredRunId: mode, independentRunId: "independent", humanInput: { id: "input-1", runId: mode, delivered: true },
         before: { hostId: "host-1", storeId: "store-1", mode: mode === "wssToHttps" ? "wss" : "httpsPoll", generation: "2" },
         after: { hostId: "host-1", storeId: "store-1", mode: mode === "wssToHttps" ? "httpsPoll" : "wss", generation: "3" },
@@ -235,6 +235,8 @@ test("release evidence checks each outcome against signed builds and the scenari
     for (const [mutate, reason] of [
       [(run) => { delete run.assignmentId; }, /assignmentId/u],
       [(run) => { delete run.receipt; }, /must match/u],
+      [(run) => { run.receipt.terminalSequence = "00"; }, /terminal outbox sequence/u],
+      [(run) => { run.receipt.terminalSequence = 0; }, /terminal outbox sequence/u],
       [(run) => { delete run.result; }, /result must correlate/u],
       [(_run, facts) => { delete facts.before.mode; }, /both delivery modes/u],
       [(_run, facts) => { delete facts.diffSha256; }, /verified diff/u],

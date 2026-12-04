@@ -126,14 +126,25 @@ async function run(name: string, args: readonly string[], cases: readonly string
   console.log(`Verified fixture ${name}`);
 }
 
-await run("mixed-and-converted", ["--third-host", "--direct-coexistence-release", resolve(previousDirectory), "--convert-direct"], ["D-A/wss"]);
-await run("https-only-third", ["--third-host", "--third-host-https-only"], ["D-A/httpsPoll", "D-E/httpsPoll"]);
-await run("concurrent-placement", ["--third-host", "--concurrent-host-admission"], ["D-B/mixed"]);
-await run("wss-to-https-replay", ["--workload-question", "--lost-question-reply", "wssToHttps"], ["D-C/wssToHttps"]);
-await run("https-to-wss-replay", ["--workload-question", "--lost-question-reply", "httpsToWss"], ["D-C/httpsToWss"]);
-await run("compatibility", ["--third-host", "--previous-release-dir", resolve(narrowDirectory), "--verify-checkpoint-placement",
-  "--workload-question", "--narrow-profile-release-dir", resolve(narrowDirectory),
-  "--incompatible-release-dir", resolve(incompatibleDirectory)], ["D-D/mixed"]);
+// Each fixture owns its Web replicas, database, proxy and installed state.
+// Use the promotion cooldown for independent functional cases and measure
+// control latency only after both groups have shut down.
+const functional = await Promise.allSettled([
+  (async () => {
+    await run("mixed-and-converted", ["--third-host", "--direct-coexistence-release", resolve(previousDirectory), "--convert-direct"], ["D-A/wss"]);
+    await run("concurrent-placement", ["--third-host", "--concurrent-host-admission"], ["D-B/mixed"]);
+    await run("compatibility", ["--third-host", "--previous-release-dir", resolve(narrowDirectory), "--verify-checkpoint-placement",
+      "--workload-question", "--narrow-profile-release-dir", resolve(narrowDirectory),
+      "--incompatible-release-dir", resolve(incompatibleDirectory)], ["D-D/mixed"]);
+  })(),
+  (async () => {
+    await run("https-to-wss-replay", ["--workload-question", "--lost-question-reply", "httpsToWss"], ["D-C/httpsToWss"]);
+    await run("https-only-third", ["--third-host", "--third-host-https-only"], ["D-A/httpsPoll", "D-E/httpsPoll"]);
+    await run("wss-to-https-replay", ["--workload-question", "--lost-question-reply", "wssToHttps"], ["D-C/wssToHttps"]);
+  })(),
+]);
+const failures = functional.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+if (failures.length) throw new AggregateError(failures, "Stage D functional qualification failed");
 await run("wss-controls", ["--control-samples", "50", "--control-mode", "wss"]);
 await run("https-controls", ["--control-samples", "50", "--control-mode", "httpsPoll"]);
 
