@@ -53,11 +53,18 @@ test.describe("Plan-review decision requests", () => {
     await expect(databaseDecision).toHaveCount(0);
     await expect(resumeDecision).toHaveCount(1);
 
-    await resumeDecision.getByRole("button", { name: /Graph/ }).click();
+    const answered = page.waitForResponse((response) => {
+      const { pathname } = new URL(response.url());
 
-    await expect(
-      page.getByRole("main").getByTestId("plan-decision-card"),
-    ).toHaveCount(0);
-    await expect(page.getByRole("main").locator("#agent-chat")).toHaveCount(0);
+      return response.request().method() === "POST" &&
+        pathname.startsWith(`/api/runs/${fixture.runId}/hitl/`) &&
+        pathname.endsWith("/respond");
+    });
+
+    await resumeDecision.getByRole("button", { name: /Graph/ }).click();
+    expect((await answered).status()).toBe(202);
+
+    await expect(decisionCards.filter({ visible: true })).toHaveCount(0);
+    await expect(page.getByRole("main").locator("#agent-chat")).toBeHidden();
   });
 });

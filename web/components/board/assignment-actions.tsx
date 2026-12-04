@@ -9,6 +9,7 @@ import { useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { readApiError } from "@/lib/api-error";
+import { useIsClient } from "@/lib/use-is-client";
 
 export interface AssignmentActionLabels {
   claim: string;
@@ -57,6 +58,7 @@ export function AssignmentActions({
   labels,
 }: AssignmentActionsProps): ReactElement | null {
   const router = useRouter();
+  const isClient = useIsClient();
   const tApiErrors = useTranslations("apiErrors");
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
@@ -91,7 +93,7 @@ export function AssignmentActions({
     }
   }
 
-  const disabled = busy || pending || !canAct;
+  const disabled = !isClient || busy || pending || !canAct;
 
   return (
     <div className="flex flex-none items-center gap-1.5">

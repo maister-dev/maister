@@ -57,10 +57,10 @@ test("combined isolation validates four independent preflights and the exact cas
 
   assert.equal(combined.outcome, "passed");
   assert.equal(combined.files.length, 8);
-  assert.equal(combined.cases, 56);
+  assert.equal(combined.cases, 57);
   assert.equal(combined.preflights, 4);
   assert.equal(combined.stages.length, 8);
-  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [25, 7, 14, 10]);
+  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [25, 8, 14, 10]);
   assert.deepEqual(JSON.parse(await readFile(join(directory, "combined.json"), "utf8")), combined);
 });
 

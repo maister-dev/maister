@@ -11,11 +11,6 @@ import { loadFixtures } from "./_seed/fixtures";
 
 const SUPERVISOR_URL = `http://127.0.0.1:${process.env.MAISTER_SUPERVISOR_PORT ?? 7777}`;
 
-test.skip(
-  process.env.E2E_LIVE_SUPERVISOR !== "1",
-  "live supervisor lane is opt-in; set E2E_LIVE_SUPERVISOR=1",
-);
-
 test("S1: the real supervisor's /health carries the execution-host identity", async ({
   request,
 }) => {

@@ -44,7 +44,12 @@ type ReadError = {
   failure: TranscriptReadFailure;
   direction: Direction | "refresh" | "latest";
 };
-type ScrollAnchor = { id: string; top: number; scroller: HTMLElement };
+type ScrollAnchor = {
+  id: string;
+  top: number;
+  scroller: HTMLElement;
+  scrollTop?: number;
+};
 type ReadingPosition = Pick<ScrollAnchor, "id" | "top">;
 const productReadingPositions = new Map<string, ReadingPosition>();
 const MAX_PAGES = 5;
@@ -354,6 +359,26 @@ export function RunTranscriptHistory({
 
     return true;
   }, [viewport]);
+  const maybeLoadLater = useCallback((): void => {
+    if (
+      !positioned.current ||
+      errorRef.current ||
+      navigation.current ||
+      pendingAnchor.current ||
+      pendingBottom.current ||
+      !historyRef.current.pages.at(-1)?.hasLater
+    )
+      return;
+    const bounds = viewport();
+    const tail = end.current?.getBoundingClientRect().bottom;
+
+    if (
+      tail !== undefined &&
+      tail >= bounds.top &&
+      tail <= bounds.bottom + NEAR_EDGE_PX
+    )
+      navigateRef.current("later");
+  }, [viewport]);
   const retainScroll = useCallback((): void => {
     const owner = scrollOwner();
     const bounds = viewport();
@@ -373,6 +398,7 @@ export function RunTranscriptHistory({
         id,
         top: element.getBoundingClientRect().top,
         scroller: owner,
+        scrollTop: owner.scrollTop,
       };
   }, [scrollOwner, viewport]);
   const boundPages = useCallback(
@@ -1154,6 +1180,7 @@ export function RunTranscriptHistory({
 
   useLayoutEffect(() => {
     const owner = scrollOwner();
+    let movedTowardLater = false;
 
     const nested = host.current?.closest<HTMLElement>(
       '[data-testid="run-peek-scroll"]',
@@ -1177,16 +1204,28 @@ export function RunTranscriptHistory({
       owner.scrollTop +=
         end.current.getBoundingClientRect().bottom - bounds.bottom;
       positioned.current = true;
-    } else if (pendingAnchor.current && owner) {
+    } else if (
+      pendingAnchor.current &&
+      owner === pendingAnchor.current.scroller
+    ) {
       const saved = pendingAnchor.current;
+      const maximum = Math.max(0, owner.scrollHeight - owner.clientHeight);
+      const priorScrollTop = Math.min(
+        saved.scrollTop ?? owner.scrollTop,
+        maximum,
+      );
+      const movement = owner.scrollTop - priorScrollTop;
       const element = [
         ...(host.current?.querySelectorAll<HTMLElement>(
           "[data-transcript-message-id]",
         ) ?? []),
       ].find((item) => item.dataset.transcriptMessageId === saved.id);
 
+      movedTowardLater = movement >= 1;
       if (element) {
-        owner.scrollTop += element.getBoundingClientRect().top - saved.top;
+        // Compensate the layout change while preserving scroll since the capture.
+        owner.scrollTop +=
+          element.getBoundingClientRect().top - saved.top + movement;
         if (readingKey) positioned.current = true;
       }
     }
@@ -1195,8 +1234,7 @@ export function RunTranscriptHistory({
     pendingBottom.current = null;
     pendingAnchor.current = null;
     // Native scroll events can coalesce with a refresh's anchor restoration.
-    // Recheck the same edge after layout releases its scroll ownership.
-    queueMicrotask(maybeLoadEarlier);
+    queueMicrotask(movedTowardLater ? maybeLoadLater : maybeLoadEarlier);
   }, [
     history,
     error,
@@ -1206,6 +1244,7 @@ export function RunTranscriptHistory({
     scrollOwner,
     viewport,
     maybeLoadEarlier,
+    maybeLoadLater,
     parentPeekOpen,
     readingKey,
   ]);
@@ -1285,17 +1324,7 @@ export function RunTranscriptHistory({
         activeWindow.current = visibleKey;
         refreshRef.current();
       }
-      if (errorRef.current) return;
-
-      if (
-        delta > 0 &&
-        end.current &&
-        end.current.getBoundingClientRect().bottom <=
-          bounds.bottom + NEAR_EDGE_PX &&
-        end.current.getBoundingClientRect().bottom >= bounds.top &&
-        hasLater
-      )
-        navigateRef.current("later");
+      if (delta > 0) maybeLoadLater();
     };
 
     const onViewportChange = (): void => {
@@ -1330,6 +1359,7 @@ export function RunTranscriptHistory({
     retainScroll,
     publish,
     maybeLoadEarlier,
+    maybeLoadLater,
     parentPeekOpen,
   ]);
 

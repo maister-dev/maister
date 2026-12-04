@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   PostgreSqlContainer,
@@ -29,6 +30,7 @@ import {
   TASK_QUALIFICATION_WRITER_SETTING,
   TASK_QUALIFICATION_WRITER_CAPABILITY,
 } from "@/lib/db/writer-capability";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import * as mainSchema from "@/lib/db/schema";
 import {
   closePostgresPool as closeTestPool,
@@ -760,6 +762,27 @@ export async function startMainPostgresTestDbTemplate(
   return startPostgresTestDbTemplate(options, startMainPostgresTestDb);
 }
 
+async function runTemplateDdl(pool: Pool, statement: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await pool.query(statement);
+
+      return;
+    } catch (error) {
+      // 57P03 is a PostgreSQL startup refusal. The DDL was never accepted.
+      if (pgErrorOf(error)?.code !== "57P03" || Date.now() >= deadline)
+        throw error;
+      logger.warn(
+        { sqlState: "57P03", attempt, statement },
+        "PostgreSQL is recovering; retrying test database lifecycle operation",
+      );
+      await delay(1_000);
+    }
+  }
+}
+
 async function startPostgresTestDbTemplate(
   options: TestDatabaseOptions,
   start: (options: TestDatabaseOptions) => Promise<StartedPostgresTestDb>,
@@ -796,11 +819,12 @@ async function startPostgresTestDbTemplate(
     const databaseUrl = new URL(template.databaseUrl);
 
     databaseUrl.pathname = `/${databaseName}`;
-    await controlPool.query(
+    await runTemplateDdl(
+      controlPool,
       `CREATE DATABASE ${identifier} TEMPLATE ${templateName}`,
     );
     if (stopping) {
-      await controlPool.query(`DROP DATABASE ${identifier}`);
+      await runTemplateDdl(controlPool, `DROP DATABASE ${identifier}`);
       throw new Error(
         "test database allocation interrupted by template shutdown",
       );
@@ -826,7 +850,7 @@ async function startPostgresTestDbTemplate(
         }
         try {
           // Refuse live application connections: teardown must stop clients first.
-          await controlPool.query(`DROP DATABASE ${identifier}`);
+          await runTemplateDdl(controlPool, `DROP DATABASE ${identifier}`);
           activeCases.delete(databaseName);
         } catch (error) {
           errors.push(error);

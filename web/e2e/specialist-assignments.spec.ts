@@ -244,7 +244,7 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   await page.goto(
     `${assignmentPath}?workCursor=${encodeURIComponent(emptyWorkCursor)}#assignment-work`,
   );
-  const work = page.locator("#assignment-work");
+  const work = page.locator("#assignment-work").filter({ visible: true });
 
   await expect(work.getByText("No work has been delegated yet.")).toBeVisible();
   await expect(work.getByRole("link", { name: "Next page" })).toHaveCount(0);

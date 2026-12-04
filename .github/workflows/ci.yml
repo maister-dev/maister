@@ -89,6 +89,11 @@ jobs:
       - name: Unit, API and stdio tests (internal MCP)
         run: pnpm --filter @maister/mcp test
 
+      - name: Typecheck and integration tests (Stand Connector)
+        run: |
+          pnpm --filter @maister/stand-connector typecheck
+          pnpm --filter @maister/stand-connector test:integration
+
   integration:
     name: integration remainder (web testcontainers)
     runs-on: ubuntu-latest
@@ -398,7 +403,7 @@ jobs:
           if-no-files-found: error
 
   execution-isolation-complete:
-    name: A/B isolation complete (macOS Intel, 8 suites / 56 cases)
+    name: A/B isolation complete (macOS Intel)
     needs: [execution-isolation]
     # Validate failed parts, but do not delay a newer PR run after cancellation.
     if: ${{ !cancelled() }}

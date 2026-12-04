@@ -1,7 +1,7 @@
 // ADR-167 amendment (2026-09-25), R20 — event-plane load control, OPT-IN:
 //
-//   MAISTER_EVENT_PLANE_LOAD=1 pnpm --filter maister-web exec vitest run \
-//     --project integration lib/execution-host/__tests__/event-plane-load.integration.test.ts
+//   MAISTER_EVENT_PLANE_LOAD=1 pnpm --filter maister-web test:qualification \
+//     lib/execution-host/__tests__/event-plane-load.qualification.test.ts
 //
 // The concurrency caps' worth of sessions — six flow runs and three agent runs
 // — stream from a real supervisor at 10 frames/s each for at least five
@@ -61,7 +61,10 @@ import {
   useRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 
-const enabled = process.env.MAISTER_EVENT_PLANE_LOAD === "1";
+if (process.env.MAISTER_EVENT_PLANE_LOAD !== "1")
+  throw new Error(
+    "Set MAISTER_EVENT_PLANE_LOAD=1 to run this load qualification",
+  );
 const FLOW_RUNS = 6;
 const AGENT_RUNS = 3;
 const SESSIONS = FLOW_RUNS + AGENT_RUNS;
@@ -258,7 +261,7 @@ function percentile(values: number[], fraction: number): number | null {
   ];
 }
 
-describe.skipIf(!enabled)("event-plane throughput under load (R20)", () => {
+describe("event-plane throughput under load (R20)", () => {
   beforeAll(async () => {
     database = await startMainPostgresTestDb({
       databaseName: "eh_event_plane_load",

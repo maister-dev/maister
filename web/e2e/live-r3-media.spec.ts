@@ -11,12 +11,6 @@ import { git } from "../test-support/git-fixture";
 
 const supervisor = `http://127.0.0.1:${process.env.MAISTER_SUPERVISOR_PORT ?? 7777}`;
 
-test.skip(
-  process.env.E2E_LIVE_SUPERVISOR !== "1" ||
-    process.env.E2E_R3_MEDIA_QUALIFICATION !== "1",
-  "Requires the opt-in real supervisor and R3 adapter qualification",
-);
-
 test("QL-MQ-05 an actual adapter reads a fact supplied only through the accepted file", async ({
   page,
   request,

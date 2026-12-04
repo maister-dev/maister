@@ -1,7 +1,7 @@
 // ADR-167 D5 amendment (2026-09-23), D4 T5.3 — load control, OPT-IN:
 //
-//   MAISTER_HOST_SPAN_LOAD=1 pnpm --filter maister-web exec vitest run \
-//     --project integration lib/execution-host/__tests__/host-span-load.integration.test.ts
+//   MAISTER_HOST_SPAN_LOAD=1 pnpm --filter maister-web test:qualification \
+//     lib/execution-host/__tests__/host-span-load.qualification.test.ts
 //
 // Six flow runs of one ai_coding turn each run on a real supervisor while a
 // fault proxy holds every `session.command` frame of the shared event stream
@@ -48,7 +48,11 @@ import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy
 const RUNS = 6;
 const LAG_MS = 120_000;
 const P95_BUDGET_MS = 10_000;
-const enabled = process.env.MAISTER_HOST_SPAN_LOAD === "1";
+
+if (process.env.MAISTER_HOST_SPAN_LOAD !== "1")
+  throw new Error(
+    "Set MAISTER_HOST_SPAN_LOAD=1 to run this load qualification",
+  );
 
 let database: StartedPostgresTestDb;
 let db: Db;
@@ -103,7 +107,7 @@ function percentile(values: number[], fraction: number): number {
   ];
 }
 
-describe.skipIf(!enabled)(
+describe(
   "host-span settlement under 120 s of ingest lag (T5.3)",
   () => {
     beforeAll(async () => {

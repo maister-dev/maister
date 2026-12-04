@@ -30,7 +30,11 @@ import {
 import * as librarianRuntime from "@/lib/librarian/runtime";
 import { librarianStreamFrames } from "@/lib/librarian/stream";
 import { updateLibrarianSettings } from "@/lib/librarian/settings";
-import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedProjectRow,
+  seedRun,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
   addProjectMember,
@@ -915,9 +919,11 @@ describe("IT-LCV-12: the stream replays by seq and carries no foreign frame", ()
       projectId: project.id,
       role: "owner",
     });
-    const runId = await seedRun(db, {
+    const { runId } = await seedScratchRun(db, {
       projectId: project.id,
       status: "Running",
+      createdByUserId: owner,
+      dialogStatus: "Running",
     });
     const { conversation, segment } = await getOrCreateConversation(owner, db);
     const stream = openOwnerStream(owner, null, {
@@ -925,6 +931,7 @@ describe("IT-LCV-12: the stream replays by seq and carries no foreign frame", ()
     });
 
     try {
+      await expectWork(stream.frames, "sync");
       await db.transaction(async (writer) => {
         // The target trigger has fired before there is a card to notify.
         await writer.execute(
@@ -943,6 +950,7 @@ describe("IT-LCV-12: the stream replays by seq and carries no foreign frame", ()
         const first = await throughFrame(stream.frames, "librarian.work");
 
         expect(first.join("")).toContain('"state":"action_required"');
+        expect(first.at(-1)).toBe(workFrame("work"));
       });
       // The target now has a different revision, with no further committed writes.
       const stale = await throughFrame(stream.frames, "librarian.work");

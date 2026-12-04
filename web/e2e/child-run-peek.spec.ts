@@ -738,7 +738,15 @@ test("E2E-PKN-06 E2E-PKN-07: full Run links and browser Back preserve a deep pee
 test("E2E-PKN-12: transport failure and explicit reconnect retain selection and recover missed conversation", async ({
   page,
 }) => {
-  await page.route("**/peek/stream*", (route) => route.abort());
+  const childStream = (url: URL): boolean =>
+    url.pathname === `/api/runs/${fixture.anchor}/peek/stream` &&
+    url.searchParams.get("selected") === fixture.child;
+  let blocked = 0;
+
+  await page.route(childStream, async (route) => {
+    await route.abort();
+    blocked += 1;
+  });
   await page.goto(`/runs/${fixture.anchor}?peek=${fixture.child}`);
   await expect(peek(page)).toContainText("Conversation of Researcher Alpha");
   await expect(peek(page)).toContainText("Live updates are disconnected");
@@ -748,8 +756,15 @@ test("E2E-PKN-12: transport failure and explicit reconnect retain selection and 
       [randomUUID(), fixture.child],
     ),
   );
-  await page.unroute("**/peek/stream*");
+  // Let the initial connection and three automatic retries exhaust the budget.
+  await expect.poll(() => blocked, { timeout: 10_000 }).toBe(4);
+  await page.unroute(childStream);
+  const reconnected = page.waitForResponse((response) =>
+    childStream(new URL(response.url())),
+  );
+
   await peek(page).getByRole("button", { name: "Retry", exact: true }).click();
+  expect((await reconnected).status()).toBe(200);
   await expect(peek(page)).toContainText("Recovered while disconnected");
   await expect(peek(page)).toHaveAttribute("data-selected-run", fixture.child);
 });
@@ -1516,6 +1531,10 @@ test("E2E-PKN-02 E2E-PKN-06: viewer keeps metadata and public-result state with 
     await expect(peek(page)).toContainText(
       "no public-result contract or recorded result",
     );
+    await page.goto(`/runs/${fixture.anchor}?file=README.md`);
+    await expect(
+      page.getByRole("heading", { name: "404", exact: true }),
+    ).toBeVisible();
   } finally {
     await context.close();
   }

@@ -137,7 +137,7 @@ through each pinned executable, the Supervisor outbox, PostgreSQL and the
 shared reader. Run it explicitly with local Claude and Codex authentication.
 
 ```sh
-MAISTER_CONTEXT_PROVIDER_FIXTURE=1 pnpm --dir web exec vitest run --project integration lib/scratch-runs/__tests__/context-provider.integration.test.ts --maxWorkers=1 --reporter=verbose
+MAISTER_CONTEXT_PROVIDER_FIXTURE=1 pnpm --filter maister-web test:qualification lib/scratch-runs/__tests__/context-provider.qualification.test.ts --maxWorkers=1 --reporter=verbose
 ```
 
 | Adapter and configured model | Scratch before compaction | Scratch after compaction | Flow reading |

@@ -218,6 +218,7 @@ test.describe("run & task context visibility", () => {
     const inspector = page.getByRole("dialog", { name: "Close inspector" });
 
     await expect(inspector).toBeInViewport();
+    await expect(inspector.getByRole("button", { name: "Close inspector" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(inspector).toHaveCount(0);
     await expect(toggle).toBeFocused();

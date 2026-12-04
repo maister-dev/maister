@@ -117,20 +117,12 @@ export function isolationFiles(platform = process.platform) {
     [...laneSuites.isolation, "test-support/__tests__/linux-isolation-driver.integration.test.ts"];
 }
 
-/** Select routine integration once. Isolation, load and credentialed probes run separately. */
+/** Select routine integration suites without a dedicated CI owner. */
 export function webRemainderFiles(files) {
   const separatelyOwned = new Set([
     ...laneSuites.web,
     ...isolationFiles("linux"),
     "test-support/__tests__/execution-ab-preflight.integration.test.ts",
-    "lib/execution-host/__tests__/event-plane-load.integration.test.ts",
-    "lib/execution-host/__tests__/host-span-load.integration.test.ts",
-    "lib/execution-host/__tests__/chunked-recording.integration.test.ts",
-    "lib/execution-host/__tests__/recording-mp4-qualification.integration.test.ts",
-    "lib/execution-host/__tests__/shared-media.integration.test.ts",
-    "lib/packages/__tests__/flow-waits-reference.integration.test.ts",
-    "lib/product-workspace/__tests__/live-preview.integration.test.ts",
-    "lib/scratch-runs/__tests__/context-provider.integration.test.ts",
   ]);
 
   assert.equal(new Set(files).size, files.length, "integration inventory contains duplicate suites");
@@ -267,6 +259,7 @@ export const requiredIsolationCases = {
   ],
   "test-support/__tests__/execution-ab-process-death.integration.test.ts": [
     "W06/W08 keeps a parked Flow across web and supervisor death and replays its external signal once",
+    "W06/W08 stops a queued condition wait continuation before its next node runs",
     "D2a: supervisor restart before create effect reissues the original durable intent once",
     "D2b: supervisor restart after create commit folds its receipt without another create",
     "D4: web dies after durable create ACK and before first host prompt; restart sends one prompt",

@@ -8,9 +8,13 @@ import { validateRecording } from "../../../../runtime/recording-media";
 
 import { recordingRepresentation } from "../recording-representation";
 
-it("E2E-MRV-08 plays and seeks the configured bounded AVC/MP4 fixture", async ({ skip }) => {
+it("E2E-MRV-08 plays and seeks the configured bounded AVC/MP4 fixture", async () => {
   const path = process.env.MAISTER_R3_MP4_RECORDING;
-  if (!path) return skip();
+
+  if (!path)
+    throw new Error(
+      "Set MAISTER_R3_MP4_RECORDING to the finalized AVC/MP4 fixture",
+    );
   const bytes = await readFile(path);
   expect(validateRecording(bytes, "video/mp4")).toBe("avc1");
   const browser = await chromium.launch();

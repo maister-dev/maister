@@ -101,6 +101,7 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
     ).toHaveAttribute("sandbox", "allow-scripts");
     await page.getByRole("button", { name: "Back to conversation" }).click();
     await expect(page).toHaveURL(shared);
+    await expect(page.locator("iframe[title='Pricing prototype']")).toHaveCount(0);
     await expect(chip).toBeFocused();
     expect(payloadReads).toBe(1);
     const reply = page.getByRole("button", {

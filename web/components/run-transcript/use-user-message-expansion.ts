@@ -86,8 +86,13 @@ export function useUserMessageExpansion(
 
     if (current === next) return;
     const url = writeDisclosure(window.location.href, messageId, section, next);
+    const customState: Record<string, unknown> = { ...window.history.state };
 
-    window.history.replaceState(window.history.state, "", url);
+    // Next reinjects its own state and updates its canonical URL for external writes.
+    delete customState.__NA;
+    delete customState._N;
+    delete customState.__PRIVATE_NEXTJS_INTERNALS_TREE;
+    window.history.replaceState(customState, "", url);
     window.dispatchEvent(new Event(event));
   }
 

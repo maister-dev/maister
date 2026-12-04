@@ -16,7 +16,6 @@ import type {
 } from "react";
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Background, Handle, Position, ReactFlow } from "@xyflow/react";
 
@@ -39,6 +38,7 @@ import {
 import { useTheme } from "@/lib/theme";
 import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import { ResultPayload } from "@/components/workbench/artifact-result-preview";
+import { notifyBrowserSearchChange, useBrowserSearch } from "@/lib/use-browser-search";
 
 import "@xyflow/react/dist/style.css";
 
@@ -172,7 +172,7 @@ export default function EvidenceGraph({
   labels,
   results,
 }: EvidenceGraphProps): ReactElement {
-  const searchParams = useSearchParams();
+  const searchParams = new URLSearchParams(useBrowserSearch());
 
   const nodeFilter = searchParams.get("node") || null;
   const kindFilter = searchParams.get("kind") || null;
@@ -262,6 +262,7 @@ export default function EvidenceGraph({
       else url.searchParams.delete(key);
     }
     window.history.pushState(null, "", url);
+    notifyBrowserSearchChange();
   }
 
   const onNodeClick = useCallback(

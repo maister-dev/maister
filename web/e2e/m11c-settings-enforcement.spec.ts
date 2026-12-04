@@ -55,14 +55,14 @@ test("scenario A — node settings are visible on the run-detail panel", async (
 }) => {
   const { m11cVisible: fx } = loadFixtures();
 
-  await page.goto(`/runs/${fx.runId}`);
+  await page.goto(`/runs/${fx.runId}?inspector=open`);
 
-  await page.getByRole("button", { name: "Open inspector" }).click();
   const inspector = page.getByTestId("run-inspector");
+  const flow = inspector.getByRole("tab", { name: "Flow", exact: true });
 
-  await inspector.getByRole("tab", { name: "Flow", exact: true }).click();
-  await page
-    .getByRole("region", { name: "Run inspector" })
+  await flow.click();
+  await expect(flow).toHaveAttribute("aria-selected", "true");
+  await inspector
     .getByTestId("flow-extras")
     .locator("summary", { hasText: "Node settings" })
     .click();

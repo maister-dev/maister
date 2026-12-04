@@ -49,8 +49,11 @@ async function selectedRun(db: Db, host: ExecutionHost, runId: string) {
   return createExecutionHosts({ db, transport: defaultTransport() }).forAssignment(assignment);
 }
 
-it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version after A stops and seals its bytes on B", async ({ skip }) => {
-  if (!endpoint) return skip();
+it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version after A stops and seals its bytes on B", async () => {
+  if (!endpoint)
+    throw new Error(
+      "Set MAISTER_R3_S3_QUALIFICATION_URL to the versioned S3 fixture",
+    );
   const root = await mkdtempReal("shared-media-qualification-");
   const database = await startMainPostgresTestDb({ databaseName: "r3_shared_media" });
   const db = database.db as unknown as Db;

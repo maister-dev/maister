@@ -113,8 +113,11 @@ app.on("upgrade", (req, socket) => {
 app.listen(Number(process.env.PORT), "0.0.0.0", ()=>console.log("Qualified local app ready"));
 `;
 
-it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and captures an isolated live app on its addressed supervisor", async ({ skip }) => {
-  if (!network || !image) return skip();
+it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and captures an isolated live app on its addressed supervisor", async () => {
+  if (!network || !image)
+    throw new Error(
+      "Set MAISTER_R3_LIVE_TEST_NETWORK and MAISTER_R3_LIVE_TEST_IMAGE for live preview qualification",
+    );
   const root = await mkdtempReal("r3-live-app-");
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const worktree = join(root, "worktree");
@@ -255,11 +258,12 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   const scroll = { type: "scroll", frameId: hotFrameId, x: 310, y: 300, deltaX: 0, deltaY: 520 } as const;
   await inputLivePreviewBrowser(db, owner, browser.sessionId,
     scroll);
+  // Wheel dispatch can return before Chromium paints the scrolled viewport.
   await expect.poll(async () => {
     const next = await inputLivePreviewBrowser(db, owner, browser.sessionId,
       { type: "resize", viewport: { width: 960, height: 600 } });
     return pixel((await readLivePreviewFrame(db, owner, browser.sessionId, next.frameId)).png, 325, 250);
-  }).toEqual([181, 91, 39]);
+  }, { timeout: 10_000 }).toEqual([181, 91, 39]);
   await expect(readLivePreviewFrame(db, owner, browser.sessionId, changed.frameId))
     .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   const animated = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "navigate", path: "/animated" });

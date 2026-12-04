@@ -2032,7 +2032,7 @@ here rather than as new `PRM` ids.)
 host, never beside another lane (check `pmset -g log` for sleep first):
 
 ```bash
-MAISTER_HOST_SPAN_LOAD=1 pnpm --filter maister-web exec vitest run --project integration lib/execution-host/__tests__/host-span-load.integration.test.ts
+MAISTER_HOST_SPAN_LOAD=1 pnpm --filter maister-web test:qualification lib/execution-host/__tests__/host-span-load.qualification.test.ts
 ```
 
 Six flow runs of one `ai_coding` turn each run on a real supervisor while the

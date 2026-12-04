@@ -12,6 +12,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { expect, test } from "@playwright/test";
+import { drizzle } from "drizzle-orm/node-postgres";
+
+import { seedScratchRun } from "../test-support/execution-host-seed";
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
@@ -313,19 +316,29 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
   await withE2EDb(async (pool) => {
     const {
       rows: [item],
-    } = await pool.query<{ task_id: string }>(
-      "SELECT map.task_id FROM space_initiative_tasks map INNER JOIN space_initiatives i ON i.id = map.initiative_id WHERE i.space_id=$1",
+    } = await pool.query<{ task_id: string; user_id: string }>(
+      `SELECT map.task_id, s.created_by_user_id AS user_id
+       FROM space_initiative_tasks map
+       JOIN space_initiatives i ON i.id = map.initiative_id
+       JOIN spaces s ON s.id = i.space_id
+       WHERE i.space_id=$1`,
       [spaceId],
     );
 
+    if (!item) throw new Error("The export review requires a published task");
     await pool.query("UPDATE tasks SET status='Done' WHERE id=$1", [
       item.task_id,
     ]);
-    await pool.query(
-      `INSERT INTO runs(id,project_id,task_id,run_kind,status,flow_version,flow_revision)
-       VALUES ($1,$2,$3,'scratch','Done','scratch','manual')`,
-      [runId, projectId, item.task_id],
-    );
+    await seedScratchRun(drizzle(pool), {
+      runId,
+      projectId,
+      createdByUserId: item.user_id,
+      linkedTaskId: item.task_id,
+      status: "Done",
+      dialogStatus: "Done",
+      visibility: "project",
+    });
+    await pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [runId, item.task_id]);
     await pool.query(
       "INSERT INTO artifact_instances(id,run_id,kind,producer,locator,hash) VALUES ($1,$2,'preview','human',$3,$4)",
       [

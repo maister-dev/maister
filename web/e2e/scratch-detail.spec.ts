@@ -343,6 +343,7 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
       projectId,
       baseBranch: "main",
       name,
+      visibility: "project",
       // The fixture's own branch `maister/<slug>` would shadow the derived
       // `maister/<slug>/scratch/...` ref.
       branchName: `e2e-busy-send/${randomUUID().slice(0, 8)}`,

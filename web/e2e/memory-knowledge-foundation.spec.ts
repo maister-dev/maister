@@ -478,8 +478,20 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   await expect(
     details.getByText(witness.sha256, { exact: true }),
   ).toBeVisible();
+  const recordPath = new URL(page.url()).pathname;
+  const freshness = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api${recordPath}/freshness` &&
+    response.request().method() === "POST",
+  );
+
   await main.getByRole("button", { name: copy.markStale, exact: true }).click();
+  const updated = await freshness;
+
+  expect(updated.status()).toBe(200);
+  expect(await updated.json()).toMatchObject({ freshness: { state: "stale" } });
+  await page.goto(recordPath);
   await expect(badge).toHaveText(copy.disclosure.badge.stale);
+  await details.locator("summary").click();
   await expect(
     details.getByText(witness.sha256, { exact: true }),
   ).toBeVisible();

@@ -59,6 +59,16 @@ export async function renderRunFilePane({
     empty: tWorkbench("files.empty"),
     notFound: tWorkbench("files.notFound"),
   };
+  const emptyPane = (
+    <div
+      className="rounded-[8px] border border-dashed border-line bg-paper p-6 text-center font-mono text-[12px] text-mute"
+      data-testid="file-empty"
+    >
+      {labels.empty}
+    </div>
+  );
+
+  if (file === null) return emptyPane;
 
   const detail = await getRunDetail(runId);
 
@@ -95,16 +105,7 @@ export async function renderRunFilePane({
     throw error;
   }
 
-  if (file === null || detail.agentKind === "operational") {
-    return (
-      <div
-        className="rounded-[8px] border border-dashed border-line bg-paper p-6 text-center font-mono text-[12px] text-mute"
-        data-testid="file-empty"
-      >
-        {labels.empty}
-      </div>
-    );
-  }
+  if (detail.agentKind === "operational") return emptyPane;
 
   // repoRelPathSchema (the sink-invariant guard) BEFORE readBlob: a rejected
   // path surfaces the not-found state — never the rejected path itself.

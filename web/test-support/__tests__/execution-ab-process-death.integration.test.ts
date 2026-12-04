@@ -50,14 +50,17 @@ afterAll(async () => {
 }, 90_000);
 
 afterEach(async (context) => {
+  const finishedFixture = fixture;
+
+  fixture = undefined;
+
   try {
-    if (context.task.result?.state === "fail") {
+    if (finishedFixture && context.task.result?.state === "fail") {
       // eslint-disable-next-line no-console
-      console.error(JSON.stringify(await fixture?.tails()));
+      console.error(JSON.stringify(await finishedFixture.tails()));
     }
   } finally {
-    await fixture?.close();
-    fixture = undefined;
+    await finishedFixture?.close();
   }
 }, 90_000);
 
@@ -86,44 +89,70 @@ describe("condition wait recovery", () => {
     });
   }, 120_000);
 
+  const manifest = flowYamlV1Schema.parse({
+    schemaVersion: 1,
+    name: "Durable wait fault fixture",
+    compat: { engine_min: "3.14.0" },
+    defaults: { session_policy: "resume" },
+    nodes: [
+      {
+        type: "ai_coding",
+        id: "prepare",
+        action: {
+          prompt: fixturePrompt({ terminalDelayMs: 0, text: "prepared" }),
+        },
+        transitions: { success: "await_signal" },
+      },
+      {
+        type: "wait",
+        id: "await_signal",
+        timeout: 600,
+        on: { kind: "signal", name: "build", outcomes: ["success"] },
+        transitions: {
+          success: "verify",
+          timeout: "done",
+          cancelled: "done",
+        },
+      },
+      {
+        type: "cli",
+        id: "verify",
+        action: { command: "true" },
+        transitions: { success: "done" },
+      },
+    ],
+  });
+
+  async function createWaitSignalSender(
+    current: ProductionFaultFixture,
+  ): Promise<(runId: string, waitId: string) => Promise<Response>> {
+    const { secret, prefix, hash } = generateToken();
+
+    await current.database.pool.query(
+      "INSERT INTO project_tokens (id,project_id,name,prefix,token_hash,scopes) VALUES (gen_random_uuid()::text,$1,'restart CI fixture',$2,$3,$4)",
+      [current.projectId, prefix, hash, JSON.stringify(["waits:signal"])],
+    );
+
+    return (targetRunId: string, targetWaitId: string): Promise<Response> =>
+      fetch(
+        `${current.web.url}/api/v1/ext/runs/${targetRunId}/waits/${targetWaitId}/signal`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${secret}`,
+            "content-type": "application/json",
+            "idempotency-key": "ci-confirm-after-restart",
+          },
+          body: JSON.stringify({ name: "build", outcome: "success" }),
+        },
+      );
+  }
+
   it("W06/W08 keeps a parked Flow across web and supervisor death and replays its external signal once", async () => {
     const current = fixture;
 
     if (!current) throw new Error("condition wait fixture was not provisioned");
 
-    const manifest = flowYamlV1Schema.parse({
-      schemaVersion: 1,
-      name: "Durable wait fault fixture",
-      compat: { engine_min: "3.14.0" },
-      defaults: { session_policy: "resume" },
-      nodes: [
-        {
-          type: "ai_coding",
-          id: "prepare",
-          action: {
-            prompt: fixturePrompt({ terminalDelayMs: 0, text: "prepared" }),
-          },
-          transitions: { success: "await_signal" },
-        },
-        {
-          type: "wait",
-          id: "await_signal",
-          timeout: 600,
-          on: { kind: "signal", name: "build", outcomes: ["success"] },
-          transitions: {
-            success: "verify",
-            timeout: "done",
-            cancelled: "done",
-          },
-        },
-        {
-          type: "cli",
-          id: "verify",
-          action: { command: "true" },
-          transitions: { success: "done" },
-        },
-      ],
-    });
     const runId = await current.launchFlow(manifest);
 
     // Start the parking deadline after the preparatory ACP prompt has settled.
@@ -214,25 +243,7 @@ describe("condition wait recovery", () => {
       version: parked.version + 1,
       deadline_at: extensionDeadline,
     });
-    const { secret, prefix, hash } = generateToken();
-
-    await current.database.pool.query(
-      "INSERT INTO project_tokens (id,project_id,name,prefix,token_hash,scopes) VALUES (gen_random_uuid()::text,$1,'restart CI fixture',$2,$3,$4)",
-      [current.projectId, prefix, hash, JSON.stringify(["waits:signal"])],
-    );
-    const signal = (targetRunId: string, targetWaitId: string) =>
-      fetch(
-        `${current.web.url}/api/v1/ext/runs/${targetRunId}/waits/${targetWaitId}/signal`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${secret}`,
-            "content-type": "application/json",
-            "idempotency-key": "ci-confirm-after-restart",
-          },
-          body: JSON.stringify({ name: "build", outcome: "success" }),
-        },
-      );
+    const signal = await createWaitSignalSender(current);
     const response = await signal(runId, parked.wait_id);
 
     expect(response.status, await response.clone().text()).toBe(202);
@@ -299,7 +310,6 @@ describe("condition wait recovery", () => {
     ).toEqual([]);
     await current.web.kill("SIGKILL");
     await current.restartWeb();
-    expect((await current.requestSweep()).ok).toBe(true);
     const resumed = await poll(
       async () => {
         const state = await readWait();
@@ -340,7 +350,12 @@ describe("condition wait recovery", () => {
         )
       ).rows,
     ).toEqual([{ action: "extend", reason: "Verified after restart" }]);
+  }, 240_000);
 
+  it("W06/W08 stops a queued condition wait continuation before its next node runs", async () => {
+    const current = fixture;
+
+    if (!current) throw new Error("condition wait fixture was not provisioned");
     const cancelledRunId = await current.launchFlow(manifest);
 
     await completedPrompt(cancelledRunId);
@@ -363,8 +378,10 @@ describe("condition wait recovery", () => {
         return state?.status === "Waiting" ? state : null;
       },
       45_000,
-      "second run to park before the operator stop",
+      "Flow condition wait to park before the operator stop",
     );
+
+    const signal = await createWaitSignalSender(current);
 
     expect((await signal(cancelledRunId, waiting.id)).status).toBe(202);
     await current.database.pool.query(

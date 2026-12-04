@@ -167,33 +167,43 @@ async function connectNodes(
   source: string,
   target: string,
 ): Promise<void> {
-  await page
+  const canvas = page
     .getByRole("main")
-    .locator('[data-testid="flow-graph-editor"]')
-    .scrollIntoViewIfNeeded();
+    .getByTestId("flow-graph-editor");
+  const sourceSelector = `.react-flow__node[data-id="${source}"] .react-flow__handle-right`;
+  const targetSelector = `.react-flow__node[data-id="${target}"] .react-flow__handle-left`;
+  const sourceHandle = canvas.locator(sourceSelector);
+  const targetHandle = canvas.locator(targetSelector);
 
-  const sourceHandle = page
-    .getByRole("main")
-    .locator(
-      `.react-flow__node[data-id="${source}"] .react-flow__handle-right`,
-    );
-  const targetHandle = page
-    .getByRole("main")
-    .locator(`.react-flow__node[data-id="${target}"] .react-flow__handle-left`);
-
+  await canvas.scrollIntoViewIfNeeded();
   await expect(sourceHandle).toBeVisible();
   await expect(targetHandle).toBeVisible();
   await sourceHandle.scrollIntoViewIfNeeded();
 
-  const from = await sourceHandle.boundingBox();
-  const to = await targetHandle.boundingBox();
+  const measured: { centers?: { x: number; y: number }[] } = {};
 
-  if (!from || !to) throw new Error("handle bounding box unavailable");
+  await expect.poll(async () => {
+    measured.centers = await canvas.evaluate((element, selectors) => {
+      return selectors.flatMap((selector) => {
+        const rect = element.querySelector(selector)?.getBoundingClientRect();
 
-  const fromX = from.x + from.width / 2;
-  const fromY = from.y + from.height / 2;
-  const toX = to.x + to.width / 2;
-  const toY = to.y + to.height / 2;
+        if (!rect || !rect.width || !rect.height) return [];
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+
+        return x > 0 && x < window.innerWidth && y > 0 && y < window.innerHeight
+          ? [{ x, y }]
+          : [];
+      });
+    }, [sourceSelector, targetSelector]);
+
+    return measured.centers.length;
+  }).toBe(2);
+  const [from, to] = measured.centers ?? [];
+
+  if (!from || !to) throw new Error("Flow connection handles were not measured");
+  const { x: fromX, y: fromY } = from;
+  const { x: toX, y: toY } = to;
 
   await page.mouse.move(fromX, fromY);
   await page.mouse.down();

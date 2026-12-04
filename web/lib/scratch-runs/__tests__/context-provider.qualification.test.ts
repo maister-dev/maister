@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 
 import { and, eq, like, sql } from "drizzle-orm";
 import pino from "pino";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import {
@@ -48,16 +48,21 @@ vi.mock("@/lib/authz", () => ({
 
 // This separate opt-in lane submits only synthetic prompts to configured local
 // provider sessions. The normal integration suite never uses credentials.
-it.skipIf(process.env.MAISTER_CONTEXT_PROVIDER_FIXTURE !== "1").each([
+it.each([
   ["claude", "claude-sonnet-4-6", "claude-agent-acp"],
   ["codex", "gpt-6.1-terra", "codex-acp"],
 ] as const)(
   "provider context through MAIster scratch and Flow on %s",
   async (adapter, model, binary) => {
+    if (process.env.MAISTER_CONTEXT_PROVIDER_FIXTURE !== "1")
+      throw new Error(
+        "Set MAISTER_CONTEXT_PROVIDER_FIXTURE=1 with authenticated Claude and Codex adapters",
+      );
     const database = await startMainPostgresTestDb({
       databaseName: `context_provider_${adapter}`,
     });
 
+    onTestFinished(() => database.stop());
     db = database.db;
     const server = await startRealSupervisor({
       env: {
@@ -281,7 +286,6 @@ it.skipIf(process.env.MAISTER_CONTEXT_PROVIDER_FIXTURE !== "1").each([
       restore();
       await worker.stop();
       await server.stop();
-      await database.stop();
       for (const [key, value] of Object.entries(previousEnv)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;

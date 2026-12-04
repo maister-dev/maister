@@ -107,9 +107,7 @@ for (const denied of ["inactive", "password-reset"] as const) {
       if (denied === "password-reset") {
         await expect(page).toHaveURL(/\/change-password$/);
       } else {
-        await expect(
-          page.getByRole("heading", { name: "404", exact: true }),
-        ).toBeVisible();
+        await expect(page).toHaveURL(/\/login\?error=disabled$/);
       }
       await expect(page.getByTestId("package-bom")).toHaveCount(0);
     } finally {

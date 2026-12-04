@@ -35,11 +35,12 @@ export default async function RunFilePage({
   searchParams,
 }: PageProps): Promise<ReactElement> {
   const { runId } = await params;
-  const { file } = await searchParams;
+  const file = parseFilePaneFile((await searchParams).file);
 
   const user = await getSessionUser();
 
   if (!user) redirect("/login");
+  if (file === null) return renderRunFilePane({ runId, file });
 
   try {
     await authorizeProjectScratchRun(getDb(), runId, user.id, "readRepoFiles", {
@@ -56,5 +57,5 @@ export default async function RunFilePage({
     throw error;
   }
 
-  return renderRunFilePane({ runId, file: parseFilePaneFile(file) });
+  return renderRunFilePane({ runId, file });
 }

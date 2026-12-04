@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createMigrationRootBefore } from "@/lib/db/m43-cutover-migration-root";
+import { retireIdleTestDatabaseSessions } from "@/test-support/migrate-test-database";
 import {
   startBarePostgresTestDb,
   type StartedPostgresTestDb,
@@ -34,6 +35,7 @@ async function runMigrationCli(
   stdout: string;
   stderr: string;
 }> {
+  await retireIdleTestDatabaseSessions(testDatabase.pool);
   try {
     const result = await execFileAsync(
       tsxPath,
@@ -164,7 +166,7 @@ describe("db:migrate Stage B cutover", () => {
     );
     const second = await runMigrationCli({ MAISTER_UPGRADE_MAINTENANCE: "1" });
 
-    expect(second.exitCode).toBe(0);
+    expect(second.exitCode, `${second.stdout}\n${second.stderr}`).toBe(0);
     const mode = await testDatabase.pool.query(
       "select execution_data_plane_mode as mode from runs where id = $1",
       [runId],

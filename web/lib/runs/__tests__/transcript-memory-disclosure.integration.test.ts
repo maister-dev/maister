@@ -5,15 +5,12 @@ import type { SpaceDb } from "@/lib/spaces/access";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { cp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join, resolve, sep } from "node:path";
 
-import { Ajv } from "ajv";
 import { sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
-import { parse } from "yaml";
 import {
   afterAll,
   beforeAll,
@@ -56,6 +53,7 @@ import {
   seedLibrarianTurn,
 } from "@/test-support/librarian-seed";
 import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
+import { expectWebApiContract } from "@/test-support/web-api-contract";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let database: StartedPostgresTestDb;
@@ -65,36 +63,6 @@ let scratchRoot: string;
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
-}
-
-function normalizeSchema(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizeSchema);
-  if (!value || typeof value !== "object") return value;
-
-  const record = Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => key !== "nullable")
-      .map(([key, item]) => [key, normalizeSchema(item)]),
-  );
-
-  return "nullable" in value && value.nullable === true
-    ? { anyOf: [record, { type: "null" }] }
-    : record;
-}
-
-const apiDocument = parse(
-  readFileSync(resolve(process.cwd(), "../docs/api/web.openapi.yaml"), "utf8"),
-) as { components: { schemas: Record<string, object> } };
-const apiValidator = new Ajv({ strict: false, validateFormats: false });
-
-function expectContract(name: string, value: unknown): void {
-  const schemaDef = normalizeSchema({
-    components: apiDocument.components,
-    $ref: `#/components/schemas/${name}`,
-  }) as object;
-  const validate = apiValidator.compile(schemaDef);
-
-  expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
 }
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
@@ -275,7 +243,7 @@ describe("Task 18: 5-surface InjectedMemoryDisclosure & Company Transcript Auth"
       retrievalMode: "lexical-only",
       totalFacts: 1,
     });
-    expectContract("LibrarianMessage", {
+    expectWebApiContract("LibrarianMessage", {
       ...replyDto,
       card: null,
       update: null,
@@ -502,7 +470,7 @@ describe("Task 18: 5-surface InjectedMemoryDisclosure & Company Transcript Auth"
       retrievalMode: "hybrid",
       totalFacts: 1,
     });
-    expectContract("SpaceDiscussionMessage", assistantMsg);
+    expectWebApiContract("SpaceDiscussionMessage", assistantMsg);
     expect(restrictedMsg.restricted).toBe(true);
     expect(restrictedMsg.injectedMemory).toBeNull();
 
@@ -657,8 +625,8 @@ describe("Task 18: 5-surface InjectedMemoryDisclosure & Company Transcript Auth"
       snapshotId: snap3,
       surface: "scratch",
     });
-    expectContract("ScratchMessage", m1);
-    expectContract("ScratchMessage", m3);
+    expectWebApiContract("ScratchMessage", m1);
+    expectWebApiContract("ScratchMessage", m3);
   });
 
   it("Surface 4 (Flow & Agent Transcripts + Company Auth): exposes attemptId, attaches injectedMemory, and authorizes company runs via authorizePeekRun with live masking", async () => {
@@ -774,7 +742,7 @@ describe("Task 18: 5-surface InjectedMemoryDisclosure & Company Transcript Auth"
       snapshotId: flowSnapId,
       nodeAttemptId: attemptId,
     });
-    expectContract("RunTranscriptPage", flowPage);
+    expectWebApiContract("RunTranscriptPage", flowPage);
 
     const nodeTranscript = await getRunNodeTranscript(flowRunId, "implement", {
       client: database.db as never,
@@ -1077,7 +1045,7 @@ Inspect the target stand carefully.
     expect(coPagedRes.status).toBe(200);
     const coPagedBody = await coPagedRes.json();
 
-    expectContract("RunTranscriptPage", coPagedBody);
+    expectWebApiContract("RunTranscriptPage", coPagedBody);
 
     // Revoke knowledge:read while keeping assignments:read -> item masked cleanly
     const grantRow = (

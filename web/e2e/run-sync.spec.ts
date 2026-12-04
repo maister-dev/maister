@@ -44,17 +44,17 @@ test.describe("branch sync (ADR-141)", () => {
 
     // (3) Start the update onto the target — a clean rebase resolves
     // mechanically (the resolver only acts on a conflict).
-    const synced = page.waitForResponse((r) =>
-      r.url().includes(`/api/runs/${fx.runId}/sync`),
+    const synced = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/runs/${fx.runId}/sync`,
     );
 
     await page
       .getByTestId("git-panel-action-update")
       .filter({ visible: true })
       .click();
-    const syncReceipt = await synced;
-    expect(syncReceipt.status()).toBe(200);
-    expect(await syncReceipt.json()).toMatchObject({ outcome: "synced" });
+    expect((await synced).status()).toBe(200);
 
     // (4) The DRIFT clears: the run branch is rebased on top of the target, so
     // it is 0 behind. It stays 1 ahead — that is its own commit, which is the

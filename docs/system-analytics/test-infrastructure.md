@@ -181,24 +181,24 @@ pnpm --filter maister-web test:e2e:librarian
 Isolation needs the supported kernel driver described below. Its CI preflight
 remains a separate prerequisite. Live-provider and load qualification remain
 explicit opt-ins, with their existing credentials and environment gates.
-Real external-package qualification lives in `*.qualification.test.ts` files
-under the separate `qualification` project (`pnpm --filter maister-web
-test:qualification`). Ordinary lanes never select it, and a qualification whose
-inputs are missing (for example `STAND_PACKAGE_CANDIDATE` and
-`STAND_PACKAGE_REVISION`) fails its suite instead of skipping. The E2E wrapper
+Load, live-provider, external-package and deployment qualification lives in
+`*.qualification.test.ts` files under the separate `qualification` project.
+Select the relevant file with `pnpm --filter maister-web test:qualification
+<file>` and provide that suite's inputs. Missing inputs fail the selected
+qualification. The E2E wrapper
 builds Web before Playwright starts. The server fixture verifies the build
 against the invocation and checkout at startup. The web-server deadline
 covers process startup and readiness. The default Playwright configuration
-accepts `E2E_WEB_SERVER_TIMEOUT_MS` to override that deadline. The Studio
-catalog delivery command and the Web integration runner used by the A/B shards
+accepts `E2E_WEB_SERVER_TIMEOUT_MS` to override that deadline. Default E2E,
+Studio catalog delivery, and the Web integration runner used by the A/B shards
 and the remainder build the bundled MCP facade from the checkout before tests
 start.
 `test:integration` still selects the complete web integration project; do not
 run it in addition to the partitioned commands above. The remainder discovers
 new ordinary integration files automatically, excludes files owned by A/B,
-isolation, preflight and load qualification, and uses the existing invocation
-cleanup/report validator. The partition test requires complete, disjoint
-ownership of all non-load files. CI uses this remainder in its label-gated job.
+isolation and preflight, and uses the existing invocation cleanup/report
+validator. The partition test requires complete, disjoint ownership of all
+integration files. CI uses this remainder in its label-gated job.
 
 The 4 GiB Node heap option applies to each Node process, not the process tree or
 Docker. PostgreSQL's 512 MiB tmpfs is also not a whole-container memory limit.
@@ -728,10 +728,10 @@ check or local ARM run is not hosted proof.
 S5.2 acceptance requires four complete web shard reports, both runtime and
 supervisor legs, and all four green macOS isolation parts plus their combined gate on the same
 pushed commit. Each part must supply its separate preflight and outer suite
-report; together they must contain exactly all eight suites and 56 required
+report; together they must contain exactly all eight suites and 57 required
 cases, including the original six suites/40 cases, ten dispatch controls,
 the R18 accepted-launch worker restart, Darwin helper retirement, the W06/W08
-durable Flow wait restart, AC03 dependency restart and AC11 capability finalization.
+durable Flow wait restart and queued-stop controls, AC03 dependency restart and AC11 capability finalization.
 Record the run URL, source SHA, runner image/architecture, artifact identities,
 measured total duration (below 60 minutes) and remaining headroom before
 marking S5.2 complete.
@@ -987,7 +987,7 @@ sequenceDiagram
 | LNX-07 | Parent death during startup, readiness or an active probe closes the namespace, including detached/TERM-resistant descendants, before exit-sweep containment | Outer watchdog and kernel parent/PID-reaper chain; LI-parent/LI-kill |
 | LNX-08 | Restart cannot clear or widen its frozen isolation policy; probes use that policy, explicit invocation, registered child, bounded typed output and successful app exit | RealWeb restart and owned probe seam; I3; LI-refusal/LI-parent |
 | LNX-09 | Every exit/cancellation attempts all owned reclaimers; any survivor discovered before containment fails; finalization refuses live/reused/unreadable runners or replaced authority | releaseInvocation; O1; O2-runner and Linux finalizer crash-window controls |
-| LNX-10 | Discovery, mandatory files and exact titles agree on Darwin 8/56 and Linux 9/60, with a separate preflight. Pending, skipped, duplicate and extra cases fail the report. | Platform manifest and validateLaneReport; existing report-rejection controls |
+| LNX-10 | Discovery, mandatory files and exact titles agree on Darwin 8/57 and Linux 9/61, with a separate preflight. Pending, skipped, duplicate and extra cases fail the report. | Platform manifest and validateLaneReport; existing report-rejection controls |
 | LNX-11 | Removing enforcement produces a reached private read and a failed negative assertion; restored full source passes with zero leaks | I1 falsification; complete Linux/Darwin lane reports |
 | LNX-12 | Ubuntu 24.04 amd64 at both exact Nodes qualifies locally before any prospective hosting amendment; hosted evidence is exact owner-pushed SHA and independently validated artifacts within fixed budgets | Local qualification gate, owner-push checkpoint and hosted report/timing audit |
 
@@ -1056,14 +1056,14 @@ never contain secrets, environment dumps, sentinel/SQLite/object bytes.
 
 The historical qualified baseline has seven full suites/50 cases plus one
 separately invoked preflight. The current manifest additionally requires the
-R18 accepted-launch restart, W06/W08 Flow wait restart, AC03 dependency
+R18 accepted-launch restart, W06/W08 Flow wait restart and queued stop, AC03 dependency
 worker restart and AC11 capability finalization controls on both platforms. Darwin requires the native helper-retirement case. Linux adds the
 five controls below. The
 runner uses Vitest project `integration`; no placeholder/todo cases are active.
 All five Linux controls are implemented and pass their native owning suite,
 including nested mounts, invalid restart, acquisition cancellation and process
-lifecycle cuts. The full selector requires 60 Linux cases and 56 Darwin cases,
-each with a separate preflight. Darwin CI runs parts of 25, 7 and 24 cases. Linux parts
+lifecycle cuts. The full selector requires 61 Linux cases and 57 Darwin cases,
+each with a separate preflight. Darwin CI runs parts of 25, 8, 14 and 10 cases. Linux parts
 and unknown platforms refuse selection. The
 [final native qualification](../../.ai-factory/plans/s53a-linux-isolation.md#final-native-qualification)
 binds the corrective code to its whole-code SHA256 and exact reports. Native
@@ -1472,7 +1472,7 @@ AT-17. Browser half stays open under S5.3.
 - [Colima provisioning script](../../scripts/setup-isolation-ci-runtime.sh)
 - [feature specification](../../.ai-factory/specs/feature-unified-test-database-testcontainers.md)
 
-The mandatory workflow runs once per pull-request update and on master pushes, using the runtime matrix and disjoint A/B partitions specified above. Superseded runs are cancelled. Missing files, empty discovery, failed or skipped cases fail each leg. The same runner owns the serial `isolation` slice (AT-16 core, above) and the AT-12 browser lane is `pnpm --filter maister-web test:e2e:execution-ab` (`playwright.execution-ab.config.ts`: a REAL supervisor started by `e2e/execution-ab-global-setup.ts` behind the production server from `e2e/web-server.ts`; `e2e/execution-ab-content.spec.ts`). The real-supervisor fixture refuses to start without a process invocation, so the lane's wrapper `web/e2e/run.ts` mints one the way the A/B runner does and replaces any caller-supplied `MAISTER_TEST_WORKTREE_INVOCATION_ID`; the Playwright process, the web server, the supervisor and its adapters all carry the tag and are released through the same `releaseInvocation` as the A/B lanes when the lane ends. Browser and production-fixture lanes run sequentially on a host, with fixed sources for the duration of each run, because they share build artifacts and the configured resource budget. The isolation slice is wired to the mandatory four-part `execution-isolation` macOS Intel matrix (25/7/14/10 cases) and combined gate; each part retains the 39-minute production budget and independent preflight. Hosted qualification requires all four reports from the same source SHA. The browser lane stays with S5.3. A separate mandatory image job builds the pinned Dockerfile, exercises real binary HTTP and runs `web/scripts/smoke-production-image.ts` through the default image ENTRYPOINT/CMD with a migrated PostgreSQL container. It verifies HTTP readiness, SIGTERM completion and no remaining web PostgreSQL sessions. The browser runtime/image matrix remains part of S5.3.
+The mandatory workflow runs once per pull-request update and on master pushes, using the runtime matrix and disjoint A/B partitions specified above. Superseded runs are cancelled. Missing files, empty discovery, failed or skipped cases fail each leg. The same runner owns the serial `isolation` slice (AT-16 core, above) and the AT-12 browser lane is `pnpm --filter maister-web test:e2e:execution-ab` (`playwright.execution-ab.config.ts`: a REAL supervisor started by `e2e/execution-ab-global-setup.ts` behind the production server from `e2e/web-server.ts`; `e2e/execution-ab-content.spec.ts`). The real-supervisor fixture refuses to start without a process invocation, so the lane's wrapper `web/e2e/run.ts` mints one the way the A/B runner does and replaces any caller-supplied `MAISTER_TEST_WORKTREE_INVOCATION_ID`; the Playwright process, the web server, the supervisor and its adapters all carry the tag and are released through the same `releaseInvocation` as the A/B lanes when the lane ends. Browser and production-fixture lanes run sequentially on a host, with fixed sources for the duration of each run, because they share build artifacts and the configured resource budget. The isolation slice is wired to the mandatory four-part `execution-isolation` macOS Intel matrix (25/8/14/10 cases) and combined gate; each part retains the 39-minute production budget and independent preflight. Hosted qualification requires all four reports from the same source SHA. The browser lane stays with S5.3. A separate mandatory image job builds the pinned Dockerfile, exercises real binary HTTP and runs `web/scripts/smoke-production-image.ts` through the default image ENTRYPOINT/CMD with a migrated PostgreSQL container. It verifies HTTP readiness, SIGTERM completion and no remaining web PostgreSQL sessions. The browser runtime/image matrix remains part of S5.3.
 
 Admin browser specs are opt-in alternatives in `AUTHED_SPEC`; discovery is a
 contract because any omitted filename falls into the unauthenticated Chromium

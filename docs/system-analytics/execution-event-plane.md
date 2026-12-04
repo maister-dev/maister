@@ -967,7 +967,7 @@ awake throughout. Record power state and host load as diagnostic context;
 neither imposes an admission threshold. Sleep interrupts qualification:
 
 ```bash
-MAISTER_EVENT_PLANE_LOAD=1 pnpm --filter maister-web exec vitest run --project integration lib/execution-host/__tests__/event-plane-load.integration.test.ts
+MAISTER_EVENT_PLANE_LOAD=1 pnpm --filter maister-web test:qualification lib/execution-host/__tests__/event-plane-load.qualification.test.ts
 ```
 
 Six flow runs and three agent runs — the concurrency caps — stream from a real
@@ -1087,7 +1087,7 @@ the matching receipt is applied once without a new host event.
 ## Linked artifacts
 
 - [ADR-167](../decisions/adr-167.md) records ownership, transport, and deferred trust boundaries.
-- [`web/lib/execution-host/__tests__/event-plane-load.integration.test.ts`](../../web/lib/execution-host/__tests__/event-plane-load.integration.test.ts) is the opt-in R20 load control for batched ingest and the pausing subscriber (Implemented).
+- [`web/lib/execution-host/__tests__/event-plane-load.qualification.test.ts`](../../web/lib/execution-host/__tests__/event-plane-load.qualification.test.ts) is the opt-in R20 load control for batched ingest and the pausing subscriber (Implemented).
 - [Execution-host contract](execution-hosts.md) supplies host identity and assignment fencing.
 - [Host event AsyncAPI](../api/async/execution-host-events.asyncapi.yaml) and [web run AsyncAPI](../api/async/web-runs.asyncapi.yaml) define the wire and browser surfaces.
 - [Database schema](../database-schema.md) and [execution-host ERD domain](../db/execution-hosts-domain.md) define durable records.

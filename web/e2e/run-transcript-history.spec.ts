@@ -905,11 +905,11 @@ for (const surface of ["agent", "node"] as const) {
     await expect(first).toContainText("Task <unsafe>");
     await expect(first.locator("unsafe")).toHaveCount(0);
     await page.evaluate(() => {
-      window.history.replaceState(
-        { ...window.history.state, retained: 7 },
-        "",
-        window.location.href + "&unrelated=value#anchor",
-      );
+      const url = new URL(window.location.href);
+
+      url.searchParams.set("unrelated", "value");
+      url.hash = "anchor";
+      window.history.replaceState({ retained: 7 }, "", url);
     });
     await summary.click();
     await expect(first.locator("details").first()).not.toHaveAttribute("open");

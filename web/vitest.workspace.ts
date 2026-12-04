@@ -79,7 +79,7 @@ export default [
   {
     resolve: { alias },
     test: {
-      // Real external-package qualification; inputs are required, never skipped.
+      // Opt-in load, provider, package, and deployment qualification.
       name: "qualification",
       maxWorkers,
       include: ["lib/**/*.qualification.test.ts"],

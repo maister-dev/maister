@@ -22,7 +22,11 @@ test("E2E-UIB-04 capability composer: typing / opens the suggestion popup and in
 
   const form = page.locator("main");
 
-  await expectSelectedOption(form, "Project", fx.projectId);
+  await expectSelectedOption(
+    form,
+    form.locator('button[aria-label="Project"]'),
+    fx.projectId,
+  );
   await catalogLoaded;
 
   const editor = page.getByTestId("capability-composer-input");

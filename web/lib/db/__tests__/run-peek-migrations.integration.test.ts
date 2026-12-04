@@ -103,6 +103,7 @@ it("IT-PKD-11: upgrades 0209 with retained data, exact paging indexes and repeat
   ]);
   expect(indexes[0].indexdef).toContain("first_supervisor_event_id");
   expect(indexes[0].indexdef).toContain("WHERE (node_attempt_id IS NOT NULL)");
+  // Check every retained field and the backfill while allowing later columns.
   expect(
     (
       await database.pool.query(
@@ -110,7 +111,7 @@ it("IT-PKD-11: upgrades 0209 with retained data, exact paging indexes and repeat
         [id],
       )
     ).rows,
-  ).toEqual(
+  ).toMatchObject(
     before.map((row) => ({
       ...row,
       first_supervisor_event_id:

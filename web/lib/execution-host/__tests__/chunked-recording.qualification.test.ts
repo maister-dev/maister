@@ -142,9 +142,10 @@ async function configureStorage(endpoint: string) {
   })) };
 }
 
-it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies seeks and cancellation over %s", { timeout: 180_000 }, async (storage, context) => {
-  if (!recordingFixture || (storage === "s3" && !sharedEndpoint)) context.skip();
-  if (!recordingFixture) throw new Error("Missing recording fixture");
+it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies seeks and cancellation over %s", { timeout: 180_000 }, async (storage) => {
+  if (!recordingFixture) throw new Error("Set MAISTER_R3_LARGE_RECORDING to the finalized WebM fixture");
+  if (storage === "s3" && !sharedEndpoint)
+    throw new Error("Set MAISTER_R3_S3_QUALIFICATION_URL for the S3 recording case");
   const source = await open(recordingFixture, "r");
   onTestFinished(() => source.close());
   const { size } = await source.stat();
@@ -408,7 +409,17 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       await video.play();
     });
     try {
-      await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(0.08);
+      await expect.poll(
+        () => player.evaluate((element) =>
+          (element as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames,
+        ),
+        { timeout: 5_000 },
+      ).toBeGreaterThan(0);
+      coldTimes.push(Math.round(performance.now() - start));
+      await expect.poll(
+        () => player.evaluate((element) => (element as HTMLVideoElement).currentTime),
+        { timeout: 5_000 },
+      ).toBeGreaterThan(0.08);
     } catch (error) {
       const state = await player.evaluate((element) => {
         const video = element as HTMLVideoElement;
@@ -417,7 +428,6 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       process.stderr.write(JSON.stringify({ event: "recording-playback-stalled", storage, browserReads, player: state }) + "\n");
       throw error;
     }
-    coldTimes.push(Math.round(performance.now() - start));
     for (const fraction of [0.8, 0.25, 0.57]) {
       const seek = performance.now();
       await player.evaluate(async (element, value) => {

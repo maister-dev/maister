@@ -47,19 +47,22 @@ afterAll(async () => {
 }, 90_000);
 
 afterEach(async (context) => {
+  const finishedFixture = fixture;
+
+  fixture = undefined;
+
   try {
-    if (context.task.result?.state === "fail") {
+    if (finishedFixture && context.task.result?.state === "fail") {
       // eslint-disable-next-line no-console
       console.error(
         JSON.stringify({
           errors: context.task.result.errors,
-          ...(await fixture?.tails()),
+          ...(await finishedFixture.tails()),
         }),
       );
     }
   } finally {
-    await fixture?.close();
-    fixture = undefined;
+    await finishedFixture?.close();
   }
 }, 90_000);
 
@@ -84,7 +87,6 @@ async function restartUnadmittedTurn(
   );
   let released = false;
   let reached = false;
-  let settled = false;
 
   try {
     await barrier.awaitReached(60_000);
@@ -209,32 +211,23 @@ async function restartUnadmittedTurn(
       "age-eligible candidate on the restarted worker",
     ).toBeLessThanOrEqual(2);
 
-    settled = true;
-
     return {
       runId: before.run_id,
       intent: readScratchPromptIntent(before.active_prompt_intent),
     };
   } catch (error) {
-    const state = await fixture.database.pool.query(
-      `SELECT json_build_object(
-        'runs', (SELECT json_agg(json_build_object('id',id,'status',status,'assignment',execution_assignment_id)) FROM runs),
-        'scratch', (SELECT json_agg(json_build_object('runId',run_id,'dialog',dialog_status)) FROM scratch_runs),
-        'commands', (SELECT json_agg(json_build_object('id',id,'kind',kind,'state',state,'application',application_state,'session',target_session_id)) FROM execution_commands),
-        'incarnations', (SELECT json_agg(json_build_object('id',id,'session',host_session_id,'state',state)) FROM run_session_incarnations),
-        'streams', (SELECT json_agg(json_build_object('id',id,'owner',claim_owner,'expires',claim_expires_at,'contiguous',last_contiguous_sequence)) FROM execution_event_streams)
-      ) AS state`,
-    );
-
-    await writeFile(
-      "/private/tmp/r9-s1-last-failure.json",
-      JSON.stringify({ state: state.rows, tails: await fixture.tails() }),
-    );
+    try {
+      await fixture.web.kill("SIGKILL");
+      if (reached && !released) await barrier.release();
+      await launching;
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        "Scratch dispatch recovery and cleanup failed",
+        { cause: error },
+      );
+    }
     throw error;
-  } finally {
-    if (!settled) await fixture.web.kill("SIGKILL");
-    if (reached && !released) await barrier.release();
-    await launching;
   }
 }
 

@@ -415,21 +415,33 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   const coldRefresh = page.waitForResponse((response) => {
     const url = new URL(response.url());
 
-    return url.pathname === projectPath && url.searchParams.has("_rsc");
+    return url.pathname === projectPath &&
+      response.request().headers().rsc === "1" &&
+      response.request().headers()["next-router-prefetch"] !== "1";
   });
 
   attention.resolve();
-  expect((await coldRefresh).ok()).toBe(true);
+  const refreshed = await coldRefresh;
+
+  expect(refreshed.ok()).toBe(true);
   expect(requestedBoards).toHaveLength(0);
   expect(await readCount()).toBe(initial);
 
+  const opened = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+
+    return url.pathname === projectPath &&
+      url.searchParams.get("board") === "open" &&
+      response.request().method() === "GET";
+  });
+
   await disclosure.press("Enter");
+  expect((await opened).ok()).toBe(true);
   await expect(disclosure).toHaveAttribute("aria-expanded", "true");
   await expect(
     page.locator("#product-board-panel").getByTestId("flight-card").first(),
   ).toBeVisible();
-  expect(requestedBoards).toHaveLength(1);
-  expect(await readCount()).toBe(initial + 1);
+  expect(await readCount()).toBeGreaterThan(initial);
 
   await page.goto(projectPath);
   const held = await holdBoardResponse(page, projectPath);

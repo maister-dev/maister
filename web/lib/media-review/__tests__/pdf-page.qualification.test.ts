@@ -34,12 +34,11 @@ function twoPagePdf(): Buffer {
   );
 }
 
-it.skipIf(
-  process.platform !== "linux" ||
-    process.env.MAISTER_QUALIFY_PDF_REVIEW !== "1",
-)(
+it(
   "QL-MRV-03 isolates the PDF decoder and returns only the requested bounded raster page",
   async () => {
+    if (process.platform !== "linux" || process.env.MAISTER_QUALIFY_PDF_REVIEW !== "1")
+      throw new Error("PDF qualification requires Linux, bubblewrap, Poppler and MAISTER_QUALIFY_PDF_REVIEW=1");
     const pdf = twoPagePdf();
     const signal = AbortSignal.timeout(15_000);
     const first = await renderPdfPage(pdf, 1, signal);

@@ -686,6 +686,8 @@ it.each([
       expect(await first).toEqual({ state: "returned" });
     }
     if (resumed) {
+      // The host can finish writing and committing after the first driver yields.
+      await applyCommand(commandId);
       const [attempt] = await db.select({ id: nodeAttempts.id }).from(nodeAttempts).where(and(
         eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"), eq(nodeAttempts.status, "Running"),
       ));

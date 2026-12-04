@@ -5,7 +5,6 @@ import type { ProductArtifactLink } from "@/lib/product-workspace/artifact-read"
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
@@ -26,6 +25,7 @@ import {
   type PreviewTarget,
 } from "@/lib/product-workspace/static-preview";
 import { submitProductFeedback } from "@/lib/product-workspace/feedback-actions";
+import { notifyBrowserSearchChange, useBrowserSearch } from "@/lib/use-browser-search";
 import { lookupPinnedArtifact } from "@/lib/product-workspace/actions";
 
 type LoadedFrame = {
@@ -385,7 +385,7 @@ export function ResultWorkspace({
   const [drafts, setDrafts] = useState<
     Record<string, FeedbackDraft | undefined>
   >({});
-  const currentId = useSearchParams().get("artifact");
+  const currentId = new URLSearchParams(useBrowserSearch()).get("artifact");
   const initiator = useRef<HTMLElement | null>(null);
   const list = useRef<HTMLDetailsElement>(null);
   const [addressed, setAddressed] = useState<{
@@ -422,6 +422,7 @@ export function ResultWorkspace({
     if (id) url.searchParams.set("artifact", id);
     else url.searchParams.delete("artifact");
     window.history.replaceState(null, "", url);
+    notifyBrowserSearchChange();
   }
 
   function close(): void {

@@ -12,6 +12,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { withQueryCount } from "@/test-support/query-count";
+import { expectWebApiContract } from "@/test-support/web-api-contract";
 
 let database: StartedPostgresTestDb;
 const activeSession = vi.hoisted<{ user: SessionUser | null }>(() => ({
@@ -313,22 +314,8 @@ describe("Space scope-safe overviews & navigation data (T05 / E01-E02)", () => {
     expect(spaceResponse.status).toBe(200);
     const spaceDto = await spaceResponse.json();
 
-    expect(Object.keys(spaceDto).sort()).toEqual([
-      "canEdit",
-      "canManageMembers",
-      "description",
-      "id",
-      "members",
-      "name",
-      "ownerFrozen",
-      "projects",
-      "references",
-      "retiredAt",
-      "revision",
-      "scopeGeneration",
-      "slug",
-      "status",
-    ]);
+    expectWebApiContract("SpaceDetail", spaceDto);
+    expect(spaceDto.ambientCompanyKnowledgeEnabled).toBe(true);
     expect(
       spaceDto.projects.map(
         (project: { projectId: string }) => project.projectId,

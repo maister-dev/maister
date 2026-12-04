@@ -34,8 +34,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { test, expect } from "@playwright/test";
+import { drizzle } from "drizzle-orm/node-postgres";
 
+import { seedScratchRun } from "../test-support/execution-host-seed";
 import { withE2EDb } from "./_seed/db";
+import { loadFixtures } from "./_seed/fixtures";
 
 type M15Fixture = {
   projectSlug: string;
@@ -228,10 +231,19 @@ test("UX-07 Running operational work and historical executor failure stay separa
       "INSERT INTO runs(id,project_id,run_kind,agent_kind,status,agent_workspace,flow_version,result_contract) SELECT $1,project_id,'agent','operational','Running','none','test',$3 FROM runs WHERE id=$2",
       [operational, failedRunId, operationalContract],
     );
-    await pool.query(
-      "INSERT INTO runs(id,project_id,run_kind,status,flow_version) SELECT $1,project_id,'scratch','Running','test' FROM runs WHERE id=$2",
-      [scratch, failedRunId],
+    const { rows: [scratchOwner] } = await pool.query<{ project_id: string; user_id: string }>(
+      "SELECT r.project_id, u.id AS user_id FROM runs r JOIN users u ON u.email=$2 WHERE r.id=$1",
+      [failedRunId, loadFixtures().adminEmail],
     );
+
+    if (!scratchOwner) throw new Error("The Scratch Run fixture requires a project and its admin");
+    await seedScratchRun(drizzle(pool), {
+      projectId: scratchOwner.project_id,
+      createdByUserId: scratchOwner.user_id,
+      runId: scratch,
+      status: "Running",
+      dialogStatus: "Running",
+    });
     await pool.query(
       "INSERT INTO runs(id,project_id,flow_id,run_kind,status,flow_version,current_step_id) SELECT $1,project_id,flow_id,'flow','Running',flow_version,'review' FROM runs WHERE id=$2",
       [flow, failedRunId],

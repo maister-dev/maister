@@ -8,8 +8,8 @@ import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 
 // The opt-in LIVE lane (ADR-166 T6.2): a REAL supervisor with the operator's
-// configured adapter behind a production Web build. Specs gate themselves on
-// E2E_LIVE_SUPERVISOR=1; nothing here is stubbed.
+// configured adapter behind a production Web build. Global setup requires
+// E2E_LIVE_SUPERVISOR=1 before the tests run.
 const WEB_PORT = Number(process.env.E2E_LIVE_WEB_PORT ?? 3101);
 const SUPERVISOR_PORT = Number(process.env.MAISTER_SUPERVISOR_PORT ?? 7777);
 const BASE_URL =
@@ -18,6 +18,7 @@ const SUPERVISOR_URL = `http://127.0.0.1:${SUPERVISOR_PORT}`;
 const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";
 const databaseUrl = resolvePostgresDbUrl();
+const qualifyR3Media = process.env.E2E_R3_MEDIA_QUALIFICATION === "1";
 const worktreesRoot = resolveTestWorktreesRoot("e2e-live", process.env);
 const webRuntimeRoot = path.join(worktreesRoot, "runtime", "web");
 
@@ -25,7 +26,10 @@ process.env.MAISTER_WORKTREES_ROOT = worktreesRoot;
 
 export default defineConfig({
   testDir: "./e2e",
-  testIgnore: ["**/__tests__/**"],
+  testIgnore: [
+    "**/__tests__/**",
+    ...(qualifyR3Media ? [] : [/live-r3-media\.spec\.ts$/]),
+  ],
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
@@ -72,7 +76,7 @@ export default defineConfig({
           "execution-host",
         ),
         MAISTER_EXECUTION_HOST_KEY: "eh_e2e_live_supervisor",
-        ...(process.env.E2E_R3_MEDIA_QUALIFICATION === "1"
+        ...(qualifyR3Media
           ? { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" }
           : {}),
         MAISTER_WORKSPACE_ROOTS: [worktreesRoot, webRuntimeRoot].join(

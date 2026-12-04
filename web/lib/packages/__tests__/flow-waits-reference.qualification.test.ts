@@ -25,8 +25,15 @@ import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { buildProductionWeb, startRealWeb } from "@/test-support/real-web";
 
 const source = process.env.MAISTER_FLOW_WAIT_REFERENCE_REPO;
+
+if (!source)
+  throw new Error(
+    "Set MAISTER_FLOW_WAIT_REFERENCE_REPO to the reference package checkout",
+  );
+
 let database: StartedPostgresTestDb;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
@@ -35,7 +42,7 @@ vi.mock("next/server", async (original) => ({
   after: vi.fn(),
 }));
 
-describe.runIf(!!source)("B03 installed remote CI reference package", () => {
+describe("B03 installed remote CI reference package", () => {
   let cacheRoot: string;
   let restoreHome: () => void;
   let resolvedRevision: string;
@@ -50,7 +57,7 @@ describe.runIf(!!source)("B03 installed remote CI reference package", () => {
     restoreHome = () => cacheIsolation.mockRestore();
     const { installPackageRevision } = await import("@/lib/packages/attach");
     const installed = await installPackageRevision({
-      source: source!,
+      source,
       version: "local",
       path: "packages/env-e2e",
       trustStatus: "trusted_by_policy",
@@ -155,25 +162,14 @@ describe.runIf(!!source)("B03 installed remote CI reference package", () => {
 
       onTestFinished(() => rm(root, { recursive: true, force: true }));
       let callbackWeb: RealWeb | undefined;
+      const callbackRuntime =
+        transport === "push" && strategy === "recover"
+          ? join(root, "callback-runtime")
+          : undefined;
 
-      if (transport === "push" && strategy === "recover") {
-        const { buildProductionWeb, startRealWeb } =
-          await import("@/test-support/real-web");
-        const callbackRuntime = join(root, "callback-runtime");
-
+      if (callbackRuntime) {
         await mkdir(callbackRuntime);
         await buildProductionWeb(join(root, "callback-web-build.log"));
-        callbackWeb = await startRealWeb({
-          databaseUrl: database.databaseUrl,
-          supervisorUrl: "http://127.0.0.1:1",
-          runtimeRoot: callbackRuntime,
-          worktreesRoot: root,
-          env: {
-            MAISTER_SCHEDULER_TIMER_ENABLED: "false",
-            MAISTER_CRON_TOKEN: "flow-wait-reference-test-cron",
-            MAISTER_RECONCILE_GRACE_SECONDS: "3600",
-          },
-        });
         onTestFinished(async () => {
           await callbackWeb?.stop();
         });
@@ -409,6 +405,20 @@ describe.runIf(!!source)("B03 installed remote CI reference package", () => {
             ref: payload.headRef,
           });
           if (transport === "push") {
+            if (callbackRuntime && receipt.generation === 1) {
+              // The HTTP fixture proves signal ingress. Start after the fake host's prompt has settled.
+              callbackWeb = await startRealWeb({
+                databaseUrl: database.databaseUrl,
+                supervisorUrl: "http://127.0.0.1:1",
+                runtimeRoot: callbackRuntime,
+                worktreesRoot: root,
+                env: {
+                  MAISTER_SCHEDULER_TIMER_ENABLED: "false",
+                  MAISTER_CRON_TOKEN: "flow-wait-reference-test-cron",
+                  MAISTER_RECONCILE_GRACE_SECONDS: "3600",
+                },
+              });
+            }
             const first = await signal(receipt.id, headSha, receipt.generation);
 
             expect(first.status, await first.clone().text()).toBe(202);

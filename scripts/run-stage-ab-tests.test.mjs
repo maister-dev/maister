@@ -23,22 +23,12 @@ test("a host worker ceiling is opt-in and rejects ambiguous limits", () => {
 test("the ordinary integration remainder and dedicated lanes cover every routine web suite exactly once", () => {
   const root = fileURLToPath(new URL("../web/", import.meta.url));
   const all = globSync("{lib,app,scripts,test-support,e2e}/**/*.integration.test.ts", { cwd: root });
-  const optIn = [
-    "lib/execution-host/__tests__/host-span-load.integration.test.ts",
-    "lib/execution-host/__tests__/event-plane-load.integration.test.ts",
-    "lib/execution-host/__tests__/chunked-recording.integration.test.ts",
-    "lib/execution-host/__tests__/recording-mp4-qualification.integration.test.ts",
-    "lib/execution-host/__tests__/shared-media.integration.test.ts",
-    "lib/packages/__tests__/flow-waits-reference.integration.test.ts",
-    "lib/product-workspace/__tests__/live-preview.integration.test.ts",
-    "lib/scratch-runs/__tests__/context-provider.integration.test.ts",
-  ];
   const dedicated = [...laneSuites.web, ...parseLaneInvocation(["isolation"], "linux").files,
     "test-support/__tests__/execution-ab-preflight.integration.test.ts"];
   const remainder = webRemainderFiles(all);
 
-  assert.deepEqual([...remainder, ...dedicated].sort(), all.filter((file) => !optIn.includes(file)).sort());
-  assert.deepEqual(webRemainderFiles(["lib/new.integration.test.ts", ...dedicated, ...optIn]), ["lib/new.integration.test.ts"]);
+  assert.deepEqual([...remainder, ...dedicated].sort(), all.sort());
+  assert.deepEqual(webRemainderFiles(["lib/new.integration.test.ts", ...dedicated]), ["lib/new.integration.test.ts"]);
   assert.throws(() => webRemainderFiles([all[0], all[0]]), /duplicate/u);
 });
 
@@ -74,7 +64,7 @@ test("isolation CI parts retain the complete disjoint whole-suite inventory", ()
     "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts",
   ], "scratch dispatch and its cold build need their own budget");
   assert.deepEqual(parts.flatMap(({ files }) => files).sort(), [...laneSuites.isolation].sort());
-  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [25, 7, 14, 10]);
+  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [25, 8, 14, 10]);
   assert.deepEqual(parseLaneInvocation(["isolation"], "darwin"), { slice: "isolation", files: laneSuites.isolation });
   for (const args of [["isolation", "--part", "0/4"], ["isolation", "--part", "5/4"],
     ["isolation", "--part", "1/3"], ["web", "--part", "1/4"], ["supervisor", "--part", "1/4"]])
@@ -233,10 +223,10 @@ test("platform selection requires the complete Linux and Darwin inventories", ()
   const darwin = parseLaneInvocation(["isolation"], "darwin");
 
   assert.deepEqual(linux.files, [...laneSuites.isolation, linuxOwner]);
-  assert.equal(linux.files.flatMap((file) => isolationCaseTitles(file, "linux")).length, 60);
+  assert.equal(linux.files.flatMap((file) => isolationCaseTitles(file, "linux")).length, 61);
   assert.deepEqual(isolationCaseTitles(linuxOwner, "linux"), linuxTitles);
   assert.deepEqual(darwin.files, laneSuites.isolation);
-  assert.equal(darwin.files.flatMap((file) => isolationCaseTitles(file, "darwin")).length, 56);
+  assert.equal(darwin.files.flatMap((file) => isolationCaseTitles(file, "darwin")).length, 57);
 });
 
 test("the native retiring-helper case is required on macOS only", () => {
