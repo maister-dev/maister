@@ -446,14 +446,27 @@ converted host from the admin inventory.
 4. In the production proxy lane, use at least 50 samples per operation and mode with RTT at most 100 ms. The target for idle dispatch is 2 seconds p95. While an 8 MiB range or full event batch is active, input and cancellation acceptance target 2 seconds p95 and 5 seconds maximum. Record separately when the child process stops and when HTTPS delivery becomes available after Upgrade refusal.
 5. Use three distinct execution machines and independent network paths for physical acceptance. Record TLS behavior, time, queue transition, slot counts and per-machine execution evidence with the same candidate build. Use a disposable approved private repository and a supported authenticated runner. Keep redacted evidence with the release. Local and container qualification cover their own topologies.
 
-Keep each scenario report under its scenario and transport directories as
-`report.json`. The evidence envelope records the report checksums, candidate,
-attempt, topology and the proxy control samples. Physical reports also record
-observed timings on their own networks. Validate a collected evidence directory
-with the expected candidate and attempt before recording the release result.
+The schema v2 evidence directory contains `evidence.json`, signed supervisor
+archives and checksum sidecars in `artifacts/`, source transcripts and a
+`report.json` for each scenario and transport. Each report matches an observed
+request, Run, assignment, command acceptance and projected result. Upgrade
+qualification includes a signed supervisor that omits session checkpoints, an
+authenticated protocol refusal, and a refused reconnect using a revoked
+credential. The operator's physical transcript also records each machine's
+host and store identity, network observations, adapter execution and timings.
+Sign the physical envelope bytes with the authorized operator's Ed25519 key.
+
+Use the independently verified repository and workflow run ID when validating
+a hosted artifact. Verify the workflow's candidate SHA and attempt before
+trusting its archive verification key. Use the same candidate and attempt in
+both qualification commands.
 
 ```sh
-node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT"
+node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
+  --topology productionProxy --verification-key "$RELEASE_VERIFICATION_KEY" \
+  --repository "$QUALIFICATION_REPOSITORY" --run-id "$QUALIFICATION_RUN_ID"
+node scripts/stage-d-qualification.mjs "$STAGE_D_PHYSICAL_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
+  --topology physical --verification-key "$RELEASE_VERIFICATION_KEY" --operator-key "$OPERATOR_VERIFICATION_KEY"
 ```
 
 For rollback, run Web with `MAISTER_UPGRADE_MAINTENANCE=1` to pause new enrollment

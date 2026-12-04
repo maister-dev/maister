@@ -724,8 +724,11 @@ See [the governing contract](waits.md).
 ## Permanent execution host loss
 
 Temporary unavailability keeps Run capacity and workspace ownership on the
-same supervisor. An active global administrator may record permanent
-isolation against the stable host key and last observed boot ID. The
+same supervisor. A queued first dispatch that already has an outbound owner
+requires that owner's active delivery lease. The scheduler can advance later
+eligible requests while the earlier dispatch waits, including installations
+with no configured direct-host capacity. An active global administrator may
+record permanent isolation against the stable host key and last observed boot ID. The
 transaction retires the host, holds unbound launch intents pinned to it and
 abandons its affected Runs. Their platform slots become available for fresh
 work. Original assignments and retained effects remain audit evidence.

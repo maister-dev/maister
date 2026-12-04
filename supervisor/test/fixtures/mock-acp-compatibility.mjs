@@ -201,7 +201,7 @@ class CompatibilityAgent {
       if (!answer) {
         const barrier = process.env.MAISTER_FIXTURE_STAGE_D_QUESTION_BARRIER;
         if (barrier) {
-          const until = performance.now() + 30_000;
+          const until = performance.now() + 90_000;
           for (;;) {
             if ((await readFile(barrier, "utf8")).trim() === "release") break;
             if (performance.now() >= until) throw new Error("Timed out waiting for the qualification question barrier");

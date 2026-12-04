@@ -147,7 +147,7 @@ export function deliveryAuthorization(
   clockMs: number,
   body: unknown,
   privateKey: KeyObject,
-  nonce = randomUUID(),
+  nonce: string = randomUUID(),
 ): string {
   const timestamp = String(Math.trunc(clockMs));
   const signature = sign(

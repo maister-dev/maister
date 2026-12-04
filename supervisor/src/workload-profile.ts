@@ -1,11 +1,10 @@
 import { z } from "zod";
 
-import { executionHostWssOperations } from "../../runtime/execution-host-control";
-import { SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS } from "../../runtime/execution-host-hello";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../runtime/execution-host-facade-probe";
 import type { SupervisorRelease } from "./release-manifest";
 import type { ExecutionHostOutboxContinuity } from "../../runtime/execution-host-hello";
+import { artifactExecutionOperations, artifactWireVersions } from "./artifact-execution-profile";
 
 export const WORKLOAD_PROFILE_PATH = "/_workload/profile/v1";
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
@@ -48,8 +47,8 @@ export function describeHostProcessWorkload(
       buildId: release.buildId,
       revision: release.revision,
     } } : {}),
-    supportedWireVersions: [...SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS],
-    operations: [...executionHostWssOperations, facadeHttpsProbeCapability],
+    supportedWireVersions: [...artifactWireVersions],
+    operations: [...artifactExecutionOperations, facadeHttpsProbeCapability],
     outboxContinuity,
   };
 }

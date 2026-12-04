@@ -576,7 +576,7 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Verify two signed builds, systemd startup and the Linux OCI entry point
+      - name: Verify signed builds, systemd startup and the Linux OCI entry point
         shell: bash
         run: |
           set -euo pipefail
@@ -585,6 +585,9 @@ jobs:
           openssl genpkey -algorithm ED25519 -out "$fixture_dir/private.pem"
           chmod 600 "$fixture_dir/private.pem"
           openssl pkey -in "$fixture_dir/private.pem" -pubout -out "$fixture_dir/release-verification.pem"
+          qualification="$RUNNER_TEMP/stage-d-qualification"
+          mkdir -p "$qualification/archives"
+          cp "$fixture_dir/release-verification.pem" "$qualification/release-verification.pem"
           candidate_tag="supervisor-v0.0.1-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
           git tag "$candidate_tag" "$GITHUB_SHA"
           for build in 1 2; do
@@ -594,7 +597,23 @@ jobs:
           done
           node scripts/verify-supervisor-release-pair.mjs \
             "$fixture_dir/releases" "$fixture_dir/release-verification.pem" "$GITHUB_SHA"
+          for profile in without-checkpoint unsupported-wire; do
+            pnpm --filter @maister/supervisor package:release \
+              --revision "$GITHUB_SHA" --release "0.0.1-qualification.$profile.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+              --qualification-profile "$profile" --output-dir "$fixture_dir/$profile" --signing-key-file "$fixture_dir/private.pem"
+            profile_archive=("$fixture_dir/$profile"/*/*.tar.gz)
+            mkdir "$qualification/$profile"
+            node --input-type=module -e '
+              import { verifySupervisorArchive } from "./runtime/supervisor-release-verification.mjs";
+              console.log(await verifySupervisorArchive(process.argv[1], process.argv[2]));
+            ' "${profile_archive[0]}" "$qualification/release-verification.pem" > "$qualification/$profile/archive.sha256"
+            tar -xzf "${profile_archive[0]}" -C "$qualification/$profile"
+            cp "${profile_archive[0]}" "${profile_archive[0]}.sha256" "${profile_archive[0]}.sha256.sig" "$qualification/archives/"
+          done
           candidates=("$fixture_dir/releases"/*)
+          for artifact in "$fixture_dir/releases"/*/*.tar.gz; do
+            cp "$artifact" "$artifact.sha256" "$artifact.sha256.sig" "$qualification/archives/"
+          done
           candidate="${candidates[0]}"
           archives=("$candidate"/*.tar.gz)
           # Use the job's supported Node binary on the disposable systemd runner.
@@ -676,6 +695,10 @@ jobs:
               ' "${candidate##*/}"
           node scripts/verify-supervisor-enrolled-compose.mjs maister-stage-d-artifact:ci
           printf 'MAISTER_STAGE_D_PREVIOUS_RELEASE=/opt/maister-supervisor/releases/%s\n' "${candidate##*/}" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_NARROW_RELEASE=%s/without-checkpoint\n' "$qualification" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_INCOMPATIBLE_RELEASE=%s/unsupported-wire\n' "$qualification" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_ARCHIVES=%s/archives\n' "$qualification" >> "$GITHUB_ENV"
+          printf 'MAISTER_STAGE_D_VERIFICATION_KEY=%s/release-verification.pem\n' "$qualification" >> "$GITHUB_ENV"
       - name: Qualify installed connector over WSS and HTTPS fallback
         env:
           MAISTER_STAGE_D_PACKAGED_SUPERVISOR: /opt/maister-supervisor/current/supervisor/dist/main.js

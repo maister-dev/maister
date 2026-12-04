@@ -53,7 +53,6 @@ import {
   readFullyReservedHosts,
   readHostCapacityWaitReason,
   reserveRunHostCapacity,
-  usesHostCapacityReservations,
   type HostCapacityWaitReason,
 } from "@/lib/execution-host/host-capacity";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
@@ -1383,7 +1382,7 @@ export async function promoteNextPending(
           .select()
           .from(taskLaunchIntents)
           .where(eq(taskLaunchIntents.id, ref.intentId));
-        if (intent?.effectiveExecutionHostId && usesHostCapacityReservations()) {
+        if (intent?.effectiveExecutionHostId) {
           const owner = intent.runId ? await getLatestAssignment(tx, intent.runId) : null;
           const reason = await readHostCapacityWaitReason(tx, intent.effectiveExecutionHostId,
             owner?.state === "active" ? owner.id : undefined);

@@ -1,7 +1,11 @@
 import { strict as assert } from "node:assert";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
 
 const scenarios = {
   "D-A": ["wss", "httpsPoll"],
@@ -84,7 +88,8 @@ export async function qualifyControlTranscripts(files) {
     control: qualifyControlSamples(runs.flatMap((run) => run.controlSamples)), load: runs.map((run) => run.controlLoad) };
 }
 
-export async function validateStageDQualification(file, expectedRevision, expectedAttempt) {
+/** Explicit historical mode preserves the meaning of an already archived v1 report. */
+export async function validateArchivedStageDQualification(file, expectedRevision, expectedAttempt) {
   assert(revision.test(expectedRevision), "The expected candidate revision must be supplied");
   requireNonEmpty(expectedAttempt, "The expected qualification attempt must be supplied");
   const envelope = JSON.parse(await readFile(file, "utf8"));
@@ -143,11 +148,250 @@ export async function validateStageDQualification(file, expectedRevision, expect
   return { topology, revision: expectedRevision, attempt: expectedAttempt, proxyControl: qualifyControlSamples(envelope.proxyControlSamples) };
 }
 
+const supportProbe = "project.facade.https-proof.v1";
+const closedResultStates = ["Review", "Done", "Failed", "Crashed", "Abandoned"];
+const reportName = /^[a-z0-9][a-z0-9-]{0,79}\.log$/u;
+
+function proveRun(run, artifacts) {
+  assert(run && typeof run === "object", "Every scenario needs a Run witness");
+  for (const field of ["requestId", "runId", "hostId", "assignmentId", "commandId"])
+    requireNonEmpty(run[field], `Run witness is missing ${field}`);
+  assert(artifacts.some((artifact) => artifact.hostId === run.hostId), "Run assignment has no observed artifact");
+  assert(Number.isSafeInteger(run.epoch) && run.epoch > 0, "Run assignment requires a positive epoch");
+  const receipt = run.receipt;
+  assert(receipt?.commandId === run.commandId && receipt.assignmentId === run.assignmentId &&
+    receipt.epoch === run.epoch, "The retained receipt must match the command, assignment and epoch");
+  assert(Number.isFinite(Date.parse(receipt.acceptedAt)) && /^[1-9]\d*$/u.test(receipt.terminalSequence),
+    "A durable host acceptance time and terminal outbox sequence are required");
+  requireNonEmpty(receipt.terminalEventId, "The retained receipt must identify the terminal event");
+  assert(run.result?.runId === run.runId && closedResultStates.includes(run.result.status) &&
+    run.result.terminalEventId === receipt.terminalEventId, "The observed Run result must correlate to the retained receipt");
+}
+
+function requireRun(runs, runId, hostId) {
+  const run = runs.find((item) => item.runId === runId && (!hostId || item.hostId === hostId));
+  assert(run, "Scenario assertion must name one of its observed Runs and owners");
+  return run;
+}
+
+function proveScenario(witness, artifacts, controls, catalog) {
+  const { id, mode, runs, facts } = witness;
+  assert(Array.isArray(runs) && runs.length && facts && typeof facts === "object", "Scenario-specific Run and outcome evidence is required");
+  for (const run of runs) proveRun(run, artifacts);
+  assert.equal(new Set(runs.map((run) => run.runId)).size, runs.length, "Do not duplicate Run evidence within a scenario");
+  switch (id) {
+    case "D-A": {
+      const run = requireRun(runs, facts.dispatchedRunId, facts.newHostId);
+      assert(facts.queuedRequestId === run.requestId && facts.priorOccupiedHostIds?.length >= 2 &&
+        new Set(facts.priorOccupiedHostIds).size >= 2 && !facts.priorOccupiedHostIds.includes(run.hostId) &&
+        facts.priorOccupiedHostIds.every((id) => artifacts.some((row) => row.hostId === id)) &&
+        facts.deliveryMode === mode && facts.inboundBlocked === true, "Third-host enrollment must advance its existing queued request");
+      const { inventory } = facts;
+      assert(artifacts.some((item) => item.hostId === run.hostId && item.buildId === inventory?.supervisor?.buildId),
+        "Inventory must display the enrolled supervisor's signed build");
+      const shipped = catalog.get(inventory.supervisor.buildId).manifest;
+      assert.equal(inventory.supervisor.release, shipped.release);
+      assert.deepEqual(inventory.backend, shipped.backend, "Inventory must report the shipped execution backend");
+      for (const environment of [inventory.daemonEnvironment, inventory.executionEnvironment])
+        for (const field of ["os", "version", "arch"])
+          requireNonEmpty(environment?.[field], "Record both daemon and workload environment at enrollment");
+      break;
+    }
+    case "D-B": {
+      assert(Array.isArray(facts.initialRuns) && facts.initialRuns.length === 2 &&
+        new Set(facts.initialRuns.map(({ hostId }) => hostId)).size === 2 &&
+        facts.concurrencyOverlap === true && facts.excessQueued === true && facts.unauthorizedProjectRefused === true,
+      "Prove two concurrent one-slot owners, excess queueing, and project denial");
+      for (const item of facts.initialRuns) requireRun(runs, item.runId, item.hostId);
+      requireRun(runs, facts.releasedSlotRunId, facts.pinnedHostId);
+      const excess = requireRun(runs, facts.excessRunId, facts.pinnedHostId);
+      assert(excess.runId !== facts.releasedSlotRunId && excess.requestId === facts.excessRequestId,
+        "The excess Auto request must advance after the first host releases a slot");
+      break;
+    }
+    case "D-C": {
+      const recovered = requireRun(runs, facts.recoveredRunId, facts.before?.hostId);
+      const independent = requireRun(runs, facts.independentRunId);
+      const [before, after] = mode === "wssToHttps" ? ["wss", "httpsPoll"] : ["httpsPoll", "wss"];
+      assert(facts.before.mode === before && facts.after?.mode === after && facts.before.storeId === facts.after.storeId &&
+        facts.before.hostId === facts.after.hostId && facts.before.generation !== facts.after.generation,
+      "Record both delivery modes and the same owner and store across recovery");
+      assert(independent.hostId !== recovered.hostId && facts.matchedReceiptCommandId === recovered.commandId &&
+        facts.lostAcceptanceCommandId === recovered.commandId && facts.executionCount === 1 &&
+        facts.resultCount === 1 && facts.humanInput?.runId === recovered.runId && facts.humanInput.delivered === true &&
+        sha256.test(facts.diffSha256), "Prove one recovered execution, one result, delivered human input and verified diff on the same Run");
+      requireNonEmpty(facts.humanInput.id, "The delivered input request must be identified");
+      break;
+    }
+    case "D-D": {
+      const { upgrade, narrow, incompatible, revoked } = facts;
+      assert(upgrade?.hostId && upgrade.storeId && upgrade.beforeBuild !== upgrade.afterBuild &&
+        artifacts.some((row) => row.hostId === upgrade.hostId && row.storeId === upgrade.storeId && row.buildId === upgrade.beforeBuild) &&
+        artifacts.some((row) => row.hostId === upgrade.hostId && row.storeId === upgrade.storeId && row.buildId === upgrade.afterBuild),
+      "An upgrade must observe distinct signed builds on the same host and store");
+      assert(narrow?.operations?.includes(supportProbe) && !narrow.operations.includes("checkpointSession") &&
+        narrow.beforeCommandId === narrow.recoveredCommandId && narrow.beforeAssignmentId === narrow.recoveredAssignmentId &&
+        narrow.checkpointRunRefused === true, "The mandatory downlevel checkpoint witness must retain the same command and assignment");
+      requireNonEmpty(narrow.recoveredCommandId, "The recovered checkpoint command is required");
+      assert(catalog.get(narrow.buildId)?.manifest.release.includes("-qualification.without-checkpoint.") &&
+        artifacts.some((row) => row.buildId === narrow.buildId), "The checkpoint witness must identify the signed narrower build");
+      assert(incompatible?.status === 426 && incompatible.noDelivery === true &&
+        catalog.get(incompatible.buildId)?.manifest.release.includes("-qualification.unsupported-wire.") &&
+        artifacts.some((row) => row.hostId === incompatible.hostId && row.buildId === incompatible.buildId) &&
+        revoked?.status === 403 && revoked.noDelivery === true && artifacts.some((row) => row.hostId === revoked.hostId),
+      "Verify authenticated protocol and revocation refusals on the observed hosts");
+      break;
+    }
+    case "D-E":
+      requireRun(runs, facts.fallbackRunId, facts.fallbackHostId);
+      assert(facts.upgradeStatus === 403 && facts.mode === "httpsPoll" && facts.outstandingReceive === true &&
+        controls.control.some(({ mode, operation }) => mode === "httpsPoll" && operation === "cancel"),
+      "Prove HTTPS-only admission and control under overlapping transfer");
+      break;
+    case "D-F": {
+      const machines = facts.machines;
+      assert(Array.isArray(machines) && machines.length === 3, "Three separately attested physical machines are required");
+      for (const field of ["hostId", "storeId", "machineId", "networkId"])
+        assert(machines.every((machine) => typeof machine[field] === "string" && machine[field].length > 0) &&
+          new Set(machines.map((machine) => machine[field])).size === 3, `Physical machines must have distinct ${field}`);
+      assert(machines.some((machine) => machine.mode === "httpsPoll" && machine.upgradeBlocked === true),
+        "Record an HTTPS-only physical machine");
+      for (const machine of machines) {
+        requireRun(runs, machine.runId, machine.hostId);
+        assert(artifacts.some((row) => row.hostId === machine.hostId && row.storeId === machine.storeId && row.buildId === machine.buildId),
+          "Every physical Run must identify the signed build and physical store");
+        assert(machine.inboundBlocked === true && machine.webRestartRequired === false && machine.adapterExecuted === true &&
+          modes.includes(machine.mode) &&
+          Number.isFinite(machine.rttMs) && machine.rttMs >= 0 && Number.isFinite(machine.dispatchMs) && machine.dispatchMs >= 0,
+        "Record the observed network boundary, unchanged Web process, adapter execution and timings per physical host");
+        requireNonEmpty(machine.operatorReceipt, "Every physical host must name its operator receipt");
+      }
+      break;
+    }
+  }
+}
+
+export async function validateStageDQualification(file, expectedRevision, expectedAttempt, expected = {}) {
+  assert(revision.test(expectedRevision), "The expected candidate revision must be supplied");
+  requireNonEmpty(expectedAttempt, "The expected qualification attempt must be supplied");
+  const encoded = await readFile(file);
+  const envelope = JSON.parse(encoded);
+  assert.equal(envelope.schemaVersion, 2, "Historical evidence must use the explicit archived v1 reader; current release requires scenario-specific evidence");
+  const { topology, verificationKey, operatorKey, repository, runId } = expected;
+  assert(topology === "productionProxy" || topology === "physical", "Supply the expected qualification topology");
+  assert.equal(envelope.topology, topology, "Qualification topology differs from the requested gate");
+  assert.equal(envelope.revision, expectedRevision, "Evidence belongs to another candidate");
+  assert.equal(envelope.attempt, expectedAttempt, "Evidence belongs to another qualification attempt");
+  assert.equal(envelope.cleanup, "passed", "Fixture teardown must be recorded");
+  if (topology === "productionProxy") {
+    assert(envelope.source?.kind === "local" || envelope.source?.kind === "hosted", "The production proxy source must be local or hosted");
+  }
+  if (envelope.source?.kind === "hosted" || repository || runId) {
+    requireNonEmpty(repository, "Supply the independently verified hosted repository");
+    requireNonEmpty(runId, "Supply the independently verified hosted run ID");
+    assert(envelope.source?.kind === "hosted" && envelope.source.repository === repository &&
+      envelope.source.runId === runId, "Evidence belongs to a different hosted workflow");
+  }
+  if (topology === "physical") {
+    requireNonEmpty(operatorKey, "Supply the trusted physical operator verification key");
+    const key = createPublicKey(await readFile(operatorKey));
+    const signature = await readFile(`${file}.sig`);
+    assert(envelope.source?.kind === "operator" && key.asymmetricKeyType === "ed25519" &&
+      verify(null, encoded, key, signature), "The physical evidence must be signed by its authorized operator");
+  }
+  requireNonEmpty(verificationKey, "Supply the pinned artifact verification key");
+  const directory = dirname(file);
+  const catalog = new Map();
+  assert(Array.isArray(envelope.archives) && envelope.archives.length >= 2, "Complete signed build artifacts are required");
+  for (const entry of envelope.archives) {
+    assert(supervisorArchiveName.test(entry.name) && sha256.test(entry.sha256), "Invalid signed artifact reference");
+    const archive = join(directory, "artifacts", entry.name);
+    assert.equal(await verifySupervisorArchive(archive, verificationKey), entry.sha256, "Artifact checksum mismatch");
+    const manifest = JSON.parse(execFileSync("tar", ["-xOzf", archive, "supervisor/release-manifest.json"], { encoding: "utf8", maxBuffer: 4_096 }));
+    assert(manifest.buildId === entry.buildId && !catalog.has(entry.buildId), "Artifact release manifest and build reference differ");
+    catalog.set(entry.buildId, { ...entry, manifest });
+  }
+  assert.equal(catalog.get(envelope.candidateBuildId)?.manifest.revision, expectedRevision, "The signed candidate artifact targets a different SHA");
+  const sourceLog = new Map();
+  assert(Array.isArray(envelope.transcripts), "List the observed scenario transcripts");
+  for (const item of envelope.transcripts) {
+    assert(reportName.test(item.name) && sha256.test(item.sha256) && !sourceLog.has(item.name), "Invalid transcript reference");
+    const path = join(directory, item.name);
+    const bytes = await readFile(path);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), item.sha256, "Transcript checksum mismatch");
+    sourceLog.set(item.name, { path, bytes });
+  }
+  const controls = await qualifyControlTranscripts(["wss-controls.log", "https-controls.log"].map((name) => {
+    assert(sourceLog.has(name), "Evidence is missing a required control transcript");
+    return sourceLog.get(name).path;
+  }));
+  assert(controls.buildId === envelope.candidateBuildId && controls.webBuildId === envelope.webBuildId, "Controls were measured on other builds");
+  const pairs = Object.entries(scenarios).flatMap(([id, expectedModes]) => expectedModes.map((mode) => `${id}/${mode}`));
+  if (topology === "physical") pairs.push("D-F/physical");
+  assert(Array.isArray(envelope.scenarios), "Scenario-specific reports are required");
+  assert.deepEqual(envelope.scenarios.map(({ id, mode }) => `${id}/${mode}`).sort(), pairs.sort(),
+    "Scenario reports must match the complete matrix");
+  for (const reference of envelope.scenarios) {
+    const bytes = await readFile(join(directory, reference.id, reference.mode, "report.json"));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), reference.sha256, "Scenario checksum mismatch");
+    const witness = JSON.parse(bytes);
+    assert(witness.id === reference.id && witness.mode === reference.mode && witness.revision === expectedRevision &&
+      witness.attempt === expectedAttempt && witness.topology === topology, "Scenario identity does not match this qualification");
+    assert(witness.outcome === "passed" && witness.productionWeb === true, "Scenario must complete on production Web");
+    const artifacts = witness.artifacts;
+    assert(Array.isArray(artifacts) && new Set(artifacts.map(({ hostId }) => hostId)).size >= minimumHosts[reference.id],
+      `${reference.id} has too few signed artifact hosts`);
+    for (const artifact of artifacts) {
+      requireNonEmpty(artifact.hostId, "Observed artifact host ID is required");
+      requireNonEmpty(artifact.storeId, "Observed artifact store ID is required");
+      assert(catalog.get(artifact.buildId)?.sha256 === artifact.sha256, "Scenario did not use the verified artifact bytes");
+    }
+    const transcript = sourceLog.get(witness.transcript);
+    assert(transcript, "The observed scenario transcript is required");
+    const marker = witness.id === "D-F" ? "stage-d-physical-operator" : "stage-d-production-web-two-replicas";
+    const observations = transcript.bytes.toString("utf8").split("\n").filter((line) =>
+      line.startsWith(`{"evidence":"${marker}"`));
+    assert.equal(observations.length, 1, "Transcript must contain one completed qualification observation");
+    const observed = JSON.parse(observations[0]);
+    assert.equal(observed.webBuildId, envelope.webBuildId, "Scenario was observed on another Web build");
+    assert.deepEqual(observed.artifacts, artifacts.map(({ hostId, storeId, buildId }) => ({ hostId, storeId, buildId })),
+      "Scenario build and host identities must come from the source observation");
+    assert.deepEqual(observed.qualification?.[`${witness.id}/${witness.mode}`], { runs: witness.runs, facts: witness.facts },
+      "Scenario report does not match its source observations");
+    proveScenario(witness, artifacts, controls, catalog);
+    if (witness.id === "D-F") {
+      const { machines } = witness.facts;
+      assert.equal(new Set(machines.map((machine) => machine.operatorReceipt)).size, 3,
+        "Each physical machine requires its own recorded operator observation");
+      for (const machine of machines) {
+        const attached = sourceLog.get(machine.operatorReceipt);
+        assert(attached, "Physical operator receipts must be attached");
+        const observations = attached.bytes.toString("utf8").split("\n").filter((line) =>
+          line.startsWith('{"evidence":"stage-d-physical-machine"'));
+        assert.equal(observations.length, 1, "Attach one completed physical machine observation per receipt");
+        const operator = JSON.parse(observations[0]);
+        assert(operator.revision === expectedRevision && operator.attempt === expectedAttempt,
+          "Physical machine observation belongs to a different qualification");
+        assert.deepEqual(operator.machine, machine, "Physical machine observation disagrees with the signed scenario");
+      }
+    }
+  }
+  return { topology, revision: expectedRevision, attempt: expectedAttempt, proxyControl: controls.control, source: envelope.source?.kind };
+}
+
 if (import.meta.main) {
-  const [, , path, candidate, attempt] = process.argv;
-  assert(path, "Usage: node scripts/stage-d-qualification.mjs EVIDENCE_JSON CANDIDATE_SHA ATTEMPT");
-  const report = path === "--proxy-controls"
-    ? await qualifyControlTranscripts(process.argv.slice(3))
-    : await validateStageDQualification(resolve(path), candidate, attempt);
+  const [, , command] = process.argv;
+  let report;
+  if (command === "--proxy-controls") report = await qualifyControlTranscripts(process.argv.slice(3));
+  else {
+    const { positionals: [path, candidate, attempt], values } = parseArgs({ allowPositionals: true, options: {
+      topology: { type: "string" }, "verification-key": { type: "string" }, "operator-key": { type: "string" },
+      repository: { type: "string" }, "run-id": { type: "string" }, "archived-v1": { type: "boolean" },
+    } });
+    assert(path && candidate && attempt, "Usage: node scripts/stage-d-qualification.mjs EVIDENCE_JSON CANDIDATE_SHA ATTEMPT --topology MODE --verification-key PATH");
+    report = values["archived-v1"] ? await validateArchivedStageDQualification(resolve(path), candidate, attempt)
+      : await validateStageDQualification(resolve(path), candidate, attempt, { topology: values.topology,
+        verificationKey: values["verification-key"], operatorKey: values["operator-key"], repository: values.repository, runId: values["run-id"] });
+  }
   process.stdout.write(JSON.stringify(report) + "\n");
 }

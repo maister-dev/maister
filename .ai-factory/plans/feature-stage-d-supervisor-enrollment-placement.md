@@ -518,11 +518,11 @@ The `--lose-https-acceptance` case drops the original `workspace.run` acceptance
 
 Run `pnpm --filter maister-web build` and `pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir "$STAGE_D_INSTALLED_RELEASE"`. Run `pnpm test:stage-d-evidence` to check the release evidence validator's refusal of missing cases, hosts, mismatched candidate or checksums and out-of-budget measurements. The validator consumes evidence and does not generate claims from its own fixtures.
 
-The production-proxy collector checks the checked-out revision, installed archive checksums and common Web build. With a verified predecessor lacking session checkpoints, add `--verify-downlevel-checkpoints` to exercise both admission and the live question across the narrower profile. The two builds in the mandatory artifact job are built from the same revision. That job exercises build identity and in-place upgrade, while the downlevel case uses a signed earlier artifact.
+The production-proxy collector verifies the checked-out revision, signed archives and common Web build. It always exercises checkpoint admission and an in-flight checkpoint across the signed narrower profile, then tests the signed incompatible protocol profile and a revoked credential. The two full builds in the artifact job are built from the same revision and exercise distinct build identity, systemd and OCI startup. Schema v2 binds the proxy scenarios to their own observed command receipts and Run results.
 
 The populated local rehearsal used signed direct build `a76965aa-1309-4eff-9ded-1730406e1f33`, signed outbound build `2abc4aad-f7c1-4bd3-8c38-d18215d14c37` and production Web build `80ENkWPnKM7OdvzufBTvN`. The conversion retained host `84ecca45-350c-4594-8759-11abe1cd5667`, store `86b102f9-784b-4e55-895c-18e78d2abd97`, stream `7172cd66-8793-43b1-975d-9fba6330c368` and acknowledged frontier 11. The retained diff had SHA-256 `69306573240f96d1b956287220295d4f9aeacb2e52263c7f15f10aa6cfc63fcd` after direct coexistence, conversion and coordinated Postgres/host-state restore. A stale frontier was refused. The old direct listener was closed. The restored connector retained the original host authority and its event frontier advanced. The intake fence refused new invitations while read access remained available. V1 passed 17 migration and upgrade tests, including predecessor fencing, and V4 passed 44 database integration cases. Reproduce with `smoke-stage-d-web-replicas.ts --third-host --convert-direct --direct-coexistence-release "$STAGE_D_PREVIOUS_RELEASE" --release-dir "$STAGE_D_CURRENT_RELEASE"`.
 
-The final local candidate was `16d05c06654f72a1d7e3d8680c5592b8415b7c95`, Web build `APpUK0ZpiG8TvVonOdEih` and signed supervisor build `e99e3627-a3c4-4dea-9631-57af373df2a4`. The `local-darwin-arm64-20261204.2` collector completed all six production-proxy transcripts with `--verify-downlevel-checkpoints`. The SHA-256 of `production-proxy-summary.json` is `e80b2707adf391621a7aac39f6baf38451c994514cc98ac4fef55f708242bf16`. The receipt records the signed archives, replay and prior checkpoint identities, and the six separately verified transcript checksums.
+The pre-review local candidate was `16d05c06654f72a1d7e3d8680c5592b8415b7c95`, Web build `APpUK0ZpiG8TvVonOdEih` and signed supervisor build `e99e3627-a3c4-4dea-9631-57af373df2a4`. The archived `local-darwin-arm64-20261204.2` collector completed six production-proxy transcripts. The SHA-256 of `production-proxy-summary.json` is `e80b2707adf391621a7aac39f6baf38451c994514cc98ac4fef55f708242bf16`. The receipt records the signed archives, replay and prior checkpoint identities, and six transcript checksums. The [fix plan](../FIX_PLAN.md) tracks the reviewed schema v2 qualification.
 
 An HTTPS-only supervisor accepted Run `1241c347-2413-4850-ac15-31c1bd2c99bc` from an existing queue. Conversion and restore retained the diff SHA-256 above and acknowledged frontier 11. The older compatible build left a checkpoint-dependent Run queued until the same host upgraded. The live fallback test recovered checkpoint `3fee5c2c-c763-4f6f-af44-c1bc580d29c2` under its original assignment, accepted one human answer and returned that Run's diff. The reverse handover recovered the original Run over WSS after the proxy lost both HTTPS acceptance replies.
 
@@ -649,14 +649,26 @@ pnpm --filter maister-web exec playwright test --project=authed --list e2e/admin
 node --test scripts/stage-d-qualification.test.mjs
 ```
 
-**Production proxy and physical evidence.** Install the signed candidate and a
-distinct supervisor build, then build Web from the checkout. The production
-runner provisions disposable PostgreSQL and Web processes and records completed
-browser and transport transcripts. The physical evidence validator consumes
-reports from the separate operator-run network topology. Its inputs and the
-required receipts are described in [deployment](../../docs/deployment.md#qualify-the-outbound-path).
+**Production proxy and physical evidence.** Install the signed candidate,
+the distinct direct predecessor and the two signed qualification builds.
+The narrow build uses `--qualification-profile without-checkpoint` and the
+protocol-refusal build uses `--qualification-profile unsupported-wire`. Use
+an explicit release and revision for each profile. Put all four archives and
+their detached checksum sidecars in the archive directory. Build Web from
+the candidate checkout. The runner provisions disposable PostgreSQL and Web
+processes and emits validated schema v2 browser and transport evidence. The
+separate physical qualification uses operator-signed records from real
+networks. See the [deployment guide](../../docs/deployment.md#qualify-the-outbound-path).
 
 ```sh
-pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts --fixture production-proxy --evidence-dir "$STAGE_D_EVIDENCE" --release-dir "$STAGE_D_CURRENT_RELEASE" --previous-release-dir "$STAGE_D_PREVIOUS_RELEASE" --candidate-sha "$CANDIDATE_SHA" --attempt "$QUALIFICATION_ATTEMPT"
-node scripts/stage-d-qualification.mjs "$STAGE_D_PHYSICAL_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT"
+pnpm --filter maister-web build
+pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts \
+  --fixture production-proxy --evidence-dir "$STAGE_D_EVIDENCE" --release-dir "$STAGE_D_CURRENT_RELEASE" \
+  --previous-release-dir "$STAGE_D_PREVIOUS_RELEASE" --narrow-release-dir "$STAGE_D_NARROW_RELEASE" \
+  --incompatible-release-dir "$STAGE_D_INCOMPATIBLE_RELEASE" --archives-dir "$STAGE_D_ARCHIVES" \
+  --verification-key "$RELEASE_VERIFICATION_KEY" --candidate-sha "$CANDIDATE_SHA" --attempt "$QUALIFICATION_ATTEMPT"
+node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
+  --topology productionProxy --verification-key "$RELEASE_VERIFICATION_KEY"
+node scripts/stage-d-qualification.mjs "$STAGE_D_PHYSICAL_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
+  --topology physical --verification-key "$RELEASE_VERIFICATION_KEY" --operator-key "$OPERATOR_VERIFICATION_KEY"
 ```

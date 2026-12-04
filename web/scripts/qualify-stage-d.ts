@@ -1,80 +1,94 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { qualifyControlTranscripts } from "../../scripts/stage-d-qualification.mjs";
+import { validateStageDQualification } from "../../scripts/stage-d-qualification.mjs";
+import { supervisorArchiveName, verifySupervisorArchive } from "../../runtime/supervisor-release-verification.mjs";
 import { readInstalledHostArtifact } from "./stage-d-installed-run";
+import type { StageDRunProof } from "./stage-d-run-proof";
 
-type Report = Readonly<{
-  evidence: string;
+type CaseProof = Readonly<{ runs: StageDRunProof[]; facts: object }>;
+type Artifact = Readonly<{ hostId: string; storeId: string; buildId: string }>;
+type Transcript = Readonly<{
   artifactBuild: string;
   webBuildId: string;
-  controlledWorkloadSocket: boolean;
-  tls: boolean;
-  crossReplicaDiagnostics: boolean;
-  proxyRejectedUpgrade: boolean;
-  runId?: string;
-  polledRunId?: string;
-  occupiedPeers?: { id: string; execution_host_id: string }[];
-  httpsEnrollment?: { hostId: string; requestId: string; runId: string; mode: "httpsPoll" };
-  releasedSlotRunId?: string;
-  partitionRecoveryMode?: string;
-  directConversion?: { rollbackFence: boolean; restored: boolean; diffSha256: string };
-  upgradedHost?: { beforeBuild: string; afterBuild: string };
-  answeredQuestion?: { runId: string; questionId: string };
-  retainedCheckpoint?: { commandId: string; assignmentId: string };
-  lostAcceptanceRecoveryMode?: string;
-  runnerAccessRestored?: boolean;
+  artifacts: Artifact[];
+  qualification: Readonly<Record<string, CaseProof>>;
 }>;
 
 const { values } = parseArgs({
   options: {
-    fixture: { type: "string" }, "evidence-dir": { type: "string" },
-    "release-dir": { type: "string" }, "previous-release-dir": { type: "string" },
+    fixture: { type: "string" }, "evidence-dir": { type: "string" }, "archives-dir": { type: "string" },
+    "verification-key": { type: "string" }, "release-dir": { type: "string" }, "previous-release-dir": { type: "string" },
+    "narrow-release-dir": { type: "string" }, "incompatible-release-dir": { type: "string" },
     "candidate-sha": { type: "string" }, attempt: { type: "string" },
-    "verify-downlevel-checkpoints": { type: "boolean" },
   },
 });
-const releaseDirectory = values["release-dir"] ?? process.env.MAISTER_STAGE_D_CURRENT_RELEASE;
+const releaseInput = values["release-dir"] ?? process.env.MAISTER_STAGE_D_CURRENT_RELEASE;
 const previousDirectory = values["previous-release-dir"] ?? process.env.MAISTER_STAGE_D_PREVIOUS_RELEASE;
+const narrowDirectory = values["narrow-release-dir"] ?? process.env.MAISTER_STAGE_D_NARROW_RELEASE;
+const incompatibleDirectory = values["incompatible-release-dir"] ?? process.env.MAISTER_STAGE_D_INCOMPATIBLE_RELEASE;
+const keyInput = values["verification-key"] ?? process.env.MAISTER_STAGE_D_VERIFICATION_KEY;
+const archivesInput = values["archives-dir"] ?? process.env.MAISTER_STAGE_D_ARCHIVES;
 const revision = values["candidate-sha"] ?? process.env.GITHUB_SHA;
-const attempt = values.attempt ?? (process.env.GITHUB_RUN_ID && `${process.env.GITHUB_RUN_ID}.${process.env.GITHUB_RUN_ATTEMPT}`);
-assert(values.fixture === "production-proxy" && values["evidence-dir"] && releaseDirectory && previousDirectory &&
-  revision && /^[a-f0-9]{40}$/u.test(revision) && attempt,
-  "Provide --fixture production-proxy, --evidence-dir, both installed releases, the candidate SHA and attempt");
+const runId = process.env.GITHUB_RUN_ID;
+const repository = process.env.GITHUB_REPOSITORY;
+const attempt = values.attempt ?? (runId && process.env.GITHUB_RUN_ATTEMPT && `${runId}.${process.env.GITHUB_RUN_ATTEMPT}`);
+assert(values.fixture === "production-proxy" && values["evidence-dir"] && releaseInput && previousDirectory && narrowDirectory &&
+  incompatibleDirectory && keyInput && archivesInput && revision && /^[a-f0-9]{40}$/u.test(revision) && attempt,
+  "Supply the production-proxy fixture, evidence and archive directories, verification key, four installed releases, candidate SHA and attempt");
 
+const releaseDirectory = resolve(releaseInput);
+const verificationKey = resolve(keyInput);
+const archivesDirectory = resolve(archivesInput);
 const evidenceDir = resolve(values["evidence-dir"]);
+const artifactEvidenceDirectory = join(evidenceDir, "artifacts");
 assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), revision,
   "Qualify the checked-out candidate revision");
-await mkdir(evidenceDir, { recursive: true });
+await mkdir(artifactEvidenceDirectory, { recursive: true });
+await copyFile(verificationKey, join(evidenceDir, "release-verification.pem"));
+const names = (await readdir(archivesDirectory)).filter((name) => supervisorArchiveName.test(name));
+const digest = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
 async function installedRelease(directory: string) {
   const path = resolve(directory);
   const [artifact, checksum] = await Promise.all([
     readInstalledHostArtifact(path), readFile(join(path, "archive.sha256"), "utf8"),
   ]);
-  const archiveSha256 = checksum.trim();
-  assert(/^[a-f0-9]{64}$/u.test(archiveSha256), "Expected the verified archive checksum from installation");
-  return { ...artifact.manifest, archiveSha256 };
+  const name = names.find((entry) => entry.endsWith(`-${artifact.manifest.buildId}.tar.gz`));
+  assert(name, `Installed build ${artifact.manifest.buildId} requires its signed archive`);
+  const archive = join(archivesDirectory, name);
+  const sha256 = await verifySupervisorArchive(archive, verificationKey);
+  assert.equal(sha256, checksum.trim());
+  await Promise.all(["", ".sha256", ".sha256.sig"].map((suffix) =>
+    copyFile(archive + suffix, join(artifactEvidenceDirectory, name + suffix))));
+  return { ...artifact.manifest, name, sha256 };
 }
 
-const [candidate, previous] = await Promise.all([installedRelease(releaseDirectory), installedRelease(previousDirectory)]);
-assert.equal(candidate.revision, revision, "The candidate artifact must name the requested source revision");
-assert.notEqual(candidate.buildId, previous.buildId);
+const [candidate, previous, narrow, incompatible] = await Promise.all(
+  [releaseDirectory, previousDirectory, narrowDirectory, incompatibleDirectory].map(installedRelease),
+);
+assert.equal(candidate.revision, revision);
+assert.match(narrow.release, /-qualification\.without-checkpoint\./u);
+assert.match(incompatible.release, /-qualification\.unsupported-wire\./u);
+const builds = new Map([candidate, previous, narrow, incompatible].map((build) => [build.buildId, build]));
+assert.equal(builds.size, 4, "Qualification requires four distinguishable signed builds");
 const webBuildId = (await readFile(".next/BUILD_ID", "utf8")).trim();
-const paths: { name: string; sha256: string }[] = [];
+const transcripts: { name: string; sha256: string }[] = [];
+const scenarios: { id: string; mode: string; sha256: string }[] = [];
 
-async function run(name: string, args: readonly string[]): Promise<Report> {
-  const path = join(evidenceDir, `${name}.log`);
+async function run(name: string, args: readonly string[], cases: readonly string[] = []): Promise<void> {
+  const transcript = `${name}.log`;
+  const path = join(evidenceDir, transcript);
   const log = await open(path, "wx", 0o600);
   try {
     await new Promise<void>((done, fail) => {
       const child = spawn(process.execPath, [
         "--import", "tsx", "--import", "./scripts/_register-shim.mjs",
-        "./scripts/smoke-stage-d-web-replicas.ts", "--release-dir", resolve(releaseDirectory!), ...args,
+        "./scripts/smoke-stage-d-web-replicas.ts", "--release-dir", releaseDirectory, ...args,
       ], { stdio: ["ignore", log.fd, log.fd] });
       child.once("error", fail);
       child.once("close", (code, signal) => {
@@ -89,38 +103,48 @@ async function run(name: string, args: readonly string[]): Promise<Report> {
   const receipts = bytes.toString("utf8").split("\n").filter((line) =>
     line.startsWith('{"evidence":"stage-d-production-web-two-replicas"'));
   assert.equal(receipts.length, 1, `${name} needs one completed fixture`);
-  const report: Report = JSON.parse(receipts[0]);
+  const report: Transcript = JSON.parse(receipts[0]);
   assert.equal(report.artifactBuild, candidate.buildId);
   assert.equal(report.webBuildId, webBuildId);
-  assert(report.tls && report.crossReplicaDiagnostics && report.proxyRejectedUpgrade && report.controlledWorkloadSocket === false);
-  assert(report.runId && report.polledRunId);
-  paths.push({ name, sha256: createHash("sha256").update(bytes).digest("hex") });
-  return report;
+  transcripts.push({ name: transcript, sha256: digest(bytes) });
+  for (const entry of cases) {
+    const [id, mode] = entry.split("/");
+    const proof = report.qualification[entry];
+    assert(proof, `${name} finished without observing ${entry}`);
+    const artifacts = report.artifacts.map((observation) => {
+      const build = builds.get(observation.buildId);
+      assert(build, `${entry} observed unknown build ${observation.buildId}`);
+      return { ...observation, sha256: build.sha256 };
+    });
+    const target = join(evidenceDir, id, mode);
+    const encoded = Buffer.from(JSON.stringify({ id, mode, revision, attempt, topology: "productionProxy", outcome: "passed",
+      productionWeb: true, artifacts, transcript, ...proof }, null, 2) + "\n");
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, "report.json"), encoded, { flag: "wx", mode: 0o600 });
+    scenarios.push({ id, mode, sha256: digest(encoded) });
+  }
+  console.log(`Verified fixture ${name}`);
 }
 
-const mixed = await run("mixed-and-converted", ["--third-host", "--direct-coexistence-release", previousDirectory, "--convert-direct"]);
-assert.equal(new Set(mixed.occupiedPeers?.map((peer) => peer.execution_host_id)).size, 2);
-assert(mixed.httpsEnrollment && mixed.occupiedPeers?.some((peer) =>
-  peer.id === mixed.httpsEnrollment?.runId && peer.execution_host_id === mixed.httpsEnrollment.hostId));
-assert(mixed.releasedSlotRunId && mixed.directConversion?.rollbackFence && mixed.directConversion.restored &&
-  mixed.partitionRecoveryMode === "httpsPoll");
-const verifyDownlevel = values["verify-downlevel-checkpoints"] === true;
-const upgraded = await run("same-store-upgrade", ["--third-host", "--previous-release-dir", previousDirectory,
-  ...(verifyDownlevel ? ["--verify-checkpoint-placement"] : [])]);
-assert.equal(upgraded.upgradedHost?.beforeBuild, previous.buildId);
-assert.equal(upgraded.upgradedHost?.afterBuild, candidate.buildId);
-assert.equal(upgraded.partitionRecoveryMode, "wss");
-const question = await run("https-question", ["--lose-https-acceptance", "--workload-question", "--runner-access-transition",
-  ...(verifyDownlevel ? ["--narrow-profile-release-dir", previousDirectory] : [])]);
-assert(question.answeredQuestion && question.runnerAccessRestored && question.lostAcceptanceRecoveryMode === "httpsPoll");
-if (verifyDownlevel) assert(question.retainedCheckpoint, "A downlevel run must recover the original checkpoint");
-const replay = await run("https-to-wss-replay", ["--lose-https-acceptance", "--recover-https-acceptance-over-wss"]);
-assert.equal(replay.lostAcceptanceRecoveryMode, "wss");
+await run("mixed-and-converted", ["--third-host", "--direct-coexistence-release", resolve(previousDirectory), "--convert-direct"], ["D-A/wss"]);
+await run("https-only-third", ["--third-host", "--third-host-https-only"], ["D-A/httpsPoll", "D-E/httpsPoll"]);
+await run("concurrent-placement", ["--third-host", "--concurrent-host-admission"], ["D-B/mixed"]);
+await run("wss-to-https-replay", ["--workload-question", "--lost-question-reply", "wssToHttps"], ["D-C/wssToHttps"]);
+await run("https-to-wss-replay", ["--workload-question", "--lost-question-reply", "httpsToWss"], ["D-C/httpsToWss"]);
+await run("compatibility", ["--third-host", "--previous-release-dir", resolve(narrowDirectory), "--verify-checkpoint-placement",
+  "--workload-question", "--narrow-profile-release-dir", resolve(narrowDirectory),
+  "--incompatible-release-dir", resolve(incompatibleDirectory)], ["D-D/mixed"]);
 await run("wss-controls", ["--control-samples", "50", "--control-mode", "wss"]);
 await run("https-controls", ["--control-samples", "50", "--control-mode", "httpsPoll"]);
-const control = await qualifyControlTranscripts([join(evidenceDir, "wss-controls.log"), join(evidenceDir, "https-controls.log")]);
-const summary = { revision, attempt, topology: "productionProxy", webBuildId,
-  candidate, previous, downlevelRecoveredCheckpoint: question.retainedCheckpoint,
-  controls: control.control, controlLoad: control.load, transcripts: paths };
+
+const source = process.env.GITHUB_ACTIONS === "true" ? { kind: "hosted", repository, runId } : { kind: "local" };
+const archives = [...builds.values()].map(({ name, sha256, buildId }) => ({ name, sha256, buildId }));
+const evidence = { schemaVersion: 2, revision, attempt, topology: "productionProxy", cleanup: "passed",
+  webBuildId, candidateBuildId: candidate.buildId, source, archives, transcripts, scenarios };
+const evidencePath = join(evidenceDir, "evidence.json");
+await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+const summary = await validateStageDQualification(evidencePath, revision, attempt, {
+  topology: "productionProxy", verificationKey, ...(source.kind === "hosted" ? { repository, runId } : {}),
+});
 await writeFile(join(evidenceDir, "production-proxy-summary.json"), JSON.stringify(summary, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 console.log(JSON.stringify(summary));

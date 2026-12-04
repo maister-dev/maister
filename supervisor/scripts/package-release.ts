@@ -26,12 +26,17 @@ const { values } = parseArgs({
     revision: { type: "string" },
     "output-dir": { type: "string" },
     "signing-key-file": { type: "string" },
+    "qualification-profile": { type: "string" },
     offline: { type: "boolean", default: false },
   },
 });
 
 const output = values["output-dir"];
 const signingKeyFile = values["signing-key-file"];
+const qualificationProfile = values["qualification-profile"];
+if (qualificationProfile !== undefined &&
+  (values.tag !== undefined || !["without-checkpoint", "unsupported-wire"].includes(qualificationProfile)))
+  throw new Error("Qualification profiles are available only for explicit qualification release and revision builds");
 if (!output || !signingKeyFile) {
   throw new Error("Pass --output-dir and --signing-key-file");
 }
@@ -50,6 +55,8 @@ if (!release || !revision) {
     "Pass a reviewed --tag for a release or --release and --revision for a qualification build",
   );
 }
+if (qualificationProfile && !release.includes(`-qualification.${qualificationProfile}.`))
+  throw new Error("The signed qualification release must identify its compiled profile");
 
 const root = await mkdtemp(join(tmpdir(), "maister-supervisor-package-"));
 const supervisorDir = join(root, "supervisor");
@@ -104,6 +111,8 @@ try {
     const externals = Object.keys(sourceManifest.dependencies).map(
       (name) => `--external:${name}`,
     );
+    const profile = packageName === "supervisor" && qualificationProfile
+      ? [`--define:__MAISTER_QUALIFICATION_PROFILE__=${JSON.stringify(qualificationProfile)}`] : [];
     pnpm(
       "--filter",
       "@maister/mcp",
@@ -113,6 +122,7 @@ try {
       "--bundle",
       "--platform=node",
       "--format=esm",
+      ...profile,
       ...externals,
       `--outfile=${join(deployedDir, "dist/main.js")}`,
     );

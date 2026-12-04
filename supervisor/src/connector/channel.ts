@@ -36,11 +36,9 @@ import {
   EXECUTION_HOST_SESSION_OFFER_TTL_MS,
   executionHostModes,
   helloOfferDigest,
-  SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../runtime/execution-host-hello";
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
-  executionHostWssOperations,
   HTTPS_POLL_LEDGER_CAPABILITY,
   HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../runtime/execution-host-control";
@@ -51,6 +49,7 @@ import {
 import { executionHostPollReadOperations } from "../../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { readInstalledSupervisorRelease } from "../release-manifest";
+import { artifactExecutionOperations, artifactWireVersions } from "../artifact-execution-profile";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../runtime/execution-host-slot-claims";
 
 import {
@@ -700,13 +699,13 @@ export async function runConnectorChannel(): Promise<void> {
         ))
           throw new ConnectorRequestError(409, "workload_store_conflict", "workload profile");
         const supportedWireVersions = profile
-          ? SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS.filter((version) => profile.supportedWireVersions.includes(version))
-          : SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS;
+          ? artifactWireVersions.filter((version) => profile.supportedWireVersions.includes(version))
+          : artifactWireVersions;
         if (!supportedWireVersions.length)
           throw new ConnectorRequestError(426, "workload_profile_incompatible", "workload profile");
         const capabilities = profile
           ? [
-              ...executionHostWssOperations.filter((operation) => profile.operations.includes(operation)),
+              ...artifactExecutionOperations.filter((operation) => profile.operations.includes(operation)),
               ...(profile.operations.includes(facadeHttpsProbeCapability) ? [facadeHttpsProbeCapability] : []),
               HTTPS_POLL_LEDGER_CAPABILITY,
               HTTPS_POLL_EVENTS_CAPABILITY,
