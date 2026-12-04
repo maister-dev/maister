@@ -88,7 +88,25 @@ export async function queueSharedMediaLocation(tx: Db, publication: Publication,
     priorProfileId: publication.storageProfile, fingerprint: profile.fingerprint,
     objectId: publication.objectId, generation: publication.generation, sha256: publication.sha256,
     sizeBytes: Number(publication.sizeBytes), state: "queued",
-  }).onConflictDoNothing().returning();
+  }).onConflictDoUpdate({
+    target: [mediaSharedLocations.publicationId, mediaSharedLocations.profileId],
+    set: {
+      livePublicationId: publication.id,
+      priorProfileId: publication.storageProfile,
+      fingerprint: profile.fingerprint,
+      versionId: null,
+      state: "queued",
+      nextAttemptAt: sql`clock_timestamp()`,
+      updatedAt: sql`clock_timestamp()`,
+    },
+    setWhere: and(
+      eq(mediaSharedLocations.state, "retired"),
+      eq(mediaSharedLocations.objectId, publication.objectId),
+      eq(mediaSharedLocations.generation, publication.generation),
+      eq(mediaSharedLocations.sha256, publication.sha256),
+      eq(mediaSharedLocations.sizeBytes, Number(publication.sizeBytes)),
+    ),
+  }).returning();
   if (!row) {
     const [existing] = await tx.select().from(mediaSharedLocations)
       .where(and(eq(mediaSharedLocations.publicationId, publication.id), eq(mediaSharedLocations.profileId, profileId)));
@@ -428,7 +446,7 @@ export async function openSharedMediaContent(
   }
   const selected = bytes.subarray(start, end + 1);
   return {
-    body: new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(selected)); controller.close(); } }),
+    body: new ReadableStream({ start(controller) { controller.enqueue(selected); controller.close(); } }),
     contentLength: length, contentRange: range ? `bytes ${start}-${end}/${location.sizeBytes}` : null,
     contentDigest: objectDigest(createHash("sha256").update(selected).digest("hex")),
     reprDigest: objectDigest(location.sha256), etag: objectEtag(location.generation, location.sha256),

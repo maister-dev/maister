@@ -26,7 +26,7 @@ import { projectCanonicalRuntimeObjects } from "../events/runtime-object-project
 import { bindMediaPublicationSeal, reserveMediaPublication } from "../media-publication-evidence";
 import { ensureAdditionalExecutionHost, ensureLocalExecutionHost, resetRegistrarStateForTests } from "../registrar";
 import { primeResolverForTests, resetResolverForTests } from "../resolver";
-import { publishRuntimeObject, readRuntimeObjectContent } from "../runtime-objects";
+import { openRuntimeObjectContent, publishRuntimeObject, readRuntimeObjectContent } from "../runtime-objects";
 import { queueSharedMediaMove, reconcileSharedMediaLocations } from "../shared-media-locations";
 
 const endpoint = process.env.MAISTER_R3_S3_QUALIFICATION_URL;
@@ -93,7 +93,7 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
           Action: ["s3:GetBucketVersioning"], Resource: resource },
         { Effect: "Allow", Principal: { AWS: roles.managerWriter.accessKeyId },
           Action: ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:AbortMultipartUpload"],
-          Resource: [`${resource}/replacement/*`, `${resource}/degraded/*`] },
+          Resource: objects },
         { Effect: "Allow", Principal: { AWS: roles.reader.accessKeyId },
           Action: ["s3:GetObject", "s3:GetObjectVersion"], Resource: objects },
         { Effect: "Allow", Principal: { AWS: roles.reader.accessKeyId },
@@ -287,6 +287,43 @@ it("IT-MP-05 IT-MP-06 IT-MP-07 IT-MP-08 reads a reconciled and migrated version 
     });
     expect(Buffer.from((await readRuntimeObjectContent({ db, runId, objectId: publication.reservedObjectId })).content.bytes)).toEqual(bytes);
     expect(next.host.id).not.toBe(registered.host.id);
+    const selected = { db, runId, objectId: publication.reservedObjectId };
+    const sends = vi.spyOn(S3Client.prototype, "send");
+    const active: ReadableStream<Uint8Array>[] = [];
+    try {
+      for (let index = 0; index < 2; index++) {
+        const read = await openRuntimeObjectContent(selected);
+        active.push(read.content.body);
+      }
+      const providerReads = () => sends.mock.calls.filter(([command]) => command instanceof GetObjectCommand).length;
+      const before = providerReads();
+      await expect(openRuntimeObjectContent(selected)).rejects.toMatchObject({
+        details: { reason: "command_in_progress" },
+      });
+      expect.soft(providerReads()).toBe(before);
+    } finally {
+      await Promise.all(active.map((body) => body.cancel()));
+      sends.mockRestore();
+    }
+    expect(Buffer.from((await readRuntimeObjectContent(selected)).content.bytes)).toEqual(bytes);
+
+    // Return to a retired profile whose provider key has no competing version.
+    await queueSharedMediaMove(db, queuedSibling.id, "replacement");
+    await reconcileSharedMediaLocations(db);
+    const siblingOriginal = and(eq(mediaSharedLocations.publicationId, queuedSibling.id),
+      eq(mediaSharedLocations.profileId, "retained"));
+    await db.update(mediaSharedLocations).set({ nextAttemptAt: new Date(0) }).where(siblingOriginal);
+    await reconcileSharedMediaLocations(db);
+    expect(await db.query.mediaSharedLocations.findFirst({ where: siblingOriginal })).toMatchObject({ state: "retired" });
+    await queueSharedMediaMove(db, queuedSibling.id, "retained");
+    await reconcileSharedMediaLocations(db);
+    const returned = await db.query.mediaSharedLocations.findFirst({ where: siblingOriginal });
+    expect(returned).toMatchObject({ state: "available", sha256 });
+    expect(returned?.versionId).not.toBe(sibling.versionId);
+    expect(Buffer.from((await readRuntimeObjectContent({
+      db, runId, objectId: queuedSibling.reservedObjectId,
+    })).content.bytes)).toEqual(bytes);
+
     const recipientRunId = await seedRun(database.db, { projectId: project.id });
     const recipient = await selectedRun(db, next.host, recipientRunId);
     const delivered = await publishRuntimeObject({ client: recipient, objectId: randomUUID(),

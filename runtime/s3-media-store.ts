@@ -98,7 +98,6 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
     if (!body) throw new SharedMediaError("shared_media_unavailable");
     const hash = createHash("sha256");
     let length = 0;
-    const chunks: Buffer[] = [];
     const reader = body.transformToWebStream().getReader();
     const stop = () => { void reader.cancel(deadline.reason).catch(() => undefined); };
     deadline.addEventListener("abort", stop, { once: true });
@@ -106,18 +105,20 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
       deadline.throwIfAborted();
       if (result.VersionId !== receipt.versionId || result.ContentLength !== receipt.sizeBytes)
         throw new SharedMediaError("shared_media_integrity");
+      const bytes = Buffer.allocUnsafe(receipt.sizeBytes);
       for (;;) {
         const chunk = await reader.read();
         deadline.throwIfAborted();
         if (chunk.done) break;
-        length += chunk.value.byteLength;
-        if (length > receipt.sizeBytes) throw new SharedMediaError("shared_media_integrity");
-        chunks.push(Buffer.from(chunk.value));
+        const end = length + chunk.value.byteLength;
+        if (end > bytes.length) throw new SharedMediaError("shared_media_integrity");
+        bytes.set(chunk.value, length);
         hash.update(chunk.value);
+        length = end;
       }
       if (length !== receipt.sizeBytes || hash.digest("hex") !== receipt.sha256)
         throw new SharedMediaError("shared_media_integrity");
-      return Buffer.concat(chunks, length);
+      return bytes;
     } finally {
       deadline.removeEventListener("abort", stop);
       await reader.cancel();

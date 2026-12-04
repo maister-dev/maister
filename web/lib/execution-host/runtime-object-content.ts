@@ -28,9 +28,22 @@ export async function openRuntimeObjectContent(input: {
 }): Promise<RuntimeObjectContentStream> {
   const { transport, objectId, context, signal } = input;
 
+  return retryBusyRuntimeObjectRead(
+    () => transport.openRuntimeObjectContent(objectId, { signal }),
+    { ...context, objectId },
+    signal,
+  );
+}
+
+export async function retryBusyRuntimeObjectRead<T>(
+  read: () => Promise<T>,
+  context: { objectId: string } & ({ eventId: string } | { commandId: string } | { runId: string }),
+  signal: AbortSignal,
+): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await transport.openRuntimeObjectContent(objectId, { signal });
+      signal.throwIfAborted();
+      return await read();
     } catch (error) {
       if (
         signal.aborted ||
@@ -41,7 +54,6 @@ export async function openRuntimeObjectContent(input: {
       log.warn(
         {
           ...context,
-          objectId,
           attempt,
           reason: "command_in_progress",
           exhausted: attempt >= OBJECT_CONTENT_READ_ATTEMPTS,
@@ -56,7 +68,6 @@ export async function openRuntimeObjectContent(input: {
             cause: error,
             details: {
               ...context,
-              objectId,
               reason: "runtime_object_read_busy",
               attempts: attempt,
               causeCode: error.code,

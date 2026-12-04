@@ -1315,10 +1315,10 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "D5 bounded HTTP response verification in manager-owned anonymous temporary files; no host locator or caller-selected path",
       [
         ["release", "node:fs/promises.rm", "remove"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.mkdtemp", "write"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.open", "open"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.unlink", "remove"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.rm", "remove"],
+        ["verifyAdmittedResponse", "node:fs/promises.mkdtemp", "write"],
+        ["verifyAdmittedResponse", "node:fs/promises.open", "open"],
+        ["verifyAdmittedResponse", "node:fs/promises.unlink", "remove"],
+        ["verifyAdmittedResponse", "node:fs/promises.rm", "remove"],
       ],
     ),
     ...classified(
@@ -3655,7 +3655,11 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers(
     "lib/execution-host/runtime-object-response.ts",
     "manager-response-spool",
-    [["verifyRuntimeObjectResponse", false]],
+    [
+      ["openQueuedRuntimeObjectResponse", false],
+      ["openVerifiedRuntimeObjectResponse", false],
+      ["verifyRuntimeObjectResponse", false],
+    ],
   ),
   ...wrappers(
     "app/api/admin/agents/[agentId]/route.ts",

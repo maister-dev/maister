@@ -2,13 +2,118 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { resolve } from "node:path";
 
+import SwaggerParser from "@apidevtools/swagger-parser";
 import { chromium } from "@playwright/test";
 import { expect, it, onTestFinished } from "vitest";
 
-import { InvalidRecording, validateRecording } from "../../../../runtime/recording-media";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import {
+  InvalidRecording,
+  validateRecording,
+} from "../../../../runtime/recording-media";
 import { recordingRepresentation } from "../recording-representation";
+
+import { mkdtempReal } from "@/test-support/worktree-test-root";
+
+const webRepresentations = [
+  "/api/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
+  "/api/librarian/cards/{cardId}/attachments/{attachmentId}/representations/{kind}",
+  "/api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}/representations/{kind}",
+  "/api/runs/{runId}/artifacts/{artifactId}/representation",
+  "/api/runs/{runId}/changes/media",
+];
+
+type DocumentedParameter = { in: string; name: string };
+type DocumentedRepresentation = {
+  parameters?: DocumentedParameter[];
+  get: {
+    parameters?: DocumentedParameter[];
+    responses: Record<
+      string,
+      {
+        headers?: Record<string, unknown>;
+        content?: Record<string, { schema: { type: string; format: string } }>;
+      }
+    >;
+  };
+};
+
+async function assertRecordingContracts(responseSet: {
+  full: Response;
+  suffix: Response;
+  refused: Response;
+}): Promise<void> {
+  const responseVariants = [
+    responseSet.full,
+    responseSet.suffix,
+    responseSet.refused,
+  ];
+  const recordingHeaders = [
+    "accept-ranges",
+    "etag",
+    "repr-digest",
+    "content-length",
+    "content-range",
+    "content-digest",
+    "content-disposition",
+  ];
+  const documents = [
+    { file: "web.openapi.yaml", paths: webRepresentations },
+    {
+      file: "external/operations.openapi.yaml",
+      paths: [
+        "/api/v1/ext/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
+      ],
+    },
+  ];
+
+  for (const { file, paths } of documents) {
+    const api = await SwaggerParser.dereference(resolve("../docs/api", file));
+    const documented = api.paths as unknown as Record<
+      string,
+      DocumentedRepresentation
+    >;
+
+    for (const path of paths) {
+      const operation = documented[path];
+      const parameters = [
+        ...(operation.parameters ?? []),
+        ...(operation.get.parameters ?? []),
+      ];
+
+      expect(parameters, path).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "Range", in: "header" }),
+          expect.objectContaining({ name: "If-Range", in: "header" }),
+        ]),
+      );
+      for (const response of responseVariants) {
+        const contract = operation.get.responses[String(response.status)];
+
+        expect(contract, `${path} HTTP ${response.status}`).toBeDefined();
+        const headerNames = Object.keys(contract.headers ?? {}).map((name) =>
+          name.toLowerCase(),
+        );
+
+        for (const name of recordingHeaders) {
+          if (response.headers.has(name))
+            expect(headerNames, `${path} HTTP ${response.status}`).toContain(
+              name,
+            );
+        }
+        if (response.status === 416) continue;
+        const binary = { schema: { type: "string", format: "binary" } };
+
+        expect(response.headers.get("content-type")).toBe("video/webm");
+        expect(contract.content, path).toMatchObject({
+          "video/webm": binary,
+          "video/mp4": binary,
+        });
+      }
+    }
+  }
+}
 
 it("E2E-MRV-07 E2E-MRV-08 validates a finalized Playwright recording and plays and seeks in Chromium", async () => {
   const directory = await mkdtempReal("r3-recordings-");
@@ -40,9 +145,17 @@ it("E2E-MRV-07 E2E-MRV-08 validates a finalized Playwright recording and plays a
     }
     intervals.push(incoming.headers.range);
     const headers = new Headers();
+
     if (incoming.headers.range) headers.set("Range", incoming.headers.range);
-    const response = recordingRepresentation(new Request("http://localhost/recording.webm", { headers }),
-      bytes, "video/webm", { generation: 1, sha256 });
+    const ifRange = incoming.headers["if-range"];
+    if (typeof ifRange === "string") headers.set("If-Range", ifRange);
+    const response = recordingRepresentation(
+      new Request("http://localhost/recording.webm", { headers }),
+      bytes,
+      "video/webm",
+      { generation: 1, sha256 },
+    );
+
     outgoing.writeHead(response.status, Object.fromEntries(response.headers));
     outgoing.end(Buffer.from(await response.arrayBuffer()));
   });
@@ -71,10 +184,34 @@ it("E2E-MRV-07 E2E-MRV-08 validates a finalized Playwright recording and plays a
     expect(target).toBeGreaterThan(0.65);
     await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).seeking)).toBe(false);
     expect(intervals.some((header) => header?.startsWith("bytes="))).toBe(true);
-    const suffix = await fetch(origin + "/recording.webm", { headers: { Range: "bytes=-10" } });
+    const suffix = await fetch(origin + "/recording.webm", {
+      headers: { Range: "bytes=-10" },
+    });
+
     expect(suffix.status).toBe(206);
-    expect(Buffer.from(await suffix.arrayBuffer())).toEqual(bytes.subarray(-10));
-    expect((await fetch(origin + "/recording.webm", { headers: { Range: `bytes=${bytes.length}-` } })).status).toBe(416);
+    expect(Buffer.from(await suffix.arrayBuffer())).toEqual(
+      bytes.subarray(-10),
+    );
+    expect(suffix.headers.get("content-range")).toBe(
+      `bytes ${bytes.length - 10}-${bytes.length - 1}/${bytes.length}`,
+    );
+    const refused = await fetch(origin + "/recording.webm", {
+      headers: { Range: `bytes=${bytes.length}-` },
+    });
+
+    expect(refused.status).toBe(416);
+    expect(refused.headers.get("content-range")).toBe(
+      `bytes */${bytes.length}`,
+    );
+    expect((await refused.arrayBuffer()).byteLength).toBe(0);
+    const full = await fetch(origin + "/recording.webm", {
+      headers: { Range: "bytes=-10", "If-Range": '"stale-generation"' },
+    });
+
+    expect(full.status).toBe(200);
+    expect(full.headers.has("content-range")).toBe(false);
+    expect(Buffer.from(await full.arrayBuffer())).toEqual(bytes);
+    await assertRecordingContracts({ full, suffix, refused });
   } finally {
     await browser.close();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

@@ -4,6 +4,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import SwaggerParser from "@apidevtools/swagger-parser";
 import YAML from "yaml";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
@@ -59,6 +61,57 @@ test("rejects an AsyncAPI document that fails official meta-schema validation", 
 function readContract(file) {
   return YAML.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
 }
+
+test("attachment representations describe delimited data, private 404s, and busy verification", async () => {
+  const pathsByFile = [
+    [
+      "web.openapi.yaml",
+      [
+        "/api/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
+        "/api/librarian/cards/{cardId}/attachments/{attachmentId}/representations/{kind}",
+        "/api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}/representations/{kind}",
+      ],
+    ],
+    [
+      "external/operations.openapi.yaml",
+      [
+        "/api/v1/ext/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
+      ],
+    ],
+  ];
+  const ajv = new Ajv({ strict: false });
+  for (const [file, paths] of pathsByFile) {
+    const contract = await SwaggerParser.dereference(
+      fileURLToPath(new URL(`../docs/api/${file}`, import.meta.url)),
+    );
+    for (const path of paths) {
+      const { responses } = contract.paths[path].get;
+      const hidden = ajv.compile(
+        responses["404"].content["application/json"].schema,
+      );
+      assertValidExample(hidden, { message: "not found" });
+      assert.equal(hidden({ message: "not found", attachmentId: "hidden" }), false);
+      for (const [mediaType, data] of [
+        ["text/csv", "name,quantity\nwidget,2"],
+        ["text/tab-separated-values", "name\tquantity\nwidget\t2"],
+      ]) {
+        const representation = responses["200"].content[mediaType];
+        assert.ok(representation, `${path} must document ${mediaType}`);
+        assertValidExample(ajv.compile(representation.schema), data);
+      }
+      const unavailable = responses["503"];
+      assert.ok(unavailable, `${path} must document a busy verifier`);
+      assertValidExample(
+        ajv.compile(unavailable.content["application/json"].schema),
+        {
+          code: "EXECUTOR_UNAVAILABLE",
+          message: "runtime object response verification is busy; retry the read",
+          details: { reason: "command_in_progress" },
+        },
+      );
+    }
+  }
+});
 
 test("Product publication and task handoff examples obey their request discriminants", () => {
   const ajv = addFormats(new Ajv({ strict: false }));

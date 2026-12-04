@@ -42,14 +42,24 @@ async function meterProviderReads(endpoint: string) {
   const origin = new URL(endpoint);
   const request = origin.protocol === "https:" ? httpsRequest : httpRequest;
   let verifiedVersionBytes = 0;
+  let gate: {
+    remaining: number;
+    reached: PromiseWithResolvers<void>;
+    release: PromiseWithResolvers<void>;
+  } | undefined;
   const proxy = createServer((incoming, outgoing) => {
     const url = new URL(incoming.url ?? "/", origin);
     const upstream = request(origin, {
       path: url.pathname + url.search, method: incoming.method, headers: incoming.headers,
-    }, (response) => {
+    }, async (response) => {
       const status = response.statusCode ?? 502;
-      outgoing.writeHead(status, response.headers);
       const isVersionRead = incoming.method === "GET" && status === 200 && url.searchParams.has("versionId");
+      if (isVersionRead && gate && gate.remaining > 0) {
+        const current = gate;
+        if (--current.remaining === 0) current.reached.resolve();
+        await current.release.promise;
+      }
+      outgoing.writeHead(status, response.headers);
       const meter = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           if (isVersionRead) verifiedVersionBytes += chunk.byteLength;
@@ -69,7 +79,22 @@ async function meterProviderReads(endpoint: string) {
   }));
   const address = proxy.address();
   if (!address || typeof address === "string") throw new Error("S3 metering listener is unavailable");
-  return { endpoint: `http://127.0.0.1:${address.port}`, readBytes: () => Promise.resolve(verifiedVersionBytes) };
+  function holdTwoReads() {
+    const current = { remaining: 2, reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+    gate = current;
+    return {
+      reached: current.reached.promise,
+      release: () => {
+        gate = undefined;
+        current.release.resolve();
+      },
+    };
+  }
+  return {
+    endpoint: `http://127.0.0.1:${address.port}`,
+    readBytes: () => Promise.resolve(verifiedVersionBytes),
+    holdTwoReads,
+  };
 }
 
 async function supervisorBytes(logFile: string, objectIds: ReadonlySet<string>): Promise<number> {
@@ -112,7 +137,7 @@ async function configureStorage(endpoint: string) {
     R3_FIXTURE_S3_SECRET: credentials.secretAccessKey,
   };
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-  return { env, readBytes: meter.readBytes, retire: (key: string, versionId: string) => admin.send(new DeleteObjectCommand({
+  return { env, readBytes: meter.readBytes, holdTwoReads: meter.holdTwoReads, retire: (key: string, versionId: string) => admin.send(new DeleteObjectCommand({
     Bucket: bucket, Key: key, VersionId: versionId,
   })) };
 }
@@ -272,14 +297,23 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       readers.push(response.body.getReader());
     }
     expect((await requestRecording({ Range: "bytes=0-127" })).status).toBe(503);
-    const [first, second] = readers;
-    if (!first || !second) throw new Error("Expected two readers");
-    const responses = await Promise.all([first.read(), second.read()]);
-    expect(responses.map(({ value }) => value?.byteLength)).toEqual([RECORDING_CHUNK_BYTES, RECORDING_CHUNK_BYTES]);
+    const held = sharedStore?.holdTwoReads();
+    const consuming = Promise.all(readers.map((reader) => reader.read()));
+    try {
+      if (held) {
+        await Promise.race([held.reached, consuming]);
+        // A normal but slow provider read may exceed the ordinary one-second retry budget.
+        await Promise.race([delay(1_250), consuming]);
+      }
+    } finally {
+      held?.release();
+    }
+    const responses = await consuming;
+    expect(responses.map(({ value }) => value?.byteLength)).toEqual(Array(3).fill(RECORDING_CHUNK_BYTES));
     sampleBuffers();
     // A stalled client that has consumed one slice cannot cause the next backend read.
     await delay(100);
-    expect(await readBytes() - readsBeforeSlow).toBe(2 * RECORDING_CHUNK_BYTES);
+    expect(await readBytes() - readsBeforeSlow).toBe(3 * RECORDING_CHUNK_BYTES);
   } finally {
     clearInterval(sampler);
     await Promise.all(readers.map((reader) => reader.cancel()));
@@ -296,7 +330,10 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
   expect((await suffix.arrayBuffer()).byteLength).toBe(128);
   expect((await requestRecording({ Range: `bytes=${size}-` })).status).toBe(416);
 
+  type BrowserRead = { range: string | undefined; status?: number; bytes: number; error?: string };
+  const browserReads: BrowserRead[] = [];
   const server = createServer(async (incoming, outgoing) => {
+    const observed: BrowserRead = { range: incoming.headers.range, bytes: 0 };
     try {
       if (incoming.url !== "/demo.webm") {
         outgoing.writeHead(200, { "Content-Type": "text/html" });
@@ -308,12 +345,16 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       const response = await streamChunkedRecording(db, new Request("http://localhost/demo.webm", {
         signal: signal.signal, headers: incoming.headers.range ? { Range: incoming.headers.range } : {},
       }), runId, recording.id, userId, false);
+      observed.status = response.status;
+      browserReads.push(observed);
+      if (browserReads.length > 8) browserReads.shift();
       outgoing.writeHead(response.status, Object.fromEntries(response.headers));
       const body = response.body?.getReader();
       if (body) try {
         for (;;) {
           const result = await body.read();
           if (result.done || signal.signal.aborted) break;
+          observed.bytes += result.value.byteLength;
           if (!outgoing.write(result.value)) await once(outgoing, "drain", { signal: signal.signal });
         }
       } finally {
@@ -321,6 +362,7 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       }
       outgoing.end();
     } catch (error) {
+      observed.error = error instanceof Error ? error.name : "unknown";
       outgoing.destroy(error as Error);
     }
   });
@@ -342,7 +384,16 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
       video.muted = true;
       await video.play();
     });
-    await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(0.08);
+    try {
+      await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(0.08);
+    } catch (error) {
+      const state = await player.evaluate((element) => {
+        const video = element as HTMLVideoElement;
+        return { ready: video.readyState, network: video.networkState, paused: video.paused, error: video.error?.code };
+      });
+      process.stderr.write(JSON.stringify({ event: "recording-playback-stalled", storage, browserReads, player: state }) + "\n");
+      throw error;
+    }
     coldTimes.push(Math.round(performance.now() - start));
     for (const fraction of [0.8, 0.25, 0.57]) {
       const seek = performance.now();

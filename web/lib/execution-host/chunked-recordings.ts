@@ -16,7 +16,8 @@ import { contentDigest } from "@/lib/evaluations/digest";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 
 import { recordingRange } from "./recording-representation";
-import { readRuntimeObjectContent } from "./runtime-objects";
+import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
+import { readQueuedRuntimeObjectContent } from "./runtime-objects";
 
 const log = pino({ name: "chunked-recordings", level: process.env.LOG_LEVEL ?? "info" });
 const MAX_STREAMS = 3;
@@ -81,7 +82,12 @@ async function declaredChunks(tx: Db, runId: string, ids: readonly string[]): Pr
 }
 
 async function readChunk(db: Db, runId: string, chunk: Chunk, signal: AbortSignal) {
-  const { object, content } = await readRuntimeObjectContent({ db, runId, objectId: chunk.objectId, signal });
+  const { objectId } = chunk;
+  const { object, content } = await retryBusyRuntimeObjectRead(
+    () => readQueuedRuntimeObjectContent({ db, runId, objectId, signal }),
+    { runId, objectId },
+    signal,
+  );
   if (object.generation !== chunk.generation || object.sha256 !== chunk.sha256 ||
       content.bytes.length !== chunk.sizeBytes) return invalid("An admitted recording chunk failed integrity verification");
   return content.bytes;

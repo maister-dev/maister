@@ -56,18 +56,21 @@ Each single-range response
 verifies only its touched members and emits verified bytes under backpressure.
 Storage migration preserves the logical member identity and uses the
 current verified provider version. Lost members fail the stream at the
-first unverified slice. Cancellation releases a transfer slot after its
-pending read settles.
+first unverified slice. Web admits three recording responses and returns
+`503` before opening a fourth. Each chunk waits up to 35 seconds for one
+of two verification slots before opening its backend request. Cancellation
+interrupts the wait or pending read and releases the transfer slot.
 
 The local profile qualified a 153,225,818-byte VP9 recording on addressed
 filesystem and versioned S3-compatible storage. Five fresh browser visits
 on each backend measured first playback at p50/p95 of 277/302 ms and
 293/311 ms, respectively. Fifteen in-session seeks measured 670/1,713 ms
 and 754/2,508 ms. On each backend, an 11-byte seek crossing a chunk boundary
-read 8 MiB, and two concurrent 64 KiB seeks read 8 MiB total. Two stalled
-readers transferred one chunk each before cancellation. Sampled peak Web
-buffer growth was 47 MiB on filesystem and 65 MiB on S3 against a 96 MiB
-local qualification bound. A fourth stream was refused at capacity, and a
+read 8 MiB, and two concurrent 64 KiB seeks read 8 MiB total. Three stalled
+readers transferred one chunk each before cancellation, including when the
+first two S3 reads were held for 1.25 seconds. The follow-up measured sampled
+peak Web buffer growth of 40 MiB on filesystem and 72 MiB on S3 against a
+96 MiB local qualification bound. A fourth stream was refused at capacity, and a
 pre-cancelled request did not claim a slot. The S3 read ran after the producing
 supervisor stopped. The installed cap defaults to 25 MiB and the qualified
 configurable ceiling is 147 MiB. Audio-only assets, posters and timecode

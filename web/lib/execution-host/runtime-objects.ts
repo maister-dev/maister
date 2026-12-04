@@ -22,7 +22,10 @@ import {
 } from "../../../runtime/object-integrity";
 
 import { transportForExecutionHost } from "./default-transport";
-import { verifyRuntimeObjectResponse } from "./runtime-object-response";
+import {
+  openQueuedRuntimeObjectResponse,
+  openVerifiedRuntimeObjectResponse,
+} from "./runtime-object-response";
 import { openSharedMediaContent } from "./shared-media-locations";
 
 import { executionHosts, executionRuntimeObjects, mediaPublications, runs } from "@/lib/db/schema";
@@ -269,15 +272,33 @@ export async function getRuntimeObjectForRun(input: {
   return rows[0] ?? null;
 }
 
-export async function readRuntimeObjectContent(input: {
+type ObjectRead = {
   db: Db;
   runId: string;
   objectId: string;
   range?: { start: number; end?: number };
   signal?: AbortSignal;
   transportForHost?: RuntimeObjectTransportResolver;
+};
+
+export async function readRuntimeObjectContent(input: ObjectRead): Promise<{
+  object: ExecutionRuntimeObject;
+  content: RuntimeObjectContent;
+}> {
+  return readVerifiedRuntimeObject(await openRuntimeObjectContent(input));
+}
+
+export async function readQueuedRuntimeObjectContent(input: ObjectRead): Promise<{
+  object: ExecutionRuntimeObject;
+  content: RuntimeObjectContent;
+}> {
+  return readVerifiedRuntimeObject(await openCatalogueObject(input, openQueuedRuntimeObjectResponse));
+}
+
+async function readVerifiedRuntimeObject(opened: {
+  object: ExecutionRuntimeObject;
+  content: RuntimeObjectContentStream;
 }): Promise<{ object: ExecutionRuntimeObject; content: RuntimeObjectContent }> {
-  const opened = await openRuntimeObjectContent(input);
 
   return {
     object: opened.object,
@@ -293,14 +314,17 @@ export async function readRuntimeObjectContent(input: {
   };
 }
 
-export async function openRuntimeObjectContent(input: {
-  db: Db;
-  runId: string;
-  objectId: string;
-  range?: { start: number; end?: number };
-  signal?: AbortSignal;
-  transportForHost?: RuntimeObjectTransportResolver;
-}): Promise<{
+export async function openRuntimeObjectContent(input: ObjectRead): Promise<{
+  object: ExecutionRuntimeObject;
+  content: RuntimeObjectContentStream;
+}> {
+  return openCatalogueObject(input, openVerifiedRuntimeObjectResponse);
+}
+
+async function openCatalogueObject(
+  input: ObjectRead,
+  verify: typeof openVerifiedRuntimeObjectResponse,
+): Promise<{
   object: ExecutionRuntimeObject;
   content: RuntimeObjectContentStream;
 }> {
@@ -334,46 +358,44 @@ export async function openRuntimeObjectContent(input: {
     );
   }
   const range = clampRangeToCatalogue(input.range, loaded.object.sizeBytes);
-  const shared = loaded.sharedPrimary
-    ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-    : null;
-  const content = shared ?? await (
-    input.transportForHost
-      ? await input.transportForHost(loaded.executionHost)
-      : defaultRuntimeObjectTransport(loaded.executionHost)
-  ).openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
+  const { sha256, generation, sizeBytes } = loaded.object;
+  if (sizeBytes === null)
+    throw integrityError(
+      input.runId,
+      "available runtime object has no manager catalogue size",
+    );
 
   try {
-    if (
-      content.reprDigest !== objectDigest(loaded.object.sha256) ||
-      content.etag !==
-        objectEtag(loaded.object.generation, loaded.object.sha256)
-    ) {
-      throw integrityError(
-        input.runId,
-        "runtime object representation differs from its manager catalogue",
-      );
-    }
-    if (loaded.object.sizeBytes === null) {
-      throw integrityError(
-        input.runId,
-        "available runtime object has no manager catalogue size",
-      );
-    }
-    assertRuntimeObjectContentHeaders({
-      runId: input.runId,
-      sizeBytes: loaded.object.sizeBytes,
-      range,
-      contentLength: content.contentLength,
-      contentRange: content.contentRange,
-    });
-  } catch (error) {
-    await content.body.cancel();
-    throw error;
-  }
-
-  try {
-    const verified = await verifyRuntimeObjectResponse(content, {
+    const verified = await verify(async () => {
+      const content = loaded.sharedPrimary
+        ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
+        : await (
+          input.transportForHost
+            ? await input.transportForHost(loaded.executionHost)
+            : defaultRuntimeObjectTransport(loaded.executionHost)
+        ).openRuntimeObjectContent(input.objectId, { range, signal: input.signal });
+      try {
+        if (
+          content.reprDigest !== objectDigest(sha256) ||
+          content.etag !== objectEtag(generation, sha256)
+        )
+          throw integrityError(
+            input.runId,
+            "runtime object representation differs from its manager catalogue",
+          );
+        assertRuntimeObjectContentHeaders({
+          runId: input.runId,
+          sizeBytes,
+          range,
+          contentLength: content.contentLength,
+          contentRange: content.contentRange,
+        });
+      } catch (error) {
+        await content.body.cancel();
+        throw error;
+      }
+      return content;
+    }, {
       range,
       signal: input.signal,
     });

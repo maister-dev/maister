@@ -28956,20 +28956,44 @@ paths:
         "404": { description: The artifact or its source is unavailable. }
         "415": { description: The artifact has no candidate passive profile. }
     get:
-      summary: Read a passive artifact representation
+      summary: Read a validated artifact representation
       description: Authorizes the Run and execution-object source before and after loading the sealed bytes. The raw payload route serves the original download.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
       responses:
         "200":
           description: Validated representation with its own digest.
-          headers:
-            Repr-Digest:
+          headers: &r3PreviewFullHeaders
+            Accept-Ranges:
+              description: Present on recording previews.
+              schema: { type: string, enum: [bytes] }
+            ETag:
+              description: Strong validator for the complete recording representation.
               schema: { type: string }
+            Repr-Digest:
+              description: Digest of the complete validated representation.
+              schema: { type: string }
+            Content-Digest:
+              description: Digest of the complete recording response body.
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer, minimum: 0 }
+            Content-Disposition:
+              description: Recording previews are inline. Direct original downloads use attachment disposition.
+              schema: { type: string }
+            X-Maister-Preview-Page-Count:
+              description: Number of pages for a PDF raster preview.
+              schema: { type: integer, minimum: 1, maximum: 32 }
           content:
             image/png: { schema: { type: string, format: binary } }
             image/jpeg: { schema: { type: string, format: binary } }
             text/plain: { schema: { type: string } }
             application/json: { schema: {} }
             text/html: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
         "401":
           $ref: "#/components/responses/R3MediaError401"
         "403":
@@ -28981,7 +29005,28 @@ paths:
         "415":
           $ref: "#/components/responses/R3MediaError415"
         "416":
-          description: The passive representation does not accept a Range header.
+          description: A recording range is unsatisfiable or a passive representation refuses the Range header. For a recording the response has no body.
+          headers:
+            Content-Range:
+              description: Present for a recording, with the complete representation size.
+              schema: { type: string, pattern: '^bytes \*/[0-9]+$' }
+            Accept-Ranges:
+              schema: { type: string, enum: [bytes] }
+            ETag:
+              schema: { type: string }
+            Repr-Digest:
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer, minimum: 0 }
+            Content-Disposition:
+              schema: { type: string, enum: [inline] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
         "422":
           $ref: "#/components/responses/R3MediaError422"
         "503":
@@ -28990,7 +29035,7 @@ paths:
     get:
       operationId: readRunWorkbenchMedia
       summary: Open an addressed Workbench file comparison
-      description: A session must retain current repository access to the Run and its source workspace. With only a path the result pins its changed-file sides. With side, workspaceId and witness it returns authorized passive bytes. An absent side is null. Reads create no publication.
+      description: A session must retain current repository access to the Run and its source workspace. With only a path the result pins its changed-file sides. With side, workspaceId and witness it returns authorized passive or recording bytes. An absent side is null. Reads create no publication.
       parameters:
         - { in: path, name: runId, required: true, schema: { type: string } }
         - { in: query, name: path, required: true, schema: { type: string, minLength: 1, maxLength: 4096 } }
@@ -28998,9 +29043,12 @@ paths:
         - { in: query, name: witness, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
         - { in: query, name: side, schema: { type: string, enum: [ base, worktree ] } }
         - { in: query, name: page, schema: { type: integer, minimum: 1, maximum: 32, default: 1 } }
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
       responses:
         "200":
-          description: Pinned side manifest or verified passive representation.
+          description: Pinned side manifest or a verified representation.
+          headers: *r3PreviewFullHeaders
           content:
             application/json:
               schema:
@@ -29021,11 +29069,15 @@ paths:
             text/tab-separated-values: { schema: { type: string } }
             image/png: { schema: { type: string, format: binary } }
             image/jpeg: { schema: { type: string, format: binary } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
         "400": { description: Invalid worktree selector. }
         "404": { description: Source missing or unavailable under the current grant. }
         "409": { description: The workspace witness changed. }
         "410": { description: The workspace was released. }
         "415": { description: The source has no eligible passive representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
         "422": { description: The source failed decoding or integrity validation. }
         "503": { description: The selected supervisor is unavailable. }
   /api/runs/{runId}/attachments:
@@ -29503,13 +29555,12 @@ paths:
       description: Current native owner and original source authority apply. An eligible PDF preview returns one inert raster page.
       parameters:
         - { in: query, name: page, schema: { type: integer, minimum: 1, maximum: 32, default: 1 } }
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
       responses:
         "200":
           description: Preview bytes. Original downloads retain the existing forced-download route.
-          headers:
-            X-Maister-Preview-Page-Count:
-              description: Number of pages for a PDF raster preview.
-              schema: { type: integer, minimum: 1, maximum: 32 }
+          headers: *r3PreviewFullHeaders
           content:
             application/octet-stream:
               schema:
@@ -29522,6 +29573,9 @@ paths:
             application/json: { schema: { type: string, format: binary } }
             text/csv: { schema: { type: string } }
             text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
         "307":
           description: Redirect to the existing original download for a capture or named output.
           headers:
@@ -29531,14 +29585,14 @@ paths:
           $ref: "#/components/responses/R3MediaError401"
         "403":
           $ref: "#/components/responses/R3MediaError403"
-        "404":
-          $ref: "#/components/responses/R3MediaError404"
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
         "409":
           $ref: "#/components/responses/R3MediaError409"
         "410":
           $ref: "#/components/responses/R3MediaError410"
         "415":
           $ref: "#/components/responses/R3MediaError415"
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
         "422":
           $ref: "#/components/responses/R3MediaError422"
         "503":
@@ -30337,9 +30391,13 @@ paths:
       operationId: librarianQuestionMediaRepresentation
       summary: Read a verified attachment representation
       description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
       responses:
         "200":
           description: The immutable original or an authorized preview.
+          headers: *r3PreviewFullHeaders
           content:
             application/octet-stream: { schema: { type: string, format: binary } }
             image/png: { schema: { type: string, format: binary } }
@@ -30347,9 +30405,17 @@ paths:
             application/json: { schema: { type: string } }
             text/plain: { schema: { type: string } }
             text/html: { schema: { type: string } }
-        "404": { description: The attachment is unavailable under current access. }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
         "415": { description: Unsupported representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
         "422": { description: Media validation failed. }
+        "503": { $ref: '#/components/responses/R3MediaError503' }
+
   /api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}:
     parameters:
       - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -30375,9 +30441,13 @@ paths:
       operationId: spaceQuestionMediaRepresentation
       summary: Read a verified attachment representation
       description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
       responses:
         "200":
           description: The immutable original or an authorized preview.
+          headers: *r3PreviewFullHeaders
           content:
             application/octet-stream: { schema: { type: string, format: binary } }
             image/png: { schema: { type: string, format: binary } }
@@ -30385,9 +30455,16 @@ paths:
             application/json: { schema: { type: string } }
             text/plain: { schema: { type: string } }
             text/html: { schema: { type: string } }
-        "404": { description: The attachment is unavailable under current access. }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
         "415": { description: Unsupported representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
         "422": { description: Media validation failed. }
+        "503": { $ref: '#/components/responses/R3MediaError503' }
 
   /api/runs/{runId}/web-previews:
     parameters:
@@ -30739,6 +30816,16 @@ components:
         `docs/api/external/operations.openapi.yaml` routes; session-auth routes
         do not accept tokens.
   parameters:
+    R3RecordingRange:
+      name: Range
+      in: header
+      description: A single byte range on a recording preview. Accepts closed, open-ended and suffix ranges.
+      schema: { type: string }
+    R3RecordingIfRange:
+      name: If-Range
+      in: header
+      description: Send the preview's strong ETag to request a range of the same generation. A mismatch returns the full recording.
+      schema: { type: string }
     ProjectSlug:
       name: slug
       in: path
@@ -30853,6 +30940,68 @@ components:
       description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
       schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
+    R3AttachmentRead404:
+      description: The attachment or its source is unavailable under current access.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [message]
+            properties:
+              message: { type: string }
+              code: { type: string }
+              details:
+                type: object
+                additionalProperties: false
+                properties:
+                  reason: { type: string }
+          example: { message: "not found" }
+    R3RecordingPartial:
+      description: Verified recording bytes for one satisfiable range.
+      headers:
+        Content-Range:
+          required: true
+          schema: { type: string, pattern: '^bytes [0-9]+-[0-9]+/[0-9]+$' }
+        Accept-Ranges:
+          required: true
+          schema: { type: string, enum: [bytes] }
+        ETag:
+          required: true
+          schema: { type: string }
+        Repr-Digest:
+          required: true
+          description: Digest of the complete recording representation.
+          schema: { type: string }
+        Content-Length:
+          required: true
+          schema: { type: integer, minimum: 1 }
+        Content-Disposition:
+          required: true
+          schema: { type: string, enum: [inline] }
+      content:
+        video/webm: { schema: { type: string, format: binary } }
+        video/mp4: { schema: { type: string, format: binary } }
+    R3RecordingUnsatisfiable:
+      description: The range is invalid, multiple or unsatisfiable. This response has no body.
+      headers:
+        Content-Range:
+          required: true
+          schema: { type: string, pattern: '^bytes \*/[0-9]+$' }
+        Accept-Ranges:
+          required: true
+          schema: { type: string, enum: [bytes] }
+        ETag:
+          required: true
+          schema: { type: string }
+        Repr-Digest:
+          required: true
+          schema: { type: string }
+        Content-Length:
+          schema: { type: integer, enum: [0] }
+        Content-Disposition:
+          required: true
+          schema: { type: string, enum: [inline] }
     R3MediaError400:
       description: malformed
       content:
@@ -31049,7 +31198,7 @@ components:
             details:
               reason: intent_conflict
     R3MediaError503:
-      description: host_unavailable
+      description: The selected backend is temporarily unavailable or verification capacity is occupied.
       content:
         application/json:
           schema:

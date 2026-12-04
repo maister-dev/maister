@@ -66,6 +66,8 @@ with the destination's manager write credential. A shared-to-shared move
 requires a distinct bucket or prefix. Reconciliation refuses to adopt a
 provider version held by another location under an aliased profile. Retirement
 leaves that exact version with the remaining location's holds and ownership.
+A later move may select a fully retired destination again. Reconciliation
+requires a newly verified provider version before it switches the primary.
 
 For the initial storage profile, publications up to 8 MiB use a conditional
 PUT. Larger objects up to 25 MiB upload verified parts, then commit with
@@ -82,12 +84,21 @@ reader verifies SHA-256 and length for the exact provider version. Settlement
 checks that the claim, generation and source profile still match. A failed
 copy remains queued with bounded retry delays and the primary stays readable.
 A bounded reader pins the chosen provider version through its transfer
-window. Retirement waits until the 45-second hold ends. A shared read has a
+window. Retirement waits until the 45-second hold ends. Web acquires a
+verification slot before opening a provider read. The provider read has a
 30-second budget.
 
 A scoped Flow publisher resolves a named file against `output.produces` in
 the Run's pinned package revision and exact node attempt. The producer grant
-is independent of the Product HTML grant. A personal credential cannot use it.
+is independent of the Product HTML grant. An explicitly declared output can
+name a regular file in a Git-ignored output directory. Arbitrary worktree
+captures still select a Git blob. The publisher's `run_attachment_sources`
+returns the current `sourceWitness` for base and worktree reads and
+`indexWitness` for staged bytes. `run_attachment_status` returns the state
+of an accepted publication intent while its producing turn is active.
+Qualified Scratch facades can capture their own workspace with the same Run
+grant. A personal credential can request the index witness in the authorized
+changes inventory with `includeIndexWitness=true`.
 
 ## Expectations
 

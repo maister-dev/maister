@@ -11169,9 +11169,30 @@ paths:
       security:
         - projectToken: []
       description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
       responses:
         "200":
           description: The immutable original or an authorized preview.
+          headers:
+            Accept-Ranges:
+              description: Present on recording previews.
+              schema: { type: string, enum: [bytes] }
+            ETag:
+              description: Strong validator for the complete recording representation.
+              schema: { type: string }
+            Repr-Digest:
+              description: Digest of the complete validated representation.
+              schema: { type: string }
+            Content-Digest:
+              description: Digest of the complete recording response body.
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer, minimum: 0 }
+            Content-Disposition:
+              description: Recording previews are inline. Direct original downloads use attachment disposition.
+              schema: { type: string }
           content:
             application/octet-stream: { schema: { type: string, format: binary } }
             image/png: { schema: { type: string, format: binary } }
@@ -11179,9 +11200,16 @@ paths:
             application/json: { schema: { type: string } }
             text/plain: { schema: { type: string } }
             text/html: { schema: { type: string } }
-        "404": { description: The attachment is unavailable under current access. }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
         "415": { description: Unsupported representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
         "422": { description: Media validation failed. }
+        "503": { $ref: '#/components/responses/R3MediaError503' }
 
   /api/v1/ext/runs/{runId}/web-previews:
     parameters:
@@ -11320,6 +11348,16 @@ components:
         excluded. A missing or inaccessible addressed resource returns 404
         on the compact project, task, run, and activity operations.
   parameters:
+    R3RecordingRange:
+      name: Range
+      in: header
+      description: A single byte range on a recording preview. Accepts closed, open-ended and suffix ranges.
+      schema: { type: string }
+    R3RecordingIfRange:
+      name: If-Range
+      in: header
+      description: Send the preview's strong ETag to request a range of the same generation. A mismatch returns the full recording.
+      schema: { type: string }
     InstallationReadCursor:
       name: cursor
       in: query
@@ -11390,6 +11428,68 @@ components:
         type: string
         enum: ["true"]
   responses:
+    R3AttachmentRead404:
+      description: The attachment or its source is unavailable under current access.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [message]
+            properties:
+              message: { type: string }
+              code: { type: string }
+              details:
+                type: object
+                additionalProperties: false
+                properties:
+                  reason: { type: string }
+          example: { message: "not found" }
+    R3RecordingPartial:
+      description: Verified recording bytes for one satisfiable range.
+      headers:
+        Content-Range:
+          required: true
+          schema: { type: string, pattern: '^bytes [0-9]+-[0-9]+/[0-9]+$' }
+        Accept-Ranges:
+          required: true
+          schema: { type: string, enum: [bytes] }
+        ETag:
+          required: true
+          schema: { type: string }
+        Repr-Digest:
+          required: true
+          description: Digest of the complete recording representation.
+          schema: { type: string }
+        Content-Length:
+          required: true
+          schema: { type: integer, minimum: 1 }
+        Content-Disposition:
+          required: true
+          schema: { type: string, enum: [inline] }
+      content:
+        video/webm: { schema: { type: string, format: binary } }
+        video/mp4: { schema: { type: string, format: binary } }
+    R3RecordingUnsatisfiable:
+      description: The range is invalid, multiple or unsatisfiable. This response has no body.
+      headers:
+        Content-Range:
+          required: true
+          schema: { type: string, pattern: '^bytes \*/[0-9]+$' }
+        Accept-Ranges:
+          required: true
+          schema: { type: string, enum: [bytes] }
+        ETag:
+          required: true
+          schema: { type: string }
+        Repr-Digest:
+          required: true
+          schema: { type: string }
+        Content-Length:
+          schema: { type: integer, enum: [0] }
+        Content-Disposition:
+          required: true
+          schema: { type: string, enum: [inline] }
     R3MediaError400:
       description: malformed
       content:
@@ -11586,7 +11686,7 @@ components:
             details:
               reason: intent_conflict
     R3MediaError503:
-      description: host_unavailable
+      description: The selected backend is temporarily unavailable or verification capacity is occupied.
       content:
         application/json:
           schema:
