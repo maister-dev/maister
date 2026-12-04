@@ -1,6 +1,6 @@
 # Execution event plane
 
-The [Stage D extension](execution-host-channel.md) describes the designed outbound-host behavior.
+The [Stage D extension](execution-host-channel.md) defines the outbound execution-host contract.
 
 [ACP context observations](acp-context.md) project from accepted session events through the versioned context consumer.
 

@@ -1,6 +1,6 @@
 # Task launch admission
 
-The [Stage D extension](execution-host-placement.md) describes the designed outbound-host behavior.
+The [Stage D extension](execution-host-placement.md) defines the outbound execution-host contract.
 
 ## Purpose
 

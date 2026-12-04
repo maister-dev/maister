@@ -1,6 +1,6 @@
 # Execution runtime objects
 
-The [Stage D extension](execution-host-channel.md) describes the designed outbound-host behavior.
+The [Stage D extension](execution-host-channel.md) defines the outbound execution-host contract.
 
 **Status:** Implemented host registry, reserve/upload/delete routes, manager catalog and **safe content delivery (AB-12, S3.4)**; **Implemented native intent/seal reconciliation (AB-09, S3.1)**; **Implemented host seal/read verification (AB-13)**; **Implemented manager message-integrity (AB-15, S3.3)**; **Implemented crash-gap recovery (S3.5)**; **Implemented fair retention with delivery and reference holds (AB-14, S3.6)**. Bytes remain host-owned and manager locators remain opaque.
 
