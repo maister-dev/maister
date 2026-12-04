@@ -257,7 +257,7 @@ test("authenticated member receives an HTTP 403 with no platform diagnostics", a
   }
 });
 
-test("host inventory shows an offline supervisor's last build and fallback transport in English and Russian", async ({
+test("E2E-HIN-02 shows an offline supervisor's last build and fallback transport in English and Russian", async ({
   page,
   context,
 }) => {

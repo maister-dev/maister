@@ -180,7 +180,7 @@ it("LA10 preview supplies the displayed revision, automatic triage state and exi
   expect((await PREVIEW(new NextRequest(malformed))).status).toBe(422);
 });
 
-it("reserves one source-pending automatic task request and replays its versioned receipt", async () => {
+it("API-HPL-04 reserves one source-pending automatic task request and replays its versioned receipt", async () => {
   const input = await body();
   const media = "application/vnd.maister.task-launch.v2+json";
   const outcome = await TASK_OPTIONS(new Request(
@@ -248,7 +248,7 @@ it("reserves one source-pending automatic task request and replays its versioned
   });
 });
 
-it("promotes one pending source witness and serializes two claims against a single host slot", async () => {
+it("IT-HPL-02 promotes one pending source witness and serializes two claims against a single host slot", async () => {
   const db: Db = database.db;
   const expireClaim = async (intentId: string): Promise<void> => {
     await db.transaction(async (tx) => {

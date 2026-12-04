@@ -326,7 +326,7 @@ describe("ledger + deliverer (fake transport)", () => {
     expect(rows[0].state).toBe("fenced");
   });
 
-  it("keeps a question checkpoint and its original assignment while the active profile lacks checkpoints", async () => {
+  it("IT-HCH-05 keeps a question checkpoint and its original assignment while the active profile lacks checkpoints", async () => {
     const { runId, assignment, client } = await bound();
     const created = await client.createSession(CREATE_PAYLOAD);
     const checkpoint = await db.transaction((tx) => client.prepareQuestionCheckpoint(tx, created.sessionId, null));

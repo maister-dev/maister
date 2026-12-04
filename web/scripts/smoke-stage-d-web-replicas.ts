@@ -902,8 +902,9 @@ try {
       status: string;
       current_step_id: string;
       resume_started_at: Date | null;
+      resume_requested_at: Date | null;
       attempts: Array<{ attempt: number; status: string; ordinal: number; resume_kind: string | null }>;
-    }>(`SELECT run.status, run.current_step_id, run.resume_started_at,
+    }>(`SELECT run.status, run.current_step_id, run.resume_started_at, run.resume_requested_at,
       (SELECT json_agg(json_build_object('attempt', node.attempt, 'status', node.status,
         'ordinal', node.action_prompt_ordinal, 'resume_kind', node.action_resume->>'kind',
         'error_code', node.error_code, 'error_reason', node.error_reason, 'auto_retry', node.auto_retry) ORDER BY node.attempt)
@@ -920,7 +921,20 @@ try {
           FROM execution_commands WHERE run_id=$1 AND kind IN ('session.create','session.prompt','session.checkpoint')
           ORDER BY created_at`, [questionRunId],
       );
-      console.log(JSON.stringify({ questionRunId, state: await readQuestionRun(), commands: rows }));
+      const { rows: owners } = await database.pool.query(
+        `SELECT a.id,a.state,a.released_reason,host.readiness,host.readiness_reason,
+           slot.released_at IS NULL AND slot.assignment_id IS NOT NULL AS holds_slot,
+           lease.generation,lease.closed_at IS NULL AND lease.expires_at > statement_timestamp() AS lease_active,
+           lease.effective_operations ?& ARRAY['createSession','startPrompt','checkpointSession'] AS can_resume
+         FROM execution_assignments a JOIN execution_hosts host ON host.id=a.execution_host_id
+         LEFT JOIN execution_host_slot_reservations slot ON slot.assignment_id=a.id
+         LEFT JOIN execution_host_delivery lease ON lease.host_id=host.id WHERE a.run_id=$1 ORDER BY a.epoch`, [questionRunId],
+      );
+      const { rows: answers } = await database.pool.query(
+        `SELECT activation_state,flow_answer_accepted_at IS NOT NULL AS accepted,responded_at IS NOT NULL AS delivered
+         FROM hitl_requests WHERE run_id=$1 AND kind='agent_question'`, [questionRunId],
+      );
+      console.log(JSON.stringify({ questionRunId, state: await readQuestionRun(), commands: rows, owners, answers }));
       throw error;
     }
     const diff = await page.request.get(`/api/runs/${questionRunId}/diff?scope=run&raw=1`);

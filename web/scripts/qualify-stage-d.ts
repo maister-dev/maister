@@ -25,6 +25,7 @@ type Report = Readonly<{
   directConversion?: { rollbackFence: boolean; restored: boolean; diffSha256: string };
   upgradedHost?: { beforeBuild: string; afterBuild: string };
   answeredQuestion?: { runId: string; questionId: string };
+  retainedCheckpoint?: { commandId: string; assignmentId: string };
   lostAcceptanceRecoveryMode?: string;
   runnerAccessRestored?: boolean;
 }>;
@@ -34,6 +35,7 @@ const { values } = parseArgs({
     fixture: { type: "string" }, "evidence-dir": { type: "string" },
     "release-dir": { type: "string" }, "previous-release-dir": { type: "string" },
     "candidate-sha": { type: "string" }, attempt: { type: "string" },
+    "verify-downlevel-checkpoints": { type: "boolean" },
   },
 });
 const releaseDirectory = values["release-dir"] ?? process.env.MAISTER_STAGE_D_CURRENT_RELEASE;
@@ -102,18 +104,23 @@ assert(mixed.httpsEnrollment && mixed.occupiedPeers?.some((peer) =>
   peer.id === mixed.httpsEnrollment?.runId && peer.execution_host_id === mixed.httpsEnrollment.hostId));
 assert(mixed.releasedSlotRunId && mixed.directConversion?.rollbackFence && mixed.directConversion.restored &&
   mixed.partitionRecoveryMode === "httpsPoll");
-const upgraded = await run("same-store-upgrade", ["--third-host", "--previous-release-dir", previousDirectory]);
+const verifyDownlevel = values["verify-downlevel-checkpoints"] === true;
+const upgraded = await run("same-store-upgrade", ["--third-host", "--previous-release-dir", previousDirectory,
+  ...(verifyDownlevel ? ["--verify-checkpoint-placement"] : [])]);
 assert.equal(upgraded.upgradedHost?.beforeBuild, previous.buildId);
 assert.equal(upgraded.upgradedHost?.afterBuild, candidate.buildId);
 assert.equal(upgraded.partitionRecoveryMode, "wss");
-const question = await run("https-question", ["--lose-https-acceptance", "--workload-question", "--runner-access-transition"]);
+const question = await run("https-question", ["--lose-https-acceptance", "--workload-question", "--runner-access-transition",
+  ...(verifyDownlevel ? ["--narrow-profile-release-dir", previousDirectory] : [])]);
 assert(question.answeredQuestion && question.runnerAccessRestored && question.lostAcceptanceRecoveryMode === "httpsPoll");
+if (verifyDownlevel) assert(question.retainedCheckpoint, "A downlevel run must recover the original checkpoint");
 const replay = await run("https-to-wss-replay", ["--lose-https-acceptance", "--recover-https-acceptance-over-wss"]);
 assert.equal(replay.lostAcceptanceRecoveryMode, "wss");
 await run("wss-controls", ["--control-samples", "50", "--control-mode", "wss"]);
 await run("https-controls", ["--control-samples", "50", "--control-mode", "httpsPoll"]);
 const control = await qualifyControlTranscripts([join(evidenceDir, "wss-controls.log"), join(evidenceDir, "https-controls.log")]);
 const summary = { revision, attempt, topology: "productionProxy", webBuildId,
-  candidate, previous, controls: control.control, controlLoad: control.load, transcripts: paths };
+  candidate, previous, downlevelRecoveredCheckpoint: question.retainedCheckpoint,
+  controls: control.control, controlLoad: control.load, transcripts: paths };
 await writeFile(join(evidenceDir, "production-proxy-summary.json"), JSON.stringify(summary, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 console.log(JSON.stringify(summary));

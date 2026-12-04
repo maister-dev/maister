@@ -533,6 +533,19 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Verify Stage D ownership, capacity and migration contracts
+        env:
+          MAISTER_TEST_MAX_WORKERS: "1"
+        run: |
+          pnpm --filter @maister/supervisor exec vitest run --project integration \
+            src/__tests__/host-state-stage-d.integration.test.ts src/__tests__/local-slot-admission.integration.test.ts
+          pnpm --filter maister-web test:integration \
+            lib/db/__tests__/stage-d-host-upgrade.integration.test.ts \
+            lib/db/__tests__/stage-d-launch-backfill.integration.test.ts \
+            lib/tasks/__tests__/launch-shared-reservation.integration.test.ts \
+            lib/tasks/__tests__/launch-intent.integration.test.ts \
+            lib/execution-host/__tests__/command-retirement.integration.test.ts \
+            lib/services/__tests__/flow-node-question.integration.test.ts
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
       - name: Verify cross-replica routing, rolling recovery and HTTPS fallback
