@@ -567,6 +567,7 @@ export const executionHostWssOperations = [
   "openRuntimeObjectContent",
   "applyProjectBinding",
 ] as const;
+export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
 

@@ -38,6 +38,7 @@ import {
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../runtime/execution-host-hello";
 import {
+  EXECUTION_HOST_CONTROL_PROTOCOL,
   executionHostWssOperations,
   HTTPS_POLL_LEDGER_CAPABILITY,
   HTTPS_POLL_EVENTS_CAPABILITY,
@@ -46,6 +47,7 @@ import {
   HTTPS_POLL_OBJECT_READ_CAPABILITY,
   HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
 } from "../../../runtime/execution-host-object-transfer";
+import { executionHostPollReadOperations } from "../../../runtime/execution-host-reads";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../runtime/execution-host-slot-claims";
 
@@ -56,6 +58,7 @@ import {
   isConnectorCertificateError,
   post,
   readConnectorReply,
+  readWorkloadProfile,
   retryCredentialExchange,
   RetryableEnrollmentError,
   workloadIdentity,
@@ -72,7 +75,6 @@ import {
 } from "./state";
 
 const log = pino({ name: "execution-host-connector" });
-const controlProtocol = "maister.execution-host.v1";
 const offerShape = z.strictObject({
   kind: z.literal("offer"),
   mode: z.enum(executionHostModes),
@@ -343,7 +345,7 @@ async function connectSocket(
   url.protocol = "wss:";
   signal.throwIfAborted();
   const agent = new Agent({ proxyEnv: process.env });
-  const socket = new WebSocket(url, controlProtocol, {
+  const socket = new WebSocket(url, EXECUTION_HOST_CONTROL_PROTOCOL, {
     agent,
     headers: { authorization: `Bearer eho1.${offerId}` },
     handshakeTimeout: 4500,
@@ -646,6 +648,31 @@ export async function runConnectorChannel(): Promise<void> {
             "workload_store_conflict",
             "startup",
           );
+        const profile = await readWorkloadProfile();
+        if (profile && (
+          profile.hostKey !== workload.hostKey ||
+          profile.storeId !== workload.storeId ||
+          profile.bootId !== workload.bootId
+        ))
+          throw new ConnectorRequestError(409, "workload_store_conflict", "workload profile");
+        const supportedWireVersions = profile
+          ? SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS.filter((version) => profile.supportedWireVersions.includes(version))
+          : SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS;
+        if (!supportedWireVersions.length)
+          throw new ConnectorRequestError(426, "workload_profile_incompatible", "workload profile");
+        const capabilities = profile
+          ? [
+              ...executionHostWssOperations.filter((operation) => profile.operations.includes(operation)),
+              HTTPS_POLL_LEDGER_CAPABILITY,
+              HTTPS_POLL_EVENTS_CAPABILITY,
+              HTTPS_POLL_OBJECT_READ_CAPABILITY,
+              HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
+              LOCAL_SLOT_CLAIMS_CAPABILITY,
+            ]
+          : executionHostPollReadOperations;
+        if (profile?.supervisor && profile.supervisor.buildId !== packageRelease?.buildId)
+          log.info({ workloadBuildId: profile.supervisor.buildId, connectorBuildId: packageRelease?.buildId },
+            "workload and connector builds negotiated a common wire version");
         const hello: ExecutionHostHello = {
           helloVersion: 1,
           instanceId: scope.instanceId,
@@ -653,15 +680,8 @@ export async function runConnectorChannel(): Promise<void> {
           storeId: workload.storeId,
           bootId: workload.bootId,
           observationId: randomUUID(),
-          supportedWireVersions: SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
-          capabilities: [
-            ...executionHostWssOperations,
-            HTTPS_POLL_LEDGER_CAPABILITY,
-            HTTPS_POLL_EVENTS_CAPABILITY,
-            HTTPS_POLL_OBJECT_READ_CAPABILITY,
-            HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
-            LOCAL_SLOT_CLAIMS_CAPABILITY,
-          ],
+          supportedWireVersions,
+          capabilities,
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,
           ...(workload.executionEnvironment
@@ -674,9 +694,9 @@ export async function runConnectorChannel(): Promise<void> {
                   buildId: packageRelease.buildId,
                   revision: packageRelease.revision,
                 },
-                backend: packageRelease.backend,
               }
             : {}),
+          ...(profile ? { backend: profile.backend } : {}),
         };
         const prepare = async (
           mode: ExecutionHostMode,

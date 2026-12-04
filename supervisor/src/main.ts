@@ -48,6 +48,7 @@ import {
 } from "./release-manifest";
 import { stopRegisteredSessions } from "./shutdown";
 import { runtimeLimitsFromEnv } from "./runtime-limits";
+import { describeHostProcessWorkload, WORKLOAD_PROFILE_PATH } from "./workload-profile";
 import {
   MAX_ACTIVE_OBJECT_READS,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -263,14 +264,18 @@ export async function start(
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
   if (listener.kind === "workload") {
     const executionEnvironment = await observeProcessEnvironment();
+    const identity = {
+      hostKey: hostState.hostKey,
+      storeId: hostState.storeId,
+      bootId: hostState.bootId,
+    };
     app.get("/_workload/identity", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
-      return reply.send({
-        hostKey: hostState.hostKey,
-        storeId: hostState.storeId,
-        bootId: hostState.bootId,
-        executionEnvironment,
-      });
+      return reply.send({ ...identity, executionEnvironment });
+    });
+    app.get(WORKLOAD_PROFILE_PATH, async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      return reply.send(describeHostProcessWorkload(identity, release));
     });
     app.get("/_workload/conversion", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();

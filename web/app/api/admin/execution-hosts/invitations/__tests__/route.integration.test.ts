@@ -32,6 +32,7 @@ import {
   deliveryHandoverProofBytes,
 } from "../../../../../../../runtime/execution-host-http-proof";
 import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
+import { executionHostWssOperations } from "../../../../../../../runtime/execution-host-control";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../../../../../runtime/execution-host-slot-claims";
 import {
   objectDigest,
@@ -627,6 +628,8 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     let promptReplyId = randomUUID();
     let receiptReads = 0;
     const workloadSocket = join(root, "host.sock");
+    const workloadBackend = { id: "host-process", version: "fixture-backend-v2" };
+    let workloadProfileAvailable = true;
     let holdDiagnostics = false;
     let diagnosticEntered: () => void = () => {};
     let diagnosticClosed: () => void = () => {};
@@ -637,6 +640,23 @@ it("recovers headless enrollment and rotation across certificate refusal and los
       diagnosticClosed = resolve;
     });
     const workload = httpServer((request, response) => {
+      if (request.url === "/_workload/profile/v1") {
+        if (!workloadProfileAvailable) {
+          response.writeHead(404).end();
+          return;
+        }
+        response.end(JSON.stringify({
+          profileVersion: 1,
+          hostKey,
+          storeId,
+          bootId: fixtureBootId,
+          backend: workloadBackend,
+          supervisor: { release: "0.0.1-fixture-workload", buildId: fixtureBootId, revision: "b".repeat(40) },
+          supportedWireVersions: [1],
+          operations: [...executionHostWssOperations, "future-provider-only"],
+        }));
+        return;
+      }
       if (request.url === "/_workload/identity") {
         response.end(
           JSON.stringify({ hostKey, storeId, bootId: fixtureBootId }),
@@ -1227,11 +1247,14 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         { cause: error },
       );
     }
+    const descriptor = await observedDescriptor();
+    expect(descriptor).toMatchObject({ backend: workloadBackend, negotiatedWireVersion: 1 });
+    expect(descriptor.capabilities).not.toContain("future-provider-only");
     if (connector.manifest) {
-      const { backend, release, buildId, revision } = connector.manifest;
+      const { release, buildId, revision } = connector.manifest;
       expect(await observedDescriptor()).toMatchObject({
         supervisor: { release, buildId, revision },
-        backend,
+        backend: workloadBackend,
         daemonEnvironment: {
           os: process.platform,
           arch: process.arch,
@@ -2604,6 +2627,13 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         last_ack_confirmed_sequence: "1",
       });
     }
+    workloadProfileAvailable = false;
+    await run(["set-slots", "3"], certFile);
+    await vi.waitFor(async () => {
+      const restricted = await observedDescriptor();
+      expect(restricted.backend).toBeUndefined();
+      expect(restricted.capabilities?.toSorted()).toEqual(["capabilities", "diagnostics", "health"]);
+    }, { timeout: 20_000 });
     holdDiagnostics = true;
     const heldRead = diagnostics(
       new Request(`${origin}/api/admin/execution-hosts/${receipt.hostId}/diagnostics?refresh=1`),
@@ -2619,7 +2649,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(JSON.parse((await run(["status"])).stdout)).toMatchObject({
       enrollment: "unpaired",
       hostId: receipt.hostId,
-      slots: 2,
+      slots: 3,
     });
     expect(
       (

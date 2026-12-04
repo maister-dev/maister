@@ -481,11 +481,22 @@ paths:
       operationId: stageDHostUpgrade
       summary: Attach a WSS socket to an authenticated session offer
       description: >
+        Exactly one Sec-WebSocket-Protocol is required. Use maister.execution-host.v1
+        on the control connection. For the separate data connection use
+        maister.execution-host.data.v1 with the transfer-specific signed eob1 bearer.
         Supply the unexpired offer identifier as Authorization Bearer eho1.<offerId>.
         The gateway returns an attachment identifier. The connector signs activation
         of that attachment before this socket can carry execution commands.
+      parameters:
+        - in: header
+          name: Sec-WebSocket-Protocol
+          required: true
+          schema:
+            type: string
+            enum: [maister.execution-host.v1, maister.execution-host.data.v1]
       security:
         - OfferTicket: []
+        - ObjectDataTicket: []
       responses:
         "101":
           description: Upgraded socket. Activation is separate.
@@ -639,7 +650,12 @@ paths:
   /api/execution-host/v1/send:
     post:
       operationId: stageDHostSend
-      summary: Submit current-generation replies, receipts, events and ACK confirmations
+      summary: Submit current-generation command replies
+      description: >
+        POST application/json with the signed active-delivery proof for the exact
+        request body. Each frame is a correlated reply. Receipts, event pages and
+        acknowledgement confirmations are command results. An empty batch renews
+        the lease.
       security:
         - DeliveryProof: []
       requestBody:
@@ -1046,6 +1062,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: One short-lived MAIster session offer for socket attachment
+    ObjectDataTicket:
+      type: http
+      scheme: bearer
+      bearerFormat: Signed single-use WSS object range
+      description: Send eob1.<transferId>.<signature> for the separate WSS data connection.
     DeliveryProof:
       type: http
       scheme: bearer
@@ -1079,84 +1100,6 @@ components:
         "GET",path,instanceId,hostId,attemptId,nonce,timestamp]. Timestamp is a
         decimal Unix millisecond string within 30 seconds of Web time.
   schemas:
-    EventAck:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - eventAck
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - streamId
-            - throughSequence
-          properties:
-            streamId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            throughSequence:
-              type: string
-              pattern: ^(0|[1-9][0-9]{0,18})$
-    EventAckConfirmed:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - eventAckConfirmed
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - streamId
-            - acknowledgedThrough
-          properties:
-            streamId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            acknowledgedThrough:
-              type: string
-              pattern: ^(0|[1-9][0-9]{0,18})$
     HostCommand:
       type: object
       additionalProperties: false
@@ -1169,15 +1112,13 @@ components:
       properties:
         sessionId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         generation:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         correlationId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         kind:
           type: string
           enum:
@@ -1195,52 +1136,33 @@ components:
                 - health
                 - capabilities
                 - diagnostics
-                - checkEnvRefs
-                - platformStatus
-                - resolveModelSuggestions
-                - probeMcp
-                - listSessions
-                - listSessionsForRun
-                - acknowledgeRuntimeEvents
-                - applyProjectBinding
-                - probeProjectFacade
-                - readRuntimeEventSpan
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
-                - retireCommand
-                - prepareMcp
-                - createSession
-                - startPrompt
-                - steer
-                - checkpointSession
-                - deleteSession
-                - adoptWorkspace
-                - deliverInput
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceLog
+                - listSessionsForRun
+                - streamRuntimeEvents
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - probeProjectFacade
                 - cancelPrompt
-                - cancelWorkspaceWorkload
+                - checkpointSession
+                - createSession
+                - deleteSession
+                - deliverInput
+                - startPrompt
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
-                - sendWorkspaceGitCommand
-                - sendRetainedWorkspaceCommand
-                - releaseWorkspace
-                - observeWaitWorkspaceHead
-                - workspacePublication
-                - getWorkspace
-                - getWorkspaceStatus
-                - getWorkspaceDiff
-                - getWorkspaceReviewFingerprint
-                - getWorkspaceLog
-                - getWorkspaceRepositoryFiles
-                - getWorkspaceChangePreview
-                - getWorkspacePublicationTarget
-                - getWorkspacePullRequest
-                - observeWorkspaceRevision
-                - resolveWorkspaceRevision
-                - listWorkspaceSourceRefs
-                - getRuntimeObject
+                - cancelWorkspaceWorkload
                 - reserveRuntimeObject
+                - uploadRuntimeObject
                 - deleteRuntimeObject
+                - retireCommand
+                - acknowledgeRuntimeEvents
+                - openRuntimeObjectContent
+                - applyProjectBinding
             arguments:
               type: array
               maxItems: 8
@@ -1257,15 +1179,13 @@ components:
       properties:
         sessionId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         generation:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         correlationId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         kind:
           type: string
           enum:
@@ -1283,185 +1203,45 @@ components:
                 - health
                 - capabilities
                 - diagnostics
-                - checkEnvRefs
-                - platformStatus
-                - resolveModelSuggestions
-                - probeMcp
-                - listSessions
-                - listSessionsForRun
-                - acknowledgeRuntimeEvents
-                - applyProjectBinding
-                - probeProjectFacade
-                - readRuntimeEventSpan
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
-                - retireCommand
-                - prepareMcp
-                - createSession
-                - startPrompt
-                - steer
-                - checkpointSession
-                - deleteSession
-                - adoptWorkspace
-                - deliverInput
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceLog
+                - listSessionsForRun
+                - streamRuntimeEvents
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - probeProjectFacade
                 - cancelPrompt
-                - cancelWorkspaceWorkload
+                - checkpointSession
+                - createSession
+                - deleteSession
+                - deliverInput
+                - startPrompt
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
-                - sendWorkspaceGitCommand
-                - sendRetainedWorkspaceCommand
-                - releaseWorkspace
-                - observeWaitWorkspaceHead
-                - workspacePublication
-                - getWorkspace
-                - getWorkspaceStatus
-                - getWorkspaceDiff
-                - getWorkspaceReviewFingerprint
-                - getWorkspaceLog
-                - getWorkspaceRepositoryFiles
-                - getWorkspaceChangePreview
-                - getWorkspacePublicationTarget
-                - getWorkspacePullRequest
-                - observeWorkspaceRevision
-                - resolveWorkspaceRevision
-                - listWorkspaceSourceRefs
-                - getRuntimeObject
-                - getRuntimeObjectContent
-                - openRuntimeObjectContent
+                - cancelWorkspaceWorkload
                 - reserveRuntimeObject
-                - deleteRuntimeObject
                 - uploadRuntimeObject
-            result: {}
-    HostEvent:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - event
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - streamId
-            - sequence
-            - event
-          properties:
-            streamId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            sequence:
-              type: string
-              pattern: ^(0|[1-9][0-9]{0,18})$
-            event:
+                - deleteRuntimeObject
+                - retireCommand
+                - acknowledgeRuntimeEvents
+                - openRuntimeObjectContent
+                - applyProjectBinding
+            result:
               type: object
-              maxProperties: 128
-    HostHeartbeat:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - heartbeat
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - observationId
-            - ownerSlots
-          properties:
-            observationId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            ownerSlots:
-              type: integer
-              minimum: 0
-              maximum: 1024
-    HostRefusal:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - refusal
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - reason
-            - outcome
-          properties:
-            reason:
-              type: string
-              minLength: 1
-              maxLength: 128
-            outcome:
-              type: string
-              enum:
-                - noEffect
-                - unknown
-                - terminal
-            retryAfterMs:
-              type: integer
-              minimum: 0
-              maximum: 60000
+              additionalProperties: false
+              required:
+                - status
+                - body
+              properties:
+                status:
+                  type: integer
+                  minimum: 200
+                  maximum: 599
+                body: {}
     HostTransferOffer:
       type: object
       additionalProperties: false
@@ -1474,15 +1254,13 @@ components:
       properties:
         sessionId:
           type: string
-          minLength: 1
-          maxLength: 128
+          format: uuid
         generation:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         correlationId:
           type: string
-          minLength: 1
-          maxLength: 128
+          format: uuid
         kind:
           type: string
           enum:
@@ -1501,12 +1279,10 @@ components:
           properties:
             transferId:
               type: string
-              minLength: 1
-              maxLength: 128
+              format: uuid
             operation:
               type: string
               enum:
-                - getRuntimeObjectContent
                 - openRuntimeObjectContent
                 - uploadRuntimeObject
             direction:
@@ -1527,18 +1303,28 @@ components:
             expiresAt:
               type: string
               format: date-time
+              maxLength: 35
+          oneOf:
+            - properties:
+                operation:
+                  enum:
+                    - openRuntimeObjectContent
+                direction:
+                  enum:
+                    - toWeb
+            - properties:
+                operation:
+                  enum:
+                    - uploadRuntimeObject
+                direction:
+                  enum:
+                    - toHost
     ToHostFrame:
       oneOf:
-        - $ref: "#/components/schemas/EventAck"
         - $ref: "#/components/schemas/HostCommand"
         - $ref: "#/components/schemas/HostTransferOffer"
     ToWebFrame:
-      oneOf:
-        - $ref: "#/components/schemas/EventAckConfirmed"
-        - $ref: "#/components/schemas/HostReply"
-        - $ref: "#/components/schemas/HostEvent"
-        - $ref: "#/components/schemas/HostHeartbeat"
-        - $ref: "#/components/schemas/HostRefusal"
+      $ref: "#/components/schemas/HostReply"
     Problem:
       type: object
       additionalProperties: false

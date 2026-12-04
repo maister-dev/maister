@@ -18,6 +18,7 @@ import {
   enrollmentProofBytes,
   parseEnrollmentInvitation,
 } from "../../../runtime/execution-host-enrollment";
+import { WORKLOAD_PROFILE_PATH, workloadProfileShape, type WorkloadProfile } from "../workload-profile";
 
 import {
   credentialShape,
@@ -86,8 +87,23 @@ export function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape
   return readPrivateWorkloadProof("/_workload/identity", (value) => workloadIdentityShape.parse(value));
 }
 
+class WorkloadProofRefusal extends Error {
+  constructor(path: string, readonly status: number | undefined) {
+    super(`The installed workload service refused ${path} (HTTP ${status ?? "unknown"})`);
+  }
+}
+
+export async function readWorkloadProfile(): Promise<WorkloadProfile | null> {
+  try {
+    return await readPrivateWorkloadProof(WORKLOAD_PROFILE_PATH, (value) => workloadProfileShape.parse(value));
+  } catch (error) {
+    if (error instanceof WorkloadProofRefusal && error.status === 404) return null;
+    throw error;
+  }
+}
+
 function readPrivateWorkloadProof<Value>(
-  path: "/_workload/identity" | "/_workload/conversion",
+  path: "/_workload/identity" | "/_workload/conversion" | typeof WORKLOAD_PROFILE_PATH,
   parse: (value: unknown) => Value,
 ): Promise<Value> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
@@ -114,11 +130,7 @@ function readPrivateWorkloadProof<Value>(
         response.once("error", reject);
         response.once("end", () => {
           if (response.statusCode !== 200) {
-            reject(
-              new Error(
-                `The installed workload service refused ${path} (HTTP ${response.statusCode})`,
-              ),
-            );
+            reject(new WorkloadProofRefusal(path, response.statusCode));
             return;
           }
           try {

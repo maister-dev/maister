@@ -33,38 +33,14 @@ test("Stage D machine HTTP and WSS use the same direction-specific frames", () =
     assert.deepEqual(http.components.schemas[name], schema, name);
   }
 
-  const ajv = addFormats(new Ajv({ strict: false, allErrors: true }));
-  const validate = (name) => ajv.compile({
-    $ref: `#/components/schemas/${name}`,
-    components: http.components,
-  });
-
-  const toHost = validate("ToHostFrame");
-  const toWeb = validate("ToWebFrame");
-  const envelope = { sessionId: "session", generation: "2", correlationId: "message" };
-  const acknowledgement = {
-    ...envelope,
-    kind: "eventAck",
-    payload: { streamId: "stream", throughSequence: "4" },
-  };
-  const confirmed = {
-    ...envelope,
-    kind: "eventAckConfirmed",
-    payload: { streamId: "stream", acknowledgedThrough: "4" },
-  };
-
-  assert.equal(toHost(acknowledgement), true, JSON.stringify(toHost.errors));
-  assert.equal(toWeb(confirmed), true, JSON.stringify(toWeb.errors));
-  assert.equal(toWeb(acknowledgement), false);
-  assert.equal(toHost(confirmed), false);
-  assert.equal(toHost({ ...acknowledgement, generation: 2 }), false);
-  assert.equal(toHost({ ...acknowledgement, commandId: "unbound" }), false);
-  assert.equal(toWeb({ ...confirmed, payload: { ...confirmed.payload, acknowledgedThrough: "04" } }), false);
-  assert.equal(toHost({
-    ...envelope,
-    kind: "command",
-    payload: { operation: "dispatchStandRestart", arguments: [] },
-  }), false);
+  const { ReceiveResponse, SendRequest } = http.components.schemas;
+  const channel = socket.channels["/api/execution-host/v1/channel"];
+  assert.deepEqual(ReceiveResponse.properties.frames.items, channel.subscribe.message.payload);
+  assert.deepEqual(SendRequest.properties.frames.items, channel.publish.message.payload);
+  const upgrade = http.paths["/api/execution-host/v1/channel"].get;
+  assert.ok(upgrade.parameters.some((parameter) =>
+    parameter.name === "Sec-WebSocket-Protocol" && parameter.required &&
+    parameter.schema.enum.includes("maister.execution-host.v1")));
 });
 
 test("Stage D v2 launch contract keeps source-pending fields distinct from frozen acceptance", () => {

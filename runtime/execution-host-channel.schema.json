@@ -1,108 +1,4 @@
 {
-  "EventAck": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "sessionId",
-      "generation",
-      "correlationId",
-      "kind",
-      "payload"
-    ],
-    "properties": {
-      "sessionId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "generation": {
-        "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
-      },
-      "correlationId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "kind": {
-        "type": "string",
-        "enum": [
-          "eventAck"
-        ]
-      },
-      "payload": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "streamId",
-          "throughSequence"
-        ],
-        "properties": {
-          "streamId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "throughSequence": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,18})$"
-          }
-        }
-      }
-    }
-  },
-  "EventAckConfirmed": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "sessionId",
-      "generation",
-      "correlationId",
-      "kind",
-      "payload"
-    ],
-    "properties": {
-      "sessionId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "generation": {
-        "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
-      },
-      "correlationId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "kind": {
-        "type": "string",
-        "enum": [
-          "eventAckConfirmed"
-        ]
-      },
-      "payload": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "streamId",
-          "acknowledgedThrough"
-        ],
-        "properties": {
-          "streamId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "acknowledgedThrough": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,18})$"
-          }
-        }
-      }
-    }
-  },
   "HostCommand": {
     "type": "object",
     "additionalProperties": false,
@@ -116,17 +12,15 @@
     "properties": {
       "sessionId": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "generation": {
         "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
+        "pattern": "^[1-9][0-9]{0,18}$"
       },
       "correlationId": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "kind": {
         "type": "string",
@@ -148,52 +42,33 @@
               "health",
               "capabilities",
               "diagnostics",
-              "checkEnvRefs",
-              "platformStatus",
-              "resolveModelSuggestions",
-              "probeMcp",
-              "listSessions",
-              "listSessionsForRun",
-              "acknowledgeRuntimeEvents",
-              "applyProjectBinding",
-              "probeProjectFacade",
-              "readRuntimeEventSpan",
               "getCommandReceipt",
               "getWorkspaceCommandReceipt",
-              "retireCommand",
-              "prepareMcp",
-              "createSession",
-              "startPrompt",
-              "steer",
-              "checkpointSession",
-              "deleteSession",
-              "adoptWorkspace",
-              "deliverInput",
+              "getWorkspaceStatus",
+              "getWorkspaceDiff",
+              "getWorkspaceLog",
+              "listSessionsForRun",
+              "streamRuntimeEvents",
+              "resolveWorkspaceRevision",
+              "listWorkspaceSourceRefs",
+              "probeProjectFacade",
               "cancelPrompt",
-              "cancelWorkspaceWorkload",
+              "checkpointSession",
+              "createSession",
+              "deleteSession",
+              "deliverInput",
+              "startPrompt",
               "sendWorkspacePreparation",
               "sendWorkspaceMaterialization",
               "sendWorkspaceWorkload",
-              "sendWorkspaceGitCommand",
-              "sendRetainedWorkspaceCommand",
-              "releaseWorkspace",
-              "observeWaitWorkspaceHead",
-              "workspacePublication",
-              "getWorkspace",
-              "getWorkspaceStatus",
-              "getWorkspaceDiff",
-              "getWorkspaceReviewFingerprint",
-              "getWorkspaceLog",
-              "getWorkspaceRepositoryFiles",
-              "getWorkspaceChangePreview",
-              "getWorkspacePublicationTarget",
-              "getWorkspacePullRequest",
-              "observeWorkspaceRevision",
-              "resolveWorkspaceRevision",
-              "listWorkspaceSourceRefs",
-              "getRuntimeObject",
+              "cancelWorkspaceWorkload",
               "reserveRuntimeObject",
-              "deleteRuntimeObject"
+              "uploadRuntimeObject",
+              "deleteRuntimeObject",
+              "retireCommand",
+              "acknowledgeRuntimeEvents",
+              "openRuntimeObjectContent",
+              "applyProjectBinding"
             ]
           },
           "arguments": {
@@ -218,17 +93,15 @@
     "properties": {
       "sessionId": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "generation": {
         "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
+        "pattern": "^[1-9][0-9]{0,18}$"
       },
       "correlationId": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "kind": {
         "type": "string",
@@ -250,228 +123,50 @@
               "health",
               "capabilities",
               "diagnostics",
-              "checkEnvRefs",
-              "platformStatus",
-              "resolveModelSuggestions",
-              "probeMcp",
-              "listSessions",
-              "listSessionsForRun",
-              "acknowledgeRuntimeEvents",
-              "applyProjectBinding",
-              "probeProjectFacade",
-              "readRuntimeEventSpan",
               "getCommandReceipt",
               "getWorkspaceCommandReceipt",
-              "retireCommand",
-              "prepareMcp",
-              "createSession",
-              "startPrompt",
-              "steer",
-              "checkpointSession",
-              "deleteSession",
-              "adoptWorkspace",
-              "deliverInput",
+              "getWorkspaceStatus",
+              "getWorkspaceDiff",
+              "getWorkspaceLog",
+              "listSessionsForRun",
+              "streamRuntimeEvents",
+              "resolveWorkspaceRevision",
+              "listWorkspaceSourceRefs",
+              "probeProjectFacade",
               "cancelPrompt",
-              "cancelWorkspaceWorkload",
+              "checkpointSession",
+              "createSession",
+              "deleteSession",
+              "deliverInput",
+              "startPrompt",
               "sendWorkspacePreparation",
               "sendWorkspaceMaterialization",
               "sendWorkspaceWorkload",
-              "sendWorkspaceGitCommand",
-              "sendRetainedWorkspaceCommand",
-              "releaseWorkspace",
-              "observeWaitWorkspaceHead",
-              "workspacePublication",
-              "getWorkspace",
-              "getWorkspaceStatus",
-              "getWorkspaceDiff",
-              "getWorkspaceReviewFingerprint",
-              "getWorkspaceLog",
-              "getWorkspaceRepositoryFiles",
-              "getWorkspaceChangePreview",
-              "getWorkspacePublicationTarget",
-              "getWorkspacePullRequest",
-              "observeWorkspaceRevision",
-              "resolveWorkspaceRevision",
-              "listWorkspaceSourceRefs",
-              "getRuntimeObject",
-              "getRuntimeObjectContent",
-              "openRuntimeObjectContent",
+              "cancelWorkspaceWorkload",
               "reserveRuntimeObject",
+              "uploadRuntimeObject",
               "deleteRuntimeObject",
-              "uploadRuntimeObject"
+              "retireCommand",
+              "acknowledgeRuntimeEvents",
+              "openRuntimeObjectContent",
+              "applyProjectBinding"
             ]
           },
-          "result": {}
-        }
-      }
-    }
-  },
-  "HostEvent": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "sessionId",
-      "generation",
-      "correlationId",
-      "kind",
-      "payload"
-    ],
-    "properties": {
-      "sessionId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "generation": {
-        "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
-      },
-      "correlationId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "kind": {
-        "type": "string",
-        "enum": [
-          "event"
-        ]
-      },
-      "payload": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "streamId",
-          "sequence",
-          "event"
-        ],
-        "properties": {
-          "streamId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "sequence": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,18})$"
-          },
-          "event": {
+          "result": {
             "type": "object",
-            "maxProperties": 128
-          }
-        }
-      }
-    }
-  },
-  "HostHeartbeat": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "sessionId",
-      "generation",
-      "correlationId",
-      "kind",
-      "payload"
-    ],
-    "properties": {
-      "sessionId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "generation": {
-        "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
-      },
-      "correlationId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "kind": {
-        "type": "string",
-        "enum": [
-          "heartbeat"
-        ]
-      },
-      "payload": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "observationId",
-          "ownerSlots"
-        ],
-        "properties": {
-          "observationId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "ownerSlots": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 1024
-          }
-        }
-      }
-    }
-  },
-  "HostRefusal": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "sessionId",
-      "generation",
-      "correlationId",
-      "kind",
-      "payload"
-    ],
-    "properties": {
-      "sessionId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "generation": {
-        "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
-      },
-      "correlationId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "kind": {
-        "type": "string",
-        "enum": [
-          "refusal"
-        ]
-      },
-      "payload": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "reason",
-          "outcome"
-        ],
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "noEffect",
-              "unknown",
-              "terminal"
-            ]
-          },
-          "retryAfterMs": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 60000
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "body"
+            ],
+            "properties": {
+              "status": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 599
+              },
+              "body": {}
+            }
           }
         }
       }
@@ -490,17 +185,15 @@
     "properties": {
       "sessionId": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "format": "uuid"
       },
       "generation": {
         "type": "string",
-        "pattern": "^(0|[1-9][0-9]{0,18})$"
+        "pattern": "^[1-9][0-9]{0,18}$"
       },
       "correlationId": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "format": "uuid"
       },
       "kind": {
         "type": "string",
@@ -523,13 +216,11 @@
         "properties": {
           "transferId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 128
+            "format": "uuid"
           },
           "operation": {
             "type": "string",
             "enum": [
-              "getRuntimeObjectContent",
               "openRuntimeObjectContent",
               "uploadRuntimeObject"
             ]
@@ -543,7 +234,7 @@
           },
           "length": {
             "type": "integer",
-              "minimum": 0,
+            "minimum": 0,
             "maximum": 8388608
           },
           "offset": {
@@ -556,17 +247,45 @@
           },
           "expiresAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "maxLength": 35
           }
-        }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "openRuntimeObjectContent"
+                ]
+              },
+              "direction": {
+                "enum": [
+                  "toWeb"
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "uploadRuntimeObject"
+                ]
+              },
+              "direction": {
+                "enum": [
+                  "toHost"
+                ]
+              }
+            }
+          }
+        ]
       }
     }
   },
   "ToHostFrame": {
     "oneOf": [
-      {
-        "$ref": "#/components/schemas/EventAck"
-      },
       {
         "$ref": "#/components/schemas/HostCommand"
       },
@@ -576,22 +295,6 @@
     ]
   },
   "ToWebFrame": {
-    "oneOf": [
-      {
-        "$ref": "#/components/schemas/EventAckConfirmed"
-      },
-      {
-        "$ref": "#/components/schemas/HostReply"
-      },
-      {
-        "$ref": "#/components/schemas/HostEvent"
-      },
-      {
-        "$ref": "#/components/schemas/HostHeartbeat"
-      },
-      {
-        "$ref": "#/components/schemas/HostRefusal"
-      }
-    ]
+    "$ref": "#/components/schemas/HostReply"
   }
 }

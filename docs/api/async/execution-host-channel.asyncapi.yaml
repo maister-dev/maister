@@ -2,7 +2,7 @@ asyncapi: 2.6.0
 info:
   title: MAIster execution-host WebSocket frames
   version: 1.0.0
-  description: Designed under ADR-233.
+  description: Execution-host delivery under ADR-238.
 servers:
   production:
     url: wss://maister.example
@@ -10,7 +10,9 @@ servers:
 defaultContentType: application/json
 channels:
   /api/execution-host/v1/channel:
-    description: Web perspective. Negotiate and activate separately before command delivery. The subordinate
+    description: Web perspective. Upgrade with maister.execution-host.v1 and the Authorization bearer
+      eho1.<offerId>. Negotiate and activate separately before command delivery. Submit event pages and
+      acknowledgement confirmations as command replies. WebSocket ping/pong handles liveness. The subordinate
       data socket is ticket scoped. A host that receives an openRuntimeObjectContent or
       uploadRuntimeObject offer opens this
       same path with the maister.execution-host.data.v1 subprotocol and an Authorization bearer
@@ -36,84 +38,6 @@ channels:
           $ref: "#/components/schemas/ToHostFrame"
 components:
   schemas:
-    EventAck:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - eventAck
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - streamId
-            - throughSequence
-          properties:
-            streamId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            throughSequence:
-              type: string
-              pattern: ^(0|[1-9][0-9]{0,18})$
-    EventAckConfirmed:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - eventAckConfirmed
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - streamId
-            - acknowledgedThrough
-          properties:
-            streamId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            acknowledgedThrough:
-              type: string
-              pattern: ^(0|[1-9][0-9]{0,18})$
     HostCommand:
       type: object
       additionalProperties: false
@@ -126,15 +50,13 @@ components:
       properties:
         sessionId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         generation:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         correlationId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         kind:
           type: string
           enum:
@@ -152,52 +74,33 @@ components:
                 - health
                 - capabilities
                 - diagnostics
-                - checkEnvRefs
-                - platformStatus
-                - resolveModelSuggestions
-                - probeMcp
-                - listSessions
-                - listSessionsForRun
-                - acknowledgeRuntimeEvents
-                - applyProjectBinding
-                - probeProjectFacade
-                - readRuntimeEventSpan
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
-                - retireCommand
-                - prepareMcp
-                - createSession
-                - startPrompt
-                - steer
-                - checkpointSession
-                - deleteSession
-                - adoptWorkspace
-                - deliverInput
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceLog
+                - listSessionsForRun
+                - streamRuntimeEvents
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - probeProjectFacade
                 - cancelPrompt
-                - cancelWorkspaceWorkload
+                - checkpointSession
+                - createSession
+                - deleteSession
+                - deliverInput
+                - startPrompt
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
-                - sendWorkspaceGitCommand
-                - sendRetainedWorkspaceCommand
-                - releaseWorkspace
-                - observeWaitWorkspaceHead
-                - workspacePublication
-                - getWorkspace
-                - getWorkspaceStatus
-                - getWorkspaceDiff
-                - getWorkspaceReviewFingerprint
-                - getWorkspaceLog
-                - getWorkspaceRepositoryFiles
-                - getWorkspaceChangePreview
-                - getWorkspacePublicationTarget
-                - getWorkspacePullRequest
-                - observeWorkspaceRevision
-                - resolveWorkspaceRevision
-                - listWorkspaceSourceRefs
-                - getRuntimeObject
+                - cancelWorkspaceWorkload
                 - reserveRuntimeObject
+                - uploadRuntimeObject
                 - deleteRuntimeObject
+                - retireCommand
+                - acknowledgeRuntimeEvents
+                - openRuntimeObjectContent
+                - applyProjectBinding
             arguments:
               type: array
               maxItems: 8
@@ -214,15 +117,13 @@ components:
       properties:
         sessionId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         generation:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         correlationId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         kind:
           type: string
           enum:
@@ -240,185 +141,45 @@ components:
                 - health
                 - capabilities
                 - diagnostics
-                - checkEnvRefs
-                - platformStatus
-                - resolveModelSuggestions
-                - probeMcp
-                - listSessions
-                - listSessionsForRun
-                - acknowledgeRuntimeEvents
-                - applyProjectBinding
-                - probeProjectFacade
-                - readRuntimeEventSpan
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
-                - retireCommand
-                - prepareMcp
-                - createSession
-                - startPrompt
-                - steer
-                - checkpointSession
-                - deleteSession
-                - adoptWorkspace
-                - deliverInput
+                - getWorkspaceStatus
+                - getWorkspaceDiff
+                - getWorkspaceLog
+                - listSessionsForRun
+                - streamRuntimeEvents
+                - resolveWorkspaceRevision
+                - listWorkspaceSourceRefs
+                - probeProjectFacade
                 - cancelPrompt
-                - cancelWorkspaceWorkload
+                - checkpointSession
+                - createSession
+                - deleteSession
+                - deliverInput
+                - startPrompt
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
-                - sendWorkspaceGitCommand
-                - sendRetainedWorkspaceCommand
-                - releaseWorkspace
-                - observeWaitWorkspaceHead
-                - workspacePublication
-                - getWorkspace
-                - getWorkspaceStatus
-                - getWorkspaceDiff
-                - getWorkspaceReviewFingerprint
-                - getWorkspaceLog
-                - getWorkspaceRepositoryFiles
-                - getWorkspaceChangePreview
-                - getWorkspacePublicationTarget
-                - getWorkspacePullRequest
-                - observeWorkspaceRevision
-                - resolveWorkspaceRevision
-                - listWorkspaceSourceRefs
-                - getRuntimeObject
-                - getRuntimeObjectContent
-                - openRuntimeObjectContent
+                - cancelWorkspaceWorkload
                 - reserveRuntimeObject
-                - deleteRuntimeObject
                 - uploadRuntimeObject
-            result: {}
-    HostEvent:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - event
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - streamId
-            - sequence
-            - event
-          properties:
-            streamId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            sequence:
-              type: string
-              pattern: ^(0|[1-9][0-9]{0,18})$
-            event:
+                - deleteRuntimeObject
+                - retireCommand
+                - acknowledgeRuntimeEvents
+                - openRuntimeObjectContent
+                - applyProjectBinding
+            result:
               type: object
-              maxProperties: 128
-    HostHeartbeat:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - heartbeat
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - observationId
-            - ownerSlots
-          properties:
-            observationId:
-              type: string
-              minLength: 1
-              maxLength: 128
-            ownerSlots:
-              type: integer
-              minimum: 0
-              maximum: 1024
-    HostRefusal:
-      type: object
-      additionalProperties: false
-      required:
-        - sessionId
-        - generation
-        - correlationId
-        - kind
-        - payload
-      properties:
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        generation:
-          type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
-        correlationId:
-          type: string
-          minLength: 1
-          maxLength: 128
-        kind:
-          type: string
-          enum:
-            - refusal
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - reason
-            - outcome
-          properties:
-            reason:
-              type: string
-              minLength: 1
-              maxLength: 128
-            outcome:
-              type: string
-              enum:
-                - noEffect
-                - unknown
-                - terminal
-            retryAfterMs:
-              type: integer
-              minimum: 0
-              maximum: 60000
+              additionalProperties: false
+              required:
+                - status
+                - body
+              properties:
+                status:
+                  type: integer
+                  minimum: 200
+                  maximum: 599
+                body: {}
     HostTransferOffer:
       type: object
       additionalProperties: false
@@ -431,15 +192,13 @@ components:
       properties:
         sessionId:
           type: string
-          minLength: 1
-          maxLength: 128
+          format: uuid
         generation:
           type: string
-          pattern: ^(0|[1-9][0-9]{0,18})$
+          pattern: ^[1-9][0-9]{0,18}$
         correlationId:
           type: string
-          minLength: 1
-          maxLength: 128
+          format: uuid
         kind:
           type: string
           enum:
@@ -458,12 +217,10 @@ components:
           properties:
             transferId:
               type: string
-              minLength: 1
-              maxLength: 128
+              format: uuid
             operation:
               type: string
               enum:
-                - getRuntimeObjectContent
                 - openRuntimeObjectContent
                 - uploadRuntimeObject
             direction:
@@ -484,15 +241,25 @@ components:
             expiresAt:
               type: string
               format: date-time
+              maxLength: 35
+          oneOf:
+            - properties:
+                operation:
+                  enum:
+                    - openRuntimeObjectContent
+                direction:
+                  enum:
+                    - toWeb
+            - properties:
+                operation:
+                  enum:
+                    - uploadRuntimeObject
+                direction:
+                  enum:
+                    - toHost
     ToHostFrame:
       oneOf:
-        - $ref: "#/components/schemas/EventAck"
         - $ref: "#/components/schemas/HostCommand"
         - $ref: "#/components/schemas/HostTransferOffer"
     ToWebFrame:
-      oneOf:
-        - $ref: "#/components/schemas/EventAckConfirmed"
-        - $ref: "#/components/schemas/HostReply"
-        - $ref: "#/components/schemas/HostEvent"
-        - $ref: "#/components/schemas/HostHeartbeat"
-        - $ref: "#/components/schemas/HostRefusal"
+      $ref: "#/components/schemas/HostReply"

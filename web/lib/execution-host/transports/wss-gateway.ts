@@ -54,6 +54,7 @@ import {
   HOST_WSS_MAX_BYTES,
 } from "../../../../runtime/execution-host-reads";
 import {
+  EXECUTION_HOST_CONTROL_PROTOCOL,
   executionHostControlTimeoutMs,
   readWssCommand,
   readWssReply,
@@ -108,7 +109,6 @@ import {
 const log = pino({ name: "execution-host-wss-gateway" });
 const maxSockets = 256;
 const maxReadsPerSocket = 16;
-const controlProtocol = "maister.execution-host.v1";
 const attachmentHeader = "X-Maister-Attachment-Id";
 const objectResponseHeaders = z.strictObject({
   contentRange: z.string().max(128).nullable(),
@@ -166,7 +166,7 @@ export function createExecutionHostWssGateway(
     perMessageDeflate: false,
     maxPayload: HOST_WSS_MAX_BYTES,
     handleProtocols: (protocols) =>
-      protocols.has(controlProtocol) ? controlProtocol : false,
+      protocols.has(EXECUTION_HOST_CONTROL_PROTOCOL) ? EXECUTION_HOST_CONTROL_PROTOCOL : false,
   });
 
   server.on("headers", (headers, request) => {
@@ -1362,7 +1362,7 @@ export function createExecutionHostWssGateway(
 
         return;
       }
-      if (request.headers["sec-websocket-protocol"] !== controlProtocol)
+      if (request.headers["sec-websocket-protocol"] !== EXECUTION_HOST_CONTROL_PROTOCOL)
         throw new EnrollmentProblem(
           400,
           "invalid_upgrade",
