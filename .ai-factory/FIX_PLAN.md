@@ -25,6 +25,8 @@ Baseline verified on `9dad4e7cb`. Master is the merge base. A Git tree compariso
 
 The final rebase retained master's 453 journal entries and all existing SQL and snapshots byte for byte. Stage D appends 27 contiguous migrations from 0457 through 0483, including the two forward fixes in this plan. The populated migration, migration CLI and final lineage suites passed on this history.
 
+The post-review rebase targets `df301fa07`. The later master commit changes the Structured Ask browser test and its CI diagnostics. The ancestry check, migration and ADR comparison and populated upgrade run govern finding 01.
+
 **Commit checkpoint** `docs(execution-host): specify Stage D review remediation`.
 
 ### Phase 1 · Registry compatibility and enrollment journey · 2–3 days
@@ -123,6 +125,8 @@ The final rebase retained master's 453 journal entries and all existing SQL and 
 **Commit checkpoint** `test(execution-host): require observable Stage D release evidence`.
 
 ## Findings and closure map
+
+The follow-up on findings 01, 22 and 23 preserves the historical v2 evidence below. Current qualification uses v3. Its regression cases first reproduced acceptance of a failed Run, a checkpoint with missing assignment IDs, an unrelated Run and a different Web revision. Current evidence requires successful Runs, a candidate-bound Web build, and the actual downlevel checkpoint receipt for the original Run, host, assignment and epoch. Verify the exact test candidate before recording closure. Its completion checklist and evidence checksums are attached to that commit with `git notes --ref=stage-d-qualification show <candidate-sha>`. The hosted and physical gates retain their own plan entries.
 
 | Task | Fixing commits |
 | --- | --- |

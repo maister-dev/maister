@@ -30,7 +30,7 @@ The displayed enrolled capacity uses the lower of the owner limit and any admin 
 
 - **HIN-01:** One row distinguishes host/store, boot/session, release/build, backend/version, daemon/workload environments, supported/negotiated protocol and observed time. Upgrade changes build under the original host. D-D.
 - **HIN-02:** EN/RU inventory shows occupied/total, mode, last contact and actionable workload reason. Offline and downlevel hosts retain dated known fields. Project and owner views expose only authorized rows, fields and counts. D-A/D.
-- **HIN-03:** Release qualification binds observed inventory and each result to its installed artifact, real executor and network path. Reject incomplete D-A–E CI or D-F physical receipts and preserve each gate’s actual status.
+- **HIN-03:** Release qualification binds the Web build to the candidate revision and each required successful Run to its installed artifact, real executor and network path. The mixed-version report correlates the original checkpoint and its recovered terminal receipt to the same Run, assignment, epoch and owner. Reject incomplete D-A–E CI or D-F physical receipts and preserve each gate’s actual status.
 
 ## Edge cases
 

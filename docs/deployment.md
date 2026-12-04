@@ -446,15 +446,22 @@ converted host from the admin inventory.
 4. In the production proxy lane, use at least 50 samples per operation and mode with RTT at most 100 ms. The target for idle dispatch is 2 seconds p95. While an 8 MiB range or full event batch is active, input and cancellation acceptance target 2 seconds p95 and 5 seconds maximum. Record separately when the child process stops and when HTTPS delivery becomes available after Upgrade refusal.
 5. Use three distinct execution machines and independent network paths for physical acceptance. Record TLS behavior, time, queue transition, slot counts and per-machine execution evidence with the same candidate build. Use a disposable approved private repository and a supported authenticated runner. Keep redacted evidence with the release. Local and container qualification cover their own topologies.
 
-The schema v2 evidence directory contains `evidence.json`, signed supervisor
+The schema v3 evidence directory contains `evidence.json`, signed supervisor
 archives and checksum sidecars in `artifacts/`, source transcripts and a
 `report.json` for each scenario and transport. Each report matches an observed
-request, Run, assignment, command acceptance and projected result. Upgrade
-qualification includes a signed supervisor that omits session checkpoints, an
-authenticated protocol refusal, and a refused reconnect using a revoked
-credential. The operator's physical transcript also records each machine's
+request, successful Run, assignment, native command receipt and projected
+result. Build Web from a clean candidate checkout with
+`MAISTER_STAGE_D_BUILD=1 pnpm --filter maister-web build` so the Next.js build ID
+identifies its exact source revision. Keep that build in place throughout the
+qualification run. Mixed-version qualification records a successful Run on the
+compatible pre-upgrade supervisor and a checkpoint queued under the narrower
+profile. It correlates successful recovery to the same Run, host, assignment,
+epoch and command using the native terminal receipt. It also records protocol
+and revoked-credential refusals. The operator's physical transcript records each machine's
 host and store identity, network observations, adapter execution and timings.
 Sign the physical envelope bytes with the authorized operator's Ed25519 key.
+Use `--archived-v2` with the original candidate and attempt to inspect a v2
+receipt under its historical criteria.
 
 Use the independently verified repository and workflow run ID when validating
 a hosted artifact. Verify the workflow's candidate SHA and attempt before

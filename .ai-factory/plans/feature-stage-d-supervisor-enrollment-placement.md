@@ -655,13 +655,14 @@ The narrow build uses `--qualification-profile without-checkpoint` and the
 protocol-refusal build uses `--qualification-profile unsupported-wire`. Use
 an explicit release and revision for each profile. Put all four archives and
 their detached checksum sidecars in the archive directory. Build Web from
-the candidate checkout. The runner provisions disposable PostgreSQL and Web
-processes and emits validated schema v2 browser and transport evidence. The
+the clean candidate checkout with Stage D build identity enabled. The runner
+provisions disposable PostgreSQL and Web processes and emits validated schema
+v3 browser and transport evidence. The
 separate physical qualification uses operator-signed records from real
 networks. See the [deployment guide](../../docs/deployment.md#qualify-the-outbound-path).
 
 ```sh
-pnpm --filter maister-web build
+MAISTER_STAGE_D_BUILD=1 pnpm --filter maister-web build
 pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts \
   --fixture production-proxy --evidence-dir "$STAGE_D_EVIDENCE" --release-dir "$STAGE_D_CURRENT_RELEASE" \
   --previous-release-dir "$STAGE_D_PREVIOUS_RELEASE" --narrow-release-dir "$STAGE_D_NARROW_RELEASE" \
