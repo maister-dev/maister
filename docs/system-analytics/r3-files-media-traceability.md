@@ -41,9 +41,12 @@ All rows are Planned until the named primary test passes at the documented bound
 | PVE-03 | B · [Preview environments](preview-environments.md#expectations) | T29, T30 | E2E-PVE-03 · loopback ingress and handler with two browser sessions and origins | Implemented |
 | PVE-04 | L · [Preview environments](preview-environments.md#expectations) | T31 | IT-PVE-04 · DB and addressed Host capability/trust | Implemented |
 | PVE-05 | L · [Preview environments](preview-environments.md#expectations) | T31, T32 | IT-PVE-05 · Host concurrent starts and readiness probe | Implemented |
-| PVE-06 | L · [Preview environments](preview-environments.md#expectations) | T33 | E2E-PVE-06 · browser WebSocket relay, source-access loss and reconnect denial on an addressed supervisor | Implemented |
+| PVE-06 | L · [Preview environments](preview-environments.md#expectations) | T33 | E2E-PVE-06 · named WebSocket relay, live module update, source-access loss and reconnect denial on an addressed supervisor | Implemented |
 | PVE-07 | L · [Preview environments](preview-environments.md#expectations) | T34 | E2E-PVE-07 · frame-bound input, transient state and exact capture | Implemented |
-| PVE-08 | L · [Preview environments](preview-environments.md#expectations) | T32, T35 | QL-PVE-08 · local production Web and addressed-host interruption and process receipts | Implemented |
+| PVE-08 | L · [Preview environments](preview-environments.md#expectations) | T32, T35 | QL-PVE-08 · local production Web and addressed-host interruption, retirement receipts and abandoned browser cleanup | Implemented |
 | EDGE-PVE-01 | B/L · [Preview environments](preview-environments.md#edge-cases) | T29, T31, T35 | IT-EDGE-PVE-01 · capability/readiness with incomplete deployment | Implemented |
 
 Implementation status reflects this checkout. The [qualification record](../../.ai-factory/plans/feature-r3-files-media-visual-review.md#qualification-and-commands) identifies the profiles and topology actually exercised. Production preview ingress with public DNS and trusted TLS, and two physically separate supervisor machines, remain open deployment gates.
+
+The [review repairs and regression evidence](../../.ai-factory/patches/2026-12-04-00.38.md)
+cover the native publication, answer, storage and live-preview boundaries.
