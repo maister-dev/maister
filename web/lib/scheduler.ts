@@ -1382,9 +1382,10 @@ export async function promoteNextPending(
           .select()
           .from(taskLaunchIntents)
           .where(eq(taskLaunchIntents.id, ref.intentId));
-        if (intent?.effectiveExecutionHostId) {
-          const owner = intent.runId ? await getLatestAssignment(tx, intent.runId) : null;
-          const reason = await readHostCapacityWaitReason(tx, intent.effectiveExecutionHostId,
+        const owner = intent?.runId ? await getLatestAssignment(tx, intent.runId) : null;
+        const executionHostId = owner?.executionHostId ?? intent?.effectiveExecutionHostId;
+        if (executionHostId) {
+          const reason = await readHostCapacityWaitReason(tx, executionHostId,
             owner?.state === "active" ? owner.id : undefined);
           if (reason) continue;
         }
