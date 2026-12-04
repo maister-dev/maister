@@ -71,6 +71,10 @@ export async function assertScratchCreateContinuation(
       "Scratch create continuation belongs to another Run",
       { details: { reason: "command_invariant_conflict" } },
     );
+
+  // The create callback runs before the ledger's owner check. Take the Run
+  // lock before the dialog write so a concurrent owner check can progress.
+  await lockScratchRunRows(tx, owner.scratchRunId);
   if (continuation.sourceMessageId) {
     const [message] = await tx
       .select({ id: runMessages.id })

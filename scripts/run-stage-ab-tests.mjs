@@ -80,9 +80,9 @@ export const laneSuites = {
     // AT-16 — `next build` plus two process trees — so the same serial slice.
     "test-support/__tests__/durable-workers-boot.integration.test.ts",
     "test-support/__tests__/durable-workers-concurrency.integration.test.ts",
+    "test-support/__tests__/capability-finalize.integration.test.ts",
     // R9 S1 owns production restarts and therefore runs in the serial slice.
     "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts",
-    "test-support/__tests__/capability-finalize.integration.test.ts",
   ],
 };
 // The package directory each slice runs in.
@@ -99,13 +99,15 @@ export function webShardFiles(files, shardIndex, shardCount) {
   return files.filter((_, index) => index % shardCount === shardIndex - 1);
 }
 
-export function isolationPartFiles(part) {
-  assert(part === 1 || part === 2 || part === 3, "usage: isolation --part 1/3|2/3|3/3");
+// Process death and scratch dispatch each need their own VM budget with a cold build.
+const isolationPartEnds = [3, 4, 7, 8];
+export const isolationPartCount = isolationPartEnds.length;
 
-  // The process-death suite and cold build occupied 1,781 s of a 1,901 s
-  // hosted part budget (run 45222613398). Keep it alone on part 2.
-  return part === 1 ? laneSuites.isolation.slice(0, 3) :
-    part === 2 ? laneSuites.isolation.slice(3, 4) : laneSuites.isolation.slice(4);
+export function isolationPartFiles(part) {
+  assert(Number.isSafeInteger(part) && part > 0 && part <= isolationPartCount,
+    "invalid isolation part index");
+
+  return laneSuites.isolation.slice(isolationPartEnds[part - 2] ?? 0, isolationPartEnds[part - 1]);
 }
 
 export function isolationFiles(platform = process.platform) {
@@ -147,9 +149,12 @@ export function parseLaneInvocation(args, platform = process.platform) {
   if (flag === "--part") {
     assert.equal(slice, "isolation", "only isolation accepts --part");
     assert.equal(platform, "darwin", "only Darwin isolation accepts --part");
-    assert(/^[123]\/3$/u.test(shard ?? ""), "usage: isolation --part 1/3|2/3|3/3");
+    const match = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(shard ?? "");
 
-    return { slice, files: isolationPartFiles(Number(shard[0])) };
+    assert(match && Number(match[2]) === isolationPartCount,
+      `usage: isolation --part i/${isolationPartCount}`);
+
+    return { slice, files: isolationPartFiles(Number(match[1])) };
   }
   assert.equal(slice, "web", "only the web A/B slice accepts --shard");
   assert.equal(flag, "--shard", "usage: --shard i/n");

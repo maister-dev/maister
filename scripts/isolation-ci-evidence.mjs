@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isolationCaseTitles, isolationPartFiles, laneSuites, validateLaneReport } from "./run-stage-ab-tests.mjs";
+import { isolationCaseTitles, isolationPartCount, isolationPartFiles, laneSuites, validateLaneReport } from "./run-stage-ab-tests.mjs";
 
 export const isolationPreflightFiles = ["test-support/__tests__/execution-ab-preflight.integration.test.ts"];
 export const isolationReceiptSchema = "maister.isolation-ci-stage.v1";
@@ -63,7 +63,7 @@ export function validateIsolationReceipt(receipt, reportBytes, { identity, stage
   assert.deepEqual(receipt.identity, identity, "isolation SHA/repository/run identity differs");
   assert.equal(receipt.stage, stage, "wrong isolation stage");
   assert.equal(receipt.part, part, "wrong or duplicated isolation part");
-  assert.equal(receipt.parts, 3, "wrong isolation part count");
+  assert.equal(receipt.parts, isolationPartCount, "wrong isolation part count");
   assert.equal(receipt.platform, "darwin", "isolation receipt is not macOS");
   assert.equal(receipt.arch, "x64", "isolation receipt is not Intel");
   assert.equal(receipt.node, "24.22.3", "wrong hosted isolation Node");
@@ -92,7 +92,7 @@ export async function aggregateIsolationEvidence(directory, identity, jobResult)
   assert.equal(jobResult, "success", "all isolation jobs, uploads and runtime cleanups must succeed");
   const stages = [];
 
-  for (const part of [1, 2, 3]) {
+  for (let part = 1; part <= isolationPartCount; part++) {
     for (const stage of ["preflight", "part"]) {
       const root = join(directory, `part-${part}`, stage);
       const receiptBytes = await readFile(join(root, "receipt.json"));
@@ -102,7 +102,7 @@ export async function aggregateIsolationEvidence(directory, identity, jobResult)
       stages.push({ ...checked, receiptSha256: evidenceSha256(receiptBytes) });
     }
   }
-  assert.equal(new Set(stages.map(({ receipt }) => receipt.invocationId)).size, 6, "outer isolation invocations must be distinct");
+  assert.equal(new Set(stages.map(({ receipt }) => receipt.invocationId)).size, stages.length, "outer isolation invocations must be distinct");
   const parts = stages.filter(({ receipt }) => receipt.stage === "part");
   const files = parts.flatMap((row) => row.files);
   const cases = laneSuites.isolation.flatMap((file) => isolationCaseTitles(file, "darwin")).length;
@@ -112,7 +112,7 @@ export async function aggregateIsolationEvidence(directory, identity, jobResult)
 
   return {
     schema: "maister.isolation-ci-combined.v1", identity, outcome: "passed", platform: "darwin/x64", node: "24.22.3",
-    files, cases, preflights: 3, jobResult,
+    files, cases, preflights: isolationPartCount, jobResult,
     stages: stages.map(({ receipt, receiptSha256 }) => ({ ...receipt, receiptSha256 })),
   };
 }

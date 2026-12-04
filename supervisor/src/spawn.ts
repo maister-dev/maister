@@ -558,6 +558,7 @@ export async function spawnSession(
           binary: nativeLaunch.binary,
           arguments: nativeLaunch.arguments,
           environment: childEnv,
+          logger,
         });
       } catch (cause) {
         logger.error(

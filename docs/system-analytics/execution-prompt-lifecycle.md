@@ -1550,9 +1550,10 @@ launch turn's identity.
 A local-package assistant turn additionally postprocesses one structured action,
 and extracting that action SANITIZES the assistant message — so without durable
 intent, a process that died before the package apply lost the action outright.
-Migration `0157` adds `flow_assistant_actions`: the parsed action is retained in
-the same transaction that sanitizes its message, keyed uniquely by that message,
-and carries the edit-lock generation that authorized it. Applying settles the
+Migration `0157` adds `flow_assistant_actions`. The prompt owner journals the
+parsed action from its verified reply while committing the dialog transition and
+sanitizing the message. The row is keyed by that message and carries the edit-lock
+generation that authorized it. Package apply runs after commit and settles the
 row forward exactly once under a CAS out of `pending`, and the result message is
 written only by the settling caller. A pending action whose lock generation no
 longer matches is settled `skipped` and never edits the package. The assistant turn carries its own

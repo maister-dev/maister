@@ -9,12 +9,8 @@ import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
 const EMPTY_STORAGE = { cookies: [], origins: [] };
 
-// The admin refusal is served by a middleware REWRITE carrying status 403
-// (`proxy.ts`). Chromium intermittently reports the navigation that PRODUCES
-// such a document — and the one that LEAVES it — as net::ERR_ABORTED even
-// though the response arrived, so a bare `goto` around this seam is flaky in
-// both directions. Retry once; a genuine refusal failure still surfaces on the
-// status assertion that follows.
+// Chromium has reported net::ERR_ABORTED when entering or leaving the rewritten
+// denial page. Retry once and let the status assertion verify the refusal.
 async function gotoAcrossRewrite(
   page: Page,
   path: string,
