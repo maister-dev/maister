@@ -4,7 +4,7 @@ import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +12,8 @@ import { promisify } from "node:util";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../../runtime/workspace-change-preview";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
@@ -28,7 +30,7 @@ import {
 } from "@/lib/scratch-runs/service";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
-import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -141,6 +143,29 @@ function jsonReq(url: string, method: string, body?: unknown): NextRequest {
 
 function runCtx(runId: string) {
   return { params: Promise.resolve({ runId }) };
+}
+
+async function capturedObjectReader(runId: string, sha256: string) {
+  const { GET } = await import("@/app/api/runs/[runId]/runtime-objects/[objectId]/route");
+  const [assignment] = await db.select({ hostId: schema.executionAssignments.executionHostId })
+    .from(schema.runs)
+    .innerJoin(schema.executionAssignments, eq(schema.executionAssignments.id, schema.runs.executionAssignmentId))
+    .where(eq(schema.runs.id, runId));
+  expect(assignment).toBeDefined();
+  const objectId = randomUUID();
+  await db.insert(schema.executionRuntimeObjects).values({
+    id: objectId, runId, executionHostId: assignment.hostId,
+    kind: "attachment", logicalName: WORKSPACE_CAPTURE_OBJECT_NAME,
+    mimeType: "image/png", sizeBytes: 42n, sha256, generation: 1,
+    state: "available", retentionClass: "run", sealedAt: new Date(),
+  });
+  return {
+    objectId,
+    readMetadata: () => GET(
+      jsonReq(`/api/runs/${runId}/runtime-objects/${objectId}`, "GET"),
+      { params: Promise.resolve({ runId, objectId }) },
+    ),
+  };
 }
 
 async function runStagedLaunch(
@@ -889,6 +914,154 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
     }
   });
 
+  it("a project peer only sees retained Scratch media while both conversation and repository access hold", async () => {
+    const runId = await launchPrivateScratch();
+    const { authorizeLivePreviewRun } = await import("@/lib/execution-host/live-preview-leases");
+    const sha256 = "a".repeat(64);
+    const { objectId, readMetadata } = await capturedObjectReader(runId, sha256);
+    const captureId = randomUUID();
+    const viewport = { width: 800, height: 600 };
+    await db.insert(schema.scratchAttachments).values({
+      id: captureId, runId, kind: "uploaded_file", value: objectId,
+      fileName: "retained-frame.png", mimeType: "image/png", sha256,
+      sourceProvenance: {
+        kind: "live_preview_frame", leaseId: randomUUID(), sessionId: randomUUID(),
+        frameId: randomUUID(), viewport, sha256,
+      },
+    });
+    const readDetail = () => routes.detailGet(
+      jsonReq(`/api/scratch-runs/${runId}`, "GET"), runCtx(runId),
+    );
+    const readLiveApplication = (userId: string) =>
+      (db as unknown as Db).transaction((tx) => authorizeLivePreviewRun(tx, runId, userId));
+    const setVisibility = async (visibility: "project" | "private") => {
+      sessionState.userId = authorId;
+      const response = await routes.visibilityPatch(
+        jsonReq(`/api/scratch-runs/${runId}/visibility`, "PATCH", { visibility }),
+        runCtx(runId),
+      );
+      expect(response.status).toBe(200);
+      sessionState.userId = teammateId;
+    };
+
+    expect((await readMetadata()).status).toBe(200);
+    sessionState.userId = teammateId;
+    expect((await readMetadata()).status).toBe(404);
+    await setVisibility("project");
+    expect(await (await readDetail()).json()).toMatchObject({
+      attachments: [{ id: captureId, livePreviewCapture: { viewport } }],
+    });
+    expect(await (await readMetadata()).json()).toMatchObject({ objectId, sha256 });
+    await expect(readLiveApplication(teammateId))
+      .resolves.toMatchObject({ id: runId });
+
+    await setVisibility("private");
+    await expectUnavailable404(await readDetail());
+    expect((await readMetadata()).status).toBe(404);
+    await setVisibility("project");
+    sessionState.userId = viewerId;
+    const boardOnly = await readDetail();
+    expect(boardOnly.status).toBe(200);
+    expect(await boardOnly.json()).toMatchObject({ attachments: [] });
+    expect((await readMetadata()).status).toBe(404);
+    await expect(readLiveApplication(viewerId))
+      .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  });
+
+  it("compares witnessed files in the Changes tab of a legacy Scratch worktree", async () => {
+    const runId = await launchPrivateScratch();
+    const [{ GET: readDiff }, { GET: readMedia }] = await Promise.all([
+      import("@/app/api/runs/[runId]/diff/route"),
+      import("@/app/api/runs/[runId]/changes/media/route"),
+    ]);
+    const [workspace] = await db.select().from(schema.workspaces)
+      .where(eq(schema.workspaces.runId, runId));
+    if (workspace?.ownershipKind !== "legacy_path" || !workspace.worktreePath || !workspace.parentRepoPath)
+      throw new Error("Fixture needs a legacy Scratch worktree");
+    const worktree = await realpath(workspace.worktreePath);
+    await db.update(schema.workspaces).set({
+      worktreePath: worktree, parentRepoPath: await realpath(workspace.parentRepoPath),
+    }).where(eq(schema.workspaces.id, workspace.id));
+    const path = "README.md";
+    await writeFile(join(worktree, path), "# legacy Scratch media\n");
+    const read = (query: Record<string, string> = {}) => readMedia(
+      jsonReq(`/api/runs/${runId}/changes/media?${new URLSearchParams({ path, ...query })}`, "GET"),
+      runCtx(runId),
+    );
+    const openChanges = () => readDiff(jsonReq(`/api/runs/${runId}/diff`, "GET"), runCtx(runId));
+    const diff = await openChanges();
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toMatchObject({ workspaceMedia: true, files: [{ path }] });
+    const manifest = await read();
+    expect(manifest.status).toBe(200);
+    const selector = await manifest.json() as { workspaceId: string; witness: string };
+    expect(selector).toMatchObject({ workspaceId: workspace.id, before: path, after: path });
+    const witness = { workspaceId: selector.workspaceId, witness: selector.witness };
+    const before = await read({ ...witness, side: "base" });
+    expect(before.status).toBe(200);
+    expect(await before.text()).toBe("# vis-routes\n");
+    const after = await read({ ...witness, side: "worktree" });
+    expect(after.status).toBe(200);
+    expect(await after.text()).toBe("# legacy Scratch media\n");
+
+    await writeFile(join(worktree, path), "# changed after preview\n");
+    expect((await read({ ...witness, side: "worktree" })).status).toBe(409);
+
+    sessionState.userId = teammateId;
+    expect((await read()).status).toBe(404);
+    await updateScratchRunVisibility({ db, runId, viewerUserId: authorId, visibility: "project" });
+    expect((await read()).status).toBe(200);
+    sessionState.userId = viewerId;
+    const boardOnly = await openChanges();
+    expect(boardOnly.status).toBe(200);
+    expect(await boardOnly.json()).not.toHaveProperty("workspaceMedia");
+    expect((await read()).status).toBe(404);
+  });
+
+  it("keeps a legacy Flow media comparison on its committed Run branch with a dirty checkout", async () => {
+    const [{ GET: readDiff }, { GET: readMedia }] = await Promise.all([
+      import("@/app/api/runs/[runId]/diff/route"),
+      import("@/app/api/runs/[runId]/changes/media/route"),
+    ]);
+    const runId = await seedRun(db, { projectId, runKind: "flow", status: "NeedsInput" });
+    const repo = await realpath(repoPath);
+    const checkout = join(await realpath(tmpRoot), runId);
+    const branch = `maister/review/${runId}`;
+    const base = (await git(repo, "rev-parse", "main")).trim();
+    await git(repo, "worktree", "add", "-q", "-b", branch, checkout, base);
+    const workspaceId = await seedWorkspace(db, {
+      projectId, runId, parentRepoPath: repo, worktreePath: checkout, branch, baseCommit: base,
+    });
+    const path = "README.md";
+    const file = join(checkout, path);
+    await writeFile(file, "# committed Flow media\n");
+    await writeFile(join(checkout, ".gitignore"), "draft-only.txt\n");
+    await git(checkout, "add", "--", path, ".gitignore");
+    await git(checkout, "commit", "-q", "-m", "Update reviewed media");
+    await writeFile(file, "# dirty Flow draft\n");
+    await writeFile(join(checkout, "draft-only.txt"), "An ignored draft\n");
+
+    sessionState.userId = authorId;
+    const diff = await readDiff(jsonReq(`/api/runs/${runId}/diff?raw=1`, "GET"), runCtx(runId));
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toMatchObject({ workspaceMedia: true, diff: expect.stringContaining("+# committed Flow media") });
+    const read = (query: Record<string, string> = {}) => readMedia(
+      jsonReq(`/api/runs/${runId}/changes/media?${new URLSearchParams({ path, ...query })}`, "GET"),
+      runCtx(runId),
+    );
+    const manifest = await read();
+    expect(manifest.status).toBe(200);
+    const { witness } = await manifest.json() as { witness: string };
+    const after = await read({ workspaceId, witness, side: "worktree" });
+    expect(after.status).toBe(200);
+    expect(await after.text()).toBe("# committed Flow media\n");
+    expect((await read({ path: "draft-only.txt" })).status).toBe(404);
+
+    await git(checkout, "add", "--", path);
+    await git(checkout, "commit", "-q", "-m", "Advance the reviewed branch");
+    expect((await read({ workspaceId, witness, side: "worktree" })).status).toBe(409);
+  });
+
   it("Suite B (EDGE-VIS-02, EDGE-VIS-03): demoted private author gets 200 read / 403 mutate; removed private author gets 404 run_unavailable", async () => {
     const tempAuthorId = randomUUID();
 
@@ -910,6 +1083,36 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
       userId: tempAuthorId,
       name: "Temp Private Scratch",
     });
+    const captureId = randomUUID();
+    const viewport = { width: 800, height: 600 };
+    const sha256 = "a".repeat(64);
+    const { objectId, readMetadata } = await capturedObjectReader(runId, sha256);
+    await db.insert(schema.scratchAttachments).values({
+      id: captureId,
+      runId,
+      kind: "uploaded_file",
+      value: objectId,
+      fileName: "layout.png",
+      mimeType: "image/png",
+      sha256,
+      sourceProvenance: {
+        kind: "live_preview_frame",
+        leaseId: randomUUID(),
+        sessionId: randomUUID(),
+        frameId: randomUUID(),
+        viewport,
+        sha256,
+      },
+    });
+    const readDetail = () => routes.detailGet(
+      jsonReq(`/api/scratch-runs/${runId}`, "GET"), runCtx(runId),
+    );
+    const beforeDemotion = await readDetail();
+    expect(beforeDemotion.status).toBe(200);
+    expect(await beforeDemotion.json()).toMatchObject({
+      attachments: [{ id: captureId, livePreviewCapture: { viewport } }],
+    });
+    expect(await (await readMetadata()).json()).toMatchObject({ objectId, sha256 });
 
     // Demote to viewer -> EDGE-VIS-03
     await db
@@ -923,14 +1126,10 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
       );
 
     sessionState.userId = tempAuthorId;
-    expect(
-      (
-        await routes.detailGet(
-          jsonReq(`/api/scratch-runs/${runId}`, "GET"),
-          runCtx(runId),
-        )
-      ).status,
-    ).toBe(200);
+    const afterDemotion = await readDetail();
+    expect(afterDemotion.status).toBe(200);
+    expect(await afterDemotion.json()).toMatchObject({ attachments: [] });
+    expect((await readMetadata()).status).toBe(404);
     expect(
       (
         await routes.commandsGet(

@@ -3074,6 +3074,90 @@
       "when": 1796308091584,
       "tag": "0442_scratch_ambient_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 443,
+      "version": "7",
+      "when": 1796308091585,
+      "tag": "0443_r3_media_publications",
+      "breakpoints": true
+    },
+    {
+      "idx": 444,
+      "version": "7",
+      "when": 1796308091586,
+      "tag": "0444_r3_visual_feedback",
+      "breakpoints": true
+    },
+    {
+      "idx": 445,
+      "version": "7",
+      "when": 1796308091587,
+      "tag": "0445_r3_specialist_question_media",
+      "breakpoints": true
+    },
+    {
+      "idx": 446,
+      "version": "7",
+      "when": 1796308091588,
+      "tag": "0446_r3_conversation_media",
+      "breakpoints": true
+    },
+    {
+      "idx": 447,
+      "version": "7",
+      "when": 1796308091589,
+      "tag": "0447_r3_conversation_worktree",
+      "breakpoints": true
+    },
+    {
+      "idx": 448,
+      "version": "7",
+      "when": 1796308091590,
+      "tag": "0448_r3_shared_media_locations",
+      "breakpoints": true
+    },
+    {
+      "idx": 449,
+      "version": "7",
+      "when": 1796308091591,
+      "tag": "0449_r3_web_preview_bundles",
+      "breakpoints": true
+    },
+    {
+      "idx": 450,
+      "version": "7",
+      "when": 1796308091592,
+      "tag": "0450_r3_chunked_recordings",
+      "breakpoints": true
+    },
+    {
+      "idx": 451,
+      "version": "7",
+      "when": 1796308091593,
+      "tag": "0451_r3_live_preview_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 452,
+      "version": "7",
+      "when": 1796308091594,
+      "tag": "0452_r3_live_capture_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 453,
+      "version": "7",
+      "when": 1796333092015,
+      "tag": "0453_r3_scratch_media_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 454,
+      "version": "7",
+      "when": 1796333210097,
+      "tag": "0454_r3_upload_ingress_lease",
+      "breakpoints": true
     }
   ]
 }

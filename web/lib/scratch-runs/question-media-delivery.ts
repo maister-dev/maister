@@ -1,0 +1,127 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+import type { StoredScratchAttachment } from "./types";
+
+import { and, asc, eq } from "drizzle-orm";
+
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
+
+import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  executionRuntimeObjects,
+  hitlMediaUses,
+  hitlRequests,
+  mediaPublications,
+  runs,
+  scratchRuns,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+
+function unavailable(): never {
+  throw new MaisterError(
+    "PRECONDITION",
+    "The accepted answer file is unavailable to this Scratch turn",
+    {
+      details: { reason: "answer_media_delivery_unavailable" },
+    },
+  );
+}
+
+/** Project only accepted files belonging to the exact native answer and current host assignment. */
+export async function readScratchQuestionMediaForPrompt(
+  tx: Db,
+  input: Readonly<{
+    runId: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+    operationId: string | null;
+  }>,
+): Promise<StoredScratchAttachment[]> {
+  const { runId, assignmentId, assignmentEpoch, operationId } = input;
+  if (!operationId?.startsWith("scratch-ask:")) return [];
+  const requestId = operationId.slice("scratch-ask:".length);
+  const rows = await tx
+    .select({
+      use: hitlMediaUses,
+      publication: mediaPublications,
+      object: executionRuntimeObjects,
+      attribution: hitlRequests.answerAttribution,
+      projectId: runs.projectId,
+      owner: scratchRuns.createdByUserId,
+      activeAssignmentId: runs.executionAssignmentId,
+    })
+    .from(hitlMediaUses)
+    .innerJoin(hitlRequests, eq(hitlRequests.id, hitlMediaUses.requestId))
+    .innerJoin(runs, eq(runs.id, hitlRequests.runId))
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .leftJoin(
+      mediaPublications,
+      and(
+        eq(mediaPublications.id, hitlMediaUses.publicationId),
+        eq(mediaPublications.runId, runId),
+      ),
+    )
+    .leftJoin(
+      executionRuntimeObjects,
+      and(
+        eq(executionRuntimeObjects.id, mediaPublications.objectId),
+        eq(executionRuntimeObjects.generation, mediaPublications.generation),
+        eq(executionRuntimeObjects.runId, runId),
+      ),
+    )
+    .where(
+      and(
+        eq(hitlRequests.runId, runId),
+        eq(hitlRequests.id, requestId),
+        eq(hitlMediaUses.role, "answer"),
+      ),
+    )
+    .orderBy(asc(hitlMediaUses.fieldId));
+  if (!rows.length) return [];
+  const { owner, projectId, attribution, activeAssignmentId } = rows[0];
+  if (
+    !owner ||
+    !projectId ||
+    activeAssignmentId !== assignmentId ||
+    attribution?.ownerUserId !== owner ||
+    !(await lockProjectWriteGrant(tx, projectId, owner, [
+      "operateScratchRun",
+      "answerHitl",
+    ]))
+  )
+    unavailable();
+  await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: owner }, [
+    runId,
+  ]);
+
+  return rows.map(({ object, publication }) => {
+    const name = publication?.sourceWitness.name;
+    if (
+      typeof name !== "string" ||
+      !object?.sha256 ||
+      object.sizeBytes === null ||
+      object.kind !== "attachment" ||
+      object.logicalName !== STRUCTURED_ASK_UPLOAD_OBJECT_NAME ||
+      object.state !== "available" ||
+      object.executionAssignmentId !== assignmentId ||
+      object.assignmentEpoch !== assignmentEpoch ||
+      publication?.state !== "available" ||
+      publication.sha256 !== object.sha256 ||
+      publication.sizeBytes !== object.sizeBytes
+    )
+      unavailable();
+
+    return {
+      kind: "uploaded_file",
+      value: object.id,
+      fileName: name,
+      label: name,
+      mimeType: publication.verifiedMediaType,
+      sha256: object.sha256,
+      byteSize: Number(object.sizeBytes),
+      storagePath: null,
+    };
+  });
+}

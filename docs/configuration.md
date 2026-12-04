@@ -1995,3 +1995,137 @@ Stop sessions using the entry before removing it for a fresh verified install.
 The web process reads `MAISTER_HUMAN_HITL_SESSION_ONLY`. Unset and `false` allow the existing exact Human scope subject to live authorization. `true` requires an authorized browser session for new eligible Human answers. Any other configured value fails startup explicitly. Previously accepted answers still complete through the existing owner. The flag leaves read scopes available.
 
 Set the value in the web process environment or `web/.env.local` for host development. For a separately deployed web container, pass the same variable in the web service environment. The repository's `compose.yml` runs PostgreSQL. Its production overlay configures the supervisor, and the public composition builds the site and documentation. Those services do not consume this variable.
+
+### Structured Ask file delivery
+
+Set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on a supervisor to a comma-separated
+list of qualified `adapter:model` pairs. Each pair needs a live receipt from
+the pinned adapter release and model reading a value that occurs only in the
+accepted file. Restart the supervisor after changing the list and check
+`/capabilities` for the exact pairs. The manager binds question creation to
+the registered host and the Run’s actual runner snapshot. An empty value
+advertises the original question grammar.
+
+`MAISTER_R3_TASK_FILE_QUESTIONS=1` opts a Web instance into v2 task
+clarifications. The selected supervisor still checks the actual runner
+pair. Leave it unset while qualifying the original operational Run,
+directed successor and triage flows in your deployment.
+
+`MAISTER_R3_SPECIALIST_FILE_QUESTIONS=1` enables v2 for project specialist
+clarifications on a qualified operational agent or Flow-node runner. Company
+appointments continue to use the existing form profile. Uploads and delivery
+check the current appointment and its exact retained input.
+
+`MAISTER_R3_LIBRARIAN_FILE_QUESTIONS=1` enables v2 in private Librarian owner
+turns. `MAISTER_R3_SPACE_FILE_QUESTIONS=1` independently enables v2 for scoped
+Space discussions. Both require the actual supervisor and runner to advertise
+file support. Accepted attachments are read through their native conversation.
+
+The filesystem profile retains the object generations on the selected
+supervisor’s persistent runtime volume. Size the volume for published Run
+evidence and staged replies. The initial limits are 8 MiB per reply object,
+32 MiB per responder and 256 MiB per project in active draft bytes. Operator
+maintenance must preserve the runtime-object volume and catalog together.
+
+### Shared media storage
+
+The existing `host-filesystem` profile serves sealed objects on the selected
+supervisor's persistent volume. Leave `MAISTER_MEDIA_STORAGE_PROFILES` unset
+for filesystem-only operation. Shared publication is opt-in per installation
+through the manager's `MAISTER_MEDIA_DEFAULT_SHARED_PROFILE`.
+
+`MAISTER_MEDIA_STORAGE_PROFILES` is JSON with `version: 1` and up to 16
+`profiles`. Each S3 row declares `id`, `backend: "s3"`, `endpoint`,
+`bucket`, `prefix`, `region`, `forcePathStyle` and `credentials`.
+Credentials are references to service environment variables. Each role
+defines `accessKeyIdEnv`, `secretAccessKeyEnv` and an optional
+`sessionTokenEnv`. The supervisor reads `supervisorWrite`. Web reads
+`managerRead`, its shared-to-shared copy worker uses destination `managerWrite`,
+and its retention worker uses `managerRetire`. Configure `managerWrite` only
+for profiles that receive copies from another shared profile. Give each role
+its own service credential.
+
+Use an HTTPS endpoint and a private versioning-enabled bucket. The writer
+needs GetBucketVersioning, PutObject, GetObject and GetObjectVersion within
+the intended bucket/prefix. The manager reader needs GetObject,
+GetObjectVersion and ListBucket restricted to that profile's prefix for
+recovering a write whose acknowledgement was lost.
+For multipart, the writer additionally needs AbortMultipartUpload and the
+retirement identity needs DeleteObjectVersion, AbortMultipartUpload and
+ListBucketMultipartUploads restricted to the media namespace. Rotate credentials
+using the existing profile ID. A changed endpoint, bucket, prefix, region or
+addressing style requires a new ID so retained versions can still open. A copy
+between shared profiles requires a different bucket or prefix, even when their
+endpoints differ.
+`MAISTER_MEDIA_S3_ALLOW_HTTP_LOCAL=1` permits loopback HTTP for local
+qualification.
+
+To schedule an existing publication for shared storage, run
+`pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/move-shared-media.ts PUBLICATION_ID PROFILE_ID`
+with the Web service configuration. A filesystem primary is copied by the
+original supervisor. For a shared primary, Web reads its pinned provider
+version and copies it using the destination's `managerWrite` credential. This
+works while the original supervisor is offline. The worker verifies and
+switches the primary before retiring a superseded shared version after active
+reads have had time to finish. Preserve the catalog
+and bucket versions together in a backup. Keep the prior profile configured
+until its pending copies and retirement obligations settle.
+
+### Recordings and isolated Web previews
+
+`MAISTER_CHUNKED_RECORDING_MAX_MIB` sets the admitted large WebM limit between
+9 and 147 MiB. The default is 25 MiB. Raise it within that ceiling after
+measuring your supervisor and storage path. MP4 uses the bounded 8 MiB pilot.
+
+`MAISTER_PREVIEW_ORIGIN_BASE` declares the isolated HTTPS public suffix
+origin. Configure wildcard DNS and TLS for its immediate subdomains. Each
+subdomain must be a distinct browser site, as determined by the public
+suffix list, and the MAIster Web app must be on a different site. For local
+Chromium qualification, use `http://localhost:PORT` and set
+`MAISTER_PREVIEW_LOCAL_HTTP=1`. Expose only `/api/preview-content/` on the
+preview host. Preserve the original Host header and omit request URLs from
+gateway logs because an exchange URL carries its short-lived ticket.
+The [Nginx preview sample](../deploy/maister-preview.nginx.conf.example)
+describes the separate virtual host. Validate the TLS certificate against an
+issued session hostname before enabling the profile. An absent or invalid origin
+disables interactive previews while leaving the passive profile available.
+
+### Managed live applications
+
+Set `MAISTER_LIVE_PREVIEW_DOCKER_NETWORK=none` on the selected supervisor to
+enable the no-egress Docker profile. Set the same
+random Base64url service key in `MAISTER_LIVE_PREVIEW_CONTROL_KEY` on Web and
+the supervisor. Only the control plane can call the supervisor's live preview
+routes. Keep those routes on the internal execution-host network.
+
+Set `MAISTER_LIVE_PREVIEW_BROWSER_ENDPOINT` on Web to an isolated Playwright
+browser server. The production profile uses protected `wss:` transport.
+`MAISTER_LIVE_PREVIEW_LOCAL_BROWSER=1` enables a local browser for
+qualification. The browser broker rejects external origins, blocks service
+workers and binds application HTTP and WebSocket requests to the selected
+lease. The HTTP bridge supports bounded request bodies and same-origin
+redirects. It excludes `Cookie`, `Set-Cookie` and `Authorization`, so choose a
+review application that can run without server-side session cookies or bearer
+authentication. [Live preview contract](system-analytics/preview-environments.md)
+
+Project administrators save a profile through
+`PUT /api/projects/{slug}/live-preview-profiles` and approve its returned
+digest with `POST` on that resource. Project admins and owners start and stop
+approved workloads. A project member with current Run and repository read
+access can review an existing lease. A profile revision contains a pinned
+local Docker image digest, executable, arguments, literal non-secret
+environment entries, application port, readiness path, and resource and
+time bounds. If the application requires a named WebSocket protocol such as
+Vite HMR, set `MAISTER_PREVIEW_WS_PROTOCOLS` in the approved profile.
+The supervisor mounts the worktree read-only and provides a bounded writable
+`/tmp`. The approved image includes `/usr/bin/node` for the supervisor's
+bounded TCP relay. The application reads the supplied `PORT` and can listen
+on the supplied `HOST=127.0.0.1`. Docker publishes no application port.
+
+The broker owns browser sessions within the Web process. Route one viewer's
+live-preview requests to the same Web instance. After a Web or browser
+restart the reviewer reopens the ready lease in a fresh session. The broker
+periodically closes abandoned browser contexts when they idle, expire or lose
+their source grant. A failed
+readiness probe reports failure independently of Docker startup. Inspect the
+selected supervisor and the application's scoped logs before retrying.

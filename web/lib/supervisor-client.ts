@@ -2,6 +2,8 @@ import "server-only";
 
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
+import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
+import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/live-preview-profile";
 import type { McpDistribution, McpPreparationReceipt } from "../../runtime/mcp-distribution";
 import type {
   AddressedPackageSkill,
@@ -19,7 +21,7 @@ import type {
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
-import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
   WorkspacePublicationRequest,
@@ -66,6 +68,7 @@ import {
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
 import { isWorkspaceSourceRef } from "../../runtime/workspace-prepare";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
@@ -378,6 +381,8 @@ export const ExecutionHostDataPlaneCapabilitiesSchema = z
     eventStream: z.boolean(),
     asyncPrompt: z.boolean(),
     runtimeObjects: z.boolean(),
+    structuredAskMediaVersion: z.literal(2).optional(),
+    structuredAskFileRunners: z.array(z.string().regex(STRUCTURED_ASK_FILE_RUNNER)).min(1).max(20).optional(),
     limits: z
       .object({
         maxEventBytes: z.literal(1_048_576),
@@ -1559,6 +1564,7 @@ type WireRequest = {
   timeoutMs?: number | null;
   longLived?: boolean;
   signal?: AbortSignal;
+  headers?: Readonly<Record<string, string>>;
 };
 
 type WireResponse<T> = {
@@ -1583,8 +1589,10 @@ async function request<T>(spec: WireRequest): Promise<WireResponse<T>> {
   const timer = controller
     ? setTimeout(() => controller.abort(), spec.timeoutMs ?? undefined)
     : null;
-  const headers: Record<string, string> =
-    spec.body !== undefined ? { "content-type": "application/json" } : {};
+  const headers: Record<string, string> = {
+    ...(spec.body !== undefined && { "content-type": "application/json" }),
+    ...spec.headers,
+  };
   const init = {
     method: spec.method,
     headers,
@@ -2215,10 +2223,12 @@ export async function getWorkspaceChangePreview(
   input: WorkspaceChangeQuery,
 ): Promise<WorkspaceChangePreview> {
   const query = new URLSearchParams();
+  const { includeIndexWitness, ...selection } = input;
 
-  for (const [key, value] of Object.entries(input)) {
+  for (const [key, value] of Object.entries(selection)) {
     if (value !== undefined) query.set(key, String(value));
   }
+  if (includeIndexWitness) query.set("includeIndexWitness", "1");
   const result = await request<unknown>({
     method: "GET",
     path: `/v1/workspaces/${encodeURIComponent(handle)}/change-preview?${query}`,
@@ -2234,6 +2244,8 @@ export async function getWorkspaceChangePreview(
     (input.sourceWitness !== undefined &&
       preview.data.sourceWitness !== input.sourceWitness) ||
     (input.mode === "changes") !== "items" in preview.data ||
+    ("items" in preview.data &&
+      (preview.data.indexWitness !== undefined) !== Boolean(includeIndexWitness)) ||
     ("preview" in preview.data &&
       (input.mode === "file") !== (preview.data.entry !== undefined))
   )
@@ -2273,6 +2285,28 @@ export async function getWorkspaceRepositoryFiles(
     );
 
   return catalog.data.paths;
+}
+
+export async function captureWorkspaceAttachment(
+  handle: string,
+  input: WorkspaceAttachmentCapture,
+): Promise<WorkspaceAttachmentSeal> {
+  const result = await request<unknown>({
+    method: "POST",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/attachment-captures`,
+    body: input,
+    ctx: "captureWorkspaceAttachment",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: 15_000,
+  });
+  const receipt = z.strictObject({
+    objectId: z.uuid(), generation: z.literal(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/), byteSize: z.int().nonnegative(),
+  }).safeParse(result.body);
+  if (!receipt.success || receipt.data.objectId !== input.commandId)
+    throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid attachment capture seal");
+
+  return receipt.data;
 }
 
 async function getWorkspaceEvidence(handle: string, resource: "diff" | "log", query: URLSearchParams, generation: number): Promise<WorkspaceEvidenceObject> {
@@ -2387,6 +2421,111 @@ export async function getRuntimeObject(
     if (httpStatusOf(error) === 404) return null;
     throw error;
   }
+}
+
+export async function writeSharedMedia(input: SharedMediaWrite, signal?: AbortSignal): Promise<SharedMediaReceipt> {
+  const response = await request<unknown>({
+    method: "POST", path: `/runtime-objects/${encodeURIComponent(input.objectId)}/shared-publication`,
+    body: input, ctx: "writeSharedMedia", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 120_000, signal,
+  });
+  return z.strictObject({
+    objectId: z.guid(), generation: z.number().int().min(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/), sizeBytes: z.number().int().nonnegative(),
+    profileId: z.string(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    versionId: z.string().min(1).max(1024),
+  }).parse(response.body);
+}
+
+const livePreviewReceipt = z.strictObject({
+  leaseId: z.guid(), containerId: z.string(), state: z.enum(["starting", "ready", "stopped"]),
+});
+
+function livePreviewControlHeaders(): Record<string, string> {
+  const key = process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
+  if (!key || !/^[A-Za-z0-9_-]{43,128}$/u.test(key))
+    throw new MaisterError("CONFIG", "Live preview control authentication is unavailable");
+  return { authorization: `Bearer ${key}` };
+}
+
+export async function readHostLivePreviewCapability(): Promise<boolean> {
+  const response = await request<unknown>({
+    method: "GET", path: "/runtime-live-preview-capability", ctx: "readHostLivePreviewCapability",
+    fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 4000, headers: livePreviewControlHeaders(),
+  });
+  return z.strictObject({ available: z.boolean() }).parse(response.body).available;
+}
+
+export async function startHostLivePreview(
+  leaseId: string, input: { runId: string; assignmentId: string; epoch: number; workspaceId: string;
+    expiresAt: number; profile: LivePreviewProfile }, signal?: AbortSignal,
+): Promise<LivePreviewContainer> {
+  const response = await request<unknown>({ method: "POST", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}`,
+    body: input, ctx: "startHostLivePreview", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 50_000,
+    headers: livePreviewControlHeaders(), signal });
+  return livePreviewReceipt.parse(response.body);
+}
+
+export async function stopHostLivePreview(leaseId: string, containerId?: string): Promise<LivePreviewContainer> {
+  const query = containerId ? "?" + new URLSearchParams({ containerId }) : "";
+  const response = await request<unknown>({
+    method: "DELETE", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}${query}`,
+    ctx: "stopHostLivePreview", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 40_000, headers: livePreviewControlHeaders(),
+  });
+  return livePreviewReceipt.parse(response.body);
+}
+
+export async function readHostLivePreviewLogs(leaseId: string, containerId?: string): Promise<string> {
+  const query = containerId ? "?" + new URLSearchParams({ containerId }) : "";
+  const response = await request<unknown>({
+    method: "GET", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}/logs${query}`,
+    ctx: "readHostLivePreviewLogs", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 15_000, headers: livePreviewControlHeaders(),
+  });
+  return z.object({ text: z.string().max(32000) }).parse(response.body).text;
+}
+
+export async function requestHostLivePreview(
+  leaseId: string, input: { containerId: string; port: number; path: string; method: string;
+    contentType?: string; body?: string }, signal?: AbortSignal,
+) {
+  const response = await request<unknown>({
+    method: "POST", path: `/runtime-live-previews/${encodeURIComponent(leaseId)}/http`,
+    ctx: "requestHostLivePreview", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 25_000, body: input,
+    headers: livePreviewControlHeaders(), signal,
+  });
+  return z.object({ status: z.number().int().min(200).max(599), type: z.string().nullable(),
+    location: z.string().nullable(), bytes: z.string().max(12 * 1024 * 1024) }).parse(response.body);
+}
+
+export async function openHostLivePreviewSocket(
+  leaseId: string, input: { containerId: string; port: number; path: string; protocols: string[] },
+) {
+  const response = await request<unknown>({ method: "POST", path: `/runtime-live-previews/${leaseId}/socket`,
+    ctx: "openHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 8000,
+    body: input, headers: livePreviewControlHeaders() });
+  return z.object({ socketId: z.guid() }).parse(response.body).socketId;
+}
+
+export async function readHostLivePreviewSocket(leaseId: string, socketId: string, after: number) {
+  const response = await request<unknown>({
+    method: "GET", path: `/runtime-live-previews/${leaseId}/socket/${socketId}?after=${after}`,
+    ctx: "readHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 3000, headers: livePreviewControlHeaders(),
+  });
+  return z.object({ closed: z.boolean(), frames: z.array(z.object({
+    seq: z.number().int().positive(), type: z.enum(["text", "binary"]), value: z.string().max(65536),
+  })).max(96) }).parse(response.body);
+}
+
+export async function writeHostLivePreviewSocket(leaseId: string, socketId: string, frame: {
+  type: "text" | "binary"; value: string;
+}) {
+  await request<unknown>({ method: "POST", path: `/runtime-live-previews/${leaseId}/socket/${socketId}`,
+    ctx: "writeHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 3000, body: frame,
+    headers: livePreviewControlHeaders() });
+}
+
+export async function closeHostLivePreviewSocket(leaseId: string, socketId: string) {
+  await request<unknown>({ method: "DELETE", path: `/runtime-live-previews/${leaseId}/socket/${socketId}`,
+    ctx: "closeHostLivePreviewSocket", fallbackCode: "EXECUTOR_UNAVAILABLE", timeoutMs: 3000, headers: livePreviewControlHeaders() });
 }
 
 export async function reserveRuntimeObject(
@@ -2594,15 +2733,36 @@ export async function openRuntimeObjectContent(
   objectId: string,
   opts: { range?: { start: number; end?: number }; signal?: AbortSignal } = {},
 ): Promise<RuntimeObjectContentStream> {
+  return openBoundedHostContent(`/runtime-objects/${encodeURIComponent(objectId)}/content`, "getRuntimeObjectContent", opts);
+}
+
+export async function getWorkspaceFileMedia(
+  handle: string,
+  input: WorkspaceFileMediaQuery,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const query = new URLSearchParams({ ...input, generation: String(input.generation) });
+  const content = await verifyRuntimeObjectResponse(
+    await openBoundedHostContent(`/v1/workspaces/${encodeURIComponent(handle)}/file-content?${query}`, "getWorkspaceFileMedia", { signal }),
+    {},
+  );
+  return new Uint8Array(await new Response(content.body).arrayBuffer());
+}
+
+async function openBoundedHostContent(
+  path: string,
+  ctx: string,
+  opts: { range?: { start: number; end?: number }; signal?: AbortSignal },
+): Promise<RuntimeObjectContentStream> {
   const range = opts.range
     ? `bytes=${opts.range.start}-${opts.range.end ?? ""}`
     : undefined;
   const { response, finish } = await runtimeObjectBinaryResponse({
-    path: `/runtime-objects/${encodeURIComponent(objectId)}/content`,
+    path,
     method: "GET",
     headers: { "accept-encoding": "identity", ...(range ? { range } : {}) },
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
-    ctx: "getRuntimeObjectContent",
+    ctx,
     signal: opts.signal,
   });
 
@@ -2610,7 +2770,7 @@ export async function openRuntimeObjectContent(
     try {
       return await throwRuntimeObjectWireError(
         response,
-        "getRuntimeObjectContent",
+        ctx,
       );
     } finally {
       finish();
@@ -2706,7 +2866,7 @@ export async function openRuntimeObjectContent(
           stream.error(
             error instanceof MaisterError
               ? error
-              : networkErrorToMaister(error, "getRuntimeObjectContent"),
+              : networkErrorToMaister(error, ctx),
           );
         }
       },
@@ -2714,7 +2874,7 @@ export async function openRuntimeObjectContent(
         try {
           await reader.cancel(reason);
         } catch (error) {
-          throw networkErrorToMaister(error, "getRuntimeObjectContent");
+          throw networkErrorToMaister(error, ctx);
         } finally {
           finish();
           reader.releaseLock();

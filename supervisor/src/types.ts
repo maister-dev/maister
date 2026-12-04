@@ -786,6 +786,8 @@ export const REASON_TOKENS = [
   "stale_assignment_epoch",
   "stale_workspace_generation",
   "stale_source",
+  "stale_witness",
+  "command_digest_mismatch",
   "resource_unavailable",
   "changed_file_deleted",
   "unsupported_representation",

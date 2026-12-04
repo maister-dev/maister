@@ -34,3 +34,4 @@ fails when a file here is missing from it).
 | [`2026-09-17-desk-visual-redesign-design.md`](2026-09-17-desk-visual-redesign-design.md) | Shipped (2026-09-17) — ADR-174; `NAV-08` declares the one-object-per-work-item contract |
 | [`2026-09-21-observatory-overview-and-navigation-design.md`](2026-09-21-observatory-overview-and-navigation-design.md) | Shipped (2026-09-21) — ADR-178; overview table, day-aligned period, URL views, auto-apply filter bar |
 | [`2026-09-21-mcp-configurator-env-model-design.md`](2026-09-21-mcp-configurator-env-model-design.md) | Shipped (2026-09-21) — ADR-179: env/header value maps, bearer token field, value-replacing overlays, host env-ref readiness, adapter transport gate |
+| [`2026-12-02-files-and-media-design.md`](2026-12-02-files-and-media-design.md) | Proposed for R3. Question attachments, visual Run review, storage profiles and live app previews. |

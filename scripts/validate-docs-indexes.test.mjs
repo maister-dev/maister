@@ -104,7 +104,17 @@ const SPACES = {
     ["coordinated-release.md", "CRL-01", "EDGE-CRL-01"],
   ],
 };
-const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES];
+const MEDIA = {
+  label: "R3 files and media",
+  traceabilityFile: "r3-files-media-traceability.md",
+  documents: [
+    ["media-questions.md", "MQ-01", "EDGE-MQ-01"],
+    ["media-publications.md", "MP-01", "EDGE-MP-01"],
+    ["media-review.md", "MRV-01", "EDGE-MRV-01"],
+    ["preview-environments.md", "PVE-01", "EDGE-PVE-01"],
+  ],
+};
+const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

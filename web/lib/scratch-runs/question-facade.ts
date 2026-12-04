@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
+import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
 
 import { randomUUID } from "node:crypto";
 
@@ -16,8 +17,13 @@ import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { generateToken } from "@/lib/tokens/secret";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
-export async function scratchQuestionFacade(db: Db, client: BoundClient) {
+export async function scratchQuestionFacade(
+  db: Db,
+  client: BoundClient,
+  runner: { adapter: string; model: string } | null,
+): Promise<AgentMcpServer | null> {
   const { runId, id: assignmentId, epoch } = client.assignment;
   const credential = generateToken();
   const facade = await agentFacadeMcpServerForRun(
@@ -77,8 +83,17 @@ export async function scratchQuestionFacade(db: Db, client: BoundClient) {
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
 
-    return true;
+    return { version: await readMediaQuestionVersion(tx, assignment.id, runner) };
   });
 
-  return valid ? { ...facade, name: "maister-ask" } : null;
+  return valid
+    ? {
+        ...facade,
+        name: "maister-ask",
+        env: {
+          ...facade.env,
+          ...(valid.version && { MAISTER_SCOPED_ASK_VERSION: valid.version }),
+        },
+      }
+    : null;
 }

@@ -661,6 +661,19 @@ definitions:
         allOf:
           - { $ref: "#/definitions/InputObject" }
           - properties: { objectId: { format: uuid } }
+      answerFiles:
+        description: Verified same-assignment attachments for aliases declared by the selected CLI or check. The host exports read-only paths under MAISTER_ANSWER_<alias>.
+        type: array
+        minItems: 1
+        maxItems: 8
+        items:
+          type: object
+          additionalProperties: false
+          required: [ alias, objectId, sha256 ]
+          properties:
+            alias: { type: string, pattern: '^[A-Z][A-Z0-9_]{0,31}$' }
+            objectId: { type: string, format: uuid }
+            sha256: *a6
   WorkspaceWorkloadDeclarations:
     description: Optional sealed workload-declarations.json input. The Flow reservation freezes node actions, command-check gates and requirement probes from the admitted revision. The supervisor uses a declaration only when the request selects its exact generation plus ID and workload. Maximum encoded size is 262144 bytes.
     type: array
@@ -680,6 +693,12 @@ definitions:
         flowAssets:
           const: true
           description: For CLI and check actions, verify the sealed flow/ files and export the path to their command-local copy as MAISTER_FLOW_DIR.
+        answerAliases:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items: { type: string, pattern: '^[A-Z][A-Z0-9_]{0,31}$' }
   ActiveGeneration:
     type: object
     additionalProperties: false

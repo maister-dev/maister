@@ -31,6 +31,7 @@ import {
 import { semverGte } from "@/lib/flows/semver";
 import { flowNativeContractSchema } from "@/lib/run-results/flow-native-contract";
 import { flowCompletionDeclaration } from "@/lib/auto-promotion/completion-policy";
+import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import {
   transitionFailureReason,
   transitionTargetSchema,
@@ -484,8 +485,17 @@ export const gateSchema = z
     }
   });
 
+const formAnswerBindingSchema = z.strictObject({
+  form: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
+  field: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u),
+  as: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/u),
+});
+
+export type FormAnswerBinding = z.infer<typeof formAnswerBindingSchema>;
+
 const nodeInputSchema = z
   .object({
+    form_answers: z.array(formAnswerBindingSchema).min(1).max(8).optional(),
     requires: z
       .array(
         z.union([
@@ -529,8 +539,13 @@ export const nodeOutputSchema = z
             retention: z.enum(["run", "ephemeral"]).optional(),
             requiredFor: z.array(z.enum(["review", "merge"])).optional(),
             current: z.boolean().optional(),
+            visual_evidence: namedVisualEvidence.optional(),
           })
-          .passthrough(),
+          .passthrough()
+          .refine((output) => !output.visual_evidence || !!output.path?.trim(), {
+            path: ["path"],
+            message: "A visual evidence role requires a declared file path",
+          }),
       )
       .optional(),
     // M26 (ADR-063): opt-in structured-output declaration. `schema` is a
@@ -912,6 +927,13 @@ export const humanSettingsSchema = z
 export const formSettingsSchema = z
   .object({
     form_schema: z.string().min(1),
+    form_attachment_bindings: z.record(
+      z.string().min(1).max(128),
+      z.strictObject({
+        node: z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+        output: z.string().min(1).max(128),
+      }),
+    ).refine((value) => Object.keys(value).length <= 16).optional(),
     roles: z.array(z.string().min(1)).optional(),
     criticality: z.enum(["low", "medium", "high", "critical"]).optional(),
   })

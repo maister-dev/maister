@@ -20,6 +20,8 @@ import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { imageRevisionAnchor } from "@/lib/media-review/image-anchor";
+import { readImageFeedbackTarget } from "@/lib/media-review/image-feedback-target";
 import { extractAnchorContent } from "@/lib/review-comments/anchor";
 import { httpStatusForCode, toCommentDto } from "@/lib/review-comments/dto";
 import {
@@ -29,9 +31,12 @@ import {
 } from "@/lib/review-comments/run-diff-source";
 import {
   createReply,
+  createImageRoot,
   createRoot,
   listThreads,
 } from "@/lib/review-comments/service";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 // ADR-072 review-comment routes (GET list+placement, POST root|reply). Thin
 // handlers: zod parse, authz (projectId always derived from the run row),
@@ -67,7 +72,13 @@ const replyBodySchema = z
   })
   .strict();
 
-const postBodySchema = z.union([rootBodySchema, replyBodySchema]);
+const imageRootBodySchema = z.strictObject({
+  intentKey: z.uuid(),
+  anchor: imageRevisionAnchor,
+  body: z.string().trim().min(1).max(4_000),
+});
+
+const postBodySchema = z.union([rootBodySchema, replyBodySchema, imageRootBodySchema]);
 
 function errorResponse(
   err: unknown,
@@ -155,7 +166,15 @@ export async function GET(
 
     await assertRunKnowledgeDisclosure(dbh, recipient, runId);
 
-    const threads = await listThreads(dbh, runId);
+    let threads = await listThreads(dbh, runId);
+    if (threads.some(({ root }) => root.imageAnchor)) {
+      try {
+        await dbh.transaction(authorizeRunMediaReader(runId, user.id));
+      } catch (error) {
+        if (!isMaisterError(error) || error.details?.reason !== "resource_unavailable") throw error;
+        threads = threads.filter(({ root }) => !root.imageAnchor);
+      }
+    }
 
     if (threads.length === 0) {
       return NextResponse.json({ threads: [] });
@@ -265,6 +284,14 @@ export async function POST(
         { comment: toCommentDto(created) },
         { status: 201 },
       );
+    }
+
+    if ("anchor" in body) {
+      assertInteractiveLaunchOrigin(req);
+      await readImageFeedbackTarget(dbh, { runId, userId: sessionUser.id, anchor: body.anchor }, req.signal);
+      const result = await createImageRoot(dbh, actor, { id: runId, projectId: run.projectId }, body);
+
+      return NextResponse.json({ comment: toCommentDto(result.comment) }, { status: result.replayed ? 200 : 201 });
     }
 
     const diffIndex = await computeReviewDiff(dbh, run, scope);

@@ -1134,7 +1134,7 @@ export const getRunDetail = cache(async function getRunDetail(
       schema:
         pending.kind === "permission"
           ? null
-          : projectQuestionForm(pending.kind, pending.rawSchema),
+          : projectQuestionForm(pending.kind, pending.rawSchema, { includeMedia: true }),
       criticality: pending.criticality ?? null,
       dirtyResolution: pending.dirtyResolution ?? null,
     };

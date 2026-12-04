@@ -1027,6 +1027,61 @@ paths:
             schema: { $ref: "#/components/schemas/RuntimeObjectDeleteCommand" }
       responses:
         "204": { description: "Object is deleted or already absent under the recorded retention policy. A deletion is a `teardown` admission and is never refused by outbox pressure (ADR-183)." }
+  /runtime-object-storage-profiles:
+    get:
+      operationId: runtimeObjectStorageProfiles
+      summary: Check configured writable storage profiles
+      responses:
+        "200":
+          description: Filesystem default and provider versioning readiness. Credential names and locations are withheld.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [defaultProfile, profiles]
+                properties:
+                  defaultProfile: { type: string, enum: [host-filesystem] }
+                  profiles:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, state]
+                      properties:
+                        id: { type: string }
+                        state: { type: string, enum: [ready, unavailable] }
+                        reason: { type: string, enum: [shared_media_unavailable, shared_media_no_version, shared_media_integrity] }
+  /runtime-objects/{objectId}/shared-publication:
+    post:
+      operationId: writeSharedRuntimeObject
+      summary: Seal a copy on a configured shared-storage profile
+      parameters:
+        - { name: objectId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SharedRuntimeObjectSeal"
+                - type: object
+                  required: [runId, assignmentId, assignmentEpoch]
+                  properties:
+                    runId: { type: string, maxLength: 128 }
+                    assignmentId: { type: string, maxLength: 128 }
+                    assignmentEpoch: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The conditional write committed and its exact version was verified by the writer.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SharedRuntimeObjectSeal"
+                  - type: object
+                    required: [versionId]
+                    properties:
+                      versionId: { type: string, minLength: 1, maxLength: 1024 }
+        "412": { description: Sealed generation or provider profile unavailable. }
   /runtime-objects/{objectId}/content:
     put:
       tags: [execution-host]
@@ -3497,11 +3552,34 @@ paths:
         "400": { description: Invalid workspace selector. }
         "404": { description: Workspace generation is unavailable. }
         "409": { description: The retained source changed or exceeded the inventory limit. }
+  /v1/workspaces/{id}/file-content:
+    get:
+      operationId: stageCGetWorkspaceFileMedia
+      summary: Read bounded exact worktree media bytes
+      description: Read a literal base or worktree path from the addressed workspace generation and source witness. Returns a bounded binary transfer with digest headers and performs no publication.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: header, name: X-Maister-Execution-Host-Key, required: true, schema: { type: string } }
+        - { in: query, name: generation, required: true, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: base, required: true, schema: { type: string } }
+        - { in: query, name: sourceWitness, required: true, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+        - { in: query, name: path, required: true, schema: { type: string, minLength: 1, maxLength: 4096 } }
+        - { in: query, name: side, required: true, schema: { type: string, enum: [base, worktree] } }
+      responses:
+        "200":
+          description: Exact bytes with Content-Digest, Repr-Digest and identity ETag.
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "400": { description: Invalid selector. }
+        "404": { description: The selected file side is unavailable. }
+        "409": { description: The workspace generation or the witness is stale. }
+        "410": { description: The workspace is no longer retained. }
+        "415": { description: The file exceeds the bounded transport profile. }
   /v1/workspaces/{id}/change-preview:
     get:
       operationId: stageCGetWorkspaceChangePreview
       summary: Read file inventory or bounded UTF-8 from an addressed workspace
-      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. This preview does not replace the strong review fingerprint.
+      description: The addressed owner and generation must match. Exact base and source witness select the workspace tree. Literal mode requires a path and source witness and also opens unchanged regular files. Changes mode with a path selects one inventory row without reading its bytes. Preview witnesses are distinct from the strong review fingerprint.
       parameters:
         - name: id
           in: path
@@ -3539,6 +3617,13 @@ paths:
               - changes
               - diff
               - file
+              - literal
+        - name: includeIndexWitness
+          in: query
+          description: Request the witnessed index tree for capture. Available with changes mode.
+          schema:
+            type: string
+            enum: ["1"]
         - name: path
           in: query
           schema:
@@ -3651,7 +3736,541 @@ paths:
                   reason: host_unavailable
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/ChangePreviewQuery
 
+  /v1/workspaces/{id}/attachment-captures:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    post:
+      summary: Seal authorized worktree capture
+      description: The manager sends an assignment-fenced command under ADR-237. The command ID is the
+        reserved runtime object ID. Repeating the command returns its original seal. The host captures
+        exactly the selected witness or returns stale_witness.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - commandId
+                - runId
+                - assignmentId
+                - assignmentEpoch
+                - payload
+              properties:
+                commandId:
+                  type: string
+                  format: uuid
+                runId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                assignmentId:
+                  type: string
+                  format: uuid
+                assignmentEpoch:
+                  type: integer
+                  minimum: 1
+                payload:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - intentKey
+                    - workspaceGeneration
+                    - base
+                    - witness
+                    - path
+                    - side
+                  properties:
+                    intentKey:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    workspaceGeneration:
+                      type: integer
+                      minimum: 1
+                    base:
+                      type: string
+                      pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$'
+                    witness:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+                    path:
+                      type: string
+                      minLength: 1
+                      maxLength: 4096
+                    side:
+                      type: string
+                      enum:
+                        - base
+                        - index
+                        - worktree
+                    declaredOutput:
+                      type: boolean
+                      enum: [true]
+                      description: Manager-only marker for a pinned Flow output captured from the working tree. The declared path can be Git-ignored.
+      responses:
+        "200":
+          description: Fenced capture receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - objectId
+                  - generation
+                  - sha256
+                  - byteSize
+                properties:
+                  objectId:
+                    type: string
+                    format: uuid
+                  generation:
+                    type: integer
+                    enum: [1]
+                  sha256:
+                    type: string
+                    pattern: ^[a-f0-9]{64}$
+                  byteSize:
+                    type: integer
+                    minimum: 0
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "413":
+          $ref: "#/components/responses/R3MediaError413"
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+
+  /runtime-live-preview-capability:
+    get:
+      operationId: supervisorLivePreviewCapability
+      summary: Check the configured no-egress workload executor
+      responses:
+        "200": { description: Current availability for the pinned host and purpose-scoped control key. }
+  /runtime-live-previews/{leaseId}:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: supervisorStartLivePreview
+      summary: Start the fenced workspace container and verify readiness
+      description: Requires the pinned host key and the purpose-scoped service bearer. The request holds the current Run, assignment epoch, exact workspace handle, absolute expiry and validated profile.
+      responses:
+        "200": { description: Lease ID and exact ready container incarnation. }
+    delete:
+      operationId: supervisorStopLivePreview
+      summary: Stop the exact preview incarnation and persist its stop receipt
+      parameters:
+        - { name: containerId, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+      responses:
+        "200": { description: The stop marker is durable and any overlapping startup has settled. The owned process is retired and cannot be started by a replay. }
+  /runtime-live-previews/{leaseId}/logs:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: containerId, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+    get:
+      operationId: supervisorReadLivePreviewLogs
+      summary: Read up to 32,000 characters of the registered application's log
+      description: Omit containerId for the short-lived log retained after a failed start.
+      responses:
+        "200": { description: Log text protected by the bound service route. }
+  /runtime-live-previews/{leaseId}/http:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: supervisorRequestLivePreview
+      summary: Relay bounded HTTP to the registered container loopback port
+      description: The scoped request supplies the expected container ID, port, relative path, allowed method, optional Content-Type and bounded Base64 body. The receipt contains status, type, location and Base64 bytes up to 8 MiB.
+      responses:
+        "200": { description: Verified relay receipt from the registered process. }
+  /runtime-live-previews/{leaseId}/socket:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: supervisorOpenLivePreviewSocket
+      summary: Open a socket to the registered live preview service
+      description: The caller supplies the exact container ID, declared port, relative path and up to four reviewed protocols.
+      responses:
+        "200": { description: Opaque socket ID bound to this lease. }
+  /runtime-live-previews/{leaseId}/socket/{socketId}:
+    parameters:
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: socketId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: supervisorReadLivePreviewSocket
+      summary: Read bounded socket frames after an exclusive sequence
+      parameters:
+        - { name: after, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: A bounded list of numbered text or Base64 binary frames and a closed flag. }
+    post:
+      operationId: supervisorWriteLivePreviewSocket
+      summary: Send a bounded text or Base64 binary frame
+      responses:
+        "204": { description: Frame accepted by the still-open socket. }
+    delete:
+      operationId: supervisorCloseLivePreviewSocket
+      summary: Close a socket within this lease
+      responses:
+        "204": { description: Socket closed. }
 components:
+  responses:
+    R3MediaError400:
+      description: malformed
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: malformed
+    R3MediaError401:
+      description: unauthenticated
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: unauthenticated
+    R3MediaError403:
+      description: operation_denied
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: operation_denied
+    R3MediaError404:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: NOT_FOUND
+            message: Media operation refused
+            details:
+              reason: not_found
+    R3MediaError409:
+      description: intent_conflict
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: intent_conflict
+    R3MediaError413:
+      description: too_large
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: too_large
+    R3MediaError422:
+      description: invalid_media
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: invalid_media
+    R3MediaError503:
+      description: host_unavailable
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: host_unavailable
   parameters:
     RuntimeObjectId:
       name: objectId
@@ -3735,6 +4354,16 @@ components:
         type: string
         enum: ["true"]
   schemas:
+    SharedRuntimeObjectSeal:
+      type: object
+      required: [objectId, generation, sha256, sizeBytes, profileId, fingerprint]
+      properties:
+        objectId: { type: string, format: uuid }
+        generation: { type: integer, minimum: 1 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        sizeBytes: { type: integer, minimum: 0, maximum: 26214400 }
+        profileId: { type: string, pattern: '^[a-z][a-z0-9-]{0,47}$' }
+        fingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
     R1TextPreview:
       type: object
       additionalProperties: false
@@ -3807,6 +4436,7 @@ components:
           minLength: 1
           maxLength: 192
         sourceWitness: *a2
+        indexWitness: *a2
         items:
           type: array
           items:
@@ -5368,6 +5998,14 @@ components:
         eventStream: { type: boolean }
         asyncPrompt: { type: boolean }
         runtimeObjects: { type: boolean }
+        structuredAskMediaVersion: { type: integer, enum: [2] }
+        structuredAskFileRunners:
+          description: Operator-qualified ACP adapter and model pairs for Structured Ask file resources.
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items: { type: string, pattern: '^(?:claude|codex|gemini|opencode|mimo):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$' }
         limits:
           type: object
           additionalProperties: false
@@ -5509,6 +6147,7 @@ components:
         - unknown_workspace
         - workspace_released
         - stale_source
+        - stale_witness
         - resource_unavailable
         - changed_file_deleted
         - unsupported_representation
@@ -5582,6 +6221,7 @@ components:
         - runtime_object_too_large
         - runtime_object_delete_failed
         - command_invariant_conflict
+        - command_digest_mismatch
         - command_in_progress
         - import_admission_disabled
         - import_admission_revoked

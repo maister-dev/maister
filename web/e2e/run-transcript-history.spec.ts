@@ -3,10 +3,11 @@ import type { Locator, Page, Request } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { withE2EDb } from "./_seed/db";
+import { retireFixtureRuns, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { test } from "./_seed/isolated-admin";
 
 type HistoryFixture = {
   agentRunId: string;
@@ -52,32 +53,9 @@ test.beforeEach(async () => {
 
 test.afterEach(async ({ page }) => {
   if (!page.isClosed()) await page.close();
-  await withE2EDb(async (pool) => {
-    const ids = [fixture.agentRunId, fixture.flowRunId];
-
-    await pool.query(
-      "UPDATE runs SET status='Done', ended_at=now() WHERE id=ANY($1::text[])",
-      [ids],
-    );
-    for (const runId of ids) {
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
-          break;
-        } catch (error) {
-          // A projector can still retire the last accepted event after the
-          // page closes. PostgreSQL rolls back the deadlocked cleanup alone.
-          if ((error as { code?: string }).code !== "40P01" || attempt === 3)
-            throw error;
-          test.info().annotations.push({
-            type: "fixture-cleanup-retry",
-            description: `Deadlock removed no data for run ${runId} (attempt ${attempt})`,
-          });
-          await delay(100 * attempt);
-        }
-      }
-    }
-  });
+  await retireFixtureRuns([fixture.agentRunId, fixture.flowRunId], (description) =>
+    test.info().annotations.push({ type: "fixture-cleanup-retry", description }),
+  );
 });
 
 function history(page: Page): Locator {

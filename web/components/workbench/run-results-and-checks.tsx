@@ -46,12 +46,14 @@ export function RunResultsAndChecksView({
   graphLabels,
   results,
   outcome,
+  canReviewMedia,
 }: {
   runId: string;
   graph: EvidenceGraph;
   graphLabels: EvidenceGraphLabels;
   results: RunResultsAndChecks;
   outcome: string;
+  canReviewMedia?: boolean;
 }): ReactElement {
   const t = useTranslations("evidence.results");
   const pathname = usePathname();
@@ -150,6 +152,7 @@ export function RunResultsAndChecksView({
         <>
           <p className="text-xs text-mute">{t("temporal")}</p>
           <EvidenceGraphSection
+            canReviewMedia={canReviewMedia}
             graph={graph}
             labels={graphLabels}
             results={results}

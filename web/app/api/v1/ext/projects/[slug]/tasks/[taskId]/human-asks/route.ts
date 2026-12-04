@@ -6,10 +6,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
 import {
   humanAskBodySchema,
   humanAskSchemaIssues,
+  SCOPED_HUMAN_ASK_MAX_BYTES,
+  versionedTaskHumanAskBodySchema,
+  STRUCTURED_ASK_VERSION_UNAVAILABLE,
 } from "@/lib/services/agent-question-contract";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -58,30 +62,37 @@ export async function POST(
       let rawBody: unknown;
 
       try {
-        rawBody = await req.json();
+        // The original task endpoint also admitted JSON sent as a plain body.
+        rawBody = await readBoundedJson({
+          body: req.body, headers: new Headers({ "content-type": "application/json" }),
+        }, SCOPED_HUMAN_ASK_MAX_BYTES);
       } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
+        if (!isMaisterError(error) || error.code !== "CONFIG") throw error;
+        const tooLarge = error.details?.reason === "json_body_too_large";
 
         return NextResponse.json(
           {
             code: "CONFIG",
-            message: "Human-ask body must be valid JSON",
+            message: tooLarge ? error.message : "Human-ask body must be valid JSON",
             details: {
-              reason: "human_ask_body_invalid",
+              reason: tooLarge ? "json_body_too_large" : "human_ask_body_invalid",
               format: "form_schema_v1",
             },
           },
-          { status: 422 },
+          { status: tooLarge ? 413 : 422 },
         );
       }
-      const parsed = humanAskBodySchema.safeParse(rawBody);
+      const legacy = humanAskBodySchema.safeParse(rawBody);
+      const parsed = legacy.success
+        ? legacy
+        : versionedTaskHumanAskBodySchema.safeParse(rawBody);
 
       if (!parsed.success)
         return NextResponse.json(
           {
             code: "CONFIG",
             message:
-              "Invalid Human-ask body: schema must use MAIster form schema or Structured Ask v1",
+                  "Invalid Human-ask body: use the owner-supported Structured Ask or MAIster form schema",
             details: {
               reason: "human_ask_body_invalid",
               format: "form_schema_v1",
@@ -171,7 +182,13 @@ export async function POST(
             : httpStatusForExtCode(error.code);
 
         return NextResponse.json(
-          { code: error.code, message: error.message },
+          {
+            code: error.code,
+            message: error.message,
+            ...(error.details?.reason === STRUCTURED_ASK_VERSION_UNAVAILABLE && {
+              details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
+            }),
+          },
           { status },
         );
       }

@@ -6,7 +6,7 @@ import { inspectProcessGroup } from "../../../../runtime/process-group";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -14,11 +14,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { chromium } from "@playwright/test";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { getAssignmentById } from "../assignments";
+import { getAssignmentById, releaseAssignmentForRun } from "../assignments";
 import { createExecutionHosts } from "../client";
 import { getCommand, listCommandsForRun } from "../commands";
 import {
@@ -38,6 +39,7 @@ import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } fr
 import { ensureLocalExecutionHost } from "../registrar";
 import { createLocalDirectTransport } from "../transports/local-direct";
 import {
+  readAddressedWorkspaceChangePreview,
   readAddressedWorkspaceStatus,
   reserveHostWorkspace,
   workspacePreparationReadySql,
@@ -57,15 +59,18 @@ import { cliOutputFilePath } from "@/lib/flows/graph/node-output";
 import { runFlow } from "@/lib/flows/runner";
 import { dispatchBoundTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { runCliStep } from "@/lib/flows/runner-cli";
+import { readExternalWorktree } from "@/lib/runs/external-worktree";
 import { loadGitState } from "@/lib/workbench-git/read-model";
 import {
   artifactInstances,
   agents,
   capabilityImports,
   executionEventStreams,
+  executionHosts,
   flows,
   flowRevisions,
   gateResults,
+  mediaPublications,
   nodeAttempts,
   packageInstalls,
   platformAcpRunners,
@@ -91,6 +96,7 @@ import {
 } from "@/test-support/librarian-seed";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { freePort, startRealSupervisor } from "@/test-support/real-supervisor";
+import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 let root: string | undefined;
 let supervisor: RealSupervisor | undefined;
@@ -170,7 +176,7 @@ it.each([
   { probe: "node --version", probeExit: 0 },
   { probe: "exit 42", probeExit: 42 },
 ])(
-  "C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -178,17 +184,24 @@ it.each([
 it.each([
   {
     outcome:
-      "accepts a pathless board launch and runs its action and command gate in the selected checkout",
+      "finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
     refusedRoot: false,
+    missingVisual: false,
   },
   {
     outcome:
       "holds a pathless board launch whose supervisor refuses the preparation root",
     refusedRoot: true,
+    missingVisual: false,
+  },
+  {
+    outcome: "records a missing declared visual output as a failed node after the gate passes",
+    refusedRoot: false,
+    missingVisual: true,
   },
 ])(
   "C-05/C-08 $outcome",
-  async ({ refusedRoot }) => {
+  async ({ refusedRoot, missingVisual }) => {
     root = await mkdtemp(join(tmpdir(), "stage-c-pathless-graph-"));
     database = await startMainPostgresTestDb({
       databaseName: "eh_graph_workload",
@@ -219,7 +232,7 @@ it.each([
       await writeFile(setupPath, "printf prepared >> setup-output.txt\n");
     await writeFile(
       installedScript,
-      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\ncat graph-marker\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
+      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\nmkdir -p test-results\nprintf 'review evidence' > test-results/summary.txt\ncat graph-marker\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
       { mode: 0o755 },
     );
     await writeFile(
@@ -233,7 +246,7 @@ it.each([
     const manifest = {
       schemaVersion: 1,
       name: "addressed-graph",
-      compat: { engine_min: "1.2.0" },
+      compat: { engine_min: "3.17.0" },
       ...(!refusedRoot
         ? { requirements: [{ name: "Node runtime", probe: "node --version" }] }
         : {}),
@@ -270,7 +283,11 @@ it.each([
           action: { command },
           output: {
             result: { schema: "./result.json", required: true },
-            produces: [{ id: "delta", kind: "diff", requiredFor: ["review"] }, { id: "commits", kind: "commit_set", requiredFor: ["review"] }],
+            produces: [
+              { id: "delta", kind: "diff", requiredFor: ["review"] },
+              { id: "commits", kind: "commit_set", requiredFor: ["review"] },
+              { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", visual_evidence: { role: "report" } },
+            ],
           },
           pre_finish: {
             gates: [
@@ -627,6 +644,15 @@ it.each([
     });
     expect(dispatchedChild.dispatchReceipt?.addressedPreparation?.handle)
       .not.toBe(rootWorkspace.executionWorkspaceId);
+    const resumed = missingVisual ? undefined : await db.transaction(async (tx) => {
+      const prepared = await releaseAssignmentForRun(tx, runId, "fixture_resume");
+      if (!prepared) throw new Error("The prepared Run did not release its assignment");
+      expect(prepared.id).toBe(rootWorkspace.preparationAssignmentId);
+      const next = await mintPlacement(tx, { runId, host, reason: "resume" });
+      expect(next.executionWorkspaceId).toBe(rootWorkspace.executionWorkspaceId);
+      expect(next.epoch).toBe(prepared.epoch + 1);
+      return next;
+    });
     const runtimeRoot = join(root, "web");
     const firstDriver = new AbortController();
     const startDriver = (signal: AbortSignal) =>
@@ -659,6 +685,27 @@ it.each([
       firstDriver.abort();
       expect(await first).toEqual({ state: "returned" });
     }
+    if (resumed) {
+      const [attempt] = await db.select({ id: nodeAttempts.id }).from(nodeAttempts).where(and(
+        eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"), eq(nodeAttempts.status, "Running"),
+      ));
+      if (!attempt) throw new Error("The resumed producer must own the active node attempt");
+      const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
+      const { GET: scopedSources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
+      await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
+        .where(eq(executionHosts.id, host.id));
+      const credential = await issueProductPublicationNodeToken({
+        db, runId, projectId, nodeAttemptId: attempt.id, publicationAssignmentId: resumed.id,
+      });
+      const response = await scopedSources(new Request(`http://localhost/api/v1/ext/runs/${runId}/attachments/sources`, {
+        headers: { Authorization: `Bearer ${credential.secret}` },
+      }), { params: Promise.resolve({ runId }) });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        workspaceId: rootWorkspace.id,
+        indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+    }
 
     const driving = startDriver(AbortSignal.timeout(20_000));
     try {
@@ -683,12 +730,24 @@ it.each([
               .select({ status: runs.status })
               .from(runs)
               .where(eq(runs.id, runId)),
-          ).toEqual([{ status: "Review" }]);
+          ).toEqual([{ status: missingVisual ? "Failed" : "Review" }]);
         },
         { timeout: 10_000 },
       );
     } finally {
       expect(await driving).toEqual({ state: "returned" });
+    }
+    if (missingVisual) {
+      expect(await db.select({ status: nodeAttempts.status, errorCode: nodeAttempts.errorCode }).from(nodeAttempts)
+        .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
+        .toEqual([{ status: "Failed", errorCode: "PRECONDITION" }]);
+      expect(await db.select({ status: gateResults.status }).from(gateResults)
+        .where(and(eq(gateResults.runId, runId), eq(gateResults.gateId, "verify"))))
+        .toEqual([{ status: "passed" }]);
+      expect(await db.select({ id: artifactInstances.id }).from(artifactInstances)
+        .where(and(eq(artifactInstances.runId, runId), eq(artifactInstances.artifactDefId, "summary")))).toEqual([]);
+
+      return;
     }
     expect(
       await db
@@ -765,6 +824,24 @@ it.each([
     const capturedCommits = await readRuntimeObjectContent({ db, runId, objectId: commits.locator.objectId });
     expect(capturedCommits.object.sha256).toBe(commits.hash);
     expect(Buffer.from(capturedCommits.content.bytes).toString()).toMatch(/^[0-9a-f]+ fixture graph marker\n$/);
+    const [summary] = await db.select().from(artifactInstances).where(and(
+      eq(artifactInstances.runId, runId), eq(artifactInstances.artifactDefId, "summary"),
+    ));
+    expect(summary).toMatchObject({ kind: "generic_file", validity: "current", locator: { kind: "execution-object", mediaName: "summary.txt" } });
+    if (summary.locator.kind !== "execution-object") throw new Error("The visual report has no retained seal");
+    const retainedSummary = await readRuntimeObjectContent({ db, runId, objectId: summary.locator.objectId });
+    expect(retainedSummary.object.sha256).toBe(summary.hash);
+    if (!resumed) throw new Error("The visual report must belong to a resumed assignment");
+    expect(retainedSummary.object).toMatchObject({
+      executionAssignmentId: resumed.id,
+      assignmentEpoch: resumed.epoch,
+    });
+    expect(Buffer.from(retainedSummary.content.bytes).toString()).toBe("review evidence");
+    const { readRunEvidence } = await import("@/lib/queries/evidence-graph");
+    expect((await readRunEvidence(runId, db)).graph).toMatchObject({
+      nodes: expect.arrayContaining([expect.objectContaining({ id: `art:${summary.id}`, meta: expect.objectContaining({ visualEvidence: { role: "report" } }) })]),
+      edges: expect.arrayContaining([expect.objectContaining({ source: `na:${summary.nodeAttemptId}`, target: `art:${summary.id}`, kind: "output" })]),
+    });
     const [defaultDiff] = await db.select().from(artifactInstances).where(and(
       eq(artifactInstances.runId, runId), eq(artifactInstances.artifactDefId, "default:work:diff"),
     ));
@@ -907,7 +984,8 @@ async function assertAddressedRequirement({
   root = await mkdtemp(join(tmpdir(), "stage-c-preparation-recovery-"));
   const source = await initRepo(join(root, "origin"));
   await writeFile(join(source, "input.txt"), "original source\n");
-  await git(source, "add", "--", "input.txt");
+  await writeFile(join(source, ".gitignore"), "test-results/\n");
+  await git(source, "add", "--", "input.txt", ".gitignore");
   await git(source, "commit", "-m", "tracked source for revision fixture");
   const commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], {
     encoding: "utf8",
@@ -1148,6 +1226,304 @@ async function assertAddressedRequirement({
     workingTree: "clean",
     headState: "detached",
   });
+  let retainedMedia: { open: () => Promise<Response>; sha256: string } | undefined;
+  if (probeExit === 0) {
+    const page = await readAddressedWorkspaceChangePreview(db, workspace, {
+      base: commit, mode: "changes", includeIndexWitness: true,
+    }, transport);
+    expect(page).toMatchObject({ indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    const { POST } = await import("@/app/api/runs/[runId]/attachments/route");
+    const { GET } = await import("@/app/api/runs/[runId]/attachments/intents/[intentKey]/route");
+    const intentKey = "capture-case";
+    const path = `/api/runs/${runId}/attachments`;
+    const statusPath = `${path}/intents/${intentKey}`;
+    const declaration = { intentKey, name: "Source", source: {
+      kind: "workspace_capture", workspaceId: workspace.id, witness: page.sourceWitness,
+      path: "input.txt", side: "worktree",
+    } };
+    const capture = (name = declaration.name) => POST(new Request(web.origin + path, {
+      method: "POST", headers: { origin: web.origin, "content-type": "application/json" },
+      body: JSON.stringify({ ...declaration, name }),
+    }), { params: Promise.resolve({ runId }) });
+    const status = () => GET(new Request(web.origin + statusPath), { params: Promise.resolve({ runId, intentKey }) });
+    const admitted = await capture();
+    expect(admitted.status).toBe(202);
+    expect(admitted.headers.get("location")).toBe(statusPath);
+    const { intentId } = await admitted.json();
+    expect(await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport,
+      owner: "fixture", maxEvents: 1, signal: AbortSignal.timeout(15_000),
+    })).toMatchObject({ received: 1 });
+    await projectCanonicalRuntimeObjects({ db, runId });
+    const resolved = await status();
+    expect(resolved.status).toBe(200);
+    expect(await resolved.json()).toEqual({ intentId, attachmentId: intentId, state: "sealed" });
+    expect((await capture()).status).toBe(200);
+    expect((await capture("Changed name")).status).toBe(409);
+    const [publication] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, intentId));
+    expect(publication).toMatchObject({ state: "available", verifiedMediaType: "text/plain" });
+    const { GET: metadata } = await import("@/app/api/runs/[runId]/attachments/[attachmentId]/route");
+    const { GET: representation } = await import("@/app/api/runs/[runId]/attachments/[attachmentId]/representations/[kind]/route");
+    const mediaParams = { runId, attachmentId: intentId };
+    const mediaUrl = `${web.origin}${path}/${intentId}`;
+    const open = (kind: string) => representation(new Request(`${mediaUrl}/representations/${kind}`), {
+      params: Promise.resolve({ ...mediaParams, kind }),
+    });
+    if (!publication.sha256) throw new Error("Fixture publication has no seal digest");
+    retainedMedia = { open: () => open("preview"), sha256: publication.sha256 };
+    expect(await (await metadata(new Request(mediaUrl), { params: Promise.resolve(mediaParams) })).json()).toMatchObject({
+      attachmentId: intentId, name: "Source", representations: [{ kind: "original", mediaType: "text/plain" }],
+    });
+    const preview = await open("preview");
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("content-type")).toBe("text/plain");
+    expect(preview.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await preview.text()).toBe("original source\n");
+    const raw = await open("original");
+    expect(raw.status).toBe(307);
+    expect(raw.headers.get("location")).toContain(`/runtime-objects/${publication.reservedObjectId}/content`);
+    expect(await readRuntimeObjectContent({ db, runId, objectId: publication.reservedObjectId,
+      transportForHost: async () => transport,
+    })).toMatchObject({ object: { sourceEventId: expect.any(String), sha256: publication.sha256 },
+      content: { bytes: new TextEncoder().encode("original source\n") },
+    });
+    const { GET: workbenchMedia } = await import("@/app/api/runs/[runId]/changes/media/route");
+    const fixtureState = new DatabaseSync(join(supervisor.stateDir, "state.sqlite"), { readOnly: true });
+    const checkedOut = (() => {
+      try {
+        return fixtureState.prepare("SELECT real_path AS path FROM workspaces WHERE id = ?")
+          .get(workspace.executionWorkspaceId) as { path: string };
+      } finally {
+        fixtureState.close();
+      }
+    })();
+    const selectedFile = join(checkedOut.path, "input.txt");
+    const [questionRun] = await db.select().from(runs).where(eq(runs.id, runId));
+    if (!questionRun) throw new Error("Fixture has no Run for the addressed worktree");
+    const openPinnedQuestionFile = () => readExternalWorktree({
+      db, run: questionRun, principal: { kind: "user", userId }, resource: "literal",
+      params: new URLSearchParams({ workspaceId: workspace.id, sourceWitness: page.sourceWitness, path: "input.txt" }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    const visual = (query: URLSearchParams) => workbenchMedia(
+      new Request(`${web.origin}/api/runs/${runId}/changes/media?${query}`),
+      { params: Promise.resolve({ runId }) },
+    );
+    try {
+      expect(await openPinnedQuestionFile()).toMatchObject({ preview: { text: "original source\n" } });
+      await writeFile(selectedFile, "correction under review\n");
+      await expect(openPinnedQuestionFile()).rejects.toMatchObject({
+        code: "CONFLICT", details: { reason: "stale_source" },
+      });
+      const manifestResponse = await visual(new URLSearchParams({ path: "input.txt" }));
+      expect(manifestResponse.status, await manifestResponse.clone().text()).toBe(200);
+      const manifest = await manifestResponse.json();
+      expect(manifest).toMatchObject({
+        workspaceId: workspace.id, before: "input.txt", after: "input.txt",
+      });
+      const side = (value: "base" | "worktree") => visual(new URLSearchParams({
+        path: "input.txt", workspaceId: manifest.workspaceId, witness: manifest.witness, side: value,
+      }));
+      expect(await (await side("base")).text()).toBe("original source\n");
+      expect(await (await side("worktree")).text()).toBe("correction under review\n");
+      const samePublications = await db.select().from(mediaPublications).where(eq(mediaPublications.runId, runId));
+      expect(samePublications.map(({ id }) => id)).toEqual([intentId]);
+      await writeFile(selectedFile, "new worktree generation\n");
+      expect((await side("worktree")).status).toBe(409);
+    } finally {
+      await writeFile(selectedFile, "original source\n");
+    }
+    const projectMembership = { userId, projectId: project.id, role: "member" } as const;
+    const maskedHost = await startSupervisorFaultProxy(supervisor.url);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", maskedHost.url);
+    const delayed = maskedHost.arm({ caseId: "preview-revoked-after-read", method: "GET",
+      path: new RegExp(`^/runtime-objects/${publication.reservedObjectId}/content$`),
+    }, "hold-response");
+    try {
+      const lateRead = open("preview");
+      await delayed.awaitReached(10_000);
+      try {
+        await removeProjectMember(database.db, projectMembership);
+      } finally {
+        delayed.release();
+      }
+      expect((await lateRead).status).toBe(404);
+      expect((await metadata(new Request(mediaUrl), { params: Promise.resolve(mediaParams) })).status).toBe(404);
+      await addProjectMember(database.db, projectMembership);
+    } finally {
+      await maskedHost.close();
+    }
+    try {
+      expect((await open("preview")).status).toBe(503);
+    } finally {
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    }
+
+    const namedAttemptId = randomUUID();
+    const revisionId = randomUUID();
+    const nodeId = "capture-producer";
+    await db.insert(flowRevisions).values({
+      id: revisionId, flowRefId: "attachment-capture", source, versionLabel: "fixture",
+      resolvedRevision: commit, manifestDigest: "b".repeat(64), schemaVersion: 1,
+      manifest: { nodes: [{ id: nodeId, output: { produces: [
+        { id: "source", path: "input.txt", visual_evidence: { role: "report" } },
+        ...["demo", "failed", "incomplete"].map((id) => ({
+          id, path: `test-results/${id}.webm`, visual_evidence: { role: "recording" },
+        })),
+      ] } }] },
+      installedPath: installed, packageStatus: "Installed", setupStatus: "not_required",
+    });
+    await db.insert(nodeAttempts).values({ id: namedAttemptId, runId, nodeId, nodeType: "ai_coding",
+      attempt: 1, status: "Running", executionAssignmentId: assignment.id,
+    });
+    await db.update(runs).set({ status: "Running", currentStepId: nodeId, flowRevisionId: revisionId }).where(eq(runs.id, runId));
+    await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
+    const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
+    const credential = await issueProductPublicationNodeToken({ runId, projectId: project.id,
+      nodeAttemptId: namedAttemptId, publicationAssignmentId: assignment.id, db,
+    });
+    const { POST: scopedPublish } = await import("@/app/api/v1/ext/runs/[runId]/attachments/route");
+    const { GET: scopedStatus } = await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
+    const { GET: scopedSources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
+    const scopedUrl = web.origin + `/api/v1/ext/runs/${runId}/attachments`;
+    const headers = { authorization: `Bearer ${credential.secret}`, "content-type": "application/json" };
+    const named = (name = "source", intentKey = `named-${name}`) => scopedPublish(new Request(scopedUrl, { method: "POST", headers,
+      body: JSON.stringify({ intentKey, name: `Declared ${name}`, source: { kind: "named_output", name } }),
+    }), { params: Promise.resolve({ runId }) });
+    expect((await named("unlisted")).status).toBe(404);
+    const pending = await named();
+    expect(pending.status, await pending.clone().text()).toBe(202);
+    expect(await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport,
+      owner: "fixture", maxEvents: 1, signal: AbortSignal.timeout(15_000),
+    })).toMatchObject({ received: 1 });
+    await projectCanonicalRuntimeObjects({ db, runId });
+    const namedResult = await scopedStatus(new Request(`${scopedUrl}/intents/named-source`, { headers }),
+      { params: Promise.resolve({ runId, intentKey: "named-source" }) });
+    expect(namedResult.status, await namedResult.clone().text()).toBe(200);
+    const namedReceipt = await namedResult.json();
+    expect(namedReceipt).toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+    const [namedPublication] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, namedReceipt.attachmentId));
+    expect(namedPublication).toMatchObject({ sourceKind: "named_output", sha256: publication.sha256,
+      sourceWitness: { attemptId: namedAttemptId, outputName: "source", visualEvidence: { role: "report" } },
+    });
+    expect(await db.select({ id: artifactInstances.id }).from(artifactInstances).where(
+      eq(artifactInstances.nodeAttemptId, namedAttemptId),
+    )).toEqual([]);
+    expect(await (await named()).json()).toEqual(namedReceipt);
+    const { authorizeRunBoundPublisher, RUN_ATTACHMENT_PUBLISH_SCOPE } = await import("@/lib/product-workspace/artifact-publisher");
+    const { verifyToken } = await import("@/lib/tokens/verify");
+    const { publishFinalFlowVisualOutput } = await import("@/lib/services/scoped-media-publication");
+    const { settleWorkspaceMedia } = await import("@/lib/execution-host/workspace-media-publication");
+    const publisher = await authorizeRunBoundPublisher(db, await verifyToken(credential.secret, db), runId, RUN_ATTACHMENT_PUBLISH_SCOPE);
+    await writeFile(selectedFile, "finalized report bytes\n");
+    try {
+      const signal = AbortSignal.timeout(15_000);
+      const final = await publishFinalFlowVisualOutput(db, publisher, { id: "source", fileName: "input.txt" }, signal);
+      await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport, owner: "fixture", maxEvents: 1, signal });
+      await projectCanonicalRuntimeObjects({ db, runId });
+      const finalized = await settleWorkspaceMedia({ db, publication: final.publication, authorize: publisher.recheck, signal });
+      expect(finalized).toMatchObject({ state: "available", sha256: createHash("sha256").update("finalized report bytes\n").digest("hex") });
+      expect(finalized.id).not.toBe(namedReceipt.attachmentId);
+      expect((await (await named()).json()).attachmentId).toBe(namedReceipt.attachmentId);
+      const { recordCurrentArtifact } = await import("@/lib/flows/graph/artifact-store");
+      const { bindFormAuthorMedia } = await import("@/lib/services/structured-ask-media");
+      const { mediaStructuredAskDeclarationSchema } = await import("@/lib/structured-ask");
+      const artifactId = `run:${namedAttemptId}:source`;
+      const form = {
+        kind: "structured_ask", version: 2, sections: [{ title: "Review", questions: [{
+          id: "approve", type: "boolean", label: "Approve?", required: true,
+          attachments: [{ kind: "run_attachment", attachmentId: "draft-output" }],
+        }] }],
+      } as const;
+      const resolveForm = () => bindFormAuthorMedia(db, runId, mediaStructuredAskDeclarationSchema.parse(form), {
+        "draft-output": { node: nodeId, output: "source" },
+      });
+      await db.update(nodeAttempts).set({ status: "Succeeded" }).where(eq(nodeAttempts.id, namedAttemptId));
+      try {
+        await recordCurrentArtifact({
+          id: artifactId, runId, nodeId, nodeAttemptId: namedAttemptId, attempt: 1, artifactDefId: "source",
+          kind: "generic_file", producer: "runner", locator: { kind: "execution-object", objectId: finalized.objectId! },
+          hash: finalized.sha256, sizeBytes: Number(finalized.sizeBytes),
+        }, db);
+        expect(await resolveForm()).toMatchObject({ sections: [{ questions: [{
+          attachments: [{ kind: "run_attachment", attachmentId: finalized.id }],
+        }] }] });
+        await db.update(artifactInstances).set({ hash: namedPublication.sha256 }).where(eq(artifactInstances.id, artifactId));
+        await expect(resolveForm()).rejects.toMatchObject({ code: "PRECONDITION" });
+      } finally {
+        await db.delete(artifactInstances).where(eq(artifactInstances.id, artifactId));
+        await db.update(nodeAttempts).set({ status: "Running" }).where(eq(nodeAttempts.id, namedAttemptId));
+      }
+    } finally {
+      await writeFile(selectedFile, "original source\n");
+    }
+    if (process.env.MAISTER_R3_RECORDING_PRODUCER === "1") {
+      const browser = await chromium.launch();
+      const outputDirectory = join(checkedOut.path, "test-results");
+      await mkdir(outputDirectory);
+      const paths = ["demo", "failed", "incomplete"].map((name) => join(outputDirectory, `${name}.webm`));
+      try {
+        expect((await named("incomplete")).status).toBe(404);
+        for (const name of ["demo", "failed"] as const) {
+          const context = await browser.newContext({
+            viewport: { width: 320, height: 240 },
+            recordVideo: { dir: installed, size: { width: 320, height: 240 } },
+          });
+          const page = await context.newPage();
+          const clip = page.video();
+          if (!clip) throw new Error("Playwright did not start the declared clip");
+          await page.setContent("<button>Ship layout</button>");
+          if (name === "demo") await page.getByRole("button", { name: "Ship layout" }).click();
+          else await expect(page.getByRole("button", { name: "Missing state" }).click({ timeout: 300 })).rejects.toThrow();
+          await context.close();
+          const bytes = await readFile(await clip.path());
+          await writeFile(join(outputDirectory, `${name}.webm`), bytes);
+          if (name === "demo") {
+            const inventory = await scopedSources(new Request(`${scopedUrl}/sources`, { headers }), { params: Promise.resolve({ runId }) });
+            expect(inventory.status, await inventory.clone().text()).toBe(200);
+            const selected = await inventory.json();
+            const arbitrary = await scopedPublish(new Request(scopedUrl, {
+              method: "POST", headers, body: JSON.stringify({ intentKey: "ordinary-ignored-capture", name: "demo.webm", source: {
+                kind: "workspace_capture", workspaceId: selected.workspaceId, witness: selected.sourceWitness,
+                path: "test-results/demo.webm", side: "worktree",
+              } }),
+            }), { params: Promise.resolve({ runId }) });
+            expect(arbitrary.status, await arbitrary.text()).toBe(404);
+          }
+          if (name === "failed") await writeFile(paths[2], bytes.subarray(0, -1));
+          const admitted = await named(name);
+          expect(admitted.status, await admitted.clone().text()).toBe(202);
+          await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport, owner: "fixture",
+            maxEvents: 1, signal: AbortSignal.timeout(15_000) });
+          await projectCanonicalRuntimeObjects({ db, runId });
+          const response = await scopedStatus(new Request(`${scopedUrl}/intents/named-${name}`, { headers }),
+            { params: Promise.resolve({ runId, intentKey: `named-${name}` }) });
+          expect(response.status, await response.clone().text()).toBe(200);
+          const receipt = await response.json();
+          const [sealed] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, receipt.attachmentId));
+          expect(sealed).toMatchObject({ verifiedMediaType: "video/webm",
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+            sourceWitness: { attemptId: namedAttemptId, outputName: name, visualEvidence: { role: "recording" } },
+          });
+        }
+        const invalidIntent = "named-truncated-clip";
+        const truncated = await named("incomplete", invalidIntent);
+        expect(truncated.status, await truncated.clone().text()).toBe(202);
+        await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport, owner: "fixture",
+          maxEvents: 1, signal: AbortSignal.timeout(15_000) });
+        await projectCanonicalRuntimeObjects({ db, runId });
+        const refused = await scopedStatus(new Request(`${scopedUrl}/intents/${invalidIntent}`, { headers }),
+          { params: Promise.resolve({ runId, intentKey: invalidIntent }) });
+        expect(refused.status, await refused.clone().text()).toBe(422);
+        expect(await db.select().from(gateResults).where(eq(gateResults.nodeAttemptId, namedAttemptId))).toEqual([]);
+      } finally {
+        await browser.close();
+        await Promise.all(paths.map((path) => rm(path, { force: true })));
+      }
+    }
+    await db.delete(nodeAttempts).where(eq(nodeAttempts.id, namedAttemptId));
+    await db.update(runs).set({ status: "Pending", currentStepId: null, flowRevisionId: null }).where(eq(runs.id, runId));
+    await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, host.id));
+  }
   const gitPanel = await loadGitState({
     db,
     runId,
@@ -1196,7 +1572,8 @@ async function assertAddressedRequirement({
      WHERE execution_host_id = $1 AND state = 'active'`,
     [host.id],
   );
-  expect(confirmed.rows).toEqual([{ confirmed: "9" }]);
+  const recordingEvents = probeExit === 0 && process.env.MAISTER_R3_RECORDING_PRODUCER === "1" ? 3 : 0;
+  expect(confirmed.rows).toEqual([{ confirmed: String((probeExit === 0 ? 12 : 9) + recordingEvents) }]);
   await projectExecutionEvents({
     db,
     projector: canonicalLifecycleProjector,
@@ -1617,15 +1994,15 @@ async function assertAddressedRequirement({
     })();
     expect(stopped.status, await stopped.clone().text()).toBe(200);
     expect(await stopped.json()).toMatchObject({ runStatus: "Review", supervisorStopped: true });
-    expect(await getCommand(db, stoppedWork.id)).toMatchObject({
-      state: "succeeded",
-      result: { processOutcome: "cancelled", quiescence: "proved" },
-    });
     expect((await inspectProcessGroup(stopGroup.pgid)).state).toBe("retired");
     expect((await inspectProcessGroup(childGroup)).state).toBe("retired");
     // The stop receipt proves cancellation. The target's command result has
     // its own event and the canonical worker may project it just afterward.
     await vi.waitFor(async () => {
+      expect(await getCommand(db, stoppedWork.id)).toMatchObject({
+        state: "succeeded",
+        result: { processOutcome: "cancelled", quiescence: "proved" },
+      });
       expect(await getCommand(db, childCheck.id)).toMatchObject({
         state: "succeeded",
         result: { processOutcome: "cancelled", quiescence: "proved" },
@@ -1849,5 +2226,22 @@ async function assertAddressedRequirement({
         payload: {},
       }),
     );
+  }
+  if (!retainedMedia) throw new Error("Fixture did not retain a sealed publication");
+  const repo = await git(owned.path, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  await git(repo.trim(), "worktree", "remove", "--force", owned.path);
+  await expect(readFile(join(owned.path, "input.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  const reviewerId = await seedActiveUser(database.db);
+  const reviewerMembership = { userId: reviewerId, projectId: project.id, role: "member" } as const;
+  await addProjectMember(database.db, reviewerMembership);
+  session.userId = reviewerId;
+  try {
+    const retainedResponse = await retainedMedia.open();
+    expect(retainedResponse.status).toBe(200);
+    expect(createHash("sha256").update(Buffer.from(await retainedResponse.arrayBuffer())).digest("hex")).toBe(retainedMedia.sha256);
+    await removeProjectMember(database.db, reviewerMembership);
+    expect((await retainedMedia.open()).status).toBe(404);
+  } finally {
+    session.userId = userId;
   }
 }

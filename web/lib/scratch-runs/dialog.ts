@@ -58,6 +58,7 @@ export type ScratchAttachment = {
   byteSize: number | null;
   sha256: string | null;
   artifactRef: string | null;
+  livePreviewCapture?: { viewport: { width: number; height: number } };
 };
 
 export type HitlOption = {

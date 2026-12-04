@@ -4,12 +4,15 @@ import type { Db } from "./db";
 import type { RuntimeObjectHoldReason } from "./types";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 
 import {
   artifactInstances,
   executionCommands,
   executionRuntimeObjects,
+  hitlMediaUploads,
+  hitlMediaUses,
+  mediaPublications,
   runResults,
   runSessionIncarnations,
   runs,
@@ -23,6 +26,54 @@ const REFERENCEABLE_STATES = new Set<ExecutionRuntimeObject["state"]>([
   "available",
 ]);
 const OPEN_COMMAND_STATES = ["queued", "delivering", "accepted"] as const;
+
+export async function assertRuntimeObjectHasNoMediaHold(
+  tx: Db,
+  object: ExecutionRuntimeObject,
+): Promise<void> {
+  const [publication] = await tx
+    .select({
+      id: mediaPublications.id,
+      kind: mediaPublications.sourceKind,
+      state: mediaPublications.state,
+    })
+    .from(mediaPublications)
+    .where(
+      and(
+        eq(mediaPublications.runId, object.runId),
+        eq(mediaPublications.reservedObjectId, object.id),
+      ),
+    )
+    .limit(1);
+
+  if (!publication) return;
+  if (publication.kind !== "responder_upload") {
+    if (publication.state === "available")
+      throw new RuntimeObjectHeldError("referenced_attachment");
+    return;
+  }
+
+  const [use] = await tx
+    .select({ requestId: hitlMediaUses.requestId })
+    .from(hitlMediaUses)
+    .where(eq(hitlMediaUses.publicationId, publication.id))
+    .limit(1);
+
+  if (use) throw new RuntimeObjectHeldError("referenced_attachment");
+  const [staged] = await tx
+    .select({ id: hitlMediaUploads.id })
+    .from(hitlMediaUploads)
+    .where(
+      and(
+        eq(hitlMediaUploads.publicationId, publication.id),
+        inArray(hitlMediaUploads.state, ["reserved", "uploading", "sealed"]),
+        gt(hitlMediaUploads.expiresAt, sql`now()`),
+      ),
+    )
+    .limit(1);
+
+  if (staged) throw new RuntimeObjectHeldError("referenced_attachment");
+}
 
 export class RuntimeObjectHeldError extends MaisterError {
   constructor(readonly hold: RuntimeObjectHoldReason) {

@@ -35,20 +35,20 @@ export default async function ProjectRunDecisionsPage({
     searchParams,
     requireActiveSession(),
   ]);
-  const { run, canReadTranscript } = await authorizePeekRun(
-    user.id,
-    runId,
-  ).catch((error: unknown) => {
-    if (
-      isRunKnowledgeUnavailable(error) ||
-      (isMaisterError(error) && error.details?.reason === "run_unavailable")
-    )
-      notFound();
-    throw error;
-  });
-  const projectId = run.projectId;
-
-  if (!projectId || !canReadTranscript) notFound();
+  const authorizeHistory = async () => {
+    const { run, canReadTranscript } = await authorizePeekRun(user.id, runId)
+      .catch((error: unknown) => {
+        if (
+          isRunKnowledgeUnavailable(error) ||
+          (isMaisterError(error) && error.details?.reason === "run_unavailable")
+        )
+          notFound();
+        throw error;
+      });
+    if (!run.projectId || !canReadTranscript) notFound();
+    return { projectId: run.projectId, kind: run.runKind };
+  };
+  const { projectId, kind } = await authorizeHistory();
 
   const cursor = parseBrowserPageCursor(query.cursor);
   const [page, t, tAsk, tRun] = await Promise.all([
@@ -64,6 +64,8 @@ export default async function ProjectRunDecisionsPage({
     getTranslations("structuredAsk"),
     getTranslations("run"),
   ]);
+  if (kind === "scratch") await authorizeHistory();
+
   const historyUrl = `/work/runs/${encodeURIComponent(runId)}/decisions`;
   const reviewLabels = new Map<string, string>([
     ["approve", tRun("decisionApprove")],
@@ -108,6 +110,8 @@ export default async function ProjectRunDecisionsPage({
                 </div>
                 {item.kind === "structured_ask" ? (
                   <AnsweredAsk
+                    awaitingDelivery={item.pendingDelivery}
+                    packageAnswerDelivery={item.packageAnswerDelivery}
                     answer={{
                       response: item.response,
                       note: item.note,

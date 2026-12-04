@@ -16,7 +16,7 @@ import type { FilesystemOperation } from "@/test-support/filesystem-ownership";
 // unclassified callsite as the tuple to add here. Classes:
 //   manager-flow-state   flow/config/run-input state the manager owns
 //   manager-evidence     the Evaluation Lab evidence store
-//   manager-response-spool anonymous bounded copies of received HTTP bytes
+//   manager-response-spool bounded processing of received HTTP bytes
 //   repository-worktree  git, worktree, package and capability materialization
 //                        on the shared checkout, retained until Stage C
 //   migration-tooling    Drizzle migration files (operator CLI + boot check)
@@ -99,6 +99,22 @@ function wrappers(
 
 export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
   [
+    ...classified(
+      "scripts/split-finalized-recording.ts",
+      "build-tooling",
+      "Split an explicit local finalized recording into exclusive files in a newly created producer directory. Web never invokes this CLI.",
+      [
+        ["<module>", "node:fs/promises.open", "open"],
+        ["<module>", "node:fs/promises.mkdir", "write"],
+        ["writeExclusive", "node:fs/promises.writeFile", "write"],
+      ],
+    ),
+    ...classified(
+      "lib/media-review/pdf-page.ts",
+      "manager-response-spool",
+      "Rasterize already authorized bytes through standard input in a bounded namespace with read-only renderer dependencies.",
+      [["invokePdfRenderer", "node:child_process.spawn", "spawn", "/usr/bin/bwrap"]],
+    ),
     ...classified(
       "lib/local-packages/sync.ts",
       "repository-worktree",
@@ -1299,10 +1315,10 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "D5 bounded HTTP response verification in manager-owned anonymous temporary files; no host locator or caller-selected path",
       [
         ["release", "node:fs/promises.rm", "remove"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.mkdtemp", "write"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.open", "open"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.unlink", "remove"],
-        ["verifyRuntimeObjectResponse", "node:fs/promises.rm", "remove"],
+        ["verifyAdmittedResponse", "node:fs/promises.mkdtemp", "write"],
+        ["verifyAdmittedResponse", "node:fs/promises.open", "open"],
+        ["verifyAdmittedResponse", "node:fs/promises.unlink", "remove"],
+        ["verifyAdmittedResponse", "node:fs/promises.rm", "remove"],
       ],
     ),
     ...classified(
@@ -3137,9 +3153,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["withTempIndexCopy", "node:fs/promises.copyFile", "write"],
         ["withTempIndexCopy", "node:fs/promises.rm", "remove"],
         ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
-        ["readLocalWorktreeChangePreview", "node:fs/promises.utimes", "write"],
+        ["readLocalWorktreeSnapshot", "node:fs/promises.utimes", "write"],
         [
-          "readLocalWorktreeChangePreview",
+          "readLocalWorktreeSnapshot",
           "../runtime/git-preview-objects.ts#isolatedGitPreviewObjects",
           "wrapper",
         ],
@@ -3398,6 +3414,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
   ];
 
 export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
+  ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [
+    ["renderPdfPage", false],
+  ]),
   ...wrappers("../runtime/package-skill-tree.ts", "repository-worktree", [
     ["confinedPackageSkillPath", true],
     ["packageSkillSourceDigest", true],
@@ -3636,7 +3655,11 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers(
     "lib/execution-host/runtime-object-response.ts",
     "manager-response-spool",
-    [["verifyRuntimeObjectResponse", false]],
+    [
+      ["openQueuedRuntimeObjectResponse", false],
+      ["openVerifiedRuntimeObjectResponse", false],
+      ["verifyRuntimeObjectResponse", false],
+    ],
   ),
   ...wrappers(
     "app/api/admin/agents/[agentId]/route.ts",
@@ -4113,7 +4136,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["diffRangeBounded", false],
     ["diffRunWorkspace", false],
     ["diffWorkingTree", false],
+    ["readLocalCommittedWorkspace", false],
     ["readLocalWorktreeChangePreview", false],
+    ["readLocalWorktreeMedia", false],
     ["diffWorkingTreeChangeStats", false],
     ["fetchRemote", false],
     ["forceWithLeasePush", false],

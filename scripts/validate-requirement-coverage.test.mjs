@@ -16,6 +16,13 @@ import {
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
 
+test("the R3 specification maps all four media domains and their implementation tasks", () => {
+  const group = COVERAGE_GROUPS["r3-files-media"];
+  assert.ok(group, "R3 must be registered in the coverage command");
+  const result = checkGroupCoverage(group);
+  assert.deepEqual(result.failures, []);
+});
+
 test("CT-CBX-05 qualification migration units resolve to their actual journal tags", () => {
   const manifest = readFileSync(
     join(
@@ -195,10 +202,11 @@ test("only describe/it/test titles count as resolvable test ids", () => {
 test("resolves literal table-driven test titles without counting data as tests", () => {
   const ids = testIdsInSource(
     `it.each([0, 1])("IT-OPR-01 completes %i items", () => {});\n` +
-    `test.each([{ note: "IT-OPR-09", values: [1, 2] }])(\n"IT-OPR-02 validates a result", () => {});`,
+    `test.each([{ note: "IT-OPR-09", values: [1, 2] }])(\n"IT-OPR-02 validates a result", () => {});\n` +
+    `it.for(["memory", "IT-OPR-08"] as const)("IT-OPR-03 checks the backend", async () => {});`,
     ["OPR"],
   );
-  assert.deepEqual([...ids].sort(), ["IT-OPR-01", "IT-OPR-02"]);
+  assert.deepEqual([...ids].sort(), ["IT-OPR-01", "IT-OPR-02", "IT-OPR-03"]);
 });
 
 // Regression pin: every M51 requirement must name an enforcing plan task.

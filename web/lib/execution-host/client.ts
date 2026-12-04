@@ -101,6 +101,7 @@ import {
   runtimeObjectBindingMatches,
   type RuntimeObjectBinding,
 } from "./runtime-object-evidence";
+import { assertRuntimeObjectHasNoMediaHold } from "./runtime-object-holds";
 import { runEventWakeBus } from "./events/run-wake";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { streamCanonicalSessionEvents } from "./events/session-stream";
@@ -1339,6 +1340,8 @@ export function createExecutionHosts(
               { details: { reason: "runtime_object_missing" } },
             );
           }
+          if (object.state === "available")
+            await assertRuntimeObjectHasNoMediaHold(tx as Db, object);
           await opts?.guard?.(tx as Db, object);
           await reduceRuntimeObjectEvidence(
             tx,

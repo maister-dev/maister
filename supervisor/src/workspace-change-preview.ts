@@ -1,11 +1,16 @@
 import type {
   WorkspaceChangePreview,
   WorkspaceChangeQuery,
+  WorkspaceChangeSource,
   WorkspacePreviewReason,
 } from "../../runtime/workspace-change-preview";
 import type { HostState } from "./host-state";
 
-import { realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
+
+import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 
 import {
   disableGitPreviewFilters,
@@ -14,9 +19,11 @@ import {
 import {
   boundedGitPreviewOutput,
   readGitChangePreview,
+  readWitnessedGitSide,
   publicRepositoryTreePaths,
   repositoryTreeArgs,
   REPOSITORY_TREE_MAX_BYTES,
+  workspaceSourceWitness,
 } from "../../runtime/workspace-change-preview";
 
 import { isSupervisorError, SupervisorError } from "./types";
@@ -37,6 +44,105 @@ export async function readOwnedWorkspaceChangePreview(
   query: WorkspaceChangeQuery,
 ): Promise<WorkspaceChangePreview | null> {
   const { generation, base, ...selection } = query;
+  return readOwnedWorkspaceSnapshot(
+    state,
+    handle,
+    generation,
+    base,
+    query.includeIndexWitness === true,
+    (source) => readGitChangePreview(source, selection),
+  );
+}
+
+export async function readOwnedWorkspaceFileBytes(
+  state: HostState,
+  handle: string,
+  query: {
+    generation: number;
+    base: string;
+    sourceWitness: string;
+    path: string;
+    side: "base" | "index" | "worktree";
+    declaredOutput?: true;
+  },
+): Promise<Buffer | null> {
+  return readOwnedWorkspaceSnapshot(
+    state,
+    handle,
+    query.generation,
+    query.base,
+    query.side === "index",
+    async (source, realPath) => {
+      if (query.declaredOutput) {
+        if (workspaceSourceWitness(source) !== query.sourceWitness)
+          return source.fail("stale_source");
+
+        // Only a pinned Flow declaration can select an ignored file.
+        return readStableWorktreeFile(join(realPath, query.path), source.fail);
+      }
+      const bytes = await readWitnessedGitSide(source, query);
+      if (query.side === "worktree") {
+        const actual = await readStableWorktreeFile(join(realPath, query.path), source.fail);
+        if (!actual.equals(bytes)) return source.fail("stale_source");
+      }
+
+      return bytes;
+    },
+  );
+}
+
+async function readStableWorktreeFile(
+  path: string,
+  fail: WorkspaceChangeSource["fail"],
+): Promise<Buffer> {
+  let descriptor;
+  try {
+    if ((await realpath(path)) !== path) return fail("resource_unavailable");
+    descriptor = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fail("resource_unavailable");
+    throw error;
+  }
+
+  try {
+    const before = await descriptor.stat({ bigint: true });
+    if (!before.isFile()) return fail("resource_unavailable");
+    if (before.size > BigInt(MAX_OBJECT_RESPONSE_BYTES)) return fail("unsupported_representation");
+
+    const bytes = Buffer.alloc(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await descriptor.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) return fail("stale_source");
+      offset += bytesRead;
+    }
+    const after = await descriptor.stat({ bigint: true });
+    const current = await stat(path, { bigint: true });
+    if (
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs ||
+      before.size !== after.size ||
+      after.ino !== current.ino ||
+      after.dev !== current.dev ||
+      after.mtimeNs !== current.mtimeNs ||
+      after.ctimeNs !== current.ctimeNs ||
+      (await realpath(path)) !== path
+    ) return fail("stale_source");
+
+    return bytes;
+  } finally {
+    await descriptor.close();
+  }
+}
+
+async function readOwnedWorkspaceSnapshot<T>(
+  state: HostState,
+  handle: string,
+  generation: number,
+  base: string,
+  includeIndex: boolean,
+  read: (source: WorkspaceChangeSource, realPath: string) => Promise<T>,
+): Promise<T | null> {
   const owned = loadPreparedWorkspace(state, handle, generation);
 
   if (!owned) return null;
@@ -94,6 +200,18 @@ export async function readOwnedWorkspaceChangePreview(
           repositoryObjects,
         );
 
+        const writeTree = async (): Promise<string> =>
+          (
+            await executeWorkspaceGitBytes([...git, "write-tree"], {
+              indexFile,
+              previewObjects,
+              timeout: 4000,
+            })
+          )
+            .toString("utf8")
+            .trim();
+        const indexTree = includeIndex ? await writeTree() : undefined;
+
         await executeWorkspaceGitBytes(
           [...git, ...disabledFilters, "add", "-A", "--", "."],
           {
@@ -102,17 +220,9 @@ export async function readOwnedWorkspaceChangePreview(
             timeout: 4000,
           },
         );
-        const tree = (
-          await executeWorkspaceGitBytes([...git, "write-tree"], {
-            indexFile,
-            previewObjects,
-            timeout: 4000,
-          })
-        )
-          .toString("utf8")
-          .trim();
+        const tree = await writeTree();
 
-        return readGitChangePreview(
+        return read(
           {
             workspaceId: handle,
             identity: [
@@ -123,6 +233,7 @@ export async function readOwnedWorkspaceChangePreview(
             ],
             base,
             tree,
+            indexTree,
             fail,
             git: (args, max) => {
               const remaining = deadline - Date.now();
@@ -140,7 +251,7 @@ export async function readOwnedWorkspaceChangePreview(
               );
             },
           },
-          selection,
+          workspace.realPath,
         );
       },
     );

@@ -120,6 +120,7 @@ export function uploadedFileMetadata(args: {
     byteSize: args.file.byteSize,
     sha256: createHash("sha256").update(args.file.bytes).digest("hex"),
     storagePath: null,
+    ...(args.file.sourceProvenance ? { sourceProvenance: args.file.sourceProvenance } : {}),
   };
 }
 

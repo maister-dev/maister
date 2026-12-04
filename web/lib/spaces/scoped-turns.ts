@@ -41,6 +41,7 @@ import {
   parseSpaceAskReply,
   SPACE_ASK_OPEN,
   SPACE_ASK_PROMPT,
+  SPACE_MEDIA_ASK_PROMPT,
 } from "./structured-ask-contract";
 import { spaceUuidSchema } from "./schemas";
 import {
@@ -68,6 +69,9 @@ import {
   SPACE_LIBRARIAN_TURN_MAX_MINUTES,
 } from "./types";
 import { structuredAskUsesRepositoryFiles } from "@/lib/structured-ask";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import { assertConversationQuestionMedia, pinConversationAuthorMaterial, prepareConversationQuestionMedia } from "@/lib/services/conversation-question-media";
+import { pinConversationWorktree } from "@/lib/services/structured-ask-references";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import {
   assertAgentCancellationExecutionQuiescent,
@@ -677,7 +681,10 @@ export async function settleSpaceDiscussionTurnInTx(
       verifiedActor && turn.requestedByUserId ? askReply.question : null;
     const unsupportedCatalog =
       candidate && structuredAskUsesRepositoryFiles(candidate.schema);
-    const structuredAsk = unsupportedCatalog ? null : candidate;
+    const v2Question = candidate?.schema.version === 2;
+    const mediaEnabled = v2Question && turn.runId &&
+      await spaceMediaQuestionEnabled(tx, turn.runId);
+    const structuredAsk = unsupportedCatalog || (v2Question && !mediaEnabled) ? null : candidate;
 
     if (unsupportedCatalog)
       log.warn(
@@ -712,6 +719,15 @@ export async function settleSpaceDiscussionTurnInTx(
         { discussionId: discussion.id, turnId: turn.id, questionId: msgId },
         "Space Structured Ask opened",
       );
+    if (mediaEnabled && turn.runId && structuredAsk?.schema.version === 2 && turn.requestedByUserId) {
+      const referenceWorktree = await pinConversationWorktree(tx as unknown as ExecutionDb, structuredAsk.schema,
+        turn.requestedByUserId, turn.selectedProjectIds, structuredAsk.sourceRunId);
+      await tx.insert(schema.mediaQuestionSubjects).values({
+        id: msgId, runId: turn.runId, spaceMessageId: msgId, referenceWorktree,
+      });
+      await pinConversationAuthorMaterial(tx as unknown as ExecutionDb, structuredAsk.schema,
+        msgId, turn.requestedByUserId, turn.selectedProjectIds);
+    }
     if (parsedReply.envelope && verifiedActor) {
       await storeSpaceProposalInTx(tx, discussion, {
         actor: verifiedActor,
@@ -1406,7 +1422,9 @@ export async function dispatchSpaceDiscussionTurn(
       prepared.isSpaceDiscussion && prepared.selectedProjectIds.length
         ? [spaceProposalPrompt, "Current draft data:", currentDraft].join("\n")
         : "";
-    const prompt = [SPACE_ASK_PROMPT, draftInstructions, context.prompt]
+    const mediaInstructions = await spaceMediaQuestionEnabled(db, prepared.runId)
+      ? SPACE_MEDIA_ASK_PROMPT : null;
+    const prompt = [SPACE_ASK_PROMPT, mediaInstructions, draftInstructions, context.prompt]
       .filter(Boolean)
       .join("\n\n");
     const cwd = await ensureSpaceLibrarianWorkspace(
@@ -1445,10 +1463,20 @@ export async function dispatchSpaceDiscussionTurn(
     );
 
     const hostSessionId = session.hostSessionId;
+    const mediaRecipient = {
+      client: boundClient, turnId: prepared.turnId,
+      authorize: async (tx: ExecutionDb) =>
+        (await import("./conversations")).spaceQuestionFilesForTurn(
+          tx, prepared.actor.id, prepared.discussionId, prepared.turnId, prepared.runId,
+        ),
+    };
+    const resources = await prepareConversationQuestionMedia(db as unknown as ExecutionDb, mediaRecipient);
 
     const handle = await boundClient.prompt(
       hostSessionId,
-      { stepId: SPACE_DISCUSSION_STEP_ID, prompt },
+      { stepId: SPACE_DISCUSSION_STEP_ID, prompt,
+        ...(resources.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...resources] }),
+      },
       {
         admitOwner: async (tx) => {
           const admission = await admitSpaceDiscussionPrompt(
@@ -1462,6 +1490,7 @@ export async function dispatchSpaceDiscussionTurn(
               promptOrdinal: 0,
             },
           );
+          if (resources.length) await assertConversationQuestionMedia(tx, mediaRecipient, resources);
           await recordDeliveredSpaceAmbient(
             tx as unknown as Parameters<typeof recordDeliveredSpaceAmbient>[0],
             { turnId: prepared.turnId, userId: prepared.actor.id },
@@ -1569,6 +1598,15 @@ export async function dispatchSpaceDiscussionTurn(
 
     return finishRequestedSpaceTurnStop(db, prepared.turnId, new Date(), hosts);
   }
+}
+
+async function spaceMediaQuestionEnabled(db: SpaceDb, runId: string): Promise<boolean> {
+  if (process.env.MAISTER_R3_SPACE_FILE_QUESTIONS !== "1") return false;
+  const [run] = await db.select({ assignmentId: runs.executionAssignmentId, runner: runSessions.runnerSnapshot })
+    .from(runs).innerJoin(runSessions, eq(runSessions.runId, runs.id))
+    .where(and(eq(runs.id, runId), eq(runs.runKind, "space_librarian"), eq(runSessions.sessionName, "default")))
+    .limit(1);
+  return !!run && await readMediaQuestionVersion(db as unknown as ExecutionDb, run.assignmentId, run.runner) === "2";
 }
 
 async function assertDiscussionContributorInTx(

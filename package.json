@@ -10,9 +10,10 @@
     "validate:docs": "node scripts/validate-docs-mermaid.mjs && node scripts/validate-docs-adr-anchors.mjs && node scripts/validate-docs-links.mjs && node scripts/validate-docs-indexes.mjs && pnpm --filter maister-web db:erd --check",
     "validate:contracts": "node scripts/validate-contracts.mjs && node --test scripts/validate-contracts.test.mjs && pnpm validate:adapter-mirrors && pnpm --filter maister-web validate:ask-human-schema && pnpm --filter maister-web validate:task-launch-schema && pnpm --filter maister-web validate:knowledge-tool-schema && pnpm --filter maister-web validate:qualification-schema && pnpm validate:cb-coverage && pnpm validate:studio-catalog-coverage && pnpm validate:spaces-coverage && pnpm validate:oidc-coverage",
     "validate:adapter-mirrors": "node scripts/validate-adapter-mirrors.ts",
-    "validate:docs:all": "node scripts/validate-docs-mermaid.mjs --all && node scripts/validate-docs-adr-anchors.mjs --all && node scripts/validate-docs-links.mjs --all && node scripts/validate-docs-indexes.mjs && node --test scripts/validate-docs-indexes.test.mjs && node --test scripts/validate-requirement-coverage.test.mjs && node --test scripts/validate-docs-adr-anchors.test.mjs && pnpm validate:operational-coverage && pnpm validate:ui-compliance-coverage && pnpm --filter maister-web db:erd --check",
+    "validate:docs:all": "node scripts/validate-docs-mermaid.mjs --all && node scripts/validate-docs-adr-anchors.mjs --all && node scripts/validate-docs-links.mjs --all && node scripts/validate-docs-indexes.mjs && node --test scripts/validate-docs-indexes.test.mjs && node --test scripts/validate-requirement-coverage.test.mjs && node --test scripts/validate-docs-adr-anchors.test.mjs && pnpm validate:operational-coverage && pnpm validate:ui-compliance-coverage && pnpm validate:r3-media-coverage && pnpm --filter maister-web db:erd --check",
     "validate:ui-compliance-coverage": "node scripts/validate-requirement-coverage.mjs --group ui-compliance",
     "validate:studio-catalog-coverage": "node scripts/validate-requirement-coverage.mjs --group studio-catalog",
+    "validate:r3-media-coverage": "node scripts/validate-requirement-coverage.mjs --group r3-files-media",
     "validate:spaces-coverage": "node scripts/validate-requirement-coverage.mjs --group multi-project-spaces",
     "validate:oidc-coverage": "node scripts/validate-requirement-coverage.mjs --group oidc-federation",
     "validate:m51-coverage": "node scripts/validate-requirement-coverage.mjs --group m51",
@@ -48,6 +49,7 @@
     "node": ">=24.15.0 <25 || >=26.13.0 <27"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1183.0",
     "mustache": "^4.2.0"
   }
 }

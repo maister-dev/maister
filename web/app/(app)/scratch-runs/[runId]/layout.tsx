@@ -400,7 +400,9 @@ export default async function ScratchRunDetailLayout({
                 ? { ...handoff, scratchVisibility: visibility }
                 : undefined
             }
+            isOwn={isOwn}
             links={artifactLinks}
+            linkedMediaRunId={followup?.source?.runId}
             productPresentation={productPresentation}
             runId={detail.runId}
             runnerLabel={runnerLabel}

@@ -930,6 +930,24 @@ table capability_records {
   }
 }
 
+table chunked_recordings {
+  id text [pk, not null]
+  run_id text [not null]
+  intent_key text [not null]
+  name text [not null]
+  generation integer [not null, default: 1]
+  sha256 text [not null]
+  manifest_digest text [not null]
+  size_bytes integer [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'chunked_recordings_run_intent_uq', unique]
+    (run_id, id) [name: 'chunked_recordings_run_id_uq', unique]
+
+  }
+}
+
 table companies {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   installation_singleton boolean [not null, default: true]
@@ -1983,6 +2001,7 @@ table execution_runtime_objects {
   retention_hold jsonb
 
   indexes {
+    (run_id, id, generation) [name: 'execution_runtime_objects_run_generation_uq', unique]
     source_event_id [name: 'execution_runtime_objects_source_event_uq', unique]
     (run_id, state) [name: 'execution_runtime_objects_run_state_idx']
     expires_at [name: 'execution_runtime_objects_expiry_idx']
@@ -2163,6 +2182,65 @@ table gate_results {
   }
 }
 
+table hitl_media_drafts {
+  request_id text [not null]
+  field_id text [not null]
+  responder_id text [not null]
+  upload_id text
+  version integer [not null, default: 0]
+
+  indexes {
+    (request_id, field_id, responder_id) [pk]
+
+
+  }
+}
+
+table hitl_media_uploads {
+  id text [pk, not null]
+  run_id text [not null]
+  request_id text [not null]
+  field_id text [not null]
+  responder_id text [not null]
+  publication_id text [not null]
+  intent_key text [not null]
+  request_digest text [not null]
+  size_bytes integer [not null]
+  sha256 text [not null]
+  state text [not null]
+  expires_at "timestamp with time zone" [not null]
+  ingress_until "timestamp with time zone"
+
+  indexes {
+
+
+    (request_id, field_id, responder_id, intent_key) [name: 'hitl_media_uploads_intent_uq', unique]
+    (request_id, field_id, responder_id, id) [name: 'hitl_media_uploads_draft_owner_uq', unique]
+    publication_id [name: 'hitl_media_uploads_publication_idx']
+    (expires_at, id) [name: 'hitl_media_uploads_deadline_idx']
+    (request_id, field_id) [name: 'hitl_media_uploads_claimed_uq', unique]
+
+  }
+}
+
+table hitl_media_uses {
+  request_id text [not null]
+  field_id text [not null]
+  role text [not null]
+  ordinal integer [not null]
+  source_kind text [not null]
+  source_id text [not null]
+  publication_id text
+  product_revision_id text
+
+  indexes {
+    (request_id, field_id, role, ordinal) [pk]
+    publication_id [name: 'hitl_media_uses_publication_idx']
+    product_revision_id [name: 'hitl_media_uses_revision_idx']
+
+  }
+}
+
 table hitl_requests {
   id text [pk, not null]
   run_id text [not null]
@@ -2205,6 +2283,7 @@ table hitl_requests {
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (run_id, id) [name: 'hitl_requests_run_id_uq', unique]
 
 
     run_id [name: 'hitl_requests_run_idx']
@@ -2552,6 +2631,51 @@ table librarian_updates {
   }
 }
 
+table live_preview_leases {
+  id text [pk, not null]
+  run_id text [not null]
+  project_id text [not null]
+  host_id text [not null]
+  assignment_id text [not null]
+  assignment_epoch integer [not null]
+  workspace_id text [not null]
+  profile_id text [not null]
+  profile_digest text [not null]
+  profile jsonb [not null]
+  created_by text
+  intent_key text [not null]
+  state text [not null]
+  container_id text
+  expires_at "timestamp with time zone" [not null]
+  touched_at "timestamp with time zone" [not null, default: `now()`]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'live_preview_leases_intent_uq', unique]
+    run_id [name: 'live_preview_leases_active_run_idx', unique]
+    (host_id, state) [name: 'live_preview_leases_host_idx']
+    expires_at [name: 'live_preview_leases_expiry_idx']
+
+  }
+}
+
+table live_preview_profiles {
+  id text [not null]
+  project_id text [not null]
+  label text [not null]
+  declaration jsonb [not null]
+  digest text [not null]
+  approved_digest text
+  approved_by text
+  approved_at "timestamp with time zone"
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (project_id, id) [pk]
+
+  }
+}
+
 table local_packages {
   id text [pk, not null]
   name text [not null]
@@ -2579,6 +2703,77 @@ table local_packages {
 
   indexes {
     project_id [name: 'local_packages_default_per_project', unique]
+  }
+}
+
+table media_publications {
+  id text [pk, not null]
+  run_id text [not null]
+  producer_scope text [not null]
+  intent_key text [not null]
+  request_digest text [not null]
+  source_kind text [not null]
+  source_witness jsonb [not null]
+  reserved_object_id text [not null]
+  object_id text
+  generation integer
+  size_bytes bigint
+  sha256 text
+  verified_media_type text
+  storage_profile text [not null, default: 'host-filesystem']
+  state text [not null, default: 'pending']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, producer_scope, intent_key) [name: 'media_publications_producer_intent_uq', unique]
+    (run_id, id) [name: 'media_publications_run_id_uq', unique]
+    reserved_object_id [name: 'media_publications_reserved_object_uq', unique]
+
+
+
+
+  }
+}
+
+table media_question_subjects {
+  id text [pk, not null]
+  run_id text [not null]
+  hitl_request_id text
+  librarian_card_id text
+  space_message_id text
+  reference_worktree jsonb
+
+  indexes {
+    (run_id, id) [name: 'media_question_subjects_run_id_uq', unique]
+    librarian_card_id [name: 'media_question_subjects_card_idx']
+    space_message_id [name: 'media_question_subjects_message_idx']
+
+
+
+  }
+}
+
+table media_shared_locations {
+  publication_id text [not null]
+  live_publication_id text
+  profile_id text [not null]
+  prior_profile_id text [not null]
+  fingerprint text [not null]
+  object_id text [not null]
+  generation integer [not null]
+  sha256 text [not null]
+  size_bytes bigint [not null]
+  version_id text
+  state text [not null]
+  attempts integer [not null, default: 0]
+  next_attempt_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (publication_id, profile_id) [pk]
+    (object_id, generation) [name: 'media_shared_locations_generation_idx']
+    next_attempt_at [name: 'media_shared_locations_next_attempt_idx']
+
   }
 }
 
@@ -2885,6 +3080,24 @@ table product_artifact_revisions {
     (run_id, result_id, revision) [name: 'product_artifact_revisions_series_idx', unique]
     artifact_id [name: 'product_artifact_revisions_artifact_idx', unique]
 
+
+  }
+}
+
+table product_gallery_feedback {
+  id text [pk, not null]
+  target_run_id text [not null]
+  actor_id text [not null]
+  source_publication_id text
+  source_run_id text [not null]
+  message_id text [not null]
+  image_anchor jsonb [not null]
+  request_digest text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    message_id [name: 'product_gallery_feedback_message_uq', unique]
+    source_publication_id [name: 'product_gallery_feedback_publication_idx']
 
   }
 }
@@ -3283,6 +3496,23 @@ table push_subscriptions {
   }
 }
 
+table recording_chunks {
+  run_id text [not null]
+  recording_id text [not null]
+  ordinal integer [not null]
+  publication_id text [not null]
+  generation integer [not null]
+  sha256 text [not null]
+  size_bytes integer [not null]
+
+  indexes {
+    (recording_id, ordinal) [pk]
+
+
+
+  }
+}
+
 table repo_delivery_rollups {
   id text [pk, not null]
   project_id text [not null]
@@ -3322,6 +3552,10 @@ table review_comments {
   side text
   line integer
   line_content text
+  image_publication_id text
+  image_anchor jsonb
+  image_intent text
+  image_request_digest text
   body text [not null]
   status text [not null, default: 'open']
   resolved_by_user_id text
@@ -3334,6 +3568,8 @@ table review_comments {
     (run_id, status) [name: 'review_comments_run_status_idx']
     hitl_request_id [name: 'review_comments_hitl_request_idx']
     parent_id [name: 'review_comments_parent_idx']
+    (run_id, author_user_id, image_intent) [name: 'review_comments_image_intent_uq', unique]
+
 
 
 
@@ -4081,6 +4317,7 @@ table scratch_attachments {
   byte_size integer
   sha256 text
   storage_path text
+  source_provenance jsonb
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
@@ -5780,6 +6017,60 @@ table verification_tokens {
   }
 }
 
+table web_preview_bundles {
+  id text [pk, not null]
+  run_id text [not null]
+  author_id text
+  label text [not null]
+  intent_key text [not null]
+  profile text [not null]
+  entry_path text [not null]
+  manifest_digest text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, intent_key) [name: 'web_preview_bundles_intent_uq', unique]
+    (run_id, id) [name: 'web_preview_bundles_run_id_uq', unique]
+
+  }
+}
+
+table web_preview_members {
+  run_id text [not null]
+  bundle_id text [not null]
+  path text [not null]
+  publication_id text [not null]
+  generation integer [not null]
+  sha256 text [not null]
+  size_bytes integer [not null]
+  media_type text [not null]
+
+  indexes {
+    (bundle_id, path) [pk]
+
+
+
+  }
+}
+
+table web_preview_sessions {
+  id text [pk, not null]
+  bundle_id text [not null]
+  reviewer_id text [not null]
+  origin text [not null]
+  embedder_origin text [not null]
+  exchange_digest text [not null]
+  exchange_expires_at "timestamp with time zone" [not null]
+  access_digest text
+  expires_at "timestamp with time zone" [not null]
+  revoked_at "timestamp with time zone"
+
+  indexes {
+    expires_at [name: 'web_preview_sessions_expiry_idx']
+
+  }
+}
+
 table webhook_deliveries {
   id text [pk, not null]
   event_id text [not null]
@@ -6561,6 +6852,8 @@ ref capability_imports_package_install_id_package_installs_id_fk: capability_imp
 
 ref capability_records_project_id_projects_id_fk: capability_records.project_id > projects.id [delete: cascade, update: no action]
 
+ref chunked_recordings_run_id_runs_id_fk: chunked_recordings.run_id > runs.id [delete: cascade, update: no action]
+
 ref company_flow_binding_revisions_head_fk: company_flow_binding_revisions.binding_id > company_flow_bindings.id [delete: restrict, update: no action]
 
 ref company_flow_bindings_company_id_companies_id_fk: company_flow_bindings.company_id > companies.id [delete: restrict, update: no action]
@@ -6819,6 +7112,24 @@ ref gate_results_run_id_runs_id_fk: gate_results.run_id > runs.id [delete: casca
 
 ref gate_results_node_attempt_id_node_attempts_id_fk: gate_results.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
 
+ref hitl_media_drafts_request_id_media_question_subjects_id_fk: hitl_media_drafts.request_id > media_question_subjects.id [delete: cascade, update: no action]
+
+ref hitl_media_drafts_responder_id_users_id_fk: hitl_media_drafts.responder_id > users.id [delete: cascade, update: no action]
+
+ref hitl_media_drafts_upload_fk: hitl_media_drafts.(request_id, field_id, responder_id, upload_id) > hitl_media_uploads.(request_id, field_id, responder_id, id) [delete: no action, update: no action]
+
+ref hitl_media_uploads_responder_id_users_id_fk: hitl_media_uploads.responder_id > users.id [delete: cascade, update: no action]
+
+ref hitl_media_uploads_request_fk: hitl_media_uploads.(run_id, request_id) > media_question_subjects.(run_id, id) [delete: cascade, update: no action]
+
+ref hitl_media_uploads_publication_fk: hitl_media_uploads.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
+
+ref hitl_media_uses_request_id_media_question_subjects_id_fk: hitl_media_uses.request_id > media_question_subjects.id [delete: cascade, update: no action]
+
+ref hitl_media_uses_publication_id_media_publications_id_fk: hitl_media_uses.publication_id > media_publications.id [delete: set null, update: no action]
+
+ref hitl_media_uses_product_revision_id_product_artifact_revisions_id_fk: hitl_media_uses.product_revision_id > product_artifact_revisions.id [delete: set null, update: no action]
+
 ref hitl_requests_run_id_runs_id_fk: hitl_requests.run_id > runs.id [delete: cascade, update: no action]
 
 ref hitl_requests_task_id_tasks_id_fk: hitl_requests.task_id > tasks.id [delete: cascade, update: no action]
@@ -6909,6 +7220,20 @@ ref librarian_updates_run_id_runs_id_fk: librarian_updates.run_id > runs.id [del
 
 ref librarian_updates_message_id_librarian_messages_id_fk: librarian_updates.message_id > librarian_messages.id [delete: set null, update: no action]
 
+ref live_preview_leases_run_id_runs_id_fk: live_preview_leases.run_id > runs.id [delete: cascade, update: no action]
+
+ref live_preview_leases_project_id_projects_id_fk: live_preview_leases.project_id > projects.id [delete: cascade, update: no action]
+
+ref live_preview_leases_host_id_execution_hosts_id_fk: live_preview_leases.host_id > execution_hosts.id [delete: no action, update: no action]
+
+ref live_preview_leases_assignment_id_execution_assignments_id_fk: live_preview_leases.assignment_id > execution_assignments.id [delete: no action, update: no action]
+
+ref live_preview_leases_created_by_users_id_fk: live_preview_leases.created_by > users.id [delete: set null, update: no action]
+
+ref live_preview_profiles_project_id_projects_id_fk: live_preview_profiles.project_id > projects.id [delete: cascade, update: no action]
+
+ref live_preview_profiles_approved_by_users_id_fk: live_preview_profiles.approved_by > users.id [delete: set null, update: no action]
+
 ref local_packages_source_install_id_package_installs_id_fk: local_packages.source_install_id > package_installs.id [delete: set null, update: no action]
 
 ref local_packages_last_cut_install_id_package_installs_id_fk: local_packages.last_cut_install_id > package_installs.id [delete: set null, update: no action]
@@ -6918,6 +7243,20 @@ ref local_packages_locked_by_user_id_users_id_fk: local_packages.locked_by_user_
 ref local_packages_created_by_users_id_fk: local_packages.created_by > users.id [delete: set null, update: no action]
 
 ref local_packages_project_id_projects_id_fk: local_packages.project_id > projects.id [delete: cascade, update: no action]
+
+ref media_publications_run_id_runs_id_fk: media_publications.run_id > runs.id [delete: cascade, update: no action]
+
+ref media_publications_object_generation_fk: media_publications.(run_id, object_id, generation) > execution_runtime_objects.(run_id, id, generation) [delete: cascade, update: no action]
+
+ref media_question_subjects_run_id_runs_id_fk: media_question_subjects.run_id > runs.id [delete: cascade, update: no action]
+
+ref media_question_subjects_librarian_card_id_librarian_cards_id_fk: media_question_subjects.librarian_card_id > librarian_cards.id [delete: cascade, update: no action]
+
+ref media_question_subjects_space_message_id_space_discussion_messages_id_fk: media_question_subjects.space_message_id > space_discussion_messages.id [delete: cascade, update: no action]
+
+ref media_question_subjects_hitl_fk: media_question_subjects.(run_id, hitl_request_id) > hitl_requests.(run_id, id) [delete: cascade, update: no action]
+
+ref media_shared_locations_live_publication_id_media_publications_id_fk: media_shared_locations.live_publication_id > media_publications.id [delete: set null, update: no action]
 
 ref node_attempt_cost_rollups_run_id_runs_id_fk: node_attempt_cost_rollups.run_id > runs.id [delete: cascade, update: no action]
 
@@ -6956,6 +7295,14 @@ ref product_artifact_feedback_message_id_run_messages_id_fk: product_artifact_fe
 ref product_artifact_revisions_run_id_runs_id_fk: product_artifact_revisions.run_id > runs.id [delete: cascade, update: no action]
 
 ref product_artifact_revisions_artifact_id_artifact_instances_id_fk: product_artifact_revisions.artifact_id > artifact_instances.id [delete: set null, update: no action]
+
+ref product_gallery_feedback_target_run_id_runs_id_fk: product_gallery_feedback.target_run_id > runs.id [delete: cascade, update: no action]
+
+ref product_gallery_feedback_actor_id_users_id_fk: product_gallery_feedback.actor_id > users.id [delete: cascade, update: no action]
+
+ref product_gallery_feedback_source_publication_id_media_publications_id_fk: product_gallery_feedback.source_publication_id > media_publications.id [delete: set null, update: no action]
+
+ref product_gallery_feedback_message_id_run_messages_id_fk: product_gallery_feedback.message_id > run_messages.id [delete: cascade, update: no action]
 
 ref product_run_archives_user_id_users_id_fk: product_run_archives.user_id > users.id [delete: cascade, update: no action]
 
@@ -7037,6 +7384,10 @@ ref projects_sync_runner_id_platform_acp_runners_id_fk: projects.sync_runner_id 
 
 ref push_subscriptions_owner_user_id_users_id_fk: push_subscriptions.owner_user_id > users.id [delete: cascade, update: no action]
 
+ref recording_chunks_recording_fk: recording_chunks.(run_id, recording_id) > chunked_recordings.(run_id, id) [delete: cascade, update: no action]
+
+ref recording_chunks_publication_fk: recording_chunks.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
+
 ref repo_delivery_rollups_project_id_projects_id_fk: repo_delivery_rollups.project_id > projects.id [delete: cascade, update: no action]
 
 ref review_comments_run_id_runs_id_fk: review_comments.run_id > runs.id [delete: cascade, update: no action]
@@ -7048,6 +7399,8 @@ ref review_comments_parent_id_review_comments_id_fk: review_comments.parent_id >
 ref review_comments_author_user_id_users_id_fk: review_comments.author_user_id > users.id [delete: set null, update: no action]
 
 ref review_comments_resolved_by_user_id_users_id_fk: review_comments.resolved_by_user_id > users.id [delete: set null, update: no action]
+
+ref review_comments_media_publication_fk: review_comments.(run_id, image_publication_id) > media_publications.(run_id, id) [delete: no action, update: no action]
 
 ref run_autonomous_decisions_owner_fk: run_autonomous_decisions.(project_id, run_id) > runs.(project_id, id) [delete: cascade, update: no action]
 
@@ -7586,6 +7939,18 @@ ref token_lifecycle_events_project_id_projects_id_fk: token_lifecycle_events.pro
 ref token_lifecycle_events_actor_user_id_users_id_fk: token_lifecycle_events.actor_user_id > users.id [delete: set null, update: no action]
 
 ref user_activity_cursors_user_id_users_id_fk: user_activity_cursors.user_id > users.id [delete: cascade, update: no action]
+
+ref web_preview_bundles_run_id_runs_id_fk: web_preview_bundles.run_id > runs.id [delete: cascade, update: no action]
+
+ref web_preview_bundles_author_id_users_id_fk: web_preview_bundles.author_id > users.id [delete: set null, update: no action]
+
+ref web_preview_members_bundle_fk: web_preview_members.(run_id, bundle_id) > web_preview_bundles.(run_id, id) [delete: cascade, update: no action]
+
+ref web_preview_members_publication_fk: web_preview_members.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
+
+ref web_preview_sessions_bundle_id_web_preview_bundles_id_fk: web_preview_sessions.bundle_id > web_preview_bundles.id [delete: cascade, update: no action]
+
+ref web_preview_sessions_reviewer_id_users_id_fk: web_preview_sessions.reviewer_id > users.id [delete: cascade, update: no action]
 
 ref webhook_deliveries_event_id_webhook_events_id_fk: webhook_deliveries.event_id > webhook_events.id [delete: cascade, update: no action]
 

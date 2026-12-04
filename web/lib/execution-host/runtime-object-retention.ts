@@ -19,6 +19,8 @@ import {
 import {
   executionRuntimeObjectRetentionProgress,
   executionRuntimeObjects,
+  hitlMediaUploads,
+  mediaPublications,
   runs,
   workspaces,
 } from "@/lib/db/schema";
@@ -30,9 +32,13 @@ import {
   TERMINAL_RUN_STATUSES,
 } from "@/lib/runs/run-status-sets";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
+import { reconcileSharedMediaLocations } from "./shared-media-locations";
+import { readSharedMediaProfiles } from "../../../runtime/media-storage-profile";
+import { reconcileManagedLivePreviews } from "./live-preview-leases";
 
 const RETENTION_BATCH_SIZE = 100;
 const PROGRESS_ID = "default";
+const SHARED_MEDIA_INTERVAL_MS = 5_000;
 
 export const RUNTIME_OBJECT_RETENTION_INTERVAL_MS = 60_000;
 
@@ -62,6 +68,17 @@ export type RuntimeObjectRetentionOptions = {
 // created_at travels as text: a JS Date would truncate Postgres microseconds
 // and the keyset would re-examine its own boundary row.
 type Cursor = { createdAt: string; id: string } | null;
+
+function expiredUpload(now: Date) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${mediaPublications}
+    JOIN ${hitlMediaUploads} ON ${hitlMediaUploads.publicationId} = ${mediaPublications.id}
+    WHERE ${mediaPublications.reservedObjectId} = ${executionRuntimeObjects.id}
+      AND ${mediaPublications.runId} = ${executionRuntimeObjects.runId}
+      AND ${mediaPublications.sourceKind} = 'responder_upload'
+      AND ${hitlMediaUploads.state} <> 'claimed' AND ${hitlMediaUploads.expiresAt} <= ${now}
+  )`;
+}
 
 function safeError(error: unknown): Record<string, unknown> {
   return {
@@ -128,6 +145,7 @@ async function dueCandidates(
     .where(
       and(
         or(
+          and(eq(executionRuntimeObjects.state, "available"), expiredUpload(now)),
           and(
             eq(executionRuntimeObjects.state, "available"),
             eq(executionRuntimeObjects.retentionClass, "ephemeral"),
@@ -290,6 +308,13 @@ export async function sweepExpiredRuntimeObjects(
         { objectId: candidate.id, generation: candidate.generation },
         {
           guard: async (tx, object) => {
+            const [expired] = await tx.select({ id: executionRuntimeObjects.id }).from(executionRuntimeObjects)
+              .where(and(eq(executionRuntimeObjects.id, object.id), expiredUpload(now)));
+            if (expired) {
+              if (await hasOpenRuntimeObjectCommand(tx, object.id)) throw new RuntimeObjectHeldError("open_command");
+
+              return;
+            }
             if (object.state !== "available") return;
             const reason = await evaluateRuntimeObjectHold(tx, object);
 
@@ -354,13 +379,18 @@ export async function sweepExpiredRuntimeObjects(
 type RetentionTimerState = {
   handle: NodeJS.Timeout | null;
   active: Promise<void> | null;
+  sharedHandle: NodeJS.Timeout | null;
+  activeSharedMedia: Promise<void> | null;
+  sharedShutdown: AbortController | null;
 };
 const RETENTION_TIMER_KEY = Symbol.for("maister.runtime-object-retention.v1");
 
 function timerState(): RetentionTimerState {
   const global = globalThis as unknown as Record<symbol, RetentionTimerState>;
 
-  global[RETENTION_TIMER_KEY] ??= { handle: null, active: null };
+  global[RETENTION_TIMER_KEY] ??= {
+    handle: null, active: null, sharedHandle: null, activeSharedMedia: null, sharedShutdown: null,
+  };
 
   return global[RETENTION_TIMER_KEY];
 }
@@ -370,9 +400,28 @@ export function startRuntimeObjectRetentionTimer(): void {
   const state = timerState();
 
   if (state.handle) return;
+  const profiles = readSharedMediaProfiles(process.env);
+  const sharedDefault = process.env.MAISTER_MEDIA_DEFAULT_SHARED_PROFILE;
+  if (sharedDefault && !profiles.has(sharedDefault))
+    throw new Error("The default shared media profile is not configured");
+  if (profiles.size)
+    defaultLog.info({ profiles: [...profiles.keys()], sharedDefault }, "shared-media-profiles-configured");
+  if (profiles.size) {
+    const shutdown = new AbortController();
+    state.sharedShutdown = shutdown;
+    state.sharedHandle = setInterval(() => {
+      if (state.activeSharedMedia) return;
+      state.activeSharedMedia = reconcileSharedMediaLocations(getDb(), shutdown.signal)
+        .catch((error: unknown) => {
+          defaultLog.error({ error: safeError(error) }, "shared-media-reconciliation-failed");
+        }).finally(() => { state.activeSharedMedia = null; });
+    }, SHARED_MEDIA_INTERVAL_MS);
+    state.sharedHandle.unref?.();
+  }
   state.handle = setInterval(() => {
     if (state.active) return;
     state.active = sweepExpiredRuntimeObjects()
+      .then(() => reconcileManagedLivePreviews(getDb()))
       .then(() => {})
       .catch((error: unknown) => {
         defaultLog.error(
@@ -392,5 +441,9 @@ export async function stopRuntimeObjectRetentionTimer(): Promise<void> {
 
   if (state.handle) clearInterval(state.handle);
   state.handle = null;
-  await state.active;
+  if (state.sharedHandle) clearInterval(state.sharedHandle);
+  state.sharedHandle = null;
+  state.sharedShutdown?.abort();
+  state.sharedShutdown = null;
+  await Promise.all([state.active, state.activeSharedMedia]);
 }

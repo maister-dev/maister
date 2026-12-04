@@ -22,17 +22,27 @@ import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { MaisterError } from "@/lib/errors";
 
 export const PRODUCT_ARTIFACT_SCOPE = "product_artifact:publish";
+export const RUN_ATTACHMENT_PUBLISH_SCOPE = "run_attachment:publish";
 
 export async function authorizeProductPublisher(
   db: Db,
   actor: TokenActor,
   runId: string,
 ): Promise<ProductPublisher> {
+  return authorizeRunBoundPublisher(db, actor, runId, PRODUCT_ARTIFACT_SCOPE);
+}
+
+export async function authorizeRunBoundPublisher(
+  db: Db,
+  actor: TokenActor,
+  runId: string,
+  scope: typeof PRODUCT_ARTIFACT_SCOPE | typeof RUN_ATTACHMENT_PUBLISH_SCOPE,
+): Promise<ProductPublisher> {
   if (
     actor.tokenKind !== "project" ||
     !actor.projectId ||
     actor.boundRunId !== runId ||
-    !actor.scopes.includes(PRODUCT_ARTIFACT_SCOPE)
+    !actor.scopes.includes(scope)
   ) {
     throw new MaisterError("UNAUTHORIZED", "Run publication is unavailable");
   }
@@ -74,6 +84,7 @@ export async function authorizeProductPublisher(
           eq(projectTokens.id, actor.tokenId),
           eq(runs.id, runId),
           isNull(projectTokens.revoked_at),
+          sql`${projectTokens.scopes} ? ${scope}`,
           gt(projectTokens.expires_at, new Date()),
           isNull(runs.companyId),
           isNull(runs.localPackageId),

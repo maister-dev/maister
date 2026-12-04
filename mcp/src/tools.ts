@@ -4,6 +4,9 @@ import { z } from "zod";
 
 import { installationToolNames } from "../../runtime/installation-agent-tools";
 import taskQualificationSchema from "../../runtime/task-qualification.schema.json";
+import versionedScopedAskHumanInputSchema from "../../runtime/versioned-scoped-ask-human-input.schema.json";
+import versionedPrivateAskHumanInputSchema from "../../runtime/versioned-private-ask-human-input.schema.json";
+import versionedTaskAskHumanInputSchema from "../../runtime/versioned-task-ask-human-input.schema.json";
 import scopedAskHumanInputSchema from "../../runtime/scoped-ask-human-input.schema.json";
 import askHumanInputSchema from "../../runtime/ask-human-input.schema.json";
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
@@ -34,6 +37,7 @@ import {
   KNOWLEDGE_TOOL_SPECS,
   isKnowledgeTool,
   parseKnowledgeToolArguments,
+  specialistMediaToolSpec,
   knowledgeToolRouting,
 } from "./knowledge-tools";
 import {
@@ -812,7 +816,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   run_changes: {
     description:
-      "List authorized changed paths and obtain the source witness for run_changed_file. Requires exact personal runs:changes:read.",
+      "List authorized changed paths and obtain the source witness for run_changed_file. Request includeIndexWitness for staged content. Requires exact personal runs:changes:read.",
     inputSchema: {
       type: "object",
       properties: {
@@ -821,6 +825,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         sourceWitness: { type: "string", pattern: "^[a-f0-9]{64}$" },
         cursor: { type: "string", minLength: 1, maxLength: 2048 },
         limit: { type: "integer", minimum: 1, maximum: 50 },
+        includeIndexWitness: { type: "boolean" },
       },
       required: ["runId"],
       additionalProperties: false,
@@ -866,6 +871,47 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       },
       required: ["runId", "artifactId"],
       additionalProperties: false,
+    },
+  },
+  run_media_list: {
+    description: "List authorized sealed visual attachments for a Run. Requires exact global personal runs:media:read. Follow nextCursor with after.",
+    inputSchema: {
+      type: "object", properties: { runId: { type: "string", minLength: 1 }, after: { type: "string", minLength: 1 } },
+      required: ["runId"], additionalProperties: false,
+    },
+  },
+  run_media_get: {
+    description: "Inspect one sealed attachment and its authorized HTTP representation paths. Requires exact global personal runs:media:read.",
+    inputSchema: {
+      type: "object", properties: { runId: { type: "string", minLength: 1 }, attachmentId: { type: "string", minLength: 1 } },
+      required: ["runId", "attachmentId"], additionalProperties: false,
+    },
+  },
+  hitl_media_upload_reserve: {
+    description: "Reserve a file for one HITL field. Requires exact global personal hitl:attachments:upload. Send the bytes with authenticated HTTP PUT to contentPath, then submit the sealed attachmentId through the native answer tool.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1 }, hitlRequestId: { type: "string", minLength: 1 },
+        fieldId: { type: "string", minLength: 1 },
+        intentKey: { type: "string", minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
+        expectedDraftVersion: { type: "integer", minimum: 0, maximum: 2147483646 },
+        name: { type: "string", minLength: 1, maxLength: 256 },
+        byteSize: { type: "integer", minimum: 0, maximum: 8388608 },
+        sha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        declaredMediaType: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      required: ["runId", "hitlRequestId", "fieldId", "intentKey", "expectedDraftVersion", "name", "byteSize", "sha256", "declaredMediaType"],
+      additionalProperties: false,
+    },
+  },
+  hitl_media_upload_status: {
+    description: "Inspect the current file draft or a specific reservation for one HITL field. Requires exact global personal hitl:attachments:upload.",
+    inputSchema: {
+      type: "object",
+      properties: { runId: { type: "string", minLength: 1 }, hitlRequestId: { type: "string", minLength: 1 },
+        fieldId: { type: "string", minLength: 1 }, uploadId: { type: "string", minLength: 1 } },
+      required: ["runId", "hitlRequestId", "fieldId"], additionalProperties: false,
     },
   },
   run_activity: {
@@ -1108,6 +1154,41 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         html: { type: "string", minLength: 1, maxLength: 65536 },
         resultId: { type: "string", format: "uuid" },
         expectedRevisionId: { type: "string", format: "uuid" },
+      },
+    },
+  },
+  run_attachment_publish: {
+    description: "Publish a declared Flow output from the current node or capture a file from the current Run workspace. Use run_attachment_sources for Git witnesses and run_attachment_status for the seal. Reuse the intent key after an uncertain response. Use the sealed attachmentId in Structured Ask.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["runId", "intentKey", "name", "source"],
+      properties: {
+        runId: { type: "string" }, intentKey: { type: "string", minLength: 1, maxLength: 256 }, name: { type: "string", minLength: 1, maxLength: 256 },
+        source: { oneOf: [
+          { type: "object", additionalProperties: false, required: ["kind", "name"], properties: {
+            kind: { const: "named_output" }, name: { type: "string", minLength: 1, maxLength: 256 },
+          } },
+          { type: "object", additionalProperties: false, required: ["kind", "workspaceId", "witness", "path", "side"], properties: {
+            kind: { const: "workspace_capture" }, workspaceId: { type: "string" }, witness: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            path: { type: "string", minLength: 1, maxLength: 4096 }, side: { enum: ["base", "index", "worktree"] },
+          } },
+        ] },
+      },
+    },
+  },
+  run_attachment_sources: {
+    description: "Read the current publisher-owned workspace witnesses. Use sourceWitness for base and worktree bytes, and indexWitness for staged bytes.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["runId"],
+      properties: { runId: { type: "string", minLength: 1, maxLength: 192 } },
+    },
+  },
+  run_attachment_status: {
+    description: "Read the pending or sealed attachment receipt for this turn's publication intent.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["runId", "intentKey"],
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        intentKey: { type: "string", minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
       },
     },
   },
@@ -1738,6 +1819,8 @@ export async function dispatchTool(opts: {
   signal?: AbortSignal;
   toolset?: string;
   askHumanOrigin?: string;
+  askHumanVersion?: string;
+  nativeAskOwner?: string;
 }): Promise<DispatchResult> {
   const { name, args, ctx, baseUrl, signal } = opts;
 
@@ -1803,7 +1886,7 @@ export async function dispatchTool(opts: {
   }
 
   const nativeArguments = isKnowledgeTool(name)
-    ? parseKnowledgeToolArguments(name, args)
+    ? parseKnowledgeToolArguments(name, args, opts.nativeAskOwner)
     : args;
 
   if (nativeArguments === null) {
@@ -1826,7 +1909,7 @@ export async function dispatchTool(opts: {
   // never the body — the ext routes validate their bodies strictly.
   const { operationKey, ...routedArgs } = nativeArguments;
   const normalizedArgs = coerceNumericArgs(
-    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin)?.inputSchema,
+    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin, opts.askHumanVersion, opts.nativeAskOwner)?.inputSchema,
     routedArgs,
   );
   const installationPage =
@@ -2594,12 +2677,30 @@ function resolveRouting(
       ]) {
         if (args[key] !== undefined) params.set(key, String(args[key]));
       }
+      if (name === "run_changes" && args.includeIndexWitness !== undefined)
+        params.set("includeIndexWitness", String(args.includeIndexWitness));
       const pathname = "/api/v1/ext/runs/" + runId + "/" + resource;
 
       return {
         method: "GET",
         path: params.size ? pathname + "?" + params : pathname,
       };
+    }
+    case "run_media_list":
+    case "run_media_get": {
+      const base = "/api/v1/ext/runs/" + encodeURIComponent(String(args.runId)) + "/attachments";
+      const suffix = name === "run_media_get"
+        ? "/" + encodeURIComponent(String(args.attachmentId))
+        : typeof args.after === "string" ? "?" + new URLSearchParams({ after: args.after }) : "";
+      return { method: "GET", path: base + suffix };
+    }
+    case "hitl_media_upload_reserve":
+    case "hitl_media_upload_status": {
+      const { runId, hitlRequestId, fieldId, uploadId, ...body } = args;
+      const encode = (value: unknown) => encodeURIComponent(String(value));
+      const path = `/api/v1/ext/runs/${encode(runId)}/hitl/${encode(hitlRequestId)}/fields/${encode(fieldId)}/uploads`;
+      return name === "hitl_media_upload_reserve" ? { method: "POST", path, body }
+        : { method: "GET", path: uploadId === undefined ? path : path + "/" + encode(uploadId) };
     }
     case "run_activity": {
       const { runId, sinceId, limit, salience } = args as {
@@ -2681,6 +2782,15 @@ function resolveRouting(
         body: { ...input, version: 1, turnId: "current" },
       };
     }
+    case "run_attachment_publish": {
+      const { runId, ...input } = args as { runId: string } & Record<string, unknown>;
+
+      return { method: "POST", path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/attachments`, body: input };
+    }
+    case "run_attachment_sources":
+      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/sources` };
+    case "run_attachment_status":
+      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/intents/${encodeURIComponent(String(args.intentKey))}` };
     case "run_collect": {
       const { childRunId, all } = args as {
         childRunId?: string;
@@ -3169,10 +3279,13 @@ export function toolNamesForToolset(
   toolset: string | undefined,
   scopes: readonly string[] = [],
   askHumanOrigin?: string,
+  mediaPublisher?: string,
 ): string[] {
-  const names = Object.keys(TOOL_SPECS).filter(
-    (name) => toolset === "space-librarian" || !isSpaceRepositoryTool(name),
-  );
+  const publicationTools = new Set(["run_attachment_publish", "run_attachment_sources", "run_attachment_status"]);
+  const mediaEnabled = mediaPublisher === "1" && (toolset === "product-flow" || toolset === "product-artifact");
+  const names = Object.keys(TOOL_SPECS).filter((name) =>
+    (toolset === "space-librarian" || !isSpaceRepositoryTool(name)) &&
+    (mediaEnabled || !publicationTools.has(name)));
 
   if (!isToolsetName(toolset)) {
     const personal = new Set<string>(PERSONAL_KNOWLEDGE_TOOLS);
@@ -3181,7 +3294,6 @@ export function toolNamesForToolset(
       (name) => !personal.has(name) && name !== "product_artifact_publish",
     );
   }
-
   const selection =
     toolset === "installation"
       ? installationToolNames(scopes)
@@ -3194,6 +3306,8 @@ export function toolNamesForToolset(
   }
 
   const allowed = new Set<string>(selection);
+  if (toolset === "product-artifact" && mediaEnabled)
+    for (const name of publicationTools) allowed.add(name);
 
   if (toolset === "vault" && askHumanOrigin === "flow-node")
     allowed.add("ask_human");
@@ -3216,15 +3330,34 @@ export function toolSpecForToolset(
   name: string,
   toolset: string | undefined,
   askHumanOrigin?: string,
+  askHumanVersion?: string,
+  nativeAskOwner?: string,
 ): ToolSpec {
   const standard = TOOL_SPECS[name];
+  const origin = questionOrigin(toolset, askHumanOrigin);
 
-  if (name === "ask_human" && questionOrigin(toolset, askHumanOrigin))
+  if (name === "assignment_question_ask" && nativeAskOwner === "specialist")
+    return specialistMediaToolSpec;
+  if (name === "ask_human" && !origin && nativeAskOwner === "task")
     return {
-      description:
-        "Ask a human to clarify this execution. Supply a stable requestKey and Structured Ask v1 (kind structured_ask, version 1, ordered sections). Ask one independent round, then end the turn. After the answer arrives, ask any dependent questions in a new round. Legacy MAIster forms are also accepted.",
-      inputSchema: { ...scopedAskHumanInputSchema, type: "object" },
+      ...standard,
+      description: "Ask an independent task clarification from this Run. Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
+      inputSchema: { ...versionedTaskAskHumanInputSchema, type: "object" },
     };
+  if (name === "ask_human" && origin) {
+    const media = askHumanVersion === "2";
+    const mediaSchema = origin === "librarian" ? versionedPrivateAskHumanInputSchema : versionedScopedAskHumanInputSchema;
+
+    return {
+      description: media
+        ? "Ask a human about this execution with a stable requestKey and a Structured Ask form. Version 2 supports per-question context, published attachments and optional file or image answers. Use verified publication IDs for author material. Ask one independent round, then end the turn."
+        : "Ask a human to clarify this execution. Supply a stable requestKey and Structured Ask v1 (kind structured_ask, version 1, ordered sections). Ask one independent round, then end the turn. After the answer arrives, ask any dependent questions in a new round. Legacy MAIster forms are also accepted.",
+      inputSchema: {
+        ...(media ? mediaSchema : scopedAskHumanInputSchema),
+        type: "object",
+      },
+    };
+  }
   if (toolset === "librarian" && name === "memory_propose") {
     return {
       ...standard,
@@ -3269,9 +3402,10 @@ export function isToolInToolset(
   toolset: string | undefined,
   scopes: readonly string[] = [],
   askHumanOrigin?: string,
+  mediaPublisher?: string,
 ): boolean {
   return (
     Object.hasOwn(TOOL_SPECS, name) &&
-    toolNamesForToolset(toolset, scopes, askHumanOrigin).includes(name)
+    toolNamesForToolset(toolset, scopes, askHumanOrigin, mediaPublisher).includes(name)
   );
 }

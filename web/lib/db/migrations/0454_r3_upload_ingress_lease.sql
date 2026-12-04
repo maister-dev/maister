@@ -1,0 +1,1 @@
+ALTER TABLE "hitl_media_uploads" ADD COLUMN "ingress_until" timestamp with time zone;

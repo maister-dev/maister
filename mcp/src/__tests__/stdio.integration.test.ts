@@ -1154,6 +1154,7 @@ describe("MCP stdio wire contract", () => {
       const personalTools = [
         "run_diff", "run_changes", "run_changed_file", "run_artifacts",
         "run_artifact_text", "hitl_lookup_options", "hitl_review_preview",
+        "run_media_list", "run_media_get", "hitl_media_upload_reserve", "hitl_media_upload_status",
       ];
       const unavailableTools = [...directoryTools, ...personalTools];
       expect(names).toEqual(toolNamesForToolset(undefined).filter((name) =>

@@ -1,7 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,10 +10,16 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
+  artifactInstances,
+  executionRuntimeObjects,
   flowRevisions,
+  hitlMediaUses,
+  mediaPublications,
+  nodeAttempts,
   flows,
   hitlRequests,
   platformAcpRunners,
+  productArtifactRevisions,
   projectMembers,
   projects,
   tasks,
@@ -21,6 +27,8 @@ import {
 } from "@/lib/db/schema";
 import { issueToken } from "@/lib/tokens/issue";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
+import { bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
+import { versionedStructuredAskPublicationSchema } from "@/lib/structured-ask";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { captureKnowledgeSource } from "@/lib/brain/knowledge-source-capture";
 import {
@@ -29,6 +37,7 @@ import {
 } from "@/lib/brain/knowledge-proposals";
 import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
 import {
+  seedLocalHost,
   seedProject,
   seedRun,
   seedScratchRun,
@@ -73,6 +82,75 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await database?.stop();
+});
+
+it("projects v2 lookup defaults and recommendations with current browser access", async () => {
+  const projectId = await seedProject(database.db);
+  const recommendedProjectId = await seedProject(database.db);
+  const userId = await seedActiveUser(database.db);
+
+  await db.insert(projectMembers).values([
+    { projectId, userId, role: "member" },
+    { projectId: recommendedProjectId, userId, role: "member" },
+  ]);
+  const runId = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "NeedsInput",
+  });
+  const { projectSessionRunStructuredAsk } =
+    await import("@/lib/services/structured-ask-references");
+  const readLookup = async () => {
+    const projection = await projectSessionRunStructuredAsk(
+      db,
+      userId,
+      { runId, projectId },
+      {
+        kind: "structured_ask",
+        version: 2,
+        sections: [
+          {
+            title: "Review",
+            questions: [
+              {
+                id: "project",
+                label: "Project",
+                type: "lookup",
+                mode: "single",
+                required: true,
+                defaultValue: projectId,
+                recommended: recommendedProjectId,
+                source: { kind: "server", catalog: "projects" },
+              },
+              {
+                id: "attachment",
+                label: "Reference image",
+                type: "image",
+                required: false,
+              },
+            ],
+          },
+        ],
+      },
+    );
+
+    const field = projection?.schema.sections[0].questions[0];
+    if (field?.type !== "lookup") throw new Error("Projected lookup field is missing");
+
+    return field;
+  };
+
+  expect(await readLookup()).toMatchObject({
+    defaultValue: projectId,
+    recommended: recommendedProjectId,
+  });
+  await db
+    .delete(projectMembers)
+    .where(eq(projectMembers.projectId, recommendedProjectId));
+  const afterRevocation = await readLookup();
+
+  expect(afterRevocation).toMatchObject({ defaultValue: projectId });
+  expect(afterRevocation.recommended).toBeUndefined();
 });
 
 it("R1-03 resolves a lookup on the exact Run question under live personal-token access", async () => {
@@ -573,6 +651,25 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
         [proposal.id],
       )
       .then(({ rows }) => rows);
+    const otherProjectId = await seedProject(database.db);
+    const [otherProject] = await db.select({ key: projects.taskKey })
+      .from(projects).where(eq(projects.id, otherProjectId));
+    await db.insert(tasks).values({
+      id: randomUUID(), projectId: otherProjectId, number: 1, title: "Private release", prompt: "Review",
+    });
+    const [project] = await db.select({ key: projects.taskKey })
+      .from(projects).where(eq(projects.id, projectId));
+    const taskRef = { kind: "task", key: `${project.key}-1` };
+    const brainRef = { kind: "brain_record", recordId: published.published_record_id, revisionId: "1" };
+    const { projectSessionRunStructuredAsk } = await import("@/lib/services/structured-ask-references");
+    const visible = await projectSessionRunStructuredAsk(db, userId, { runId: receiver, projectId }, {
+      kind: "structured_ask", version: 2, sections: [{ title: "Review", questions: [{
+        id: "ready", type: "boolean", label: "Ready?", required: true,
+        contextRefs: [taskRef, brainRef, { ...brainRef, revisionId: "2" },
+          { kind: "task", key: `${otherProject.key}-1` }],
+      }] }],
+    });
+    expect(visible?.schema.sections[0].questions[0]).toMatchObject({ contextRefs: [taskRef, brainRef] });
     const catalogIds = {
       projects: projectId,
       tasks: taskId,
@@ -688,6 +785,9 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
   const root = await mkdtemp(join(tmpdir(), "r1-lookup-hunk-"));
   try {
     const { repoPath, worktreePath, branch } = await initRepoWithWorktree(root);
+    await writeFile(join(worktreePath, "README.md"), "Unchanged style guide\n");
+    await git(worktreePath, "add", "--", "README.md");
+    await git(worktreePath, "commit", "-q", "-m", "Add style guide");
     const baseCommit = await git(worktreePath, "rev-parse", "HEAD");
     const path = "review.md";
     await writeFile(join(worktreePath, path), "Original question context\n");
@@ -764,7 +864,7 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
       expect(result.status).toBe(200);
       const { hitl } = await result.json();
 
-      return hitl[0].structuredAsk;
+      return hitl.find((item: { hitlRequestId: string }) => item.hitlRequestId === hitlRequestId).structuredAsk;
     };
     const readInbox = async () => {
       const result = await GET_INBOX(
@@ -780,13 +880,35 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
       ).structuredAsk;
     };
 
-    const { readPinnedStructuredAskContext } = await import("@/lib/services/structured-ask-references");
+    const { projectSessionRunStructuredAsk, readPinnedStructuredAskContext } = await import("@/lib/services/structured-ask-references");
     const openContext = () => readPinnedStructuredAskContext(db, userId, runId, hitlRequestId, {
       path, startLine: "1", endLine: "1",
     });
     expect(await openContext()).toEqual({
       ref: reference, patch: expect.stringContaining("+Original question context"),
     });
+    const literalId = randomUUID();
+    const literalRef = { kind: "workspace_file", path: "README.md" };
+    await db.transaction((tx) => createHitlRequest(tx, {
+      id: literalId, runId, kind: "form", stepId: "layout", prompt: "Review the source",
+      schema: {
+        kind: "structured_ask", version: 2, sections: [{
+          title: "Review", questions: [{
+            id: "approve", type: "boolean", label: "Approve?", required: true,
+            contextRefs: [literalRef],
+          }],
+        }],
+      },
+    }));
+    const openLiteral = () => readPinnedStructuredAskContext(db, userId, runId, literalId, {
+      path: literalRef.path, representation: "file",
+    });
+    const readme = await readFile(join(worktreePath, literalRef.path), "utf8");
+    expect(await openLiteral()).toEqual({ ref: literalRef, patch: readme });
+    const stored = (await db.select({ schema: hitlRequests.schema }).from(hitlRequests)
+      .where(eq(hitlRequests.id, literalId)))[0].schema;
+    const projectLiteral = () => projectSessionRunStructuredAsk(db, userId, { runId, projectId }, stored);
+    expect((await projectLiteral())?.schema.sections[0].questions[0]).toMatchObject({ contextRefs: [literalRef] });
     const pinned = await readRun();
     expect(pinned).toMatchObject({ contextRefs: [reference] });
     expect(await readInbox()).toEqual(pinned);
@@ -795,9 +917,101 @@ it("R1-03 never retargets a pinned worktree hunk after the same lines change", a
       "Different content on the same line\n",
     );
     expect(await openContext()).toBeNull();
+    expect.soft((await projectLiteral())?.schema.sections[0].questions[0]).toMatchObject({ contextRefs: [literalRef] });
+    await expect.soft(openLiteral()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "stale_witness" },
+    });
     expect(await readRun()).not.toHaveProperty("contextRefs");
     expect(await readInbox()).not.toHaveProperty("contextRefs");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("opens one v2 Run question by pinning a live same-Run author seal", async () => {
+  const projectId = await seedProject(database.db);
+  const userId = await seedActiveUser(database.db);
+  await db.insert(projectMembers).values({ projectId, userId, role: "member" });
+  const runId = await seedRun(database.db, { projectId, runKind: "flow" });
+  const otherRunId = await seedRun(database.db, { projectId, runKind: "flow" });
+  const host = await seedLocalHost(database.db);
+  const objectId = randomUUID();
+  const attachmentId = randomUUID();
+  const artifactId = randomUUID();
+  const revisionId = randomUUID();
+  const producerId = randomUUID();
+  await db.insert(nodeAttempts).values({
+    id: producerId, runId, nodeId: "render", nodeType: "ai_coding",
+    attempt: 1, status: "Succeeded",
+  });
+  const digest = "d".repeat(64);
+  const now = new Date();
+  await db.insert(executionRuntimeObjects).values({
+    id: objectId, runId, executionHostId: host.id, kind: "diagnostic",
+    logicalName: "fixture.json", mimeType: "application/json",
+    generation: 1, retentionClass: "run", state: "available",
+    sizeBytes: 2n, sha256: digest, sealedAt: now,
+  });
+  await db.insert(mediaPublications).values({
+    id: attachmentId, runId, producerScope: "flow:fixture",
+    intentKey: "layout", requestDigest: digest, sourceKind: "named_output",
+    sourceWitness: { attemptId: producerId, outputName: "layout" },
+    reservedObjectId: objectId, objectId, generation: 1, sizeBytes: 2n, sha256: digest,
+    verifiedMediaType: "application/json", state: "available",
+  });
+  await db.insert(artifactInstances).values({
+    id: artifactId, runId, kind: "preview", producer: "runner", visibility: "shared",
+    locator: { kind: "execution-object", objectId },
+  });
+  await db.insert(productArtifactRevisions).values({
+    id: revisionId, runId, resultId: randomUUID(), revision: 1, intentKey: "layout",
+    requestDigest: digest, contentDigest: digest, title: "Layout",
+    assignmentId: randomUUID(), assignmentEpoch: 1, turnId: randomUUID(), objectId, artifactId,
+  });
+  const id = randomUUID();
+  const values = {
+    id, runId, kind: "form" as const, stepId: "review", prompt: "Approve?",
+    schema: {
+      kind: "structured_ask", version: 2, sections: [{
+        title: "Layout",
+        questions: [{
+          id: "approve", type: "boolean", label: "Approve?", required: true,
+          attachments: [
+            { kind: "run_attachment", attachmentId: "layoutSlot" },
+            { kind: "product_artifact_revision", revisionId },
+          ],
+        }],
+      }],
+    },
+  };
+  const form = versionedStructuredAskPublicationSchema.parse(values.schema);
+  if (form.version !== 2) throw new Error("Expected a v2 fixture");
+  const bind = (output: string) => bindFormAuthorMedia(db, runId, form, {
+    layoutSlot: { node: "render", output },
+  });
+  await expect(bind("missing")).rejects.toMatchObject({
+    details: { reason: "author_material_unavailable" },
+  });
+  const bound = { ...values, schema: await bind("layout") };
+  await db.transaction((tx) => createHitlRequest(tx, bound));
+  expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, id)))
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldId: "approve", ordinal: 0, role: "author", publicationId: attachmentId }),
+      expect.objectContaining({ fieldId: "approve", ordinal: 1, role: "author", productRevisionId: revisionId }),
+    ]));
+
+  const { projectSessionRunStructuredAsk } = await import("@/lib/services/structured-ask-references");
+  const projectQuestion = () => projectSessionRunStructuredAsk(db, userId, { runId, projectId }, bound.schema);
+  expect((await projectQuestion())?.schema.sections[0].questions[0]).toMatchObject({
+    attachments: [{ kind: "run_attachment", attachmentId }, { kind: "product_artifact_revision", revisionId }],
+  });
+  await db.update(projectMembers).set({ role: "viewer" }).where(eq(projectMembers.userId, userId));
+  const boardOnly = (await projectQuestion())?.schema.sections[0].questions[0];
+  expect(boardOnly).toMatchObject({ id: "approve", label: "Approve?" });
+  expect(boardOnly).not.toHaveProperty("attachments");
+
+  const deniedId = randomUUID();
+  await expect(db.transaction((tx) => createHitlRequest(tx, { ...bound, id: deniedId, runId: otherRunId })))
+    .rejects.toMatchObject({ details: { reason: "author_material_unavailable" } });
+  expect(await db.select().from(hitlRequests).where(eq(hitlRequests.id, deniedId))).toEqual([]);
 });

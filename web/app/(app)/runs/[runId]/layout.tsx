@@ -2634,6 +2634,7 @@ export default async function RunDetailLayout({
                           prompt={detail.pendingHitl.prompt}
                           reviewCounts={reviewGateCounts}
                           runId={detail.runId}
+                          declarationFingerprint={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.declarationFingerprint}
                           schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
                           storedResponse={detail.pendingHitl.storedResponse}
                         />
@@ -2674,6 +2675,7 @@ export default async function RunDetailLayout({
                       prompt={detail.pendingHitl.prompt}
                       reviewCounts={reviewGateCounts}
                       runId={detail.runId}
+                      declarationFingerprint={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.declarationFingerprint}
                       schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
                       storedResponse={detail.pendingHitl.storedResponse}
                     />
@@ -2752,6 +2754,7 @@ export default async function RunDetailLayout({
                   pendingHitl.kind === "human" ? reviewGateCounts : null
                 }
                 runId={detail.runId}
+                declarationFingerprint={structuredAsks.get(pendingHitl.hitlRequestId)?.declarationFingerprint}
                 schema={structuredAsks.get(pendingHitl.hitlRequestId)?.schema ?? pendingHitl.schema}
                 storedResponse={pendingHitl.storedResponse}
               />
@@ -2889,6 +2892,7 @@ export default async function RunDetailLayout({
                     {checksSummary}
                     {evidence ? (
                       <RunResultsAndChecksView
+                        canReviewMedia={canAct && canReadRepoFiles && hasReviewGate && PENDING_HITL_RUN_STATUS.has(detail.status)}
                         graph={evidence.graph}
                         graphLabels={evidenceLabels}
                         outcome={outcomeSummary}

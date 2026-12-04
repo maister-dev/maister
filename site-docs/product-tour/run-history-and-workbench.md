@@ -72,6 +72,38 @@ Click **Changes** in the header to jump to the diff. Expand the graph to full
 screen for wide workflows, and press Escape to return to the selected node.
 Long messages in the transcript expand through **Show full message**.
 
+In **Changes** on an addressed Run, choose an image and open **Compare before
+and after**. Both sides use the same workspace revision. You can switch between
+fit and actual size. If the workspace changes during review, refresh the
+changes list and reopen the comparison. In the results panel, open a supported
+published image or HTML artifact to preview it or download the original.
+
+Open **Files and media** in the evidence view or the Scratch Product
+workspace to see published files. Choose a baseline to compare two images.
+For JSON, CSV and TSV, switch between the structured view and **Raw**.
+PDF pages are available when the instance has an isolated renderer. In an
+active review or your own project Scratch conversation, select an image and
+use **Add image feedback** to mark a point or rectangle. Saved comments stay
+with the exact image you reviewed.
+
+Open **Web previews** under **Files and media** to inspect a published HTML
+bundle. Static bundles display verified local images. An interactive report
+opens in the pane or in a new tab when the instance has an isolated preview
+host. If a view expires, reopen the report from the Run.
+
+In **Live application**, a project operator can start and stop an approved
+application. With repository read access, open a ready preview, pick a
+viewport, and navigate its paths. If the frame changes before an action is
+applied, check the updated view and try the action again.
+In your Scratch conversation, capture the displayed frame and check it
+before adding it to the unsent draft. After sending, reopen the screenshot
+from the message.
+
+When your instance enables file answers, an agent’s question can show an
+attachment alongside the decision. Open the attachment, select an answer,
+then choose, drop or paste the requested file and submit. Return to the same
+question to check delivery and the retained evidence.
+
 ## Read context usage and compaction
 
 On the Run page or inside the inspector, open the context meter for the

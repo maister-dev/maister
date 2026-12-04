@@ -1,19 +1,30 @@
 // @vitest-environment jsdom
 
 import type { Root } from "react-dom/client";
+import type { ScratchComposerProps } from "@/components/scratch/scratch-composer";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ScratchComposer } from "@/components/scratch/scratch-composer";
+import { LivePreviewBrowser } from "@/components/workbench/live-preview-browser";
+import { livePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("next-intl", () => ({
-  useTranslations: (namespace: string) => (key: string) =>
-    `${namespace}.${key}`,
-}));
+vi.mock("next-intl", () => {
+  const translations = new Map<string, (key: string) => string>();
+  return {
+    useTranslations(namespace: string) {
+      const translate = translations.get(namespace) ?? ((key: string) => `${namespace}.${key}`);
+      translations.set(namespace, translate);
+      return translate;
+    },
+  };
+});
 
 vi.mock("@/components/capabilities/capability-composer", () => ({
   CapabilityComposer: (props: {
@@ -37,8 +48,6 @@ vi.mock("@/components/capabilities/capability-composer", () => ({
       },
     }),
 }));
-
-import { ScratchComposer } from "@/components/scratch/scratch-composer";
 
 const roots: Root[] = [];
 
@@ -103,7 +112,109 @@ afterEach(async () => {
   for (const root of roots.splice(0)) {
     await act(async () => root.unmount());
   }
+  vi.unstubAllGlobals();
 });
+
+describe("live capture in the Scratch draft", () => {
+  const runId = "scratch-capture";
+  const leaseId = "00000000-0000-4000-8000-000000000011";
+  const frameId = "00000000-0000-4000-8000-000000000012";
+  const sessionId = "00000000-0000-4000-8000-000000000013";
+  const receipt = "fixture-frame-receipt";
+
+  function installPreviewFixture(): HTMLDivElement {
+    const container = document.createElement("div");
+    document.body.append(container);
+    vi.stubGlobal("EventSource", class { close(): void {} });
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(): string { return "blob:http://localhost/capture"; }
+      static revokeObjectURL(): void {}
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (url.endsWith("/live-previews")) return Response.json({
+        available: true, canOperate: true, profiles: [], leases: [{ id: leaseId, state: "ready" }],
+      });
+      if (init?.method === "POST") return Response.json({
+        sessionId, frameId, path: "/", viewport: { width: 640, height: 480 },
+      });
+      if (url.includes("capture=1")) return new Response("displayed fixture frame", { headers: {
+        "Content-Type": "image/png", "X-Maister-Capture-Receipt": receipt,
+      } });
+      throw new Error("Unexpected preview request");
+    }));
+
+    return container;
+  }
+
+  function button(container: HTMLElement, key: string) {
+    return [...container.querySelectorAll("button")].find(
+      (item) => item.textContent === `livePreview.${key}`,
+    );
+  }
+
+  async function confirmDisplayedFrame(container: HTMLElement) {
+    const frame = container.querySelector<HTMLImageElement>('img[alt="livePreview.liveFrame"]');
+    expect(frame?.getAttribute("src")).toContain(`frame=${frameId}`);
+    await act(async () => frame?.dispatchEvent(new Event("load")));
+    expect(button(container, "capture")?.disabled).toBe(false);
+    await act(async () => button(container, "capture")?.click());
+    expect(container.querySelector('img[alt="livePreview.capturedFrame"]')).not.toBeNull();
+  }
+
+  it("does not offer a conversation action in a standalone preview", async () => {
+    const container = installPreviewFixture();
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(createElement(LivePreviewBrowser, { runId, leaseId })));
+
+    await confirmDisplayedFrame(container);
+
+    expect(button(container, "attachDraft")).toBeUndefined();
+    expect(button(container, "discardCapture")).toBeDefined();
+  });
+
+  it("adds the displayed frame only on confirmation and sends it with the existing draft", async () => {
+    const container = installPreviewFixture();
+    const root = createRoot(container);
+    const onSend = vi.fn<ScratchComposerProps["onSend"]>(async () => true);
+    roots.push(root);
+    const render = (disabledReason?: string) => act(async () => root.render(createElement(ScratchComposer, {
+      showLivePreview: true, runId, status: "WaitingForUser", runStatus: "Running", pending: false,
+      disabledReason, quickReplies: [], onSend, onRecover: async () => true,
+    })));
+    await render();
+    const panel = container.querySelector("details");
+    expect(panel).not.toBeNull();
+    await act(async () => {
+      if (panel) {
+        const toggled = new Promise((resolve) => panel.addEventListener("toggle", resolve, { once: true }));
+        panel.open = true;
+        await toggled;
+      }
+    });
+    await act(async () => button(container, "open")?.click());
+    const composer = container.querySelector<HTMLTextAreaElement>('[data-testid="scratch-message-composer"]');
+    if (!composer) throw new Error("Scratch composer is unavailable");
+    setTextarea(composer, "Keep the revised layout");
+    await confirmDisplayedFrame(container);
+    expect(onSend).not.toHaveBeenCalled();
+    await render("Conversation is read-only");
+    expect(button(container, "attachDraft")).toBeUndefined();
+    await render();
+    expect(button(container, "attachDraft")).toBeDefined();
+    await act(async () => button(container, "attachDraft")?.click());
+    expect(composer.value).toBe("Keep the revised layout");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="scratch-composer-send"]')?.click());
+
+    const sent = onSend.mock.calls[0]?.[0];
+    expect(sent?.content).toBe("Keep the revised layout");
+    expect(sent?.files.map((file) => [file.name, livePreviewDraftReceipt(file)])).toEqual([
+      [`live-preview-${frameId}.png`, receipt],
+    ]);
+  });
+});
+
 
 describe("ScratchComposer draft clearing", () => {
   it("clears the draft immediately after submit while onSend is still pending", async () => {

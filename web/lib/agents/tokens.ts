@@ -25,6 +25,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 import { generateToken } from "@/lib/tokens/secret";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { projectTokens, runs } = schemaModule as unknown as Record<string, any>;
@@ -584,6 +585,7 @@ async function issueNodeRunToken(
       if (current?.id !== publicationAssignment)
         throw new MaisterError("CONFLICT", "Product publication assignment changed");
     }
+    const mediaPublisher = publicationAssignment && (await readMediaQuestionVersion(tx, publicationAssignment)) === "2";
     const attempt =
       args.nodeAttemptId && !scopes.includes("runs:delegate")
         ? eq(projectTokens.knowledge_node_attempt_id, args.nodeAttemptId)
@@ -622,6 +624,7 @@ async function issueNodeRunToken(
       scopes: [
         ...scopes,
         ...(publicationAssignment && !scopes.includes("product_artifact:publish") ? ["product_artifact:publish"] : []),
+        ...(mediaPublisher ? ["run_attachment:publish"] : []),
         ...(scopes.includes("runs:delegate")
           ? await appointedProjectCoordinatorScope(tx, args)
           : []),

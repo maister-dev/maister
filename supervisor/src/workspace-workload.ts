@@ -15,6 +15,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import {
+  WORKSPACE_ANSWER_ALIAS,
+  WORKSPACE_MAX_ANSWER_FILES,
   WORKSPACE_FLOW_SETUP_COMMAND,
   WORKSPACE_FLOW_SETUP_ID,
   WORKSPACE_FLOW_SETUP_TIMEOUT_MS,
@@ -31,6 +33,7 @@ import { flowTemplateEnvironment } from "../../runtime/flow-template-environment
 import { renderStrict } from "../../runtime/flow-template-render";
 import { inspectProcessGroup } from "../../runtime/process-group";
 import { WORKSPACE_CONTEXT_INPUT } from "../../runtime/workspace-context-input";
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
 
 import { SupervisorError } from "./types";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
@@ -64,6 +67,7 @@ const declarationsSchema = z
         structuredOutput: z.enum(["json", "jsonFile"]).optional(),
         flowAssets: z.literal(true).optional(),
         flowSetup: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u).optional(),
+        answerAliases: z.array(z.string().regex(WORKSPACE_ANSWER_ALIAS)).min(1).max(WORKSPACE_MAX_ANSWER_FILES).optional(),
       })
       .strict(),
   )
@@ -78,6 +82,35 @@ const templateContextSchema = z
       .refine((values) => !Object.hasOwn(values, "env")),
   })
   .strict();
+
+async function resolveWorkloadAnswerFiles(
+  objects: RuntimeObjectRegistry,
+  { owner, payload }: WorkspaceWorkloadRequest,
+  aliases: readonly string[],
+): Promise<Record<string, string>> {
+  const allowed = new Set(aliases);
+  const files: Record<string, string> = {};
+  for (const reference of payload.answerFiles ?? []) {
+    const key = `MAISTER_ANSWER_${reference.alias}`;
+    if (!["cli", "check"].includes(payload.workload) || !allowed.has(reference.alias) || Object.hasOwn(files, key))
+      throw new SupervisorError("PRECONDITION", "Workload answer file is outside its sealed declaration", {
+        details: { reason: "tool_not_declared" },
+      });
+    const { metadata, path } = await objects.resolvePromptReference({
+      runId: owner.runId,
+      assignmentId: owner.assignmentId,
+      assignmentEpoch: owner.assignmentEpoch,
+      objectId: reference.objectId,
+      expectedKind: "attachment",
+    });
+    if (metadata.logicalName !== STRUCTURED_ASK_UPLOAD_OBJECT_NAME || metadata.sha256 !== reference.sha256)
+      throw new SupervisorError("PRECONDITION", "Workload answer file failed its seal check", {
+        details: { reason: "runtime_object_integrity_mismatch" },
+      });
+    files[key] = path;
+  }
+  return files;
+}
 
 /** The host executes only its retained template with a sealed, assignment-bound view. */
 async function resolveWorkloadCommand(
@@ -300,6 +333,7 @@ export async function runWorkspaceWorkload(
     request,
     declaration.command,
   );
+  const answerFiles = await resolveWorkloadAnswerFiles(input.objects, request, declaration.answerAliases ?? []);
   const contextMounts = await loadWorkspaceContextMounts({
     runDir: runDirectory,
     manifestDigest: payload.inputDigest,
@@ -312,6 +346,7 @@ export async function runWorkspaceWorkload(
     cwd: workspace.realPath,
     readOnlyCheckout: retained.preparationMode === "readOnlyCheckout" ? true : undefined,
     contextMounts,
+    readOnlyFiles: Object.values(answerFiles),
     ...(contextMounts.length ? { contextRoot: join(runDirectory, "context") } : {}),
   }, { binary: "bash", arguments: ["-c", command] });
   assertOwner();
@@ -344,6 +379,7 @@ export async function runWorkspaceWorkload(
       signal: input.signal,
       outputFile,
       flowInstallPath,
+      answerFiles,
       register: (pid) => {
         assertOwner();
         const physicalKey = createHash("sha256")

@@ -199,6 +199,7 @@ export function HitlPanel({
             options={item.options}
             prompt={item.prompt}
             runId={item.runId}
+            declarationFingerprint={item.declarationFingerprint}
             schema={item.schema}
             storedResponse={item.storedResponse}
             surface={item.runKind === "scratch" ? "scratch" : "flow"}
@@ -237,7 +238,13 @@ export function HitlPanel({
 
         <a
           className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-accent-2 hover:underline"
-          href={isReview ? reviewHref : `/runs/${item.runId}`}
+          href={
+            isReview
+              ? reviewHref
+              : item.runKind === "scratch"
+                ? `/scratch-runs/${item.runId}`
+                : `/runs/${item.runId}`
+          }
         >
           {t("viewRun")}
           <ArrowTopRightOnSquareIcon
@@ -305,8 +312,10 @@ export function HitlPanel({
                 options={item.options}
                 prompt={item.prompt}
                 runId={item.runId}
+                declarationFingerprint={item.declarationFingerprint}
                 schema={item.schema}
                 storedResponse={item.storedResponse}
+                surface={item.runKind === "scratch" ? "scratch" : "flow"}
                 onRespond={() => router.refresh()}
               />
             </div>

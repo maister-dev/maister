@@ -25,11 +25,13 @@ import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 
 import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import { objectDigest, objectEtag } from "../../runtime/object-integrity";
 import {
   canReconcileWorkspaceCommand,
   isWorkspaceGenerationTarget,
@@ -51,6 +53,8 @@ import {
   WORKSPACE_PRESERVE_OPERATION,
   WORKSPACE_RELEASE_OPERATION,
   WORKSPACE_WORKLOAD_KINDS,
+  WORKSPACE_ANSWER_ALIAS,
+  WORKSPACE_MAX_ANSWER_FILES,
   workspaceEvidenceDigest,
   workspaceCommandRequestDigest,
 } from "../../runtime/workspace-prepare";
@@ -59,6 +63,7 @@ import {
 import { isLiteralRepositoryPath } from "../../runtime/workspace-change-preview";
 import {
   readOwnedWorkspaceChangePreview,
+  readOwnedWorkspaceFileBytes,
   readOwnedWorkspaceRepositoryFiles,
 } from "./workspace-change-preview";
 import { isSupervisorError, SupervisorError } from "./types";
@@ -74,6 +79,7 @@ import {
   sealWorkspaceDiff,
 } from "./workspace-diff";
 import { sealWorkspaceLog } from "./workspace-log";
+import { sealWorkspaceAttachmentCapture, workspaceAttachmentCaptureSchema } from "./workspace-attachment-capture";
 import { checkpointOwnedWorkspace, restoreOwnedWorkspace, WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import { openRetainedWorkspacePullRequest, publishOwnedWorkspace, readOwnedPublicationTarget, readOwnedWorkspacePullRequest } from "./workspace-publish";
 import { syncOwnedWorkspace } from "./workspace-sync";
@@ -167,19 +173,25 @@ const summaryQuery = workspaceQuery
       !(base && checkpointId) && (!fingerprint || Boolean(base)),
   );
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
+const workspaceFileMediaQuery = reviewFingerprintQuery.extend({
+  path: z.string().refine(isLiteralRepositoryPath),
+  sourceWitness: sha256,
+  side: z.enum(["base", "worktree"]),
+});
 const changePreviewQuery = workspaceQuery
   .extend({
     base: z.string().regex(GIT_OBJECT_ID),
-    mode: z.enum(["changes", "diff", "file"]),
+    mode: z.enum(["changes", "diff", "file", "literal"]),
+    includeIndexWitness: z.literal("1").transform(() => true).optional(),
     path: z.string().refine(isLiteralRepositoryPath).optional(),
     sourceWitness: sha256.optional(),
     cursor: z.string().min(1).max(2048).optional(),
     limit: z.coerce.number().int().min(1).max(50).optional(),
   })
   .refine(
-    ({ mode, path, sourceWitness, cursor, limit }) =>
-      (mode === "changes" ? !path : !cursor && limit === undefined) &&
-      (mode !== "file" || Boolean(path && sourceWitness)),
+    ({ mode, path, sourceWitness, cursor, limit, includeIndexWitness }) =>
+      (mode === "changes" ? (!path || (!includeIndexWitness && !cursor && limit === undefined)) : !includeIndexWitness && !cursor && limit === undefined) &&
+      ((mode !== "file" && mode !== "literal") || Boolean(path && sourceWitness)),
   );
 const publicationTargetQuery = workspaceQuery.extend({
   remoteId: opaqueId,
@@ -234,6 +246,11 @@ const workloadSchema = z
         inputGeneration: generation,
         inputDigest: sha256,
         templateContext: z.object({ objectId: z.string().uuid(), sha256 }).strict().optional(),
+        answerFiles: z.array(z.strictObject({
+          alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
+          objectId: z.string().uuid(),
+          sha256,
+        })).min(1).max(WORKSPACE_MAX_ANSWER_FILES).optional(),
       })
       .strict(),
   })
@@ -448,6 +465,7 @@ export function registerWorkspacePreparation(args: {
   } = args;
   const directories = readDirectoryProfiles();
   const inflight = new Map<string, Promise<void>>();
+  const captures = new Map<string, { digest: string; work: ReturnType<typeof sealWorkspaceAttachmentCapture> }>();
   const workloads = new Map<string, AbortController>();
 
   app.addHook("preClose", async () => {
@@ -455,6 +473,7 @@ export function registerWorkspacePreparation(args: {
   });
   app.addHook("onClose", async () => {
     await Promise.allSettled(inflight.values());
+    await Promise.allSettled(Array.from(captures.values(), ({ work }) => work));
   });
 
   function assertCurrent(row: CommandReceiptRow): void {
@@ -822,6 +841,37 @@ export function registerWorkspacePreparation(args: {
 
     return result ?? reply.status(404).send(missingWorkspace);
   });
+  app.post<StatusRequest>("/v1/workspaces/:id/attachment-captures", async (req, reply) => {
+    const handle = workspaceHandle.safeParse(req.params.id);
+    const parsed = workspaceAttachmentCaptureSchema.safeParse(req.body);
+    if (!handle.success || !parsed.success)
+      return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace capture selector"));
+
+    const input = parsed.data;
+    const digest = workspaceEvidenceDigest({ handle: handle.data, ...input });
+    const active = captures.get(input.commandId);
+    const replayed = Boolean(active || state.getReceipt(input.commandId));
+    if (active && active.digest !== digest)
+      return reply.status(409).send(refusal("CONFLICT", "command_digest_mismatch", "Capture command already binds a different request"));
+    const work = active?.work ?? sealWorkspaceAttachmentCapture({ state, objects, events }, handle.data, input)
+      .finally(() => captures.delete(input.commandId));
+    if (!active) captures.set(input.commandId, { digest, work });
+
+    try {
+      const receipt = await work;
+      if (replayed) reply.header(REPLAYED_HEADER, "true");
+      logger.info({ commandId: input.commandId, side: input.payload.side, generation: receipt.generation,
+        replayed }, "workspace-attachment-capture-sealed");
+      return receipt;
+    } catch (error) {
+      if (!isSupervisorError(error)) throw error;
+      const reason = String(error.details?.reason ?? "capture_unavailable");
+      const status = reason === "resource_unavailable" ? 404 : reason === "workspace_released" ? 410 : 409;
+      logger.warn({ commandId: input.commandId, side: input.payload.side, reason }, "workspace-attachment-capture-refused");
+      return reply.status(status).send(refusal(error.code, reason, error.message));
+    }
+  });
+
   app.get<StatusRequest>(
     "/v1/workspaces/:id/repository-files",
     async (req, reply) => {
@@ -846,6 +896,32 @@ export function registerWorkspacePreparation(args: {
       );
 
       return result ?? reply.status(404).send(missingWorkspace);
+    },
+  );
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/file-content",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = workspaceFileMediaQuery.safeParse(req.query);
+      if (!handle.success || !parsed.success)
+        return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace media selector"));
+      try {
+        const bytes = await readOwnedWorkspaceFileBytes(state, handle.data, parsed.data);
+        if (!bytes)
+          return reply.status(410).send(refusal("PRECONDITION", "workspace_released", "Workspace is no longer retained"));
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        return reply.type("application/octet-stream")
+          .header("Cache-Control", "private, no-store")
+          .header("Content-Digest", objectDigest(digest))
+          .header("Repr-Digest", objectDigest(digest))
+          .header("ETag", objectEtag(1, digest))
+          .send(bytes);
+      } catch (error) {
+        if (!isSupervisorError(error)) throw error;
+        const reason = String(error.details?.reason ?? "resource_unavailable");
+        const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
+        return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+      }
     },
   );
   app.get<StatusRequest>(

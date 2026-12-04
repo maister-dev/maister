@@ -17,6 +17,8 @@ import {
 } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { runFlow } from "@/lib/flows/runner";
+import { createImageRoot } from "@/lib/review-comments/service";
+import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -475,6 +477,66 @@ async function seedTwoThreads(
 }
 
 describe("runGraph — ADR-072 review-comment compose into commentsVar", () => {
+  it("IT-MRV-05 authorizes an exact image anchor and carries one native review comment into rework", async () => {
+    const seeded = await seedGraphRun(composeFlow);
+    await runFlow(seeded.runId, { db, runtimeRoot: seeded.runtimeRoot });
+    const run = await getRun(seeded.runId);
+    expect(run.status).toBe("NeedsInput");
+    if (!run.projectId || !run.executionAssignmentId)
+      throw new Error("The test review Run is unassigned");
+    const owner = { id: run.id, projectId: run.projectId };
+    const actor = { userId: await seedActiveUser(db), label: "Reviewer" };
+    const unrelated = { userId: await seedActiveUser(db), label: "Observer" };
+    await addProjectMember(db, { projectId: owner.projectId, userId: actor.userId, role: "member" });
+    const [placement] = await db.select().from(fullSchema.executionAssignments)
+      .where(eq(fullSchema.executionAssignments.id, run.executionAssignmentId));
+    const attachmentId = randomUUID();
+    const objectId = randomUUID();
+    const sha256 = "a".repeat(64);
+    await db.insert(fullSchema.executionRuntimeObjects).values({
+      id: objectId, runId: run.id, executionHostId: placement.executionHostId,
+      executionAssignmentId: placement.id, assignmentEpoch: placement.epoch,
+      kind: "attachment", logicalName: "reviewed.png", mimeType: "image/png",
+      sizeBytes: 247n, sha256, generation: 1, state: "available",
+      retentionClass: "run", sealedAt: new Date(),
+    });
+    await db.insert(fullSchema.mediaPublications).values({
+      id: attachmentId, runId: run.id, producerScope: "fixture:review", intentKey: "image",
+      requestDigest: sha256, sourceKind: "named_output",
+      sourceWitness: { turnId: randomUUID(), name: "reviewed.png" },
+      reservedObjectId: objectId, objectId, generation: 1, sizeBytes: 247n,
+      sha256, verifiedMediaType: "image/png", state: "available",
+    });
+    const anchor = {
+      kind: "image" as const, attachmentId, generation: 1, sha256,
+      renditionSha256: "b".repeat(64), region: { kind: "point" as const, x: 0.25, y: 0.5 },
+    };
+    const input = { anchor, body: "Move this caption", intentKey: randomUUID() };
+    const reviewDb = testDatabase.db;
+    await expect(createImageRoot(reviewDb, unrelated, owner, input)).rejects.toMatchObject({
+      details: { reason: "resource_unavailable" },
+    });
+    await expect(createImageRoot(reviewDb, actor, owner, {
+      ...input, anchor: { ...anchor, generation: 2 },
+    })).rejects.toMatchObject({ details: { reason: "image_revision_changed" } });
+    const accepted = await createImageRoot(reviewDb, actor, owner, input);
+    expect(accepted.replayed).toBe(false);
+    await expect(createImageRoot(reviewDb, actor, owner, input)).resolves.toMatchObject({
+      replayed: true, comment: { id: accepted.comment.id },
+    });
+    await writeDecision(seeded, "review", "rework", { comments: "Correct the caption" });
+    await runFlow(seeded.runId, { db, runtimeRoot: seeded.runtimeRoot });
+    const [packet] = await getComposedEvidence(seeded.runId);
+    expect(packet?.locator).toMatchObject({
+      kind: "inline", threadIds: [accepted.comment.id],
+      text: expect.stringContaining(attachmentId),
+    });
+    expect((packet?.locator as InlineLocator).text).toContain("Move this caption");
+    await expect(createImageRoot(reviewDb, actor, owner, {
+      ...input, intentKey: randomUUID(),
+    })).rejects.toMatchObject({ code: "PRECONDITION" });
+  }, 60_000);
+
   it("composes two open threads (file/line ordered, replies included) into the rework target's context", async () => {
     const seeded = await seedGraphRun(composeFlow);
 

@@ -4,6 +4,7 @@ import type { FileHandle } from "node:fs/promises";
 import type { RuntimeObjectContentStream } from "./contracts";
 
 import { createHash } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, open, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { join } from "node:path";
 import pino from "pino";
 
 import {
+  MAX_ACTIVE_OBJECT_READS,
   MAX_OBJECT_RESPONSE_BYTES,
   parseObjectContentRange,
   parseObjectDigest,
@@ -24,7 +26,74 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 const BUFFER_BYTES = 64 * 1024;
-let activeResponses = 0;
+const RESPONSE_WAIT_MS = 35_000;
+type SlotBudget = { used: number; limit: number };
+type ResponseReservation = Readonly<{
+  releaseVerification: () => void;
+  release: () => void;
+}>;
+const budgetKey = Symbol.for("maister.runtime-object-response-budget.v2");
+const processScope = globalThis as typeof globalThis & {
+  [budgetKey]?: {
+    verification: SlotBudget;
+    downloads: SlotBudget;
+    recordingChunks: SlotBudget;
+    changes: EventEmitter;
+  };
+};
+const budget = (processScope[budgetKey] ??= {
+  verification: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+  downloads: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+  recordingChunks: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+  changes: new EventEmitter(),
+});
+
+function hasResponseCapacity(delivery: SlotBudget): boolean {
+  return (
+    budget.verification.used < budget.verification.limit &&
+    delivery.used < delivery.limit
+  );
+}
+
+function reserveSlot(slot: SlotBudget): () => void {
+  let released = false;
+  slot.used++;
+  return () => {
+    if (released) return;
+    released = true;
+    slot.used--;
+    budget.changes.emit("released");
+  };
+}
+
+function reserveResponse(
+  delivery: SlotBudget,
+  signal?: AbortSignal,
+): ResponseReservation {
+  if (signal?.aborted) throw responseAbortError();
+  if (!hasResponseCapacity(delivery)) {
+    log.debug(
+      { verifying: budget.verification.used, delivering: delivery.used },
+      "runtime-object-response-busy",
+    );
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "runtime object response verification is busy; retry the read",
+      { details: { reason: "command_in_progress" } },
+    );
+  }
+
+  const releaseVerification = reserveSlot(budget.verification);
+  const releaseDelivery = reserveSlot(delivery);
+
+  return {
+    releaseVerification,
+    release() {
+      releaseVerification();
+      releaseDelivery();
+    },
+  };
+}
 
 export function runtimeObjectResponseIntegrityError(): MaisterError {
   return new MaisterError(
@@ -87,33 +156,103 @@ export function assertRuntimeObjectResponseIdentity(
   }
 }
 
+type ReadOptions = { range?: { start: number; end?: number }; signal?: AbortSignal };
+
+async function cancelPeer(content: RuntimeObjectContentStream): Promise<void> {
+  try {
+    await content.body.cancel();
+  } catch {
+    log.warn({ reason: "network" }, "peer cancellation failed");
+  }
+}
+
+/** Reserve the verification slot before opening a host or shared-store response. */
+export async function openVerifiedRuntimeObjectResponse(
+  openResponse: () => Promise<RuntimeObjectContentStream>,
+  opts: ReadOptions,
+): Promise<RuntimeObjectContentStream> {
+  return openAdmittedResponse(
+    openResponse,
+    opts,
+    reserveResponse(budget.downloads, opts.signal),
+  );
+}
+
+/** Backpressure for admitted recordings, which wait for a verifier without opening another read. */
+export async function openQueuedRuntimeObjectResponse(
+  openResponse: () => Promise<RuntimeObjectContentStream>,
+  opts: ReadOptions,
+): Promise<RuntimeObjectContentStream> {
+  const deadline = AbortSignal.timeout(RESPONSE_WAIT_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+  try {
+    while (!hasResponseCapacity(budget.recordingChunks))
+      await once(budget.changes, "released", { signal });
+    signal.throwIfAborted();
+  } catch (error) {
+    if (signal.reason === deadline.reason)
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "runtime object verification capacity did not become available before the deadline",
+        { details: { reason: "runtime_object_read_busy" }, cause: error },
+      );
+    throw responseAbortError();
+  }
+
+  return openAdmittedResponse(
+    openResponse,
+    opts,
+    reserveResponse(budget.recordingChunks, signal),
+  );
+}
+
+async function openAdmittedResponse(
+  openResponse: () => Promise<RuntimeObjectContentStream>,
+  opts: ReadOptions,
+  reservation: ResponseReservation,
+): Promise<RuntimeObjectContentStream> {
+  let content: RuntimeObjectContentStream;
+  try {
+    content = await openResponse();
+  } catch (error) {
+    reservation.release();
+    throw error;
+  }
+
+  return verifyAdmittedResponse(content, opts, reservation);
+}
+
 /** Hash the actual bounded response before handing its exact anonymous descriptor to a caller. */
 export async function verifyRuntimeObjectResponse(
   content: RuntimeObjectContentStream,
-  opts: { range?: { start: number; end?: number }; signal?: AbortSignal } = {},
+  opts: ReadOptions = {},
 ): Promise<RuntimeObjectContentStream> {
+  let reservation: ResponseReservation;
   try {
-    assertRuntimeObjectResponseIdentity(content, opts.range);
-    if (activeResponses >= 2) {
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "runtime object response verification is busy; retry the read",
-        {
-          details: { reason: "command_in_progress" },
-        },
-      );
-    }
-    if (opts.signal?.aborted) throw responseAbortError();
+    reservation = reserveResponse(budget.downloads, opts.signal);
   } catch (error) {
-    try {
-      await content.body.cancel();
-    } catch {
-      log.warn({ reason: "network" }, "peer cancellation failed");
-    }
+    await cancelPeer(content);
     throw error;
   }
-  activeResponses += 1;
-  const reader = content.body.getReader();
+
+  return verifyAdmittedResponse(content, opts, reservation);
+}
+
+async function verifyAdmittedResponse(
+  content: RuntimeObjectContentStream,
+  opts: ReadOptions,
+  reservation: ResponseReservation,
+): Promise<RuntimeObjectContentStream> {
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    assertRuntimeObjectResponseIdentity(content, opts.range);
+    if (opts.signal?.aborted) throw responseAbortError();
+    reader = content.body.getReader();
+  } catch (error) {
+    await cancelPeer(content);
+    reservation.release();
+    throw error;
+  }
   let directory: string | undefined;
   let file: FileHandle | undefined;
   let releasePromise: Promise<void> | undefined;
@@ -153,7 +292,7 @@ export async function verifyRuntimeObjectResponse(
       } catch {
         throw responseStorageError();
       } finally {
-        activeResponses -= 1;
+        reservation.release();
       }
     })());
 
@@ -199,6 +338,8 @@ export async function verifyRuntimeObjectResponse(
     }
     sourceFinished = true;
     reader.releaseLock();
+    // Slow clients hold only the delivery spool after the upstream bytes are verified.
+    reservation.releaseVerification();
     const verifiedFile = file;
     let offset = 0;
     const body = new ReadableStream<Uint8Array>(

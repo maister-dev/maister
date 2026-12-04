@@ -13,6 +13,10 @@ store invalid draft YAML while an author is working, but publish/export/install
 requires the manifest and graph validation described in this document. Authoring
 does not run `setup.sh`, scripts, agents, or hooks.
 
+### Media forms (Designed)
+
+A package using a Structured Ask v2 declaration requires engine 3.17.0 and admission for its declared media bindings. Named outputs resolve to a sealed attachment before the form opens. A file answer becomes a canonical attachment ID in the native output. A declared and authorized consumer gets the verified file. [Media question contract](system-analytics/media-questions.md)
+
 ### Structured Ask forms
 
 A `form` node can use a version 1 Structured Ask document in
@@ -113,7 +117,7 @@ The graph-only cut-over started with engine 3.0.0: manifests require a non-empty
 top-level `nodes[]`. The parser and compiler reject any manifest containing
 `steps[]` with the locked migration message: `legacy steps[] flows are not
 supported since engine 3.0.0; republish the package with nodes[]`. The current
-host engine is `3.16.0`. Operational agents retain their 3.9.0 package floor,
+host engine is `3.17.0`. Operational agents retain their 3.9.0 package floor,
 and native evidence findings require 3.11.0. Graph packages remain
 compatible when their declared `compat` range includes that version. They do not
 need to raise an open-ended historical `engine_min`.
@@ -276,6 +280,14 @@ with **no `action`**: it collects values against its required
 submitted object exposed as the node's output vars (`node_attempts.vars`, read
 downstream as `{{ steps.<id>.vars.<field> }}`). Unlike a `human` review node it
 carries no decision. See [`system-analytics/hitl.md`](system-analytics/hitl.md).
+
+For a Structured Ask v2 form, `settings.form_attachment_bindings` maps the
+form's attachment placeholders to `{ node, output }` pairs. `node` names an
+upstream producer and `output` names its declared output. The latest producer
+attempt must have succeeded. At intake the form binds the publication for its
+finalized execution-object artifact. A historical output without such an
+artifact must have exactly one available publication from that attempt.
+A missing or ambiguous publication prevents the question from opening.
 
 Node-specific settings are intentionally first-class product configuration:
 AI-coding nodes constrain ACP runner targets, agent definitions, MCP servers, tools,
@@ -1506,12 +1518,35 @@ produces. Each entry:
 | `retention?`   | `run` \| `ephemeral`                   | Lifetime policy. **Declared/recorded here; enforcement lives in capability materialization (ADR-041).**                                         |
 | `requiredFor?` | (`"review"` \| `"merge"`)[]            | Phases this artifact blocks if missing/stale. It is a field ON a `produces[]` entry, so the artifact is always produced by the declaring node.  |
 
+`visual_evidence` optionally labels a declared file output as
+`{role: screenshot}`, `{role: recording}`, `{role: report}`,
+`{role: baseline, pair: checkout}` or `{role: actual, pair: checkout}`.
+The Run gallery uses the matching pair to compare sealed files. A named
+publication is available for review as soon as it seals. The Flow evaluates
+its declared artifact and gate through their existing validity rules.
+
+For Playwright demonstrations and failure recordings, close each recording
+context before publishing its declared output. Keep the finalized file at
+its declared worktree path and submit its `named_output` attachment while
+the attempt is still active. Use a separate intent for each clip. Wait for
+the sealed receipt before reporting the test command's original exit status.
+An absent or truncated recording remains unavailable; recording publication
+does not change the gate result. The [visual review contract](system-analytics/media-review.md)
+defines the pilot formats and the separate chunked WebM profile.
+
 **`input.requires[]`.** A node's `input` block declares the typed artifacts it
 consumes. Each entry is **either** a bare artifact id (string) — referencing an
 `output.produces[].id` — **or** an object `{ artifact, kind }` that additionally
 pins the expected `kind`. An unknown ref or `kind` mismatch is a manifest
 violation (`CONFIG`). A required input that is missing or `stale` at runtime
 fails the node BEFORE its action (`PRECONDITION`).
+
+**`input.form_answers[]` — file answers from a predecessor form.** With
+`compat.engine_min: 3.17.0`, bind a v2 file or image field using
+`{ form: intake, field: correction, as: LAYOUT }`. The agent receives a file
+resource named `LAYOUT`. An addressed CLI or check receives a private, read-only
+path in `MAISTER_ANSWER_LAYOUT`. The form output keeps its attachment ID.
+See [package form recipients](system-analytics/media-questions.md#package-form-recipients).
 
 **`input.requires[].inline: true` — auto body injection (P2,
 [ADR-120](decisions.md#adr-120-artifact-body-injection-into-prompts)).** The

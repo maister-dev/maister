@@ -1,0 +1,27 @@
+# Replace preview-public-suffix.example with the dedicated suffix from the
+# public suffix list and provide a certificate for its wildcard.
+server {
+    listen 443 ssl;
+    server_name *.preview-public-suffix.example;
+
+    ssl_certificate     /etc/maister/tls/preview-fullchain.pem;
+    ssl_certificate_key /etc/maister/tls/preview-privkey.pem;
+
+    # Exchange tickets are present in the path before the cookie is issued.
+    access_log off;
+    error_log /var/log/nginx/maister-preview-error.log crit;
+
+    location ^~ /api/preview-content/ {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Authorization "";
+        proxy_cache off;
+    }
+
+    location / {
+        return 404;
+    }
+}

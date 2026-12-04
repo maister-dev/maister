@@ -3,7 +3,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { SupervisorEvent } from "@/lib/supervisor-client";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -16,6 +16,8 @@ import {
   it,
   vi,
 } from "vitest";
+
+import { objectDigest } from "../../../../runtime/object-integrity";
 
 import {
   librarianMessages,
@@ -1285,6 +1287,72 @@ describe("IT-ASK-02 private questions survive a suspended turn", () => {
       ),
     ).rejects.toMatchObject({ details: { reason: "question_closed" } });
     expect(await projectWorkCounts()).toEqual(before);
+  });
+
+  it("IT-MQ-11 seals a private file for the same requeued Librarian turn and denies another owner", async () => {
+    const { openPrivateQuestion, privateQuestionUploadOwner, answerPrivateQuestion } =
+      await import("@/lib/librarian/questions");
+    const owner = await seedActiveUser(db);
+    const stranger = await seedActiveUser(db);
+    const nativeDb = db as unknown as Db;
+    const gate = gatedPrompt();
+    const sent = await send(owner, "Review the supplied record.");
+    await gate.entered;
+    let id: string;
+    try {
+      const [turn] = await db.select().from(librarianTurns).where(eq(librarianTurns.id, sent.turn!.id));
+      vi.stubEnv("MAISTER_R3_LIBRARIAN_FILE_QUESTIONS", "1");
+      await db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || '{"structuredAskMediaVersion":2}'::jsonb WHERE retired_at IS NULL`);
+      const receipt = await openPrivateQuestion(turn.tokenId!, {
+        requestKey: "review-record",
+        question: "Can you attach the record?",
+        schema: { kind: "structured_ask", version: 2, sections: [{
+          title: "Review",
+          questions: [{ id: "record", type: "file", label: "Record", required: true }],
+        }] },
+      }, db as unknown as Db);
+      expect(receipt.state).toBe("checkpoint_pending");
+      id = receipt.questionId;
+    } finally {
+      gate.release();
+      await settle();
+      vi.unstubAllEnvs();
+    }
+    expect((await turnRow(sent.turn!.id)).status).toBe("awaiting_answer");
+    await expect(privateQuestionUploadOwner(nativeDb, stranger, id!, "record"))
+      .rejects.toMatchObject({ details: { reason: "not_found" } });
+    const draftOwner = await privateQuestionUploadOwner(nativeDb, owner, id!, "record");
+    const { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } =
+      await import("@/lib/services/structured-ask-uploads");
+    const sample = Buffer.from(JSON.stringify({ record: randomUUID() }));
+    const sha256 = createHash("sha256").update(sample).digest("hex");
+    const draft = await reserveStructuredAskUpload(nativeDb, draftOwner, {
+      intentKey: "private-record", expectedDraftVersion: 0, name: "record.json",
+      byteSize: sample.length, sha256, declaredMediaType: "application/json",
+    });
+    await uploadStructuredAskMedia(nativeDb, draftOwner, draft.receipt.uploadId, new Request("http://localhost/record", {
+      method: "PUT", body: new Uint8Array(sample),
+      headers: { "content-type": "application/octet-stream", "content-digest": objectDigest(sha256) },
+    }), hosts);
+    const sealed = await readStructuredAskUpload(nativeDb, draftOwner);
+    if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("The private file was not sealed");
+    const answer = { answers: { record: { attachmentId: sealed.attachmentId } } };
+    expect(await answerPrivateQuestion(owner, id!, answer, nativeDb)).toMatchObject({ state: "accepted" });
+    const previousPrompts = fake.callsOf("startPrompt").length;
+    fake.setPromptBehavior(async () => ({ stopReason: "end_turn", meta: null }));
+    await admitNextLibrarianTurn(sent.message.conversationId, { db: nativeDb, start });
+    await settle();
+    expect((await turnRow(sent.turn!.id)).status).toBe("completed");
+    const prompts = fake.callsOf("startPrompt").slice(previousPrompts);
+    expect(prompts).toHaveLength(1);
+    const payload = prompts[0].envelope?.payload as {
+      contentBlocks: Array<{ type: string; objectId: string }>;
+    };
+    const [file] = payload.contentBlocks.filter((block) => block.type === "runtime_object");
+    const { readRuntimeObjectContent } = await import("@/lib/execution-host/runtime-objects");
+    const copied = await readRuntimeObjectContent({ db: nativeDb, runId: draftOwner.runId, objectId: file.objectId });
+    expect(Buffer.from(copied.content.bytes)).toEqual(sample);
+    expect(await answerPrivateQuestion(owner, id!, answer, nativeDb)).toMatchObject({ state: "delivered" });
   });
 
   it("parks a question, accepts one answer and resumes the same turn under a fresh worker", async () => {

@@ -2,27 +2,21 @@ import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { Db } from "@/lib/execution-host/db";
-import type { StructuredAsk } from "@/lib/structured-ask";
+import type { PackageAnswerDelivery, VersionedStructuredAsk, VersionedStructuredAskQuestion } from "@/lib/structured-ask";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { hitlRequests, runs } from "@/lib/db/schema";
-import {
-  projectStructuredAskDefaults,
-  projectStructuredAskAnswer,
-} from "@/lib/services/structured-ask-options";
-import {
-  authorizePinnedWorktreeReferences,
-  projectStructuredAskReferences,
-} from "@/lib/services/structured-ask-references";
+import { readPackageAnswerDelivery } from "@/lib/services/flow-question-media-delivery";
+import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 
 import {
   projectUnresolvedStructuredAsk,
+  readStoredStructuredAskResponse,
   structuredAskDeclaration,
-  structuredAskResponseSchema,
-  structuredAskSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 const HITL_MARKER = "structured-ask:";
@@ -30,9 +24,12 @@ const HITL_MARKER = "structured-ask:";
 export type TranscriptStructuredAsk = {
   id: string;
   prompt: string;
-  schema: StructuredAsk;
+  schema: VersionedStructuredAsk;
+  declarationFingerprint?: string;
   closed: boolean;
   pendingDelivery: boolean;
+  packageAnswerDelivery?: PackageAnswerDelivery;
+  canRetryDelivery?: boolean;
   answer?: {
     response: { answers: Record<string, unknown> };
     note?: string | null;
@@ -60,6 +57,8 @@ export async function resolveTranscriptAskReferences<
   const rows = await db
     .select({
       id: hitlRequests.id,
+      kind: hitlRequests.kind,
+      stepId: hitlRequests.stepId,
       schema: hitlRequests.schema,
       projectId: runs.projectId,
       companyId: runs.companyId,
@@ -70,57 +69,50 @@ export async function resolveTranscriptAskReferences<
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
     .where(and(eq(runs.id, runId), inArray(hitlRequests.id, questionIds)));
   const owned = new Map(rows.map((row) => [row.id, row]));
-  const reader = {
-    version: 1 as const,
-    answeredVia: "session" as const,
-    ownerUserId: userId,
-  };
-
   return Promise.all(
     messages.map(async (message) => {
       const ask = message.structuredAsk;
       const row = ask ? owned.get(ask.id) : undefined;
       if (!ask || !row) return message;
-      const form = structuredAskSchema.safeParse(
-        structuredAskDeclaration(row.schema),
-      );
-      if (!form.success) return message;
-      const principal = { kind: "user" as const, userId };
-      const references = await projectStructuredAskReferences(db, form.data, {
-        userId,
-        principal,
-        projectIds: row.projectId ? [row.projectId] : [],
-        companyId: row.companyId,
-        allowTasks: true,
-        allowBrain: true,
-        allowWorktree: await authorizePinnedWorktreeReferences(db, {
-          runId,
-          projectId: row.projectId,
-          userId,
-          principal,
-          storedSchema: row.schema,
-        }),
-      });
       const scope = {
-        id: runId,
+        runId,
         projectId: row.projectId,
         companyId: row.companyId,
       };
-      const schema = await projectStructuredAskDefaults(
-        db,
-        reader,
-        scope,
-        form.data,
-        references,
-      );
-      const answer = ask.answer && await projectStructuredAskAnswer(
-        db, reader, scope, form.data, row.response,
-      );
+      const projection = await projectSessionRunStructuredAsk(db, userId, scope, row.schema, row.response);
+      if (!projection) return message;
+      const delivery =
+        ask.answer &&
+        projection.displayedAskResponse &&
+        projection.schema.version === 2
+          ? await readPackageAnswerDelivery(
+              db,
+              {
+                runId,
+                requestId: row.id,
+                kind: row.kind,
+                formId: row.stepId,
+                storedSchema: row.schema,
+              },
+              projection.displayedAskResponse.answers,
+            )
+          : undefined;
       const enriched = {
         ...ask,
-        schema,
-        pendingDelivery: row.deliveredAt === null && ask.pendingDelivery,
-        ...(answer && { answer: { ...ask.answer, ...answer } }),
+        schema: projection.schema,
+        declarationFingerprint: projection.declarationFingerprint,
+        pendingDelivery: delivery
+          ? delivery === "pending"
+          : row.deliveredAt === null && ask.pendingDelivery,
+        ...(delivery && { packageAnswerDelivery: delivery }),
+        ...(ask.answer &&
+          projection.displayedAskResponse && {
+            answer: {
+              ...ask.answer,
+              response: projection.displayedAskResponse,
+              lookupLabels: projection.lookupLabels,
+            },
+          }),
       };
       return { ...message, structuredAsk: enriched };
     }),
@@ -169,7 +161,7 @@ export async function readTranscriptStructuredAsks(
       typeof row.prompt !== "string"
     )
       continue;
-    const form = structuredAskSchema.safeParse(
+    const form = versionedStructuredAskPublicationSchema.safeParse(
       structuredAskDeclaration(row.schema),
     );
 
@@ -179,22 +171,17 @@ export async function readTranscriptStructuredAsks(
       (row.kind === "agent_question"
         ? row.activation_state === "active"
         : row.status === "NeedsInput" || row.status === "NeedsInputIdle");
-    const answer = structuredAskResponseSchema.safeParse(
-      row.response &&
-        typeof row.response === "object" &&
-        "answers" in row.response
-        ? { answers: row.response.answers }
-        : undefined,
-    );
+    const answer = readStoredStructuredAskResponse(row.response);
     const channel = attribution.safeParse(row.answer_attribution);
     const safeForm = projectUnresolvedStructuredAsk(form.data);
     // Dynamic selections keep their existence and shape private until the owner
     // can resolve the current directory/record. A replay uses the native answer.
     const withheld = new Set(
       form.data.sections
-        .flatMap(({ questions }) => questions)
+        .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
         .filter(
-          (field) => field.type === "lookup" && field.source.kind === "server",
+          (field) => field.type === "file" || field.type === "image" ||
+            (field.type === "lookup" && field.source.kind === "server"),
         )
         .map(({ id }) => id),
     );
@@ -220,13 +207,12 @@ export async function readTranscriptStructuredAsks(
       prompt: row.prompt,
       schema: safeForm,
       pendingDelivery:
-        answer.success &&
-        row.responded_at === null &&
-        ownsStructuredAskFileDelivery({
+        answer.success && row.responded_at === null,
+      canRetryDelivery: ownsStructuredAskFileDelivery({
           kind: String(row.kind),
           flowNodeAttemptId: row.flow_node_attempt_id,
           scratchQuestionSource: row.scratch_question_source,
-        }),
+      }),
       closed: !answer.success && !active,
       ...(resolvedAnswer ? { answer: resolvedAnswer } : {}),
     });

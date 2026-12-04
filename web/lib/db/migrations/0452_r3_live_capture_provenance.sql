@@ -1,0 +1,1 @@
+ALTER TABLE "scratch_attachments" ADD COLUMN "source_provenance" jsonb;

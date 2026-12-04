@@ -198,9 +198,13 @@ The manager compares Repr-Digest, ETag, total size and the exact requested range
 with its Postgres catalogue. `runtime-object-response.ts` hashes received bytes
 into a private 0600 temporary descriptor before exposing success. Its pathname
 is unlinked before the scan; the returned stream reads that same descriptor in
-64 KiB blocks. Two active responses cap retained spool bytes at 16 MiB. EOF,
-cancellation, request abort and failure close the descriptor and release the
-slot. A busy manager returns typed `command_in_progress`; local storage failure
+64 KiB blocks. Two shared slots bound concurrent verification. Two ordinary
+delivery spools cap ordinary retained bytes at 16 MiB. Recording chunks have
+two separate delivery spools, capped at 4 MiB each, while they share the same
+verification budget. Verification capacity returns when the hash and size
+checks finish. EOF, cancellation, request abort and failure close the
+descriptor and release its delivery slot. A busy manager returns typed
+`command_in_progress`; local storage failure
 returns `runtime_storage_unavailable`. A peer integrity failure refuses the read
 without inventing a durable host corruption event or changing the catalogue.
 

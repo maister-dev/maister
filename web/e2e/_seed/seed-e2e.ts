@@ -8857,6 +8857,20 @@ async function main(): Promise<void> {
       },
       hitl: true,
     });
+    const boardDeferralSlug = "e2e-product-board-deferral";
+    const productBoardDeferral = await seedLaunchableProjectFixture(pool, {
+      slug: boardDeferralSlug,
+      projectName: "E2E Product Board Deferral",
+      userId: admin.id,
+      repoPath: path.join(RUNTIME_ROOT, "repos", boardDeferralSlug),
+      task: {
+        title: "Board deferral task",
+        prompt: "Exercise the Product board read budget.",
+        status: "Backlog",
+        stage: "Backlog",
+      },
+      hitl: true,
+    });
     // The artifact browser scenario archives its source project. Give it a
     // separate project so concurrent board reads keep their normal authority.
     const productArtifactSlug = "e2e-product-artifact-review";
@@ -9108,6 +9122,7 @@ You answer when summoned by an @mention.
         workbenchGit,
         m12,
         board,
+        productBoardDeferral,
         productArtifactReview,
         humanAsk,
         scratch,

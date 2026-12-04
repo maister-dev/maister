@@ -101,3 +101,7 @@ Search at most 128 code points per query, return at most 50 options, and bind co
 
 - [HITL lifecycle](hitl.md), [external operations](external-operations.md), [Space discussions](space-discussions.md), [Scratch runs](scratch-runs.md), [Librarian conversation](librarian-conversation.md), [specialist assignment ownership](specialist-assignments.md).
 - [Session OpenAPI](../api/web.openapi.yaml), [external OpenAPI](../api/external/operations.openapi.yaml), [HITL data model](../db/hitl-domain.md).
+
+## Media questions
+
+Structured Ask v2 adds per-question references, author media and file answer fields for the supported native owners. The v1 publication and response contracts remain in force. [Media question contract](media-questions.md)

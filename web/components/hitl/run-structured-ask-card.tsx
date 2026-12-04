@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
-import type { StructuredAsk } from "@/lib/structured-ask";
+import type { PackageAnswerDelivery, VersionedStructuredAsk } from "@/lib/structured-ask";
 import type {
   StructuredAnswerPayload,
   StructuredAskAnswer,
@@ -15,6 +15,7 @@ import { StructuredAskCard, StructuredAskSubmissionError } from "./structured-as
 import { useStructuredAskLookup } from "./use-structured-ask-lookup";
 
 import { Button } from "@/components/ui/button";
+import { useRunPageStream } from "@/components/runs/run-stream-provider";
 import { readApiErrorBody } from "@/lib/api-error";
 import { isStoredAnswerDeliveryReason } from "@/lib/hitl-response-contract";
 
@@ -24,24 +25,31 @@ export function RunStructuredAskCard({
   requestId,
   title,
   schema,
+  declarationFingerprint,
   canAct,
   answer,
   pendingDelivery,
+  packageAnswerDelivery,
+  canRetryDelivery,
   onRespond,
 }: Readonly<{
   userId: string;
   runId: string;
   requestId: string;
   title?: string;
-  schema: StructuredAsk;
+  schema: VersionedStructuredAsk;
+  declarationFingerprint?: string;
   canAct: boolean;
   answer?: StructuredAskAnswer | null;
   pendingDelivery?: boolean;
+  packageAnswerDelivery?: PackageAnswerDelivery;
+  canRetryDelivery?: boolean;
   onRespond?: () => void;
 }>): ReactElement {
   const t = useTranslations("structuredAsk");
   const router = useRouter();
-  const [saved, setSaved] = useState<StructuredAskAnswer | null>(null);
+  const { eventCount } = useRunPageStream(runId, schema.version === 2 && canAct);
+  const [saved, setSaved] = useState<{ answer: StructuredAskAnswer; retryable: boolean } | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(false);
   const base =
@@ -59,17 +67,17 @@ export function RunStructuredAskCard({
   const send = async (
     body:
       { response: unknown; additionalNote?: string } | { retryDelivery: true },
-  ): Promise<boolean> => {
+  ): Promise<"accepted" | "retryable" | "delivered"> => {
     const result = await fetch(base + "/respond", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
 
-    if (result.ok) return true;
+    if (result.ok) return result.status === 202 ? "accepted" : "delivered";
     const error = await readApiErrorBody(result);
 
-    if (isStoredAnswerDeliveryReason(error?.details?.reason)) return false;
+    if (isStoredAnswerDeliveryReason(error?.details?.reason)) return "retryable";
     if (result.status === 409 || result.status === 410 || result.status === 404)
       refresh();
     const reason = error?.details?.reason;
@@ -87,17 +95,18 @@ export function RunStructuredAskCard({
     additionalNote,
     ...response
   }: StructuredAnswerPayload): Promise<void> => {
-    if (!(await send({ response, additionalNote })))
-      setSaved({ response, note: additionalNote });
+    const state = await send({ response, additionalNote });
+    if (state !== "delivered")
+      setSaved({ answer: { response, note: additionalNote }, retryable: state === "retryable" });
     refresh();
   };
-  const current = answer ?? saved;
+  const current = answer ?? saved?.answer;
   const retry = async (): Promise<void> => {
     if (!current || retrying) return;
     setRetrying(true);
     setRetryError(false);
     try {
-      if (await send({ retryDelivery: true })) setSaved(null);
+      if ((await send({ retryDelivery: true })) !== "retryable") setSaved(null);
       else setRetryError(true);
       refresh();
     } catch {
@@ -111,15 +120,19 @@ export function RunStructuredAskCard({
     <div className="grid w-full gap-2">
       <StructuredAskCard
         answer={current}
+        awaitingDelivery={pendingDelivery || (!answer && saved !== null)}
+        packageAnswerDelivery={packageAnswerDelivery}
+        declarationFingerprint={declarationFingerprint}
         lookup={lookup}
         requestKey={requestId}
         runId={runId}
         schema={schema}
+        uploadRefresh={eventCount}
         submit={canAct ? submit : undefined}
         title={title}
         userId={userId}
       />
-      {(pendingDelivery || saved) && current && canAct ? (
+      {((pendingDelivery && canRetryDelivery) || saved?.retryable) && current && canAct ? (
         <Button
           className="justify-self-start"
           isPending={retrying}

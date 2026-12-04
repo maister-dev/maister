@@ -53,6 +53,21 @@ function makeReply(
 const MIN_SECTION =
   "## Review comments\n\n### a.ts:1 (new)\n\n> line one\n\n**Alice:**\n\nFix it.";
 
+it("IT-MRV-05 serializes visual feedback against its exact oriented image", () => {
+  const thread = makeThread({ filePath: null, side: null, line: null, lineContent: null });
+  const attachmentId = "30d520b0-52f8-48de-9682-ae3f6ee56d88";
+  const renditionSha256 = "c".repeat(64);
+  const imageAnchor = {
+    kind: "image" as const, attachmentId, generation: 2,
+    sha256: "b".repeat(64), renditionSha256,
+    region: { kind: "rectangle" as const, x: 0.2, y: 0.3, width: 0.4, height: 0.2 },
+  };
+  const payload = composeReworkPayload("Rework layout", [{ ...thread, root: { ...thread.root, ...{ imageAnchor } } }]);
+
+  expect(payload).toContain(`### Image ${attachmentId} · generation 2`);
+  expect(payload).toContain(`Rendition: sha256:${renditionSha256}; coordinates: ${JSON.stringify(imageAnchor.region)}`);
+});
+
 describe("composeReworkPayload — zero open threads ⇒ byte-identity to the raw summary (D3)", () => {
   it.each([
     ["empty string", ""],

@@ -19,6 +19,8 @@ import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
+import { LivePreviewPanel } from "@/components/workbench/live-preview-panel";
+import { rememberLivePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
 import {
   canCompose,
   canRecover,
@@ -36,6 +38,7 @@ type ComposerDraft = {
 };
 
 export interface ScratchComposerProps {
+  runId?: string;
   status: ScratchDialogStatus;
   // `runs.status`: Recover also requires the RUN to be `Crashed` (a budget-
   // `Failed` run keeps a `Crashed` dialog and is not recoverable).
@@ -45,6 +48,7 @@ export interface ScratchComposerProps {
   agent?: AdapterId;
   catalog?: ProjectCapabilityCatalogEntry[];
   attachmentsEnabled?: boolean;
+  showLivePreview?: boolean;
   recoverEnabled?: boolean;
   // Dock/compact placement (Flow Studio assistant): Send is overlaid bottom-right
   // over the input, with the attachment/busy chips overlaid bottom-left, so the
@@ -75,6 +79,7 @@ export interface ScratchComposerProps {
 // /recover for a Crashed run.
 // Owns its own draft state and clears only on a successful submit.
 export function ScratchComposer({
+  runId,
   status,
   runStatus,
   pending,
@@ -82,6 +87,7 @@ export function ScratchComposer({
   agent = "claude",
   catalog = [],
   attachmentsEnabled = true,
+  showLivePreview = false,
   recoverEnabled = true,
   compact = false,
   disabledReason = null,
@@ -158,6 +164,10 @@ export function ScratchComposer({
   // the next message instead of waiting for the turn.
   const composerEditable =
     disabledReason === null && (canUseComposer || agentBusy);
+  function attachCapture(file: File, receipt: string): void {
+    rememberLivePreviewDraftReceipt(file, receipt);
+    setComposerFiles((files) => [...files, file]);
+  }
   const showStop = agentBusy && !!onInterrupt;
   const canSubmitMessage =
     !!content.trim() && (canUseComposer || sendsWhileBusy);
@@ -327,7 +337,7 @@ export function ScratchComposer({
     />
   );
 
-  return (
+  const form = (
     <form
       className={clsx(
         "min-w-0 max-w-full border-t border-line-soft px-4",
@@ -471,4 +481,11 @@ export function ScratchComposer({
       ) : null}
     </form>
   );
+
+  return <>
+    {showLivePreview && runId && !compact && attachmentsEnabled ? (
+      <LivePreviewPanel runId={runId} onAttachCapture={composerEditable ? attachCapture : undefined} />
+    ) : null}
+    {form}
+  </>;
 }

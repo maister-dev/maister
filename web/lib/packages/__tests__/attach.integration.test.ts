@@ -316,6 +316,71 @@ nodes:
     expect(installV2).not.toBe(installV1);
   });
 
+  it("requires a downstream binding for every file in the installed package form document", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "attach-int-media-form-"));
+    const flowId = "media-review";
+    try {
+      await buildPackage(packageRoot, [flowId]);
+      await mkdir(join(packageRoot, "schemas"), { recursive: true });
+      await writeFile(
+        join(packageRoot, "schemas/review.json"),
+        JSON.stringify({
+          kind: "structured_ask",
+          version: 2,
+          sections: [
+            {
+              title: "Layout",
+              questions: [
+                {
+                  id: "correction",
+                  type: "file",
+                  label: "Correction",
+                  required: true,
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const manifest = (field: string) => `schemaVersion: 1
+name: ${flowId}
+compat:
+  engine_min: 3.17.0
+nodes:
+  - id: collect
+    type: form
+    settings: { form_schema: schemas/review.json }
+    transitions: { success: consume }
+  - id: consume
+    type: ai_coding
+    action: { prompt: Read correction }
+${field ? `    input: { form_answers: [{ form: collect, field: ${field}, as: LAYOUT }] }\n` : ""}    transitions: { success: done }
+`;
+      const install = (version: string) =>
+        installPackageRevision({
+          source: packageRoot,
+          version,
+          trustStatus: "trusted_by_policy",
+          db,
+        });
+      const flowPath = join(packageRoot, `flows/${flowId}/flow.yaml`);
+      await writeFile(flowPath, manifest(""));
+      await expect(install("attpkg/media-v1.0.0")).rejects.toThrow(
+        /missing.*correction/i,
+      );
+      await writeFile(flowPath, manifest("misspelled"));
+      await expect(install("attpkg/media-v1.0.1")).rejects.toThrow(
+        /undeclared.*misspelled/i,
+      );
+      await writeFile(flowPath, manifest("correction"));
+      await expect(install("attpkg/media-v1.0.2")).resolves.toMatchObject({
+        reused: false,
+      });
+    } finally {
+      await rm(packageRoot, { recursive: true, force: true });
+    }
+  });
+
   it("copies package-root schemas into every member revision and heals a reused revision", async () => {
     const packageRoot = await mkdtemp(join(tmpdir(), "attach-int-schemas-"));
     const flowIds = ["schema-review", "schema-publish"];

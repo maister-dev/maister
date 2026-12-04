@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { test } from "./_seed/isolated-admin";
 
 test("PW-08/PW-10 opens a pinned preview on demand and checks current reader authority @product-browser", async ({
   page,

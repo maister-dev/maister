@@ -10204,7 +10204,8 @@ paths:
         (Implemented — AB-15) Before success, the manager checks representation
         identity and exact range/size against its catalogue, then hashes actual
         response bytes into an anonymous private spool (8 MiB per response,
-        two active responses). Content-Digest covers the selected response bytes;
+        two active ordinary delivery spools). The verification slot is released
+        when the size and digest checks finish. Content-Digest covers the selected response bytes;
         Repr-Digest covers the full representation. Encoded bodies, malformed or
         duplicate digests, and full-body range fallback are refused. Both content
         routes propagate cancellation and release temporary descriptors on EOF,
@@ -11160,6 +11161,7 @@ paths:
 
   /api/runs/{runId}/hitl/{hitlRequestId}/respond:
     post:
+      x-adr-237-designed-example: {"response":{"answers":{"approve":false,"correction":{"attachmentId":"att_reply_png"}}}}
       tags: [hitl]
       summary: Deliver an HITL response (permission / form / human / decision)
       description: |
@@ -12011,6 +12013,11 @@ paths:
                   parentId: "0b6cbb0e-6b9e-4d27-9a44-1f0d6a3e7f10"
                   body: "Fixed in the next attempt."
       responses:
+        "200":
+          description: Exact replay of a previously accepted image comment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewCommentResponse" }
         "201":
           description: Comment created.
           content:
@@ -24811,7 +24818,9 @@ paths:
       summary: Request durable structured assignment clarification
       description: |
         Requires current assignments:read and assignments:update plus complete source access. The 32 KiB
-        closed request uses the existing version-one human FormSchema; unsafe or duplicate field names,
+        closed request accepts the existing human FormSchema and Structured Ask v1. A project
+        appointment whose selected supervisor and runner are qualified may use Structured Ask v2
+        when the specialist owner is enabled. Unsafe or duplicate field names,
         more than 64 fields per object, excessive nesting and a question leaving no retained answer space
         refuse before checkpointing. Server question/prompt/session metadata is not a form extension.
         At most 32 native answers may extend one Run; the next new question refuses before pause,
@@ -28930,6 +28939,1853 @@ paths:
         "404":
           $ref: "#/components/responses/CBFailure"
 
+  /api/runs/{runId}/artifacts/{artifactId}/representation:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 256 }
+      - in: path
+        name: artifactId
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 256 }
+    head:
+      summary: Discover the authorized preview profile
+      description: Returns only the candidate media profile for an authorized execution object. GET validates the bytes before returning it.
+      responses:
+        "200": { description: The candidate Content-Type header. }
+        "404": { description: The artifact or its source is unavailable. }
+        "415": { description: The artifact has no candidate passive profile. }
+    get:
+      summary: Read a validated artifact representation
+      description: Authorizes the Run and execution-object source before and after loading the sealed bytes. The raw payload route serves the original download.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
+      responses:
+        "200":
+          description: Validated representation with its own digest.
+          headers: &r3PreviewFullHeaders
+            Accept-Ranges:
+              description: Present on recording previews.
+              schema: { type: string, enum: [bytes] }
+            ETag:
+              description: Strong validator for the complete recording representation.
+              schema: { type: string }
+            Repr-Digest:
+              description: Digest of the complete validated representation.
+              schema: { type: string }
+            Content-Digest:
+              description: Digest of the complete recording response body.
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer, minimum: 0 }
+            Content-Disposition:
+              description: Recording previews are inline. Direct original downloads use attachment disposition.
+              schema: { type: string }
+            X-Maister-Preview-Page-Count:
+              description: Number of pages for a PDF raster preview.
+              schema: { type: integer, minimum: 1, maximum: 32 }
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            text/plain: { schema: { type: string } }
+            application/json: { schema: {} }
+            text/html: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "410":
+          $ref: "#/components/responses/R3MediaError410"
+        "415":
+          $ref: "#/components/responses/R3MediaError415"
+        "416":
+          description: A recording range is unsatisfiable or a passive representation refuses the Range header. For a recording the response has no body.
+          headers:
+            Content-Range:
+              description: Present for a recording, with the complete representation size.
+              schema: { type: string, pattern: '^bytes \*/[0-9]+$' }
+            Accept-Ranges:
+              schema: { type: string, enum: [bytes] }
+            ETag:
+              schema: { type: string }
+            Repr-Digest:
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer, minimum: 0 }
+            Content-Disposition:
+              schema: { type: string, enum: [inline] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/changes/media:
+    get:
+      operationId: readRunWorkbenchMedia
+      summary: Open a witnessed Workbench file comparison
+      description: A session must retain current repository access to the Run and its source workspace. Legacy Flow compares the pinned base and committed Run branch. Legacy Scratch and selected-supervisor workspaces compare the pinned base and working tree. With only a path the result pins its changed-file sides. With side, workspaceId and witness it returns authorized passive or recording bytes. An absent side is null. Reads create no publication.
+      parameters:
+        - { in: path, name: runId, required: true, schema: { type: string } }
+        - { in: query, name: path, required: true, schema: { type: string, minLength: 1, maxLength: 4096 } }
+        - { in: query, name: workspaceId, schema: { type: string, minLength: 1, maxLength: 256 } }
+        - { in: query, name: witness, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+        - { in: query, name: side, schema: { type: string, enum: [ base, worktree ] } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, maximum: 32, default: 1 } }
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
+      responses:
+        "200":
+          description: Pinned side manifest or a verified representation.
+          headers: *r3PreviewFullHeaders
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [workspaceId, witness, before, after]
+                    properties:
+                      workspaceId: { type: string }
+                      witness: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      before: { type: string, nullable: true }
+                      after: { type: string, nullable: true }
+                  - type: string
+                    format: binary
+            text/plain: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "400": { description: Invalid worktree selector. }
+        "404": { description: Source missing or unavailable under the current grant. }
+        "409": { description: The workspace witness changed. }
+        "410": { description: The workspace was released. }
+        "415": { description: The source has no eligible passive representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
+        "422": { description: The source failed decoding or integrity validation. }
+        "503": { description: The selected supervisor is unavailable. }
+  /api/runs/{runId}/attachments:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      operationId: listRunMediaGallery
+      summary: List authorized files and media for a Run
+      description: The server checks the Run and source grant before ordering visible immutable publications. Pending and unclaimed files are withheld. The response carries metadata and no file bodies.
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, minLength: 1, maxLength: 2048 } }
+      responses:
+        '200':
+          description: A page of up to twelve publications under current authorization.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 12
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [attachmentId, name, mediaType]
+                      properties:
+                        attachmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        mediaType: { type: string }
+                        visualEvidence: { $ref: '#/components/schemas/MediaVisualEvidence' }
+                  nextCursor: { type: string, nullable: true }
+        '400': { $ref: '#/components/responses/R3MediaError400' }
+        '401': { $ref: '#/components/responses/R3MediaError401' }
+        '404': { $ref: '#/components/responses/R3MediaError404' }
+    post:
+      summary: Publish Run material
+      description: Designed in ADR-237. A native session producer needs publish authority on the selected
+        Run and source.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - intentKey
+                - name
+                - source
+              properties:
+                intentKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                source:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                        - name
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - named_output
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                        - workspaceId
+                        - witness
+                        - path
+                        - side
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - workspace_capture
+                        workspaceId:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        witness:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        path:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        side:
+                          type: string
+                          enum:
+                            - base
+                            - index
+                            - worktree
+            example:
+              intentKey: output-1
+              name: Checkout
+              source:
+                kind: named_output
+                name: checkout_screen
+      responses:
+        "200":
+          description: Immutable publication or exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "201":
+          description: Immutable publication or exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/attachments/intents/{intentKey}:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: intentKey
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Read publication intent
+      description: Designed in ADR-237. Current native owner and original source authority apply.
+      responses:
+        "200":
+          description: Immutable publication or exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - intentId
+                  - state
+                properties:
+                  intentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  state:
+                    type: string
+                    enum:
+                      - pending
+                      - sealed
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/attachments/{attachmentId}:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: attachmentId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Read attachment metadata
+      description: Designed in ADR-237. Current native owner and original source authority apply.
+      responses:
+        "200":
+          description: Authorized available representations.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - attachmentId
+                  - name
+                  - representations
+                  - generation
+                properties:
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  previewMediaType:
+                    type: string
+                    enum: [application/pdf]
+                    description: The selected page is delivered as image/png when the isolated renderer is available.
+                  generation: { type: integer, minimum: 1 }
+                  representations:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - kind
+                        - mediaType
+                        - byteSize
+                        - sha256
+                      properties:
+                        kind:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        mediaType:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                        byteSize:
+                          type: integer
+                          minimum: 0
+                        sha256:
+                          type: string
+                          pattern: ^[a-f0-9]{64}$
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/attachments/{attachmentId}/feedback:
+    parameters:
+      - { in: path, name: runId, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
+      - { in: path, name: attachmentId, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listImageFeedback
+      summary: Read saved feedback for an authorized image revision
+      parameters:
+        - in: query
+          name: targetRunId
+          description: Exact owned Scratch recipient. When omitted, selects native Run review comments.
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The latest thirty matching annotations under the current source and destination grants.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 30
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, anchor, body]
+                      properties:
+                        id: { type: string }
+                        anchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
+                        body: { type: string }
+        '400': { $ref: '#/components/responses/R3MediaError400' }
+        '401': { $ref: '#/components/responses/R3MediaError401' }
+        '403': { $ref: '#/components/responses/R3MediaError403' }
+        '404': { $ref: '#/components/responses/R3MediaError404' }
+        '409': { $ref: '#/components/responses/R3MediaError409' }
+    post:
+      operationId: sendScratchImageFeedback
+      summary: Send pinned image feedback to its native Scratch recipient
+      description: A same-origin authenticated request. Recipient must own the same Run or a Scratch conversation opened from the source Run. An exact retry returns the original message and delivery receipt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [intentKey, targetRunId, anchor, body]
+              properties:
+                intentKey: { type: string, format: uuid }
+                targetRunId: { type: string, format: uuid }
+                anchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '200':
+          description: Accepted native Scratch message receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [messageId, delivery]
+                properties:
+                  messageId: { type: string }
+                  delivery: { type: string, enum: [queued, prompted], nullable: true }
+        '400': { $ref: '#/components/responses/R3MediaError400' }
+        '401': { $ref: '#/components/responses/R3MediaError401' }
+        '403': { $ref: '#/components/responses/R3MediaError403' }
+        '404': { $ref: '#/components/responses/R3MediaError404' }
+        '409': { $ref: '#/components/responses/R3MediaError409' }
+        '503': { $ref: '#/components/responses/R3MediaError503' }
+  /api/runs/{runId}/attachments/{attachmentId}/representations/{kind}:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: attachmentId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: kind
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Read an immutable representation
+      description: Current native owner and original source authority apply. An eligible PDF preview returns one inert raster page.
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, maximum: 32, default: 1 } }
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
+      responses:
+        "200":
+          description: Preview bytes. Original downloads retain the existing forced-download route.
+          headers: *r3PreviewFullHeaders
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            text/html: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            application/json: { schema: { type: string, format: binary } }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "307":
+          description: Redirect to the existing original download for a capture or named output.
+          headers:
+            Location:
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "410":
+          $ref: "#/components/responses/R3MediaError410"
+        "415":
+          $ref: "#/components/responses/R3MediaError415"
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: hitlRequestId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: fieldId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Read the current field draft
+      description: Only the current authorized project Scratch or Flow responder can retrieve the draft. An empty draft retains its version for safe replacement. After a Run stream signal the session can briefly await its own seal projection.
+      parameters:
+        - { name: settle, in: query, schema: { type: string, enum: ['1'] } }
+      responses:
+        "200":
+          description: Current authorized upload stage.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - uploadId
+                  - draftVersion
+                  - state
+                properties:
+                  uploadId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                    nullable: true
+                  draftVersion:
+                    type: integer
+                    minimum: 0
+                  state:
+                    type: string
+                    enum:
+                      - empty
+                      - reserved
+                      - uploading
+                      - sealed
+                      - claimed
+                      - released
+                      - superseded
+                      - expired
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+    post:
+      summary: Reserve a field upload
+      description: Only the authorized responder on an open request can reserve or replace the draft. Implemented for browser project Scratch under ADR-237.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - intentKey
+                - expectedDraftVersion
+                - name
+                - byteSize
+                - sha256
+                - declaredMediaType
+              properties:
+                intentKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                expectedDraftVersion:
+                  type: integer
+                  minimum: 0
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                byteSize:
+                  type: integer
+                  minimum: 0
+                  maximum: 8388608
+                sha256:
+                  type: string
+                  pattern: ^[a-f0-9]{64}$
+                declaredMediaType:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+            example:
+              intentKey: correction-1
+              expectedDraftVersion: 0
+              name: example.json
+              byteSize: 2
+              sha256: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+              declaredMediaType: application/json
+      responses:
+        "200":
+          description: Current authorized upload stage.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - uploadId
+                  - draftVersion
+                  - state
+                properties:
+                  uploadId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  draftVersion:
+                    type: integer
+                    minimum: 0
+                  state:
+                    type: string
+                    enum:
+                      - reserved
+                      - uploading
+                      - sealed
+                      - claimed
+                      - released
+                      - superseded
+                      - expired
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "201":
+          description: Current authorized upload stage.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - uploadId
+                  - draftVersion
+                  - state
+                properties:
+                  uploadId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  draftVersion:
+                    type: integer
+                    minimum: 0
+                  state:
+                    type: string
+                    enum:
+                      - reserved
+                      - uploading
+                      - sealed
+                      - claimed
+                      - released
+                      - superseded
+                      - expired
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "413":
+          $ref: "#/components/responses/R3MediaError413"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads/{uploadId}:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: hitlRequestId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: fieldId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: uploadId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Read an upload intent
+      description: Designed in ADR-237. Only the authorized responder who created the intent can read its state.
+      responses:
+        "200":
+          description: Current authorized upload stage.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - uploadId
+                  - draftVersion
+                  - state
+                properties:
+                  uploadId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  draftVersion:
+                    type: integer
+                    minimum: 0
+                  state:
+                    type: string
+                    enum:
+                      - reserved
+                      - uploading
+                      - sealed
+                      - claimed
+                      - released
+                      - superseded
+                      - expired
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+    delete:
+      summary: Abandon an unclaimed upload
+      description: Designed in ADR-237. An old revision leaves a successor draft intact.
+      parameters:
+        - name: expectedDraftVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "204":
+          description: The matching stage is abandoned.
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads/{uploadId}/content:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: hitlRequestId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: fieldId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: uploadId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    put:
+      summary: Seal a field upload
+      description: Verify the current reservation, declared length, digest and field media type before sealing. A competing transfer for the same stage receives 409 with reason upload_in_progress. Implemented for browser project Scratch under ADR-237.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      parameters:
+        - name: Content-Digest
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+      responses:
+        "200":
+          description: Current authorized upload stage.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - uploadId
+                  - draftVersion
+                  - state
+                properties:
+                  uploadId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  draftVersion:
+                    type: integer
+                    minimum: 0
+                  state:
+                    type: string
+                    enum:
+                      - reserved
+                      - uploading
+                      - sealed
+                      - claimed
+                      - released
+                      - superseded
+                      - expired
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+        "202":
+          description: Accepted. Reconcile using the durable status resource.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - uploadId
+                  - draftVersion
+                  - state
+                properties:
+                  uploadId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  draftVersion:
+                    type: integer
+                    minimum: 0
+                  state:
+                    type: string
+                    enum:
+                      - reserved
+                      - uploading
+                      - sealed
+                      - claimed
+                      - released
+                      - superseded
+                      - expired
+                  attachmentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "410":
+          $ref: "#/components/responses/R3MediaError410"
+        "413":
+          $ref: "#/components/responses/R3MediaError413"
+        "415":
+          $ref: "#/components/responses/R3MediaError415"
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+  /api/runs/{runId}/workspaces/{workspaceId}/file-representations/{kind}:
+    parameters:
+      - in: path
+        name: runId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: workspaceId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - in: path
+        name: kind
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    get:
+      summary: Inspect the witnessed worktree side
+      description: Designed in ADR-237. The selected supervisor checks the witness without publishing a
+        retained capture.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: witness
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: side
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - base
+              - index
+              - worktree
+      responses:
+        "200":
+          description: Verified bounded representation.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/R3MediaError400"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "413":
+          $ref: "#/components/responses/R3MediaError413"
+        "415":
+          $ref: "#/components/responses/R3MediaError415"
+        "422":
+          $ref: "#/components/responses/R3MediaError422"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
+
+  /api/librarian/cards/{cardId}/fields/{fieldId}/uploads:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionUploadCurrent
+      summary: Inspect the current field upload
+      responses:
+        "200":
+          description: Current draft or empty receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    post:
+      operationId: librarianQuestionUploadReserve
+      summary: Reserve an exact field upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/R3FieldUploadInput' }
+      responses:
+        "201":
+          description: New versioned draft and authorized transfer paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "200":
+          description: Exact replay of the prior intent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "400": { description: Invalid upload declaration. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+  /api/librarian/cards/{cardId}/fields/{fieldId}/uploads/{uploadId}:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionUploadStage
+      summary: Inspect one owned field upload
+      responses:
+        "200":
+          description: The current state of the selected stage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    delete:
+      operationId: librarianQuestionUploadAbandon
+      summary: Abandon the current owned stage
+      parameters:
+      - { name: expectedDraftVersion, in: query, required: true, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
+      responses:
+        "204": { description: The stage is released. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+  /api/librarian/cards/{cardId}/fields/{fieldId}/uploads/{uploadId}/content:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: librarianQuestionUploadBytes
+      summary: Transfer the exact reserved bytes
+      description: A competing transfer for the same stage receives 409 with reason upload_in_progress.
+      parameters:
+      - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Stage report; use its attachmentId once sealed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+        "422": { description: File content failed media validation. }
+        "503": { description: The upload body timed out or storage is temporarily unavailable. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionUploadCurrent
+      summary: Inspect the current field upload
+      responses:
+        "200":
+          description: Current draft or empty receipt.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    post:
+      operationId: spaceQuestionUploadReserve
+      summary: Reserve an exact field upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/R3FieldUploadInput' }
+      responses:
+        "201":
+          description: New versioned draft and authorized transfer paths.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "200":
+          description: Exact replay of the prior intent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "400": { description: Invalid upload declaration. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads/{uploadId}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionUploadStage
+      summary: Inspect one owned field upload
+      responses:
+        "200":
+          description: The current state of the selected stage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+    delete:
+      operationId: spaceQuestionUploadAbandon
+      summary: Abandon the current owned stage
+      parameters:
+      - { name: expectedDraftVersion, in: query, required: true, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
+      responses:
+        "204": { description: The stage is released. }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads/{uploadId}/content:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: fieldId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: uploadId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: spaceQuestionUploadBytes
+      summary: Transfer the exact reserved bytes
+      description: A competing transfer for the same stage receives 409 with reason upload_in_progress.
+      parameters:
+      - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Stage report; use its attachmentId once sealed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3FieldUploadReceipt' }
+        "401": { description: Credential required. }
+        "403": { description: The current principal lacks upload authority. }
+        "404": { description: The field or stage is unavailable under current access. }
+        "409": { description: 'The draft version, intent or exact bytes changed.' }
+        "410": { description: The stage expired. }
+        "413": { description: Size limit or current draft quota exceeded. }
+        "422": { description: File content failed media validation. }
+        "503": { description: The upload body timed out or storage is temporarily unavailable. }
+  /api/librarian/cards/{cardId}/context:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionWorktreeContext
+      summary: Open a declared file or hunk from the pinned source Run
+      parameters: &r3QuestionContextParameters
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1 } }
+        - { name: startLine, in: query, schema: { type: string } }
+        - { name: endLine, in: query, schema: { type: string } }
+        - { name: representation, in: query, schema: { type: string, enum: [file] } }
+      responses: &r3QuestionContextResponses
+        "200":
+          description: Authorized bounded text representing the exact file or diff selection.
+          content:
+            text/plain: { schema: { type: string } }
+        "404": { description: 'The selection is undeclared, missing or inaccessible.' }
+        "409":
+          description: The authorized source changed after the question pinned its workspace witness.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, details]
+                properties:
+                  code: { type: string, enum: [CONFLICT] }
+                  message: { type: string }
+                  details:
+                    type: object
+                    required: [reason]
+                    properties:
+                      reason: { type: string, enum: [stale_witness] }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/context:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionWorktreeContext
+      summary: Open a declared file or hunk from the pinned source Run
+      parameters: *r3QuestionContextParameters
+      responses: *r3QuestionContextResponses
+  /api/librarian/cards/{cardId}/attachments/{attachmentId}:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: librarianQuestionMediaMetadata
+      summary: Inspect a currently authorized attachment
+      responses:
+        "200":
+          description: Metadata and available representations of the sealed generation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3AttachmentMetadata' }
+        "404": { description: The attachment is unavailable under current access. }
+  /api/librarian/cards/{cardId}/attachments/{attachmentId}/representations/{kind}:
+    parameters:
+      - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [original, preview] } }
+    get:
+      operationId: librarianQuestionMediaRepresentation
+      summary: Read a verified attachment representation
+      description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
+      responses:
+        "200":
+          description: The immutable original or an authorized preview.
+          headers: *r3PreviewFullHeaders
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/json: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
+        "415": { description: Unsupported representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
+        "422": { description: Media validation failed. }
+        "503": { $ref: '#/components/responses/R3MediaError503' }
+
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: spaceQuestionMediaMetadata
+      summary: Inspect a currently authorized attachment
+      responses:
+        "200":
+          description: Metadata and available representations of the sealed generation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/R3AttachmentMetadata' }
+        "404": { description: The attachment is unavailable under current access. }
+  /api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}/representations/{kind}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: messageId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [original, preview] } }
+    get:
+      operationId: spaceQuestionMediaRepresentation
+      summary: Read a verified attachment representation
+      description: The original is a forced download. Preview content is validated and is subject to the media profile's security policy.
+      parameters:
+        - { $ref: '#/components/parameters/R3RecordingRange' }
+        - { $ref: '#/components/parameters/R3RecordingIfRange' }
+      responses:
+        "200":
+          description: The immutable original or an authorized preview.
+          headers: *r3PreviewFullHeaders
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/json: { schema: { type: string } }
+            text/plain: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+            text/tab-separated-values: { schema: { type: string } }
+            video/webm: { schema: { type: string, format: binary } }
+            video/mp4: { schema: { type: string, format: binary } }
+        "206": { $ref: '#/components/responses/R3RecordingPartial' }
+        "404": { $ref: '#/components/responses/R3AttachmentRead404' }
+        "415": { description: Unsupported representation. }
+        "416": { $ref: '#/components/responses/R3RecordingUnsatisfiable' }
+        "422": { description: Media validation failed. }
+        "503": { $ref: '#/components/responses/R3MediaError503' }
+
+  /api/runs/{runId}/web-previews:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listRunWebPreviewBundles
+      summary: List Run web preview metadata
+      parameters:
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Authorized page with up to 50 entries and interactive availability under the isolated-origin configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, interactiveAvailable]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [id, label, profile]
+                      properties:
+                        id: { type: string, format: uuid }
+                        label: { type: string }
+                        profile: { type: string, enum: [static, interactive] }
+                  nextCursor: { type: string, format: uuid, nullable: true }
+                  interactiveAvailable: { type: boolean }
+        "404": { description: Run unavailable to the reviewer. }
+    post:
+      operationId: publishRunWebPreviewBundle
+      summary: Publish an immutable manifest with project launch permission
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RunWebPreviewDeclaration' }
+      responses:
+        "200": { description: Existing bundleId and manifestDigest for this intent. }
+        "201": { description: New bundleId and manifestDigest. }
+        "404": { description: Source unavailable. }
+        "409": { description: Intent already bound to a different manifest. }
+        "422": { description: Invalid manifest. }
+  /api/runs/{runId}/web-previews/{bundleId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: bundleId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: readStaticRunWebPreview
+      summary: Read the sanitized static bundle
+      responses:
+        "200":
+          description: Isolated HTML with verified inline rasters.
+          content:
+            text/html: { schema: { type: string } }
+        "404": { description: Static content unavailable under current grants. }
+    post:
+      operationId: exchangeRunWebPreviewSession
+      summary: Issue a one-use isolated preview exchange
+      responses:
+        "201":
+          description: The exchange URL expires in one minute and the preview session in ten minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, expiresAt, url]
+                properties:
+                  id: { type: string, format: uuid }
+                  expiresAt: { type: string, format: date-time }
+                  url: { type: string, format: uri }
+        "404": { description: Interactive preview unavailable under current grants. }
+        "412": { description: Isolated preview hosting unavailable. }
+    delete:
+      operationId: revokeRunWebPreviewSession
+      summary: Revoke the caller's isolated preview session
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Session revoked. }
+        "404": { description: Session unavailable. }
+  /api/runs/{runId}/recordings:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listRunChunkedRecordings
+      summary: List Run recording metadata
+      responses:
+        "200":
+          description: Up to 50 recording IDs, names and byte counts under current access.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [id, name, sizeBytes]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        sizeBytes: { type: integer, minimum: 8388609, maximum: 262144000 }
+  /api/runs/{runId}/recordings/{recordingId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: recordingId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [original] } }
+      - { name: Range, in: header, schema: { type: string } }
+      - { name: If-Range, in: header, schema: { type: string } }
+    get:
+      operationId: streamRunChunkedRecording
+      summary: Stream verified WebM bytes or download the original
+      description: Verifies the first requested member before responding with success. Later members are verified before their bytes are returned.
+      responses:
+        "200":
+          description: Complete representation. The original adds attachment disposition.
+          content:
+            video/webm: { schema: { type: string, format: binary } }
+        "206":
+          description: Verified bytes for a satisfiable single range, with Content-Range.
+          content:
+            video/webm: { schema: { type: string, format: binary } }
+        "404": { description: Recording unavailable. }
+        "416": { description: "Invalid or unsatisfiable range, with bytes */total in Content-Range." }
+        "503":
+          description: Streaming or initial verification capacity is unavailable, or the first member cannot be read from its backend.
+          headers:
+            Retry-After:
+              description: Retry delay in seconds when capacity is occupied.
+              schema: { type: integer, minimum: 1 }
+    head:
+      operationId: inspectRunChunkedRecording
+      summary: Check the authorized recording headers without streaming its bytes
+      responses:
+        "200": { description: Headers for the complete recording. }
+        "206": { description: Headers for a satisfiable range. }
+        "404": { description: Recording unavailable. }
+        "416": { description: Invalid or unsatisfiable range. }
+  /api/projects/{slug}/live-preview-profiles:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listProjectLivePreviewProfiles
+      summary: List reviewed application profiles for a project administrator
+      responses:
+        "200": { description: Project profiles with current digest and approval state. }
+        "403": { description: Project settings permission required. }
+    put:
+      operationId: saveProjectLivePreviewProfile
+      summary: Save an application declaration and invalidate a changed approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, label, declaration]
+              properties:
+                id: { type: string, pattern: '^[a-z][a-z0-9-]{0,47}$' }
+                label: { type: string, minLength: 1, maxLength: 128 }
+                declaration: { $ref: '#/components/schemas/LivePreviewDeclaration' }
+      responses:
+        "200": { description: Saved profile and exact digest. }
+        "422": { description: Invalid declaration. }
+    post:
+      operationId: approveProjectLivePreviewProfile
+      summary: Approve a specific declaration digest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, digest]
+              properties:
+                id: { type: string }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200": { description: Approval for this exact revision. }
+        "409": { description: Profile digest changed. }
+        "422": { description: Invalid approval request. }
+  /api/runs/{runId}/live-previews:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: listRunLivePreviews
+      summary: List ready or historical leases and current supervisor support
+      responses:
+        "200": { description: Authorized profiles and leases with availability and operate permission. }
+        "409": { description: Live preview is unavailable under current Run and repository source access. }
+    post:
+      operationId: startRunLivePreviewLease
+      summary: Reserve and start a reviewed application on the assigned supervisor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [profileId, intentKey]
+              properties:
+                profileId: { type: string }
+                intentKey: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "201": { description: Lease ID and its observed state and expiry. }
+        "403": { description: Project admin or owner workload authority required. }
+        "409": { description: "Capacity or intent conflict, or unavailable Run or repository source." }
+        "422": { description: Invalid start command. }
+        "503": { description: The selected supervisor is unavailable. An uncertain start stays reserved until retirement is confirmed. }
+  /api/runs/{runId}/live-previews/{leaseId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: readRunLivePreviewView
+      summary: Read scoped logs, frame events or one exact PNG
+      parameters:
+        - { name: logs, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: events, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: sessionId, in: query, schema: { type: string, format: uuid } }
+        - { name: frame, in: query, schema: { type: string, format: uuid } }
+        - { name: capture, in: query, schema: { type: string, enum: ["1"] }, description: Request a signed Scratch receipt with this PNG. }
+      responses:
+        "200":
+          description: Scoped logs, frame pointers, or the PNG of the selected frame.
+          headers:
+            X-Maister-Capture-Receipt:
+              description: Present for a capture request. It binds the exact returned PNG, Run and reviewer.
+              schema: { type: string }
+          content:
+            application/json: { schema: { type: object, properties: { text: { type: string } } } }
+            image/png: { schema: { type: string, format: binary } }
+            text/event-stream: { schema: { type: string } }
+        "400": { description: Required browser session or frame identifier omitted. }
+        "409": { description: The session or frame is unavailable under current Run and repository source access. }
+        "503": { description: The selected supervisor is unavailable for the requested logs. }
+    post:
+      operationId: operateRunLivePreviewView
+      summary: Open an isolated browser session or apply input, binding coordinates to the displayed frame
+      description: A click or scroll uses the retained frame's document, route, viewport and pixels around the pointer. Changes elsewhere in the viewport allow the action to proceed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [kind]
+                  properties:
+                    kind: { type: string, enum: [open] }
+                - type: object
+                  additionalProperties: false
+                  required: [kind, sessionId, action]
+                  properties:
+                    kind: { type: string, enum: [input] }
+                    sessionId: { type: string, format: uuid }
+                    action: { $ref: '#/components/schemas/LivePreviewInput' }
+      responses:
+        "200": { description: Frame ID and current relative path and viewport. }
+        "201": { description: Browser session ID and its first frame. }
+        "409":
+          description: Input conflict or unavailable session. Stale positional input returns the current frame and performs no input.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [code, message, details, frame]
+                    properties:
+                      code: { type: string, enum: [CONFLICT] }
+                      message: { type: string }
+                      details:
+                        type: object
+                        required: [reason]
+                        properties:
+                          reason: { type: string, enum: [stale_live_preview_frame] }
+                      frame: { $ref: '#/components/schemas/LivePreviewFrame' }
+                  - type: object
+                    required: [code, message]
+                    properties:
+                      code: { type: string, enum: [CONFLICT, PRECONDITION] }
+                      message: { type: string }
+                      details: { type: object, properties: { reason: { type: string } } }
+                    not: { required: [frame] }
+        "422": { description: Invalid input. }
+    delete:
+      operationId: closeRunLivePreview
+      summary: Close the selected browser session or stop the application lease
+      parameters:
+        - { name: sessionId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Session closed or application retirement confirmed. }
+        "403": { description: Project admin or owner workload authority required to stop the application. }
+        "409": { description: The application or session is unavailable under current Run and repository source access. }
+        "503": { description: The selected supervisor could not confirm retirement. The application lease remains stopping. }
+  /api/scratch-runs/{runId}/captures/{captureId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string } }
+      - { name: captureId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [original] } }
+    get:
+      operationId: readRetainedScratchCapture
+      summary: Read the exact live screenshot retained with a Scratch message
+      responses:
+        "200":
+          description: Authorized exact PNG or its forced download.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "404": { description: Capture unavailable under current Run and source access. }
 components:
   securitySchemes:
     cbHelperCredential:
@@ -28970,6 +30826,16 @@ components:
         `docs/api/external/operations.openapi.yaml` routes; session-auth routes
         do not accept tokens.
   parameters:
+    R3RecordingRange:
+      name: Range
+      in: header
+      description: A single byte range on a recording preview. Accepts closed, open-ended and suffix ranges.
+      schema: { type: string }
+    R3RecordingIfRange:
+      name: If-Range
+      in: header
+      description: Send the preview's strong ETag to request a range of the same generation. A mismatch returns the full recording.
+      schema: { type: string }
     ProjectSlug:
       name: slug
       in: path
@@ -29084,6 +30950,458 @@ components:
       description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
       schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
+    R3AttachmentRead404:
+      description: The attachment or its source is unavailable under current access.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [message]
+            properties:
+              message: { type: string }
+              code: { type: string }
+              details:
+                type: object
+                additionalProperties: false
+                properties:
+                  reason: { type: string }
+          example: { message: "not found" }
+    R3RecordingPartial:
+      description: Verified recording bytes for one satisfiable range.
+      headers:
+        Content-Range:
+          required: true
+          schema: { type: string, pattern: '^bytes [0-9]+-[0-9]+/[0-9]+$' }
+        Accept-Ranges:
+          required: true
+          schema: { type: string, enum: [bytes] }
+        ETag:
+          required: true
+          schema: { type: string }
+        Repr-Digest:
+          required: true
+          description: Digest of the complete recording representation.
+          schema: { type: string }
+        Content-Length:
+          required: true
+          schema: { type: integer, minimum: 1 }
+        Content-Disposition:
+          required: true
+          schema: { type: string, enum: [inline] }
+      content:
+        video/webm: { schema: { type: string, format: binary } }
+        video/mp4: { schema: { type: string, format: binary } }
+    R3RecordingUnsatisfiable:
+      description: The range is invalid, multiple or unsatisfiable. This response has no body.
+      headers:
+        Content-Range:
+          required: true
+          schema: { type: string, pattern: '^bytes \*/[0-9]+$' }
+        Accept-Ranges:
+          required: true
+          schema: { type: string, enum: [bytes] }
+        ETag:
+          required: true
+          schema: { type: string }
+        Repr-Digest:
+          required: true
+          schema: { type: string }
+        Content-Length:
+          schema: { type: integer, enum: [0] }
+        Content-Disposition:
+          required: true
+          schema: { type: string, enum: [inline] }
+    R3MediaError400:
+      description: malformed
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: malformed
+    R3MediaError401:
+      description: unauthenticated
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: unauthenticated
+    R3MediaError403:
+      description: operation_denied
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: operation_denied
+    R3MediaError404:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: NOT_FOUND
+            message: Media operation refused
+            details:
+              reason: not_found
+    R3MediaError409:
+      description: intent_conflict
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: intent_conflict
+    R3MediaError503:
+      description: The selected backend is temporarily unavailable or verification capacity is occupied.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: host_unavailable
+    R3MediaError410:
+      description: stage_expired
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: stage_expired
+    R3MediaError415:
+      description: unsupported_media
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: unsupported_media
+    R3MediaError422:
+      description: invalid_media
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: invalid_media
+    R3MediaError413:
+      description: too_large
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - message
+              - details
+            properties:
+              code:
+                type: string
+                minLength: 1
+                maxLength: 256
+              message:
+                type: string
+                minLength: 1
+                maxLength: 256
+              details:
+                type: object
+                additionalProperties: false
+                required:
+                  - reason
+                properties:
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  correlationId:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+          example:
+            code: CONFIG
+            message: Media operation refused
+            details:
+              reason: too_large
     WorkspaceIntegritySettings:
       description: Committed effective settings for the instance.
       headers:
@@ -29406,6 +31724,152 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    LivePreviewDeclaration:
+      type: object
+      additionalProperties: false
+      required: [image, executable, args, environment, port, readinessPath, cpuMillis, memoryMiB, processes, idleMs, durationMs]
+      properties:
+        image: { type: string, maxLength: 256, pattern: '^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}$' }
+        executable: { type: string, maxLength: 240 }
+        args: { type: array, maxItems: 24, items: { type: string, maxLength: 512 } }
+        environment: { type: object, maxProperties: 16, additionalProperties: { type: string, maxLength: 1024 } }
+        port: { type: integer, minimum: 1024, maximum: 65535 }
+        readinessPath: { type: string, maxLength: 512 }
+        cpuMillis: { type: integer, minimum: 100, maximum: 2000 }
+        memoryMiB: { type: integer, minimum: 64, maximum: 1024 }
+        processes: { type: integer, minimum: 4, maximum: 128 }
+        idleMs: { type: integer, minimum: 60000, maximum: 1800000 }
+        durationMs: { type: integer, minimum: 60000, maximum: 7200000 }
+    LivePreviewInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, path]
+          properties:
+            type: { type: string, enum: [navigate] }
+            path: { type: string, minLength: 1, maxLength: 4096 }
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: { type: string, enum: [refresh] }
+        - type: object
+          additionalProperties: false
+          required: [type, viewport]
+          properties:
+            type: { type: string, enum: [resize] }
+            viewport: { $ref: '#/components/schemas/LivePreviewViewport' }
+        - type: object
+          additionalProperties: false
+          required: [type, frameId, x, y]
+          properties:
+            type: { type: string, enum: [click] }
+            frameId: { type: string, format: uuid }
+            x: { type: integer, minimum: 0, maximum: 1600 }
+            y: { type: integer, minimum: 0, maximum: 1600 }
+        - type: object
+          additionalProperties: false
+          required: [type, text]
+          properties:
+            type: { type: string, enum: [type] }
+            text: { type: string, minLength: 1, maxLength: 1000 }
+        - type: object
+          additionalProperties: false
+          required: [type, key]
+          properties:
+            type: { type: string, enum: [key] }
+            key: { type: string, enum: [Tab, 'Shift+Tab', Enter, Escape, Backspace, ArrowDown, ArrowUp] }
+        - type: object
+          additionalProperties: false
+          required: [type, frameId, x, y, deltaX, deltaY]
+          properties:
+            type: { type: string, enum: [scroll] }
+            frameId: { type: string, format: uuid }
+            x: { type: integer, minimum: 0, maximum: 1600 }
+            y: { type: integer, minimum: 0, maximum: 1600 }
+            deltaX: { type: integer, minimum: -2000, maximum: 2000 }
+            deltaY: { type: integer, minimum: -2000, maximum: 2000 }
+    LivePreviewFrame:
+      type: object
+      required: [frameId, path, viewport]
+      properties:
+        frameId: { type: string, format: uuid }
+        path: { type: string }
+        viewport: { $ref: '#/components/schemas/LivePreviewViewport' }
+    LivePreviewViewport:
+      type: object
+      additionalProperties: false
+      required: [width, height]
+      properties:
+        width: { type: integer, minimum: 320, maximum: 1440 }
+        height: { type: integer, minimum: 320, maximum: 1000 }
+    RunWebPreviewDeclaration:
+      type: object
+      additionalProperties: false
+      required: [intentKey, label, profile, entryPath, members]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+        label: { type: string, minLength: 1, maxLength: 128 }
+        profile: { type: string, enum: [static, interactive] }
+        entryPath: { type: string, maxLength: 512, description: Relative HTML entry present in the members. }
+        members:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: Each exact named publication belongs to the originating Run.
+          items:
+            type: object
+            additionalProperties: false
+            required: [path, attachmentId]
+            properties:
+              path:
+                type: string
+                maxLength: 512
+                pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,95})*$'
+              attachmentId: { type: string, format: uuid }
+    R3FieldUploadInput:
+      type: object
+      additionalProperties: false
+      required: [intentKey, expectedDraftVersion, name, byteSize, sha256, declaredMediaType]
+      properties:
+        intentKey: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+        expectedDraftVersion: { type: integer, minimum: 0, maximum: 2147483646 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        byteSize: { type: integer, minimum: 0, maximum: 8388608 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        declaredMediaType: { type: string, minLength: 1, maxLength: 128 }
+    R3FieldUploadReceipt:
+      type: object
+      additionalProperties: false
+      required: [uploadId, draftVersion, state]
+      properties:
+        uploadId: { type: string, format: uuid, nullable: true }
+        draftVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+        state: { type: string, enum: [empty, reserved, uploading, sealed, claimed, released, superseded, expired] }
+        attachmentId: { type: string, format: uuid }
+        statusPath: { type: string }
+        contentPath: { type: string }
+    R3AttachmentMetadata:
+      type: object
+      additionalProperties: false
+      required: [attachmentId, name, generation, representations]
+      properties:
+        attachmentId: { type: string, format: uuid }
+        name: { type: string }
+        generation: { type: integer, minimum: 1 }
+        previewMediaType: { type: string }
+        representations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, mediaType, byteSize, sha256]
+            properties:
+              kind: { type: string, enum: [original] }
+              mediaType: { type: string }
+              byteSize: { type: integer, minimum: 0 }
+              sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+              path: { type: string }
     StructuredAsk:
       type: object
       additionalProperties: false
@@ -29453,6 +31917,879 @@ components:
             $ref: "#/components/schemas/StructuredAskContext"
           maxItems: 16
           minItems: 0
+    # BEGIN GENERATED STRUCTURED ASK MEDIA
+    StructuredAskMedia:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - structured_ask
+        version:
+          type: number
+          enum:
+            - 2
+        sections:
+          minItems: 1
+          maxItems: 8
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskMedia___schema0"
+        contextRefs:
+          maxItems: 16
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskMedia___schema9"
+      required:
+        - kind
+        - version
+        - sections
+      additionalProperties: false
+    StructuredAskMedia___schema0:
+      type: object
+      properties:
+        title:
+          $ref: "#/components/schemas/StructuredAskMedia___schema1"
+        description:
+          allOf:
+            - $ref: "#/components/schemas/StructuredAskMedia___schema3"
+        questions:
+          minItems: 1
+          maxItems: 32
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskMedia___schema4"
+      required:
+        - title
+        - questions
+      additionalProperties: false
+    StructuredAskMedia___schema1:
+      type: string
+      allOf:
+        - type: string
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+        - type: string
+          pattern: \S
+      maxLength: 256
+    StructuredAskMedia___schema2:
+      type: string
+      pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+    StructuredAskMedia___schema3:
+      type: string
+      allOf:
+        - type: string
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+        - type: string
+          pattern: \S
+      maxLength: 1000
+    StructuredAskMedia___schema4:
+      oneOf:
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+            type:
+              type: string
+              enum:
+                - file
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+            type:
+              type: string
+              enum:
+                - image
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - single_select
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema15"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema15"
+            options:
+              $ref: "#/components/schemas/StructuredAskMedia___schema16"
+            allowCustom:
+              $ref: "#/components/schemas/StructuredAskMedia___schema18"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+            - options
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - multi_select
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema19"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema19"
+            options:
+              $ref: "#/components/schemas/StructuredAskMedia___schema16"
+            allowCustom:
+              $ref: "#/components/schemas/StructuredAskMedia___schema18"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+            - options
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - text
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema20"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema20"
+            minLength:
+              $ref: "#/components/schemas/StructuredAskMedia___schema21"
+            maxLength:
+              $ref: "#/components/schemas/StructuredAskMedia___schema22"
+            placeholder:
+              $ref: "#/components/schemas/StructuredAskMedia___schema23"
+            pattern:
+              $ref: "#/components/schemas/StructuredAskMedia___schema24"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - textarea
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema20"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema20"
+            minLength:
+              $ref: "#/components/schemas/StructuredAskMedia___schema21"
+            maxLength:
+              $ref: "#/components/schemas/StructuredAskMedia___schema22"
+            placeholder:
+              $ref: "#/components/schemas/StructuredAskMedia___schema23"
+            pattern:
+              $ref: "#/components/schemas/StructuredAskMedia___schema24"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - number
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            step:
+              $ref: "#/components/schemas/StructuredAskMedia___schema26"
+            unit:
+              $ref: "#/components/schemas/StructuredAskMedia___schema27"
+            min:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            max:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - range
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            step:
+              $ref: "#/components/schemas/StructuredAskMedia___schema26"
+            unit:
+              $ref: "#/components/schemas/StructuredAskMedia___schema27"
+            min:
+              $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            max:
+              $ref: "#/components/schemas/StructuredAskMedia___schema25"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+            - min
+            - max
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - date
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema28"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema28"
+            min:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema28"
+            max:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema28"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - time
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema29"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema29"
+            min:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema29"
+            max:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema29"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - datetime
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema30"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema30"
+            min:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema30"
+            max:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema30"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - boolean
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema31"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema31"
+            trueLabel:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            falseLabel:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - ranking
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema32"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema32"
+            items:
+              minItems: 2
+              maxItems: 32
+              type: array
+              items:
+                $ref: "#/components/schemas/StructuredAskMedia___schema33"
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+            - items
+          additionalProperties: false
+        - type: object
+          properties:
+            id:
+              $ref: "#/components/schemas/StructuredAskMedia___schema5"
+            label:
+              $ref: "#/components/schemas/StructuredAskMedia___schema1"
+            required:
+              $ref: "#/components/schemas/StructuredAskMedia___schema6"
+            description:
+              $ref: "#/components/schemas/StructuredAskMedia___schema7"
+            type:
+              type: string
+              enum:
+                - lookup
+            defaultValue:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema34"
+            recommended:
+              allOf:
+                - $ref: "#/components/schemas/StructuredAskMedia___schema34"
+            mode:
+              type: string
+              enum:
+                - single
+                - multiple
+            source:
+              oneOf:
+                - type: object
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - server
+                    catalog:
+                      type: string
+                      enum:
+                        - projects
+                        - tasks
+                        - branches
+                        - repo_files
+                        - users
+                        - runners
+                        - flows
+                        - brain_records
+                  required:
+                    - kind
+                    - catalog
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - static
+                    options:
+                      minItems: 1
+                      maxItems: 256
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/StructuredAskMedia___schema33"
+                  required:
+                    - kind
+                    - options
+                  additionalProperties: false
+            contextRefs:
+              $ref: "#/components/schemas/StructuredAskMedia___schema8"
+            attachments:
+              $ref: "#/components/schemas/StructuredAskMedia___schema13"
+          required:
+            - id
+            - label
+            - required
+            - type
+            - mode
+            - source
+          additionalProperties: false
+    StructuredAskMedia___schema5:
+      type: string
+      pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+    StructuredAskMedia___schema6:
+      type: boolean
+    StructuredAskMedia___schema7:
+      allOf:
+        - $ref: "#/components/schemas/StructuredAskMedia___schema3"
+    StructuredAskMedia___schema8:
+      maxItems: 16
+      type: array
+      items:
+        $ref: "#/components/schemas/StructuredAskMedia___schema9"
+    StructuredAskMedia___schema9:
+      oneOf:
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - file
+            path:
+              $ref: "#/components/schemas/StructuredAskMedia___schema10"
+          required:
+            - kind
+            - path
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - hunk
+            path:
+              $ref: "#/components/schemas/StructuredAskMedia___schema10"
+            startLine:
+              $ref: "#/components/schemas/StructuredAskMedia___schema11"
+            endLine:
+              $ref: "#/components/schemas/StructuredAskMedia___schema11"
+          required:
+            - kind
+            - path
+            - startLine
+            - endLine
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - task
+            key:
+              type: string
+              allOf:
+                - type: string
+                  pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+                - type: string
+                  pattern: ^[A-Z][A-Z0-9_-]*-[1-9][0-9]*$
+              maxLength: 128
+          required:
+            - kind
+            - key
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - brain_record
+            recordId:
+              $ref: "#/components/schemas/StructuredAskMedia___schema12"
+            revisionId:
+              $ref: "#/components/schemas/StructuredAskMedia___schema12"
+          required:
+            - kind
+            - recordId
+            - revisionId
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - workspace_file
+            path:
+              $ref: "#/components/schemas/StructuredAskMedia___schema10"
+          required:
+            - kind
+            - path
+          additionalProperties: false
+    StructuredAskMedia___schema10:
+      type: string
+      allOf:
+        - type: string
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+        - type: string
+          pattern: \S
+      maxLength: 4096
+    StructuredAskMedia___schema11:
+      type: integer
+      minimum: 0
+      exclusiveMinimum: true
+      maximum: 9007199254740991
+    StructuredAskMedia___schema12:
+      type: string
+      allOf:
+        - type: string
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+        - type: string
+          pattern: \S
+      maxLength: 256
+    StructuredAskMedia___schema13:
+      maxItems: 16
+      type: array
+      items:
+        $ref: "#/components/schemas/StructuredAskMedia___schema14"
+    StructuredAskMedia___schema14:
+      oneOf:
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - run_attachment
+            attachmentId:
+              $ref: "#/components/schemas/StructuredAskMedia___schema12"
+          required:
+            - kind
+            - attachmentId
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - product_artifact_revision
+            revisionId:
+              $ref: "#/components/schemas/StructuredAskMedia___schema12"
+          required:
+            - kind
+            - revisionId
+          additionalProperties: false
+    StructuredAskMedia___schema15:
+      anyOf:
+        - type: object
+          properties:
+            value:
+              $ref: "#/components/schemas/StructuredAskMedia___schema12"
+          required:
+            - value
+          additionalProperties: false
+        - type: object
+          properties:
+            custom:
+              $ref: "#/components/schemas/StructuredAskMedia___schema12"
+          required:
+            - custom
+          additionalProperties: false
+    StructuredAskMedia___schema16:
+      minItems: 1
+      maxItems: 32
+      type: array
+      items:
+        $ref: "#/components/schemas/StructuredAskMedia___schema17"
+    StructuredAskMedia___schema17:
+      type: object
+      properties:
+        value:
+          $ref: "#/components/schemas/StructuredAskMedia___schema12"
+        label:
+          $ref: "#/components/schemas/StructuredAskMedia___schema1"
+        description:
+          allOf:
+            - $ref: "#/components/schemas/StructuredAskMedia___schema3"
+        recommended:
+          type: boolean
+        pros:
+          maxItems: 8
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskMedia___schema3"
+        cons:
+          maxItems: 8
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskMedia___schema3"
+        consequence:
+          allOf:
+            - $ref: "#/components/schemas/StructuredAskMedia___schema3"
+      required:
+        - value
+        - label
+      additionalProperties: false
+    StructuredAskMedia___schema18:
+      type: boolean
+    StructuredAskMedia___schema19:
+      maxItems: 32
+      type: array
+      items:
+        $ref: "#/components/schemas/StructuredAskMedia___schema15"
+    StructuredAskMedia___schema20:
+      type: string
+      pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+      maxLength: 4096
+      allOf:
+        - $ref: "#/components/schemas/StructuredAskMedia___schema2"
+    StructuredAskMedia___schema21:
+      type: integer
+      minimum: 0
+      maximum: 4096
+    StructuredAskMedia___schema22:
+      type: integer
+      minimum: 0
+      maximum: 4096
+    StructuredAskMedia___schema23:
+      type: string
+      pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+      maxLength: 256
+      allOf:
+        - $ref: "#/components/schemas/StructuredAskMedia___schema2"
+    StructuredAskMedia___schema24:
+      type: string
+      minLength: 1
+      maxLength: 64
+    StructuredAskMedia___schema25:
+      type: number
+    StructuredAskMedia___schema26:
+      minimum: 0
+      exclusiveMinimum: true
+      allOf:
+        - $ref: "#/components/schemas/StructuredAskMedia___schema25"
+    StructuredAskMedia___schema27:
+      type: string
+      pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+      maxLength: 32
+      allOf:
+        - $ref: "#/components/schemas/StructuredAskMedia___schema2"
+    StructuredAskMedia___schema28:
+      type: string
+      format: date
+      pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))$
+    StructuredAskMedia___schema29:
+      type: string
+      pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+    StructuredAskMedia___schema30:
+      type: string
+      format: date-time
+      pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$
+    StructuredAskMedia___schema31:
+      type: boolean
+    StructuredAskMedia___schema32:
+      minItems: 2
+      maxItems: 32
+      type: array
+      items:
+        $ref: "#/components/schemas/StructuredAskMedia___schema12"
+    StructuredAskMedia___schema33:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/StructuredAskMedia___schema12"
+        label:
+          $ref: "#/components/schemas/StructuredAskMedia___schema1"
+      required:
+        - id
+        - label
+      additionalProperties: false
+    StructuredAskMedia___schema34:
+      anyOf:
+        - $ref: "#/components/schemas/StructuredAskMedia___schema12"
+        - maxItems: 32
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredAskMedia___schema12"
+    # END GENERATED STRUCTURED ASK MEDIA
     StructuredAskQuestion:
       oneOf:
         - type: object
@@ -38666,6 +42003,7 @@ components:
     ScratchMessageMultipartBody:
       type: object
       required: [payload]
+      description: For a captured frame, submit its signed receipt in the part named livePreviewCapture.N where N is the zero-based index of the corresponding files entry.
       properties:
         payload:
           type: string
@@ -39463,6 +42801,10 @@ components:
         ]
       properties:
         runId: { type: string, format: uuid }
+        workspaceMedia:
+          type: boolean
+          enum: [true]
+          description: The Run scope can open a witnessed Workbench media comparison under current source access. Omitted when unavailable.
         scope:
           type: string
           enum: [run, review, since-last-review, last-node, uncommitted]
@@ -39832,9 +43174,17 @@ components:
       properties:
         id: { type: string }
         prompt: { type: string }
-        schema: { $ref: "#/components/schemas/StructuredAsk" }
+        schema:
+          oneOf:
+            - { $ref: "#/components/schemas/StructuredAsk" }
+            - { $ref: "#/components/schemas/StructuredAskMedia" }
         closed: { type: boolean }
         pendingDelivery: { type: boolean }
+        packageAnswerDelivery:
+          type: string
+          enum: [pending, delivered, refused]
+          description: Delivery of the visible package file answer according to the declared downstream consumer receipt.
+        canRetryDelivery: { type: boolean }
         answer:
           type: object
           additionalProperties: false
@@ -40709,14 +44059,55 @@ components:
             execute against the node's pre-attempt checkpoint — `keep` (no-op),
             `rewind-to-node-checkpoint`, `fresh-attempt`; pre-M30 only `keep` ran.
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+    MediaVisualEvidence:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [role]
+          properties:
+            role: { type: string, enum: [screenshot, recording, report] }
+        - type: object
+          additionalProperties: false
+          required: [role, pair]
+          properties:
+            role: { type: string, enum: [baseline, actual, before, after] }
+            pair: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$' }
+    ImageRevisionAnchor:
+      type: object
+      additionalProperties: false
+      required: [kind, attachmentId, generation, sha256, renditionSha256, region]
+      properties:
+        kind: { type: string, enum: [image] }
+        attachmentId: { type: string, format: uuid }
+        generation: { type: integer, minimum: 1 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        renditionSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        region:
+          description: Coordinates are relative to the oriented rendition. For rectangles x + width and y + height must be at most 1.
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, x, y]
+              properties:
+                kind: { type: string, enum: [point] }
+                x: { type: number, minimum: 0, maximum: 1 }
+                y: { type: number, minimum: 0, maximum: 1 }
+            - type: object
+              additionalProperties: false
+              required: [kind, x, y, width, height]
+              properties:
+                kind: { type: string, enum: [rectangle] }
+                x: { type: number, minimum: 0, maximum: 1 }
+                y: { type: number, minimum: 0, maximum: 1 }
+                width: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
+                height: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
     ReviewComment:
       type: object
       description: |
         (Implemented — ADR-072) One `review_comments` row as a wire DTO. A ROOT
-        comment (`parentId` null) carries the anchor
-        (`filePath`/`side`/`line`/`lineContent`) and the `open|resolved`
-        status; a REPLY carries no anchor (DB CHECK: anchor fields non-null ⇔
-        root). `lineContent` is the exact server-extracted diff-line snapshot
+        comment (`parentId` null) carries either the image anchor or
+        the line anchor and the `open|resolved` status. Replies omit anchors.
+        `lineContent` is the exact server-extracted diff-line snapshot
         captured at creation — never client-supplied. `authorLabel` is a
         snapshot that survives user deletion (`authorUserId` is a SET NULL
         FK).
@@ -40769,6 +44160,7 @@ components:
           type: string
           nullable: true
           description: Server-extracted line snapshot (root only).
+        imageAnchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
         body: { type: string }
         status:
           type: string
@@ -40788,12 +44180,12 @@ components:
         root: { $ref: "#/components/schemas/ReviewComment" }
         placement:
           type: string
-          enum: [inline, outdated]
+          enum: [inline, outdated, image]
           description: |
             `inline` iff the stored `lineContent` exactly matches the current
             server-recomputed diff at the same `(filePath, side, line)`;
-            `outdated` otherwise. Computed per GET request — never stored, no
-            fuzzy re-anchoring.
+            `image` identifies a pinned raster root. Other placements are
+            `outdated`. Computed per GET request.
         replies:
           type: array
           description: Replies in `createdAt` (then `id`) ascending order.
@@ -40823,6 +44215,13 @@ components:
       oneOf:
         - $ref: "#/components/schemas/ReviewCommentRootBody"
         - $ref: "#/components/schemas/ReviewCommentReplyBody"
+        - type: object
+          additionalProperties: false
+          required: [intentKey, anchor, body]
+          properties:
+            intentKey: { type: string, format: uuid }
+            anchor: { $ref: '#/components/schemas/ImageRevisionAnchor' }
+            body: { type: string, minLength: 1, maxLength: 4000 }
     ReviewCommentRootBody:
       type: object
       required: [filePath, side, line, body]
@@ -50516,6 +53915,7 @@ components:
                 not JSON Schema. For open questions use string fields with optional suggested options. Nested object
                 fields use fields; arrays use items."
             - { $ref: "#/components/schemas/StructuredAsk" }
+            - { $ref: "#/components/schemas/StructuredAskMedia" }
         reTriggerMode:
           type: string
           enum:

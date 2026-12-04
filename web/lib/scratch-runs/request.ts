@@ -13,6 +13,7 @@ const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
 export type ParsedScratchRequest<T> = {
   body: T;
   uploadedFiles: ScratchUploadedFileInput[];
+  livePreviewReceipts?: (string | undefined)[];
   contentType: "application/json" | "multipart/form-data";
 };
 
@@ -129,9 +130,17 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
     );
   }
 
+  const livePreviewReceipts = fileEntries.map((_, index) => {
+    const parts = formData.getAll(`livePreviewCapture.${index}`);
+    if (parts.length === 0) return undefined;
+    if (parts.length !== 1 || typeof parts[0] !== "string" || parts[0].length > 1070)
+      throw new MaisterError("CONFIG", "Invalid live preview part receipt");
+    return parts[0];
+  });
   return {
     body: await parseJsonPayload(payload, schema),
     uploadedFiles: await Promise.all(fileEntries.map(uploadedFileInput)),
+    ...(livePreviewReceipts.some(Boolean) ? { livePreviewReceipts } : {}),
     contentType: "multipart/form-data",
   };
 }

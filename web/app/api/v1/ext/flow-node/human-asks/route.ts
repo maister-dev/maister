@@ -5,10 +5,11 @@ import { after, NextRequest, NextResponse } from "next/server";
 
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isMaisterError } from "@/lib/errors";
 import {
   SCOPED_HUMAN_ASK_MAX_BYTES,
-  scopedHumanAskBodySchema,
+  STRUCTURED_ASK_VERSION_UNAVAILABLE,
+  parseScopedHumanAsk,
 } from "@/lib/services/agent-question-contract";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import {
@@ -29,16 +30,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       endpoint: "POST /api/v1/ext/flow-node/human-asks",
     },
     async ({ actor }) => {
-      const body = scopedHumanAskBodySchema.safeParse(
+      const body = parseScopedHumanAsk(
         await readBoundedJson(request, SCOPED_HUMAN_ASK_MAX_BYTES),
+        "Invalid scoped Flow question",
       );
-
-      if (!body.success)
-        throw new MaisterError("CONFIG", "Invalid scoped Flow question");
       const receipt = await requestFlowNodeQuestion(
         getDb(),
         actor.tokenId,
-        body.data,
+        body,
         request.signal,
       );
 
@@ -71,7 +70,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       if (!isMaisterError(error)) throw error;
 
       return NextResponse.json(
-        { code: error.code, message: error.message },
+        {
+          code: error.code,
+          message: error.message,
+          ...(error.details?.reason === STRUCTURED_ASK_VERSION_UNAVAILABLE && {
+            details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
+          }),
+        },
         {
           status:
             error.details?.reason === "json_body_too_large"

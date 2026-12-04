@@ -10,7 +10,8 @@ import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { projectMembers, workspaces } from "@/lib/db/schema";
+import { projectMembers, runs, workspaces } from "@/lib/db/schema";
+import { readExternalWorktree } from "@/lib/runs/external-worktree";
 import { issueToken } from "@/lib/tokens/issue";
 import {
   seedProject,
@@ -59,6 +60,7 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
   git(repo, "config", "user.email", "r1@example.invalid");
   await writeFile(join(repo, ".gitattributes"), "readme.txt filter=r1-preview\n");
   await writeFile(join(repo, "remove.txt"), "before\n");
+  await writeFile(join(repo, "style-guide.txt"), "Unchanged style guide\n");
   await writeFile(join(repo, "old.txt"), "rename target\n");
   git(repo, "add", "--", ".");
   git(repo, "commit", "-m", "Initial");
@@ -142,7 +144,32 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
     { path: "readme.txt", status: "added" },
     { path: "remove.txt", status: "deleted" },
   ]);
+  const indexed = await changes(request("changes", { includeIndexWitness: "true" }), params);
+  expect(indexed.status).toBe(200);
+  expect(await indexed.json()).toMatchObject({
+    workspaceId,
+    sourceWitness: page.sourceWitness,
+    indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
   const witnessed = { workspaceId, sourceWitness: page.sourceWitness };
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+  if (!run) throw new Error("Missing worktree fixture Run");
+  const openLiteral = (path: string) => readExternalWorktree({
+    db,
+    run,
+    principal: { kind: "user", userId: ownerUserId },
+    resource: "literal",
+    params: new URLSearchParams({ ...witnessed, path }),
+    signal: AbortSignal.timeout(5_000),
+  });
+  // MQ-02 opens an unchanged file from exactly the witnessed worktree.
+  await expect(openLiteral("style-guide.txt")).resolves.toMatchObject({
+    preview: { text: "Unchanged style guide\n", truncated: false },
+  });
+  await expect(openLiteral("escape.txt")).rejects.toMatchObject({
+    details: { reason: "resource_unavailable" },
+  });
+
   const opened = await changes(
     request("changes", { ...witnessed, path: "readme.txt" }),
     params,
@@ -182,6 +209,9 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
     ).status,
   ).toBe(404);
   await writeFile(join(checkout, "readme.txt"), "subsequent change\n");
+  await expect(openLiteral("style-guide.txt")).rejects.toMatchObject({
+    details: { reason: "stale_source" },
+  });
   expect(
     (
       await changes(

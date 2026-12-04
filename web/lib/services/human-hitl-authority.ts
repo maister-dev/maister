@@ -13,6 +13,22 @@ import {
 import { humanHitlSessionOnly } from "@/lib/instance-config";
 
 export const HUMAN_HITL_SCOPE = "hitl:respond:human";
+export const PERSONAL_MEDIA_READ_SCOPE = "runs:media:read";
+export const PERSONAL_ANSWER_UPLOAD_SCOPE = "hitl:attachments:upload";
+
+export async function lockPersonalMediaGrant(
+  tx: SqlTransaction,
+  tokenId: string,
+  scope: typeof PERSONAL_MEDIA_READ_SCOPE | typeof PERSONAL_ANSWER_UPLOAD_SCOPE,
+): Promise<string> {
+  const token = await lockCurrentNativeKnowledgeToken(tx, tokenId);
+  if (token.token_kind !== "user" || token.project_id !== null || token.company_id !== null ||
+      token.bound_run_id !== null || !token.owner_user_id || !token.scopes?.includes(scope))
+    throw new MaisterError("UNAUTHORIZED", "An exact global personal media grant is required", {
+      details: { reason: "personal_media_scope_required" },
+    });
+  return token.owner_user_id;
+}
 
 export type PersonalHumanAnswerAttribution = Extract<
   HumanAnswerAttribution,

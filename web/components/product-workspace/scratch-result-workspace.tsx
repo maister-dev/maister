@@ -16,14 +16,16 @@ import { canSend, canSendWhileBusy } from "@/lib/scratch-runs/dialog";
 export function ScratchResultWorkspace({
   children,
   canAct,
+  isOwn,
   productPresentation,
   runnerLabel,
   ...workspace
 }: Omit<
   ComponentProps<typeof ResultWorkspace>,
-  "canAnnotate" | "followupProjectSlug" | "canShare"
+  "canAnnotate" | "canSendImageFeedback" | "followupProjectSlug" | "canShare"
 > & {
   canAct: boolean;
+  isOwn: boolean;
   productPresentation: boolean;
   runnerLabel?: string;
 }): ReactElement {
@@ -33,6 +35,8 @@ export function ScratchResultWorkspace({
     [],
   );
   const canWork = productPresentation && Boolean(workspace.handoff);
+  const canAnnotate = canWork && status !== null &&
+    (canSend(status) || canSendWhileBusy(status));
   const terminal =
     status === "Review" ||
     status === "Done" ||
@@ -42,11 +46,8 @@ export function ScratchResultWorkspace({
   return (
     <ResultWorkspace
       {...workspace}
-      canAnnotate={
-        canWork &&
-        status !== null &&
-        (canSend(status) || canSendWhileBusy(status))
-      }
+      canAnnotate={canAnnotate}
+      canSendImageFeedback={canAct && isOwn && canAnnotate}
       canShare={productPresentation}
       followupProjectSlug={
         canWork && terminal ? workspace.handoff?.projectSlug : undefined

@@ -8,11 +8,12 @@ import { randomUUID } from "node:crypto";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import pino from "pino";
 
-import { PRODUCT_ARTIFACT_SCOPE } from "./artifact-publisher";
+import { PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE } from "./artifact-publisher";
 
 import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { generateToken } from "@/lib/tokens/secret";
 
 const log = pino({
@@ -55,7 +56,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       assignmentId,
     });
 
-    if (!assignment || assignment.epoch !== epoch) return false;
+    if (!assignment || assignment.epoch !== epoch) return null;
     const [owner] = await tx
       .select({
         projectId: scratchRuns.projectId,
@@ -72,7 +73,8 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       )
       .for("update", { of: scratchRuns });
 
-    if (!owner?.projectId) return false;
+    if (!owner?.projectId) return null;
+    const media = await readMediaQuestionVersion(tx, assignmentId) === "2";
 
     await tx
       .update(projectTokens)
@@ -94,18 +96,18 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       owner_user_id: owner.userId,
       prefix,
       token_hash: hash,
-      scopes: [PRODUCT_ARTIFACT_SCOPE],
+      scopes: media ? [PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE] : [PRODUCT_ARTIFACT_SCOPE],
       expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
     });
 
-    return true;
+    return { media };
   });
 
   if (!issued) return null;
   log.debug(
-    { runId, assignmentId, epoch, tokenId },
+    { runId, assignmentId, epoch, tokenId, media: issued.media },
     "Product artifact capability issued",
   );
 
-  return facade;
+  return issued.media ? { ...facade, env: { ...facade.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" } } : facade;
 }

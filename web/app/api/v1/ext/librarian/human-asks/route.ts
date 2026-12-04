@@ -6,7 +6,7 @@ import { invalidBody, librarianErrorResponse } from "@/lib/librarian/http";
 import { openPrivateQuestion } from "@/lib/librarian/questions";
 import {
   SCOPED_HUMAN_ASK_MAX_BYTES,
-  scopedHumanAskBodySchema,
+  privateHumanAskBodySchema,
 } from "@/lib/services/agent-question-contract";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 
@@ -27,7 +27,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           "UNAUTHORIZED",
           "A private conversation turn is required",
         );
-      const body = scopedHumanAskBodySchema.safeParse(
+      const body = privateHumanAskBodySchema.safeParse(
         await readBoundedJson(request, SCOPED_HUMAN_ASK_MAX_BYTES),
       );
 

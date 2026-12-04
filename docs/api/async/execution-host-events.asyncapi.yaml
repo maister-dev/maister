@@ -53,6 +53,8 @@ servers:
     protocol: http
     description: Default single-host loopback supervisor; no remote enrollment or relay is required.
 defaultContentType: application/json
+x-adr-237-designed-media: The existing runtime_object.available and runtime_object.state events will carry the verified generation for a media publication. Web will associate the matching seal with the fenced publication intent.
+
 channels:
   /runtime-events:
     bindings:
@@ -289,6 +291,10 @@ components:
                 `result.parentCommandId` / `error.details.parentCommandId`.
             stdoutSegment: { $ref: "#/components/schemas/StdoutSegmentMetadata" }
             workspaceWorkloadCommandId: { type: string, format: uuid }
+            mediaCaptureCommandId:
+              type: string
+              format: uuid
+              description: Identifies a workspace capture and must match its reserved runtime object ID.
           additionalProperties: true
           description: Open JSON only after a known eventType/payloadSchema validator and deterministic redactor accepts it.
       example:

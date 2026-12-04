@@ -1,3 +1,5 @@
+import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
+
 import { compareThreadReplies, compareThreadRoots } from "./order";
 
 // ADR-072 rework-payload composer. The serialization format is FROZEN in
@@ -16,6 +18,7 @@ export interface ComposeRootComment {
   side: "old" | "new" | null;
   line: number | null;
   lineContent: string | null;
+  imageAnchor?: ImageRevisionAnchor | null;
   authorLabel: string;
   body: string;
   createdAt: Date;
@@ -73,12 +76,14 @@ export function composeReworkPayload(
     for (const thread of orderedThreads) {
       const { root } = thread;
 
-      // Anchor fields are non-null on roots (DB CHECK); the fallbacks only
-      // keep the composer total over the structural row type.
-      blocks.push(
-        `### ${root.filePath ?? ""}:${root.line ?? 0} (${root.side ?? "new"})`,
-      );
-      blocks.push(quoteLineContent(root.lineContent ?? ""));
+      if (root.imageAnchor) {
+        const { attachmentId, generation, renditionSha256, region } = root.imageAnchor;
+        blocks.push(`### Image ${attachmentId} · generation ${generation}`);
+        blocks.push(`Rendition: sha256:${renditionSha256}; coordinates: ${JSON.stringify(region)}`);
+      } else {
+        blocks.push(`### ${root.filePath ?? ""}:${root.line ?? 0} (${root.side ?? "new"})`);
+        blocks.push(quoteLineContent(root.lineContent ?? ""));
+      }
       blocks.push(`**${root.authorLabel}:**`);
       blocks.push(root.body);
 

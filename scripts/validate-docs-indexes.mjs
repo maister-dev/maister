@@ -85,6 +85,10 @@ export const SPACES_GROUP = {
 
 const ANALYTICS_GROUPS = [
   {
+    ...COVERAGE_GROUPS["r3-files-media"],
+    traceabilityFile: basename(COVERAGE_GROUPS["r3-files-media"].matrixPath),
+  },
+  {
     ...COVERAGE_GROUPS["company-brain-specialists"],
     traceabilityFile: basename(COVERAGE_GROUPS["company-brain-specialists"].matrixPath),
   },

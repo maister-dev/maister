@@ -30,6 +30,15 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "r3-files-media": {
+    label: "R3 files and media",
+    planPath: ".ai-factory/plans/feature-r3-files-media-visual-review.md",
+    documents: ["media-questions.md", "media-publications.md", "media-review.md", "preview-environments.md"],
+    prefixes: ["MQ", "MP", "MRV", "PVE"],
+    matrixPath: "docs/system-analytics/r3-files-media-traceability.md",
+    implementationPhases: /^T(?:0[4-9]|[12]\d|3[0-5])$/,
+    testRoots: ["web", "supervisor", "mcp", "scripts"],
+  },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
     planPath: ".ai-factory/plans/oidc_provider_support_plan.md",
@@ -225,7 +234,7 @@ export function testIdPattern(prefixes) {
 // A test id mentioned in a header COMMENT is not a test — scan only the TITLES
 // of `describe` / `it` / `test`, which is what "resolves to a real test" means.
 const TEST_TITLE_RE =
-  /\b(?:describe|it|test)(?:\.(?!each\b)\w+)*(?:\.each\s*\(\s*\[[\s\S]*?\]\s*(?:as\s+const\s*)?\))?\s*\(\s*(["'`])((?:\\.|(?!\1)[\s\S])*?)\1/g;
+  /\b(?:describe|it|test)(?:\.(?!(?:each|for)\b)\w+)*(?:\.(?:each|for)\s*\(\s*\[[\s\S]*?\]\s*(?:as\s+const\s*)?\))?\s*\(\s*(["'`])((?:\\.|(?!\1)[\s\S])*?)\1/g;
 
 export function testIdsInSource(src, prefixes) {
   const found = new Set();

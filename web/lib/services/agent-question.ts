@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { HumanAskForm } from "./agent-question-contract";
+import type { MediaStructuredAsk } from "@/lib/structured-ask";
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
@@ -11,8 +12,11 @@ import pino from "pino";
 
 import {
   isStructuredAskForm,
+  isMediaStructuredAsk,
   storeHumanAskForm,
+  STRUCTURED_ASK_VERSION_UNAVAILABLE,
 } from "./agent-question-contract";
+import { assertMediaQuestionAssignment } from "./structured-ask-media";
 
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import {
@@ -77,7 +81,7 @@ export type CreateAgentQuestionInput = {
   sourceRunId: string;
   sourceAgentId: string;
   question: string;
-  schema: HumanAskForm;
+  schema: HumanAskForm | MediaStructuredAsk;
   reTriggerMode: AgentQuestionReTriggerMode;
 };
 
@@ -287,6 +291,11 @@ async function persistPendingQuestion(
     let operationalSource: Awaited<ReturnType<typeof captureAgentPauseSource>> =
       null;
 
+    const mediaQuestion = isMediaStructuredAsk(input.schema);
+    if (mediaQuestion && process.env.MAISTER_R3_TASK_FILE_QUESTIONS !== "1")
+      throw new MaisterError("PRECONDITION", "Structured Ask v2 is unavailable on this clarification owner", {
+        details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
+      });
     if (source.agentKind === "operational") {
       const session = await loadActiveRunSession(tx, source.id);
 
@@ -307,6 +316,12 @@ async function persistPendingQuestion(
           "operational human questions require the current owned prompt",
           { details: { reason: "operational_question_source_missing" } },
         );
+      if (isMediaStructuredAsk(input.schema))
+        await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session.runnerSnapshot);
+    }
+    if (mediaQuestion && !operationalSource) {
+      const session = await loadActiveRunSession(tx, source.id);
+      await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session?.runnerSnapshot ?? null);
     }
     await createHitlRequest(tx, {
       id: hitlRequestId,
@@ -322,7 +337,10 @@ async function persistPendingQuestion(
             kind: "agent_question",
             ...operationalSource,
           }
-        : storeHumanAskForm(input.schema),
+        : {
+            ...storeHumanAskForm(input.schema),
+            ...(mediaQuestion && { taskQuestionMediaAssignmentId: source.executionAssignmentId }),
+          },
       prompt: input.question,
     });
     if (operationalSource)
@@ -350,10 +368,10 @@ async function persistPendingQuestion(
         sourceRunId: input.sourceRunId,
         sourceAgentId: input.sourceAgentId,
         activationState: "pending_termination",
-        schemaVersion: isStructuredAskForm(input.schema)
+        schemaVersion: isMediaStructuredAsk(input.schema) || isStructuredAskForm(input.schema)
           ? input.schema.version
           : input.schema.schemaVersion,
-        fieldCount: isStructuredAskForm(input.schema)
+        fieldCount: isMediaStructuredAsk(input.schema) || isStructuredAskForm(input.schema)
           ? input.schema.sections.reduce(
               (count, section) => count + section.questions.length,
               0,

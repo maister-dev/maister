@@ -37,7 +37,9 @@ import {
   librarianInstructions,
 } from "./instructions";
 import { applyLibrarianPark } from "./park";
-import { privateAnswerContext } from "./questions";
+import { privateAnswerContext, privateQuestionFilesForTurn } from "./questions";
+import { assertConversationQuestionMedia, prepareConversationQuestionMedia } from "@/lib/services/conversation-question-media";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { admitLibrarianPrompt, librarianPromptOwners } from "./prompt-owner";
 import {
   librarianEnforcementProfile,
@@ -126,6 +128,8 @@ type PreparedStart = {
   deadlineAt: Date;
   startAttempt: number;
   hasUndeliveredAnswer: boolean;
+  mediaCardIds: string[];
+  mediaQuestionVersion: "2" | undefined;
 };
 
 type StartRefusal = { refused: true; reason: string };
@@ -640,6 +644,11 @@ async function prepareStart(
       deadlineAt,
       startAttempt: turn.startAttempts + 1,
       hasUndeliveredAnswer: answeredQuestions.hasUndeliveredAnswer,
+      mediaCardIds: answeredQuestions.mediaCardIds,
+      mediaQuestionVersion: turn.variant === "owner_message" &&
+        process.env.MAISTER_R3_LIBRARIAN_FILE_QUESTIONS === "1"
+        ? await readMediaQuestionVersion(tx, run.assignmentId, runner)
+        : undefined,
     };
   });
 }
@@ -670,6 +679,7 @@ function sessionPayload(
   prepared: PreparedStart,
   resumeSessionId: string | null,
 ): Omit<CreateSessionPayload, "executionWorkspaceId"> {
+  const facade = prepared.variant === "summary" ? null : librarianFacadeServer(prepared.tokenSecret!);
   return {
     stepId: LIBRARIAN_STEP_ID,
     sessionName: "default",
@@ -677,10 +687,12 @@ function sessionPayload(
     runner: runnerSupervisorInput({ snapshot: prepared.runner }),
     ...(resumeSessionId ? { resumeSessionId } : {}),
     adapterLaunch: mergeRunnerAdapterLaunch(prepared.runner),
-    mcpServers:
-      prepared.variant === "summary"
-        ? []
-        : [librarianFacadeServer(prepared.tokenSecret!)],
+    mcpServers: facade ? [{
+      ...facade,
+      ...(prepared.mediaQuestionVersion && {
+        env: { ...facade.env, MAISTER_SCOPED_ASK_VERSION: prepared.mediaQuestionVersion },
+      }),
+    }] : [],
     // D5: L3 — an admitted MCP call never becomes a permission request that
     // would need a HITL row; L1 (the profile) decides first.
     autoApprovePermissions: true,
@@ -931,16 +943,28 @@ export async function startLibrarianTurn(
     // Set BEFORE the call: a prompt call that fails may still have reached
     // the host, and cancelling an idle session is harmless.
     promptIssued = { sessionId: hostSessionId };
+    const mediaRecipient = {
+      client: bound, turnId,
+      authorize: (tx: Db) => privateQuestionFilesForTurn(
+        tx, prepared.ownerId, turnId, prepared.startAttempt, prepared.mediaCardIds,
+      ),
+    };
+    const resources = await prepareConversationQuestionMedia(db, mediaRecipient);
     const handle = await bound.prompt(
       hostSessionId,
-      { stepId: LIBRARIAN_STEP_ID, prompt },
       {
-        admitOwner: (tx) =>
-          admitLibrarianPrompt(tx, bound, hostSessionId, {
+        stepId: LIBRARIAN_STEP_ID, prompt,
+        ...(resources.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...resources] }),
+      },
+      {
+        admitOwner: async (tx) => {
+          if (prepared.mediaCardIds.length) await assertConversationQuestionMedia(tx, mediaRecipient, resources);
+          return admitLibrarianPrompt(tx, bound, hostSessionId, {
             turnId,
             variant: prepared.variant,
             startAttempt: prepared.startAttempt,
-          }),
+          });
+        },
       },
     );
 

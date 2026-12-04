@@ -61,6 +61,8 @@ export type HostCapabilities = {
   adapters: string[];
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
+  structuredAskMediaVersion?: 2;
+  structuredAskFileRunners?: string[];
   dataPlane?: {
     version: "execution-host-data-plane.v1";
     eventStream: boolean;

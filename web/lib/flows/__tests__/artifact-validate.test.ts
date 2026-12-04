@@ -729,3 +729,115 @@ it("R1-02 requires the Structured Ask engine floor and keeps result references o
     expect.objectContaining({ code: "form_schema_invalid", severity: "block" }),
   );
 });
+
+it("CT-MQ-01 validates media form packages at the media engine floor", () => {
+  const declaration = {
+    kind: "structured_ask",
+    version: 2,
+    sections: [
+      {
+        title: "Review",
+        questions: [
+          {
+            id: "accept",
+            type: "boolean",
+            label: "Accept?",
+            required: true,
+            contextRefs: [{ kind: "workspace_file", path: "README.md" }],
+            attachments: [
+              { kind: "run_attachment", attachmentId: "publication-1" },
+            ],
+          },
+          {
+            id: "correction",
+            type: "image",
+            label: "Paste a correction",
+            required: false,
+          },
+        ],
+      },
+    ],
+  };
+  const content = (floor: string, form: unknown, field: string | null = "correction") => [
+    file(
+      "flows/review/flow.yaml",
+      [
+        `compat: { engine_min: "${floor}" }`,
+        "nodes:",
+        "  - id: confirm",
+        "    type: form",
+        "    settings: { form_schema: ./schemas/ask.json }",
+        "    transitions: { success: consume }",
+        "  - id: consume",
+        "    type: ai_coding",
+        "    action: { prompt: Review the supplied file }",
+        ...(field === null ? [] : [`    input: { form_answers: [{ form: confirm, field: ${field}, as: LAYOUT }] }`]),
+        "    transitions: { success: done }",
+      ].join("\n"),
+    ),
+    file("schemas/ask.json", JSON.stringify(form)),
+  ];
+
+  expect(
+    validatePackageArtifactContent(content("3.17.0", declaration)),
+  ).toEqual([]);
+  for (const [field, problem] of [[null, /missing.*correction/i], ["accept", /non-file.*accept/i]] as const) {
+    expect(validatePackageArtifactContent(content("3.17.0", declaration, field))).toContainEqual(
+      expect.objectContaining({ code: "form_schema_invalid", severity: "block", message: expect.stringMatching(problem) }),
+    );
+  }
+  expect(
+    validatePackageArtifactContent(content("3.16.0", declaration)),
+  ).toContainEqual(
+    expect.objectContaining({ code: "form_schema_invalid", severity: "block" }),
+  );
+  expect(
+    validatePackageArtifactContent(
+      content("3.17.0", { ...declaration, version: 1 }),
+    ),
+  ).toContainEqual(
+    expect.objectContaining({ code: "form_schema_invalid", severity: "block" }),
+  );
+
+  const firstSection = declaration.sections[0]!;
+  const [decision, correction] = firstSection.questions;
+  expect(decision).toBeDefined();
+  expect(correction).toBeDefined();
+
+  for (const questions of [
+    [
+      {
+        ...decision,
+        contextRefs: [{ kind: "workspace_file", path: "../other" }],
+      },
+      correction,
+    ],
+    [
+      decision,
+      { ...correction, defaultValue: { attachmentId: "untouched-draft" } },
+    ],
+    [
+      decision,
+      {
+        ...correction,
+        contextRefs: Array.from({ length: 15 }, (_, index) => ({
+          kind: "task",
+          key: `SHOP-${index + 1}`,
+        })),
+      },
+    ],
+  ]) {
+    const incompatible = {
+      ...declaration,
+      sections: [{ ...firstSection, questions }],
+    };
+    expect(
+      validatePackageArtifactContent(content("3.17.0", incompatible)),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: "form_schema_invalid",
+        severity: "block",
+      }),
+    );
+  }
+});

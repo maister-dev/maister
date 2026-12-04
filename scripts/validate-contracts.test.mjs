@@ -4,6 +4,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import SwaggerParser from "@apidevtools/swagger-parser";
 import YAML from "yaml";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
@@ -59,6 +61,57 @@ test("rejects an AsyncAPI document that fails official meta-schema validation", 
 function readContract(file) {
   return YAML.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
 }
+
+test("attachment representations describe delimited data, private 404s, and busy verification", async () => {
+  const pathsByFile = [
+    [
+      "web.openapi.yaml",
+      [
+        "/api/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
+        "/api/librarian/cards/{cardId}/attachments/{attachmentId}/representations/{kind}",
+        "/api/space-discussions/{discussionId}/messages/{messageId}/question/attachments/{attachmentId}/representations/{kind}",
+      ],
+    ],
+    [
+      "external/operations.openapi.yaml",
+      [
+        "/api/v1/ext/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
+      ],
+    ],
+  ];
+  const ajv = new Ajv({ strict: false });
+  for (const [file, paths] of pathsByFile) {
+    const contract = await SwaggerParser.dereference(
+      fileURLToPath(new URL(`../docs/api/${file}`, import.meta.url)),
+    );
+    for (const path of paths) {
+      const { responses } = contract.paths[path].get;
+      const hidden = ajv.compile(
+        responses["404"].content["application/json"].schema,
+      );
+      assertValidExample(hidden, { message: "not found" });
+      assert.equal(hidden({ message: "not found", attachmentId: "hidden" }), false);
+      for (const [mediaType, data] of [
+        ["text/csv", "name,quantity\nwidget,2"],
+        ["text/tab-separated-values", "name\tquantity\nwidget\t2"],
+      ]) {
+        const representation = responses["200"].content[mediaType];
+        assert.ok(representation, `${path} must document ${mediaType}`);
+        assertValidExample(ajv.compile(representation.schema), data);
+      }
+      const unavailable = responses["503"];
+      assert.ok(unavailable, `${path} must document a busy verifier`);
+      assertValidExample(
+        ajv.compile(unavailable.content["application/json"].schema),
+        {
+          code: "EXECUTOR_UNAVAILABLE",
+          message: "runtime object response verification is busy; retry the read",
+          details: { reason: "command_in_progress" },
+        },
+      );
+    }
+  }
+});
 
 test("Product publication and task handoff examples obey their request discriminants", () => {
   const ajv = addFormats(new Ajv({ strict: false }));
@@ -276,6 +329,21 @@ function assertValidExample(validate, body) {
   assert.equal(validate(body), true, JSON.stringify(validate.errors));
 }
 
+// Translate OpenAPI 3.0's boolean flags to the numeric Draft 7 exclusive bounds.
+function draft7Schema(schema) {
+  return JSON.parse(JSON.stringify(schema), (_key, value) => {
+    if (value?.exclusiveMinimum === true) {
+      const { minimum, ...rest } = value;
+      return { ...rest, exclusiveMinimum: minimum };
+    }
+    if (value?.exclusiveMaximum === true) {
+      const { maximum, ...rest } = value;
+      return { ...rest, exclusiveMaximum: maximum };
+    }
+    return value;
+  });
+}
+
 test("qualification source failures preserve neutral model-start uncertainty in Web and external contracts", () => {
   const schemas = [];
 
@@ -416,10 +484,10 @@ test("catalog delivery and scoped ask examples satisfy their published operation
           Object.hasOwn(body, "example"),
           `${id}: missing JSON example`,
         );
-        const validate = ajv.compile({
+        const validate = ajv.compile(draft7Schema({
           ...body.schema,
           components: document.components,
-        });
+        }));
         assertValidExample(validate, body.example);
       }
     }
@@ -1504,5 +1572,37 @@ test("R1-02 Structured Ask declarations use the same public grammar on both HTTP
     assert.equal(validate({ ...input, version: 2 }), false);
     assert.equal(validate({ ...input, visibleWhen: true }), false);
     assert.equal(validate({ ...input, supervisorSessionId: "private" }), false);
+  }
+});
+
+test("CT-MQ-01 qualified question owners and Run transcript share the v2 media grammar", () => {
+  const input = {
+    kind: "structured_ask",
+    version: 2,
+    contextRefs: [{ kind: "workspace_file", path: "README.md" }],
+    sections: [{ title: "Review", questions: [
+      {
+        id: "approve", type: "boolean", label: "Ship?", required: true,
+        contextRefs: [{ kind: "hunk", path: "index.ts", startLine: 1, endLine: 5 }],
+        attachments: [{ kind: "run_attachment", attachmentId: "30d520b0-52f8-48de-9682-ae3f6ee56d88" }],
+      },
+      { id: "correction", type: "image", label: "Correction", required: false },
+    ] }],
+  };
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const ext = readContract("../docs/api/external/operations.openapi.yaml");
+  const grammar = (body) => body.content["application/json"].schema.properties.schema;
+  const owners = [
+    [web, web.components.schemas.TranscriptStructuredAsk.properties.schema],
+    [ext, grammar(ext.paths["/api/v1/ext/flow-node/human-asks"].post.requestBody)],
+    [ext, grammar(ext.paths["/api/v1/ext/scratch/human-asks"].post.requestBody)],
+  ];
+  for (const [document, schema] of owners) {
+    const ajv = new Ajv({ strict: false, validateFormats: false });
+    const validate = ajv.compile(draft7Schema({ ...schema, components: document.components }));
+    assertValidExample(validate, input);
+    const invalid = structuredClone(input);
+    invalid.sections[0].questions[0].attachments[0].path = "/private/file";
+    assert.equal(validate(invalid), false);
   }
 });

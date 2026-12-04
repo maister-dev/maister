@@ -6,6 +6,8 @@ import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import type {
   StructuredAsk,
   StructuredAskQuestion,
+  VersionedStructuredAsk,
+  VersionedStructuredAskQuestion,
 } from "@/lib/structured-ask";
 import type { TokenActor } from "@/lib/tokens/verify";
 
@@ -51,6 +53,7 @@ import {
   structuredAskDeclaration,
   structuredAskResponseSchema,
   structuredAskSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import {
   isUnavailableReferenceSource,
@@ -169,10 +172,12 @@ export async function authorizeRunStructuredAskSelections(
   const declaration = structuredAskDeclaration(schema);
 
   if (declaration === undefined) return selections;
-  const form = structuredAskSchema.parse(declaration);
+  const form = versionedStructuredAskPublicationSchema.parse(declaration);
   const { answers } = structuredAskResponseSchema.parse(response);
   const catalogs = form.sections
-    .flatMap(({ questions }) => questions)
+    .flatMap<StructuredAskQuestion>(({ questions }) => questions.filter(
+      (question): question is Lookup => question.type === "lookup",
+    ))
     .filter(
       (question): question is Lookup =>
         question.type === "lookup" &&
@@ -358,12 +363,12 @@ export async function readVisibleStructuredAskChoices(
   db: Db,
   reader: HumanAnswerAttribution,
   scope: LookupScope,
-  form: StructuredAsk,
+  form: VersionedStructuredAsk,
   answers: Record<string, unknown>,
 ): Promise<ReadonlyMap<string, readonly StructuredAskOption[]>> {
   const result = new Map<string, readonly StructuredAskOption[]>();
   const lookupIds = form.sections
-    .flatMap(({ questions }) => questions)
+    .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
     .filter(
       (question) =>
         question.type === "lookup" && question.source.kind === "server",
@@ -401,7 +406,7 @@ export async function projectStructuredAskAnswer(
   db: Db,
   reader: HumanAnswerAttribution,
   scope: LookupScope,
-  form: StructuredAsk,
+  form: VersionedStructuredAsk,
   rawResponse: unknown,
 ): Promise<{
   response: { answers: Record<string, unknown> };
@@ -436,14 +441,22 @@ export async function projectStructuredAskAnswer(
 }
 
 export async function projectStructuredAskDefaults(
+  db: Db, reader: HumanAnswerAttribution, scope: LookupScope,
+  source: StructuredAsk, definition?: StructuredAsk,
+): Promise<StructuredAsk>;
+export async function projectStructuredAskDefaults(
+  db: Db, reader: HumanAnswerAttribution, scope: LookupScope,
+  source: VersionedStructuredAsk, definition?: VersionedStructuredAsk,
+): Promise<VersionedStructuredAsk>;
+export async function projectStructuredAskDefaults(
   db: Db,
   reader: HumanAnswerAttribution,
   scope: LookupScope,
-  source: StructuredAsk,
+  source: VersionedStructuredAsk,
   definition = projectUnresolvedStructuredAsk(source),
-): Promise<StructuredAsk> {
+): Promise<VersionedStructuredAsk> {
   const suggestions = source.sections
-    .flatMap(({ questions }) => questions)
+    .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
     .filter(
       (question): question is Lookup =>
         question.type === "lookup" && question.source.kind === "server",
@@ -480,7 +493,7 @@ export async function projectStructuredAskDefaults(
   }
 
   return safeDefaults.size
-    ? {
+    ? ({
         ...definition,
         sections: definition.sections.map((section) => ({
           ...section,
@@ -490,7 +503,7 @@ export async function projectStructuredAskDefaults(
               : question,
           ),
         })),
-      }
+      } as VersionedStructuredAsk)
     : definition;
 }
 

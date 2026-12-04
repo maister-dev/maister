@@ -30,17 +30,18 @@ import {
   emitDomainEvent,
   runDomainEventScope,
 } from "@/lib/domain-events/outbox";
-import { hitlRequests, runs } from "@/lib/db/schema";
+import { hitlMediaUses, hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
+import { pinStructuredAskAuthorMedia } from "@/lib/services/structured-ask-media";
 import {
   assertRunRepositoryCatalogSource,
   captureRunWorktreeReference,
 } from "@/lib/runs/external-worktree";
 import {
   structuredAskDeclaration,
-  structuredAskPublicationSchema,
+  versionedStructuredAskPublicationSchema,
   structuredAskUsesRepositoryFiles,
 } from "@/lib/structured-ask";
 
@@ -65,7 +66,9 @@ export async function createHitlRequest(
   options: CreateHitlRequestOptions = {},
 ): Promise<void> {
   await assertHitlBudgetAdmission(tx, values.runId);
-  await tx.insert(hitlRequests).values(await bindQuestionWorktree(tx, values));
+  const { bound, uses } = await prepareStructuredQuestion(tx, values);
+  await tx.insert(hitlRequests).values(bound);
+  if (uses.length) await tx.insert(hitlMediaUses).values(uses);
   await anchorStructuredAsk(tx, values, options);
   await emitHitlDecisionOpened(tx, values, options);
 }
@@ -85,13 +88,15 @@ export async function createHitlRequestIfAbsent<
   options: CreateHitlRequestOptions = {},
 ): Promise<Record<string, unknown> | undefined> {
   await assertHitlBudgetAdmission(tx, values.runId);
+  const { bound, uses } = await prepareStructuredQuestion(tx, values);
   const [inserted] = (await tx
     .insert(hitlRequests)
-    .values(await bindQuestionWorktree(tx, values))
+    .values(bound)
     .onConflictDoNothing()
     .returning(returning)) as Array<Record<string, unknown>>;
 
   if (inserted) {
+    if (uses.length) await tx.insert(hitlMediaUses).values(uses);
     await anchorStructuredAsk(tx, values, options);
     await emitHitlDecisionOpened(tx, values, options);
   }
@@ -99,24 +104,36 @@ export async function createHitlRequestIfAbsent<
   return inserted;
 }
 
-async function bindQuestionWorktree(tx: Db, values: HitlInsertValues): Promise<HitlInsertValues> {
+async function prepareStructuredQuestion(
+  tx: Db,
+  values: HitlInsertValues,
+): Promise<{ bound: HitlInsertValues; uses: (typeof hitlMediaUses.$inferInsert)[] }> {
   const input = structuredAskDeclaration(values.schema);
+  if (input === undefined) return { bound: values, uses: [] };
+  const parsed = versionedStructuredAskPublicationSchema.safeParse(input);
 
-  if (input === undefined) return values;
-  const parsed = structuredAskPublicationSchema.safeParse(input);
   if (!parsed.success)
     throw new MaisterError("CONFIG", parsed.error.issues[0]?.message ?? "Invalid Structured Ask declaration");
   const form = parsed.data;
-
   if (structuredAskUsesRepositoryFiles(form))
     await assertRunRepositoryCatalogSource(tx, values.runId);
 
-  if (!form.contextRefs?.some(({ kind }) => kind === "file" || kind === "hunk"))
-    return values;
-  const referenceWorktree = await captureRunWorktreeReference(tx, values.runId);
+  const fieldRefs = form.version === 2
+    ? form.sections.flatMap((section) => section.questions.flatMap((question) => question.contextRefs ?? []))
+    : [];
+  const needsWorktree = [...(form.contextRefs ?? []), ...fieldRefs].some(
+    ({ kind }) => kind === "file" || kind === "hunk" || kind === "workspace_file",
+  );
+  const referenceWorktree = needsWorktree
+    ? await captureRunWorktreeReference(tx, values.runId)
+    : undefined;
+  const uses = form.version === 2
+    ? await pinStructuredAskAuthorMedia(tx, values.runId, values.id, form)
+    : [];
+  if (!needsWorktree) return { bound: values, uses };
   const envelope = values.schema === input ? { structuredAsk: form } : values.schema as object;
 
-  return { ...values, schema: { ...envelope, referenceWorktree } };
+  return { bound: { ...values, schema: { ...envelope, referenceWorktree } }, uses };
 }
 
 async function anchorStructuredAsk(

@@ -12,7 +12,7 @@ import {
   FormFieldControl,
   coerceFormFieldValue,
 } from "@/components/board/hitl-decision-controls";
-import { isStructuredAskForm } from "@/lib/services/agent-question-contract";
+import { isMediaStructuredAsk, isStructuredAskForm } from "@/lib/services/agent-question-contract";
 import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 
 type PrivateQuestion = NonNullable<LibrarianMessageDto["card"]>;
@@ -28,7 +28,7 @@ type LibrarianQuestionProps = {
 };
 
 export function LibrarianQuestion(props: LibrarianQuestionProps): ReactElement {
-  if (isStructuredAskForm(props.card.schema))
+  if (isStructuredAskForm(props.card.schema) || isMediaStructuredAsk(props.card.schema))
     return <StructuredPrivateQuestion {...props} />;
 
   return <LegacyLibrarianQuestion {...props} />;
@@ -43,7 +43,7 @@ function StructuredPrivateQuestion({
   const base = "/api/librarian/cards/" + encodeURIComponent(card.id);
   const lookup = useStructuredAskLookup(base + "/lookup");
 
-  if (!isStructuredAskForm(card.schema)) return null;
+  if (!isStructuredAskForm(card.schema) && !isMediaStructuredAsk(card.schema)) return null;
 
   return (
     <StructuredAskCard
@@ -62,7 +62,9 @@ function StructuredPrivateQuestion({
           : undefined
       }
       closed={card.state !== "open"}
+      awaitingDelivery={card.state === "accepted"}
       lookup={lookup}
+      questionMediaBase={base}
       requestKey={"librarian:" + card.id}
       schema={card.schema}
       submit={
@@ -104,7 +106,7 @@ function LegacyLibrarianQuestion({
   const state = card.state === "open" ? (receipt?.state ?? "open") : card.state;
   const shownAnswer = card.state === "open" ? receipt?.answer : card.answer;
   const idPrefix = "private-question-" + card.id;
-  const fields = isStructuredAskForm(card.schema) ? [] : card.schema.fields;
+  const fields = isStructuredAskForm(card.schema) || isMediaStructuredAsk(card.schema) ? [] : card.schema.fields;
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();

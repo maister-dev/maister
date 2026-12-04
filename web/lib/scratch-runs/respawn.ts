@@ -420,6 +420,7 @@ export async function respawnScratchSession(args: {
           ? await scratchQuestionFacade(
               db as unknown as ExecutionDb,
               execution.client,
+              rows.runnerSnapshot,
             )
           : null;
 

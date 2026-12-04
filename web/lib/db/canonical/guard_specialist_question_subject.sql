@@ -101,7 +101,13 @@ BEGIN
     OR NOT coalesce((subject->>'expectedRevision') ~ '^[1-9][0-9]{0,9}$',false)
     OR octet_length(NEW.schema::text)>131072 OR char_length(NEW.prompt) NOT BETWEEN 1 AND 10000
     OR NEW.prompt !~ '[^[:space:]]' OR NEW.activation_state<>'pending_termination' OR NEW.retrigger_mode<>'agent'
-    OR NEW.schema->'schemaVersion' IS DISTINCT FROM '1'::jsonb OR jsonb_typeof(NEW.schema->'fields') IS DISTINCT FROM 'array'
+    OR NOT (
+      (NOT (NEW.schema ? 'structuredAsk') AND NEW.schema->'schemaVersion'='1'::jsonb AND jsonb_typeof(NEW.schema->'fields')='array')
+      OR (NOT (NEW.schema ?| ARRAY['schemaVersion','fields'])
+        AND NEW.schema->'structuredAsk'->>'kind'='structured_ask'
+        AND NEW.schema->'structuredAsk'->'version' IN ('1'::jsonb,'2'::jsonb)
+        AND jsonb_typeof(NEW.schema->'structuredAsk'->'sections')='array')
+    )
     OR NEW.schema->>'kind' IS DISTINCT FROM 'agent_question' OR NOT (((NEW.schema ? 'agentPrompt') AND NOT (NEW.schema ? 'flowQuestion') AND NEW.schema->'agentPrompt'->'version'='1'::jsonb) OR ((NEW.schema ? 'flowQuestion') AND NOT (NEW.schema ? 'agentPrompt') AND NEW.schema->'flowQuestion'->'version'='1'::jsonb))
     OR NEW.response IS NOT NULL OR NEW.responded_at IS NOT NULL OR NEW.specialist_answer_input_revision IS NOT NULL OR NEW.specialist_answer IS NOT NULL) IS NOT FALSE THEN
     RAISE EXCEPTION 'Assignment question subject does not match its bounded native contract'
@@ -113,6 +119,7 @@ BEGIN
   IF (source_execution.id IS NULL OR assignment.id IS NULL OR original.assignment_id IS NULL
     OR NOT ((source_execution.run_kind='agent' AND source_execution.agent_kind='operational' AND NEW.schema ? 'agentPrompt') OR (source_execution.run_kind='flow' AND NEW.schema ? 'flowQuestion')) OR source_execution.status<>'Running'
     OR ROW(source_execution.project_id,source_execution.company_id) IS DISTINCT FROM ROW(assignment.project_id,assignment.company_id)
+    OR (NEW.schema->'structuredAsk'->'version' IS NOT DISTINCT FROM '2'::jsonb AND assignment.project_id IS NULL)
     OR assignment.status<>'active' OR assignment.input_revision<>NEW.specialist_input_revision
     OR subject->>'inputSha256' IS DISTINCT FROM original.digest
     OR subject->'contextRevision' IS DISTINCT FROM to_jsonb(assignment.context_revision)

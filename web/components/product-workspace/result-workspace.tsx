@@ -16,6 +16,7 @@ import { TaskHandoff, type HandoffContext } from "./task-handoff";
 import { TextareaField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
+import { RunMediaGallery } from "@/components/workbench/run-media-gallery";
 import {
   ARTIFACT_PREVIEW_MAX_BYTES,
   ARTIFACT_PREVIEW_TRUNCATED_HEADER,
@@ -366,7 +367,9 @@ export function ResultWorkspace({
   handoff,
   canShare = false,
   canAnnotate = false,
+  canSendImageFeedback = false,
   followupProjectSlug,
+  linkedMediaRunId,
 }: {
   children: ReactNode;
   links: readonly ProductArtifactLink[];
@@ -374,7 +377,9 @@ export function ResultWorkspace({
   handoff?: HandoffContext;
   canShare?: boolean;
   canAnnotate?: boolean;
+  canSendImageFeedback?: boolean;
   followupProjectSlug?: string;
+  linkedMediaRunId?: string;
 }): ReactElement {
   const t = useTranslations("productWorkspace");
   const [drafts, setDrafts] = useState<
@@ -430,6 +435,10 @@ export function ResultWorkspace({
 
   return (
     <div className="grid min-w-0 gap-3">
+      <RunMediaGallery key={runId} runId={runId} feedback={canSendImageFeedback ? { kind: "scratch", runId } : undefined} />
+      {linkedMediaRunId && linkedMediaRunId !== runId ? (
+        <RunMediaGallery key={linkedMediaRunId} runId={linkedMediaRunId} feedback={canSendImageFeedback ? { kind: "scratch", runId } : undefined} linked />
+      ) : null}
       {canShare || links.length || (handoff && (item || handoff.discussion)) ? (
         <div className="flex flex-wrap items-start gap-2">
           {canShare ? (

@@ -193,7 +193,11 @@ the metadata.
   \`criticality\`, and optional \`plan_review\` (engine_min >= 3.1.0):
   \`{ plan_document_artifact, plan_review_artifact, comments_var, answers_var,
   rework_transition, max_decision_reworks }\`.
-- **form**: \`form_schema\`, \`roles\`, \`criticality\`.
+- **form**: \`form_schema\`, \`roles\`, \`criticality\`,
+  \`form_attachment_bindings\` (Structured Ask v2, engine >= 3.17.0).
+  Bind each attachment placeholder to a predecessor's \`{ node, output }\`.
+  A downstream recipient can bind a file or image answer with
+  \`input.form_answers[]\` entries \`{ form, field, as }\`.
 - **cli / check**: \`command\`, \`timeoutMs\`, \`environmentPolicy\`,
   \`inputArtifacts\`, \`outputArtifacts\`, \`failureClass\`.
 

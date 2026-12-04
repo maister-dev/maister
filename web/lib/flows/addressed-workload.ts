@@ -3,6 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { WorkspaceGitCheckpointResult, WorkspaceInputObject } from "../../../runtime/workspace-prepare";
+import type { FormAnswerBinding } from "@/lib/config.schema";
 import type { AddressedGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import type { FlowDriverClaim } from "./graph/driver-claim";
 import type { StepResult } from "./types";
@@ -44,6 +45,7 @@ import {
   workspaceWorkloadCommandId,
 } from "@/lib/execution-host/workspace-workloads";
 import { assertWorkspaceRunAuthority } from "@/lib/execution-host/workspace-input-authority";
+import { assertPackageAnswerMedia, preparePackageAnswerMedia } from "@/lib/services/flow-question-media-delivery";
 
 const log = pino({
   name: "addressed-workload",
@@ -246,6 +248,7 @@ export async function runAddressedCliWorkload(
     runId: string;
     timeoutMs: number;
     templateValues?: Readonly<Record<string, unknown>>;
+    formAnswers?: Readonly<{ attemptId: string; bindings: readonly FormAnswerBinding[] }>;
     driver?: Readonly<{ claim: FlowDriverClaim; signal: AbortSignal }>;
   }>,
 ): Promise<StepResult> {
@@ -266,10 +269,21 @@ export async function runAddressedCliWorkload(
       "CONFLICT",
       "The addressed workload has no retained template context",
     );
+  const recipient = input.formAnswers && {
+    ...input.formAnswers,
+    runId,
+    client: await createExecutionHosts({ db }).forAssignment({ id: work.assignmentId }),
+  };
+  const answerFiles = recipient ? (await preparePackageAnswerMedia(db, recipient, driver?.signal))
+    .map(({ alias, objectId, sha256 }) => ({ alias, objectId, sha256 })) : [];
   const admitted = await reserveWorkspaceWorkload(db, {
     ...work,
     runId,
     templateContext,
+    answerFiles,
+    ...(recipient ? {
+      assertAnswerFiles: (tx: Db) => assertPackageAnswerMedia(tx, recipient, answerFiles.map(({ objectId }) => objectId)),
+    } : {}),
     ...(driver
       ? { assertDriver: (tx: Db) => assertFlowDriverClaim(tx, driver.claim) }
       : {}),

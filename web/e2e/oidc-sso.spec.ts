@@ -134,8 +134,8 @@ test.describe.serial("OIDC / Keycloak SSO end-to-end (E2E-OIDC-12)", () => {
 
       // /admin/users displays human-friendly provider chip & UserEditModal locks IdP-managed role + OIDC-only password
       await adminPage.goto(`${oidcWeb.url}/admin/users`);
-      const adminRow = adminPage.locator("tr", {
-        hasText: ADMIN_PERSONA.email,
+      const adminRow = adminPage.getByRole("row").filter({
+        has: adminPage.getByText(ADMIN_PERSONA.email, { exact: true }),
       });
 
       await expect(adminRow).toBeVisible();

@@ -3,6 +3,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import schemas from "../../runtime/knowledge-tool-input.schema.json";
+import specialistMediaSchema from "../../runtime/versioned-assignment-question-input.schema.json";
 import { NATIVE_KNOWLEDGE_TOOL_EFFECTS } from "../../runtime/knowledge-tool-effects";
 
 export type KnowledgeToolName = keyof typeof schemas;
@@ -78,6 +79,15 @@ const validators: Readonly<Record<string, z.ZodType>> = Object.fromEntries(
     z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]),
   ]),
 );
+const specialistMediaValidator = z.fromJSONSchema(
+  specialistMediaSchema as Parameters<typeof z.fromJSONSchema>[0],
+);
+
+export const specialistMediaToolSpec = {
+  ...KNOWLEDGE_TOOL_SPECS.assignment_question_ask,
+  inputSchema: specialistMediaSchema as Tool["inputSchema"],
+  description: "Request clarification for your current project specialist appointment using exact business and input revisions. Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the stable idempotencyKey.",
+};
 
 export function isKnowledgeTool(name: string): name is KnowledgeToolName {
   return Object.hasOwn(schemas, name);
@@ -86,8 +96,10 @@ export function isKnowledgeTool(name: string): name is KnowledgeToolName {
 export function parseKnowledgeToolArguments(
   name: KnowledgeToolName,
   input: Record<string, unknown>,
+  nativeAskOwner?: string,
 ): Record<string, unknown> | null {
-  const schema = schemas[name];
+  const specialist = name === "assignment_question_ask" && nativeAskOwner === "specialist";
+  const schema = specialist ? specialistMediaSchema : schemas[name];
 
   // JSON Schema composition must still honor closed outer arguments. The
   // runtime converter can preserve extra keys from an intersected branch.
@@ -99,7 +111,7 @@ export function parseKnowledgeToolArguments(
   )
     return null;
 
-  const parsed = validators[name].safeParse(input);
+  const parsed = (specialist ? specialistMediaValidator : validators[name]).safeParse(input);
 
   return parsed.success ? (parsed.data as Record<string, unknown>) : null;
 }

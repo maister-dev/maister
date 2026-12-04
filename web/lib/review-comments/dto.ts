@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ReviewComment } from "./service";
+import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
 
 // ADR-072 shared wire helpers for the review-comment route family
 // (collection + item routes): the OpenAPI ReviewComment DTO projection and
@@ -23,6 +24,7 @@ export interface ReviewCommentDto {
   side: "old" | "new" | null;
   line: number | null;
   lineContent: string | null;
+  imageAnchor?: ImageRevisionAnchor;
   body: string;
   status: "open" | "resolved";
   resolvedByUserId: string | null;
@@ -45,6 +47,7 @@ export function toCommentDto(row: ReviewComment): ReviewCommentDto {
     side: row.side,
     line: row.line,
     lineContent: row.lineContent,
+    ...(row.imageAnchor && { imageAnchor: row.imageAnchor }),
     body: row.body,
     status: row.status,
     resolvedByUserId: row.resolvedByUserId,

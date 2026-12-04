@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import path, { join } from "node:path";
 import { Readable, Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
@@ -626,12 +627,18 @@ class LifecycleAgent {
 
   async runPromptOutput(params, terminalBarrier, held) {
     if (invocationLog) {
+      const stagedImage = params.prompt.find((block) =>
+        block.type === "resource_link" && block.name === "correction.png" && block.uri.startsWith("file:"));
+      const stagedImageSha256 = stagedImage
+        ? createHash("sha256").update(await readFile(fileURLToPath(stagedImage.uri))).digest("hex")
+        : undefined;
       await appendFile(
         invocationLog,
         `${JSON.stringify({
           pid: process.pid,
           sessionId: params.sessionId,
           method: "session/prompt",
+          ...(stagedImageSha256 ? { stagedImageSha256 } : {}),
           requestSha256: createHash("sha256")
             .update(JSON.stringify(params))
             .digest("hex"),
@@ -669,6 +676,15 @@ class LifecycleAgent {
         params,
         JSON.parse(fixtureLine.slice("fixture-output:".length)),
       );
+      if (spec.expectedAnswerFile && (!spec.expectedAnswerFile.onResume || this.resumed)) {
+        const input = params.prompt.find((block) =>
+          block.type === "resource_link" && block.name === spec.expectedAnswerFile.alias);
+        if (!input?.uri.startsWith("file:"))
+          throw new acp.RequestError(-32603, "Expected a materialized form answer file");
+        const digest = createHash("sha256").update(await readFile(fileURLToPath(input.uri))).digest("hex");
+        if (digest !== spec.expectedAnswerFile.sha256)
+          throw new acp.RequestError(-32603, "Received a different form answer file");
+      }
       if (spec.unsupportedAcpNotification) await writeUnsupportedNotification();
       if (spec.contextFailure === "claude-input")
         throw acp.RequestError.internalError(

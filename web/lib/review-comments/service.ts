@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
 
 import { and, count, desc, eq, isNull } from "drizzle-orm";
 import pino from "pino";
@@ -15,8 +16,12 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { isHumanReviewGate } from "@/lib/flows/review-gate";
+import { assertImageFeedbackTarget } from "@/lib/media-review/image-feedback-target";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 
 export { compareThreadReplies, compareThreadRoots } from "./order";
 
@@ -59,6 +64,17 @@ export interface CreateReplyInput {
 type Db = NodePgDatabase<typeof schema>;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type ReviewGateRow = typeof hitlRequests.$inferSelect;
+
+async function authorizeThreadAnchor(
+  tx: Tx,
+  actor: ReviewCommentActor,
+  runId: string,
+  root: ReviewComment,
+): Promise<void> {
+  if (!root.imageAnchor) return;
+  await authorizeRunMediaReader(runId, actor.userId)(tx);
+  await assertImageFeedbackTarget(tx, runId, root.imageAnchor);
+}
 
 // Open-review-gate guard (allow-list, ADR-138): run exists, runs.status ∈
 // PENDING_HITL_RUN_STATUS, and an unclaimed kind=human hitl row whose stored
@@ -213,6 +229,61 @@ export async function createRoot(
   });
 }
 
+export async function createImageRoot(
+  db: Db,
+  actor: ReviewCommentActor,
+  run: Readonly<{ id: string; projectId: string }>,
+  input: Readonly<{ intentKey: string; body: string; anchor: ImageRevisionAnchor }>,
+) {
+  const digest = contentDigest({ body: input.body, anchor: input.anchor });
+  return db.transaction(async (tx) => {
+    await authorizeRunMediaReader(run.id, actor.userId)(tx);
+    if (!(await lockProjectWriteGrant(tx, run.projectId, actor.userId, ["answerHitl", "readRepoFiles"])))
+      throw new MaisterError("UNAUTHORIZED", "Visual review access changed");
+    await assertImageFeedbackTarget(tx, run.id, input.anchor);
+
+    const lookup = () => tx.select().from(reviewComments).where(and(
+      eq(reviewComments.runId, run.id),
+      eq(reviewComments.authorUserId, actor.userId),
+      eq(reviewComments.imageIntent, input.intentKey),
+    )).limit(1);
+    function replay(comment: ReviewComment) {
+      if (comment.imageRequestDigest !== digest)
+        throw new MaisterError("CONFLICT", "This visual feedback intent has different input");
+
+      return { comment, replayed: true };
+    }
+    const [previous] = await lookup();
+    if (previous) return replay(previous);
+
+    const gate = await requireOpenReviewGate(tx, run.id);
+    const [created] = await tx.insert(reviewComments).values({
+      runId: run.id,
+      hitlRequestId: gate.id,
+      nodeId: gate.stepId,
+      gateAttempt: await resolveGateAttempt(tx, run.id, gate),
+      authorUserId: actor.userId,
+      authorLabel: actor.label,
+      imagePublicationId: input.anchor.attachmentId,
+      imageAnchor: input.anchor,
+      imageIntent: input.intentKey,
+      imageRequestDigest: digest,
+      body: input.body,
+    }).onConflictDoNothing().returning();
+    if (!created) {
+      const [winner] = await lookup();
+      if (!winner) throw new MaisterError("CONFLICT", "Visual review changed while accepting feedback");
+
+      return replay(winner);
+    }
+    log.info({ runId: run.id, commentId: created.id, attachmentId: input.anchor.attachmentId,
+      generation: input.anchor.generation, gateId: gate.id, anchorKind: input.anchor.region.kind,
+    }, "image-review-comment-accepted");
+
+    return { comment: created, replayed: false };
+  });
+}
+
 export async function createReply(
   db: Db,
   actor: ReviewCommentActor,
@@ -237,6 +308,7 @@ export async function createReply(
         `parentId must resolve to a root comment of run ${runId}`,
       );
     }
+    await authorizeThreadAnchor(tx, actor, runId, parent);
 
     const gateAttempt = await resolveGateAttempt(tx, runId, gate);
 
@@ -293,6 +365,9 @@ export async function editBody(
         "only the comment author may edit it",
       );
     }
+    const root = row.parentId ? await loadRunComment(tx, runId, row.parentId) : row;
+    if (!root) return null;
+    await authorizeThreadAnchor(tx, actor, runId, root);
 
     const rows = await tx
       .update(reviewComments)
@@ -331,6 +406,7 @@ export async function setStatus(
         "status is root-only: replies carry no own status",
       );
     }
+    await authorizeThreadAnchor(tx, actor, runId, row);
 
     // Same-status set is an idempotent no-op: the first resolver wins and
     // retries never re-stamp resolution fields.

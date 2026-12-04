@@ -337,6 +337,12 @@ export function createLocalDirectTransport(
     getWorkspaceChangePreview(...args) {
       return call(wire.getWorkspaceChangePreview, ...args);
     },
+    getWorkspaceFileMedia(...args) {
+      return call(wire.getWorkspaceFileMedia, ...args);
+    },
+    captureWorkspaceAttachment(...args) {
+      return call(wire.captureWorkspaceAttachment, ...args);
+    },
     getWorkspaceReviewFingerprint(...args) {
       return call(wire.getWorkspaceReviewFingerprint, ...args);
     },
@@ -364,6 +370,9 @@ export function createLocalDirectTransport(
       const metadata = await call(wire.getRuntimeObject, objectId);
 
       return metadata ? toRuntimeObjectMetadata(metadata) : null;
+    },
+    async writeSharedMedia(input, signal) {
+      return call(wire.writeSharedMedia, input, signal);
     },
     async getRuntimeObjectContent(
       objectId,

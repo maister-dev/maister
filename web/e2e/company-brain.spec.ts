@@ -1240,6 +1240,18 @@ test("C5-C7 browser cursor recovery preserves Knowledge and Inbox selection", as
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
   ]);
 
+  await test.step("legacy record cursors preserve the numbered list search", async () => {
+    await page.goto("/knowledge?q=retained&limit=1&cursor=one&cursor=two");
+    const main = page.getByRole("main");
+
+    await expect(
+      main.getByRole("searchbox", { name: "Search knowledge" }),
+    ).toHaveValue("retained");
+    await expect(
+      main.getByText("This page link is no longer valid.", { exact: true }),
+    ).toBeHidden();
+  });
+
   const cases = [
     ["/knowledge/reviews?kind=knowledge", `cursor=${"a".repeat(2049)}`],
     ["/knowledge/reviews?view=history&kind=knowledge", "cursor=one&cursor=two"],

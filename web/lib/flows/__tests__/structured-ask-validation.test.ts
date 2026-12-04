@@ -101,6 +101,35 @@ it("R1-02 validates a scoped ask with the same Structured Ask declaration used a
   ).toEqual(declaration);
 });
 
+it("validates that only a declared downstream Flow node may consume form answer files", async () => {
+  const { validateGraphManifest } = await import("@/lib/config");
+  const { flowYamlV1Schema } = await import("@/lib/config.schema");
+  const declarationFor = (type: "ai_coding" | "human", engine: string, source: string) =>
+    flowYamlV1Schema.parse({
+      schemaVersion: 1, name: "form-media",
+      compat: { engine_min: engine },
+      nodes: [{
+        id: "intake", type: "form", settings: { form_schema: "./question.json" },
+        transitions: { success: "consumer" },
+      }, {
+        id: "consumer", type,
+        action: type === "ai_coding" ? { prompt: "Inspect the supplied correction" } : {},
+        input: { form_answers: [{ form: source, field: "correction", as: "LAYOUT" }] },
+        transitions: { success: "done" },
+      }],
+    });
+  for (const [type, engine, source, refusal] of [
+    ["ai_coding", "3.16.0", "intake", /compat.engine_min/],
+    ["human", "3.17.0", "intake", /unsupported.*consumer/i],
+    ["ai_coding", "3.17.0", "missing", /predecessor form/],
+  ] as const) {
+    const manifest = declarationFor(type, engine, source);
+    expect(() => validateGraphManifest(manifest, manifest.nodes ?? [], "flow.yaml")).toThrow(refusal);
+  }
+  const manifest = declarationFor("ai_coding", "3.17.0", "intake");
+  expect(() => validateGraphManifest(manifest, manifest.nodes ?? [], "flow.yaml")).not.toThrow();
+});
+
 it("refuses an oversized multibyte Space declaration while retaining its ordinary reply", async () => {
   const { parseSpaceAskReply } =
     await import("@/lib/spaces/structured-ask-contract");
@@ -140,4 +169,49 @@ it("refuses an oversized multibyte Space declaration while retaining its ordinar
     text: "Here are the options.",
     question: null,
   });
+});
+
+it("CT-MQ-01 preserves the combined decision and exact v2 attachment reference at the answer boundary", () => {
+  const form = {
+    kind: "structured_ask",
+    version: 2,
+    sections: [
+      {
+        title: "Review",
+        questions: [
+          { id: "approve", type: "boolean", label: "Ship?", required: true },
+          {
+            id: "correction",
+            type: "image",
+            label: "Correction",
+            required: false,
+          },
+        ],
+      },
+    ],
+  };
+  const approval = { answers: { approve: false } };
+  const corrected = {
+    answers: { approve: false, correction: { attachmentId: "sealed-1" } },
+  };
+
+  expect(validateHitlResponse(approval, form)).toEqual({ ok: true });
+  expect(validateHitlResponse(corrected, form)).toEqual({ ok: true });
+  expect(canonicalStructuredAskResponse(form, corrected)).toEqual(corrected);
+
+  for (const correction of [
+    null,
+    "sealed-1",
+    { attachmentId: "sealed-1", bytes: "payload" },
+    { attachmentId: "" },
+  ]) {
+    expect(
+      validateHitlResponse(
+        {
+          answers: { ...approval.answers, correction },
+        },
+        form,
+      ),
+    ).toMatchObject({ ok: false });
+  }
 });

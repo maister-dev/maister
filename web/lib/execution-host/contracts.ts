@@ -3,6 +3,7 @@ import type {
   McpPreparationRequest,
 } from "../../../runtime/mcp-distribution";
 import type { CommandReceiptV2 } from "../../../runtime/command-evidence";
+import type { SharedMediaReceipt, SharedMediaWrite } from "../../../runtime/s3-media-store";
 import type {
   WorkspacePublicationRequest,
   WorkspacePublicationSnapshot,
@@ -11,7 +12,7 @@ import type {
   WaitHeadObservation,
   WaitHeadObservationRequest,
 } from "../../../runtime/wait-head";
-import type { WorkspaceChangePreview, WorkspaceChangeQuery } from "../../../runtime/workspace-change-preview";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../../runtime/workspace-change-preview";
 import type {
   CreateSessionInput,
   CreateSessionResult,
@@ -78,6 +79,8 @@ export type ExecutionHostDataPlaneCapabilities = {
   eventStream: boolean;
   asyncPrompt: boolean;
   runtimeObjects: boolean;
+  structuredAskMediaVersion?: 2;
+  structuredAskFileRunners?: string[];
   limits: {
     maxEventBytes: 1_048_576;
     maxObjectBytes: 26_214_400;
@@ -349,6 +352,11 @@ export interface ExecutionHostTransport {
     handle: string,
     query: WorkspaceChangeQuery,
   ): Promise<WorkspaceChangePreview>;
+  getWorkspaceFileMedia?(handle: string, query: WorkspaceFileMediaQuery, signal?: AbortSignal): Promise<Uint8Array>;
+  captureWorkspaceAttachment?(
+    handle: string,
+    input: WorkspaceAttachmentCapture,
+  ): Promise<WorkspaceAttachmentSeal>;
   getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationTarget>;
   getWorkspacePullRequest?(handle: string, input: WorkspacePullRequestQuery): Promise<WorkspacePullRequestStatus>;
   observeWorkspaceRevision?(repositoryId: string, ref: string): Promise<string>;
@@ -360,6 +368,7 @@ export interface ExecutionHostTransport {
   ): Promise<CommandRetirementAck>;
   getWorkspace(executionWorkspaceId: string): Promise<WorkspaceRecord | null>;
   getRuntimeObject(objectId: string): Promise<RuntimeObjectMetadata | null>;
+  writeSharedMedia?(input: SharedMediaWrite, signal?: AbortSignal): Promise<SharedMediaReceipt>;
   getRuntimeObjectContent(
     objectId: string,
     opts?: { range?: { start: number; end?: number }; signal?: AbortSignal },

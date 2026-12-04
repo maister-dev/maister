@@ -12,6 +12,7 @@ import pino from "pino";
 import { and, eq, sql } from "drizzle-orm";
 
 import { assertAgentQuestionResponse } from "./agent-question-response";
+import { claimStructuredAskMedia } from "./hitl-media-claim";
 import {
   assertPersonalHumanAnswerAllowed,
   authorizePersonalHumanAnswerSource,
@@ -101,7 +102,7 @@ async function assertLatestAttempt(
       { details: { reason: "node_question_closed" } },
     );
 }
-function assertQuestionOwner(
+export function assertFlowNodeQuestionOwner(
   attempt: NodeAttempt,
   question: HitlRequest,
 ): void {
@@ -212,7 +213,7 @@ export async function answerFlowNodeQuestion(
       return { receipt: nodeQuestionReceipt(question), status };
     }
     assertPersonalHumanAnswerAllowed(attribution);
-    assertQuestionOwner(attempt, question);
+    assertFlowNodeQuestionOwner(attempt, question);
     if (
       attempt.status !== "NeedsInput" ||
       question.activationState !== "active"
@@ -248,6 +249,7 @@ export async function answerFlowNodeQuestion(
         "CONFLICT",
         "This question's human assignment is closed or claimed by another responder",
       );
+    await claimStructuredAskMedia(tx, question, attribution, canonical);
     const [updated] = await tx
       .update(hitlRequests)
       .set({
@@ -375,7 +377,7 @@ export async function authorizeFlowNodeAnswerResume(
       { details: { reason: "node_question_resume_conflict" } },
     );
   await assertLatestAttempt(tx, attempt);
-  assertQuestionOwner(attempt, question);
+  assertFlowNodeQuestionOwner(attempt, question);
   await authorizeResponder(tx, run.projectId, question.flowAnswerUserId);
   const proof =
     await tx.execute(sql`SELECT checkpoint.id FROM execution_commands checkpoint
@@ -434,7 +436,7 @@ export async function currentFlowNodeAnswer(
       "Answer delivery no longer owns the live execution",
     );
   await assertLatestAttempt(tx, attempt);
-  assertQuestionOwner(attempt, question);
+  assertFlowNodeQuestionOwner(attempt, question);
   await authorizeResponder(tx, run.projectId, question.flowAnswerUserId);
 
   return { question, attempt };

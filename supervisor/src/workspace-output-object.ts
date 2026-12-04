@@ -4,7 +4,7 @@ import type {
 } from "../../runtime/workspace-prepare";
 import type { HostState } from "./host-state";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
-import type { RuntimeObjectRegistry } from "./runtime-objects";
+import type { RuntimeObjectPublicMetadata, RuntimeObjectRegistry } from "./runtime-objects";
 
 import { createHash, randomUUID } from "node:crypto";
 
@@ -45,10 +45,28 @@ export async function sealWorkspaceOutput(
   }>,
 ): Promise<WorkspaceInputObject> {
   const objectId = randomUUID();
+  const metadata = await sealWorkspaceOutputBytes(services.objects, owner, { ...output, objectId });
+  const event = services.events.runtimeObjectInput({ ...owner, metadata });
+  services.state.appendRuntimeEvent({
+    ...event,
+    draft: {
+      ...event.draft,
+      payload: { ...event.draft.payload, ...output.source },
+    },
+  });
+
+  return { objectId, sha256: metadata.sha256 };
+}
+
+export async function sealWorkspaceOutputBytes(
+  objects: RuntimeObjectRegistry,
+  owner: Pick<WorkspaceAssignmentOwner, "runId" | "assignmentId" | "assignmentEpoch">,
+  output: Readonly<{ objectId: string; logicalName: string; mimeType: string; bytes: Buffer }>,
+): Promise<RuntimeObjectPublicMetadata & { sha256: string; sizeBytes: number }> {
+  const { objectId, bytes, logicalName, mimeType } = output;
   const generation = 1;
-  const { bytes, logicalName, mimeType } = output;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  await services.objects.reserve({
+  await objects.reserve({
     ...owner,
     payload: {
       objectId,
@@ -61,7 +79,7 @@ export async function sealWorkspaceOutput(
       sha256,
     },
   });
-  const metadata = await services.objects.upload({
+  const sealed = await objects.upload({
     objectId,
     assignmentId: owner.assignmentId,
     assignmentEpoch: owner.assignmentEpoch,
@@ -72,14 +90,6 @@ export async function sealWorkspaceOutput(
       yield bytes;
     })(),
   });
-  const event = services.events.runtimeObjectInput({ ...owner, metadata });
-  services.state.appendRuntimeEvent({
-    ...event,
-    draft: {
-      ...event.draft,
-      payload: { ...event.draft.payload, ...output.source },
-    },
-  });
 
-  return { objectId, sha256 };
+  return { ...sealed, sha256, sizeBytes: bytes.byteLength };
 }

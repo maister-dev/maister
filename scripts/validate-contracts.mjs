@@ -792,13 +792,33 @@ export async function validateAsyncApi(file, { log = true } = {}) {
   if (log) console.log(`validate-contracts: ${basename(file)} ok`);
 }
 
+// OpenAPI 3.0 expresses exclusivity with a boolean, while Ajv uses the
+// exclusive bound itself as the JSON Schema keyword value.
+function companyExampleSchema(_key, value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return value;
+
+  const schema = { ...value };
+  for (const [keyword, bound] of [
+    ["exclusiveMinimum", "minimum"],
+    ["exclusiveMaximum", "maximum"],
+  ]) {
+    if (typeof schema[keyword] !== "boolean" || typeof schema[bound] !== "number")
+      continue;
+    if (schema[keyword]) schema[keyword] = schema[bound];
+    else delete schema[keyword];
+  }
+  return schema;
+}
+
 function validateCompanyBrainExamples() {
   const surfaces = {
     web: readYaml("docs/api/web.openapi.yaml"),
     external: readYaml("docs/api/external/operations.openapi.yaml"),
   };
   const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
-  for (const [name, document] of Object.entries(surfaces)) ajv.addSchema(document, name);
+  for (const [name, document] of Object.entries(surfaces))
+    ajv.addSchema(JSON.parse(JSON.stringify(document), companyExampleSchema), name);
   for (const [name, schema] of Object.entries(surfaces.external.components.schemas)) {
     if (name.startsWith("CB") && !isDeepStrictEqual(schema, surfaces.web.components.schemas[name])) {
       throw new Error(`${name}: web/external schema parity failed`);

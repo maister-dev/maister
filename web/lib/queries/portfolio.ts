@@ -64,6 +64,7 @@ import {
   isInboxVisibleHitlRow,
   mapRowsToHitlItems,
   visibleFlowNodeQuestion,
+  visibleScratchQuestion,
 } from "@/lib/queries/hitl";
 import {
   resolveNodeInterruptMatrices,
@@ -1377,6 +1378,7 @@ export async function getCrossProjectHitlInbox(
           .where(inArray(projects.id, visibleIds));
 
   const projectIds = visibleProjects.map((p) => p.id);
+  const recipient = scope.recipient ?? { kind: "user" as const, userId };
   const companyIds =
     scope.companyIds ??
     (scope.projectIds === undefined
@@ -1471,6 +1473,7 @@ export async function getCrossProjectHitlInbox(
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         runIdVisibleToViewerSql(runs.id, userId),
+        visibleScratchQuestion(recipient),
         scope.flowQuestionState === "awaiting_answer"
           ? isNull(hitlRequests.flowAnswerAcceptedAt)
           : undefined,
@@ -1492,7 +1495,6 @@ export async function getCrossProjectHitlInbox(
     )
     .orderBy(asc(hitlRequests.createdAt));
 
-  const recipient = scope.recipient ?? { kind: "user" as const, userId };
   const nativeIds = rows
     .filter((row) => row.nativeKnowledge)
     .map((row) => row.runId);

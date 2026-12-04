@@ -259,6 +259,9 @@ async function registerExecutionHost(
       protocolVersion: health.identity.protocolVersion,
       supervisorVersion: health.version,
       adapters: [],
+      ...(dataPlane?.structuredAskMediaVersion === 2 && dataPlane.structuredAskFileRunners?.length
+        ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: dataPlane.structuredAskFileRunners }
+        : {}),
       ...(selected && dataPlane?.workspaceProtocol
         ? {
           workspaceProtocol: dataPlane.workspaceProtocol,

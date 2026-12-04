@@ -12,7 +12,8 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { storeHumanAskForm } from "./agent-question-contract";
+import { isMediaStructuredAsk, storeHumanAskForm } from "./agent-question-contract";
+import { assertMediaQuestionAssignment } from "./structured-ask-media";
 
 import { flowQuestionTokenPrefix } from "@/lib/agents/tokens";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
@@ -23,6 +24,7 @@ import {
   projectTokens,
   runs,
   runSessionIncarnations,
+  runSessions,
 } from "@/lib/db/schema";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -361,6 +363,13 @@ function writeFlowNodeQuestion(
         incarnationId: source.flowQuestion.incarnationId,
       };
 
+    if (isMediaStructuredAsk(body.schema)) {
+      const [session] = await tx.select({ runner: runSessions.runnerSnapshot })
+        .from(runSessions)
+        .innerJoin(runSessionIncarnations, eq(runSessionIncarnations.runSessionId, runSessions.id))
+        .where(eq(runSessionIncarnations.id, source.flowQuestion.incarnationId));
+      await assertMediaQuestionAssignment(tx, run.executionAssignmentId, session?.runner ?? null);
+    }
     signal?.throwIfAborted();
     const questionId = randomUUID();
 

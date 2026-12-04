@@ -9,6 +9,7 @@ import { useTranslations } from "next-intl";
 import { z } from "zod";
 
 import { MarkdownRichView } from "@/components/workbench/markdown-rich-view";
+import { MediaRepresentationView } from "@/components/workbench/media-representation-view";
 import {
   ARTIFACT_PREVIEW_MAX_BYTES,
   ARTIFACT_PREVIEW_TRUNCATED_HEADER,
@@ -97,6 +98,49 @@ async function readPreview(url: string, signal: AbortSignal): Promise<Preview> {
 }
 
 export function ResultPayload({
+  item,
+  runId,
+}: {
+  item: ArtifactPreviewItem;
+  runId: string;
+}): ReactElement {
+  const t = useTranslations("structuredAsk");
+  const [mediaType, setMediaType] = useState<string | null | undefined>();
+  const generic = item.format === "generic" && item.artifactKind !== "mutation_report";
+  const artifact = `/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(item.artifactId)}`;
+  const source = `${artifact}/representation`;
+  useEffect(() => {
+    if (!generic) return;
+    const controller = new AbortController();
+    void fetch(source, { method: "HEAD", cache: "no-store", signal: controller.signal })
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        if (response.status === 415) setMediaType("application/octet-stream");
+        else setMediaType(response.ok ? response.headers.get("content-type") : null);
+      })
+      .catch(() => { if (!controller.signal.aborted) setMediaType(null); });
+
+    return () => controller.abort();
+  }, [generic, source]);
+  if (generic && mediaType === undefined) return <p className="text-sm text-mute" role="status">{t("mediaLoading")}</p>;
+  if (generic && mediaType)
+    return (
+      <div className="grid min-w-0 gap-2">
+        {mediaType === "application/octet-stream" ? (
+          <p className="text-sm text-mute">{t("unavailable")}</p>
+        ) : (
+          <MediaRepresentationView src={source} mediaType={mediaType} label={item.label} />
+        )}
+        <a className="justify-self-start text-sm text-accent underline" href={`${artifact}/payload`}>
+          {t("downloadMedia")}
+        </a>
+      </div>
+    );
+
+  return <TextResultPayload item={item} runId={runId} />;
+}
+
+function TextResultPayload({
   item,
   runId,
 }: {

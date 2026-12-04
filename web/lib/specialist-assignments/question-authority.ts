@@ -9,7 +9,7 @@ import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { assignmentQuestionSnapshotSchema } from "./question-types";
+import { assignmentQuestionAnswerSchema, assignmentQuestionSnapshotSchema } from "./question-types";
 import {
   readAuthorizedAssignmentInput,
   readSpecialistAssignmentContextInTransaction,
@@ -26,6 +26,53 @@ import { resolveKnowledgeRunIdentity } from "@/lib/brain/knowledge-run-identity"
 import { contentDigest } from "@/lib/evaluations/digest";
 import { knowledgeOwner } from "@/lib/brain/knowledge-access";
 import { MaisterError } from "@/lib/errors";
+
+/** Verify that the native answer still names the current project appointment and exact retained input. */
+export async function assertSpecialistQuestionMediaInput(
+  tx: SqlTransaction,
+  question: HitlRequest,
+  projectId: string,
+  nodeAttemptId: string | null,
+) {
+  const subject = decodeAssignmentQuestionSubject(question.schema);
+  const answer = assignmentQuestionAnswerSchema.safeParse(question.specialistAnswer);
+  const responderId = question.answerAttribution?.ownerUserId;
+  const response = question.response;
+  const canonicalResponse = response && typeof response === "object"
+    ? Object.fromEntries(Object.entries(response).filter(([key]) => key !== "_agentResume" && key !== "_audit"))
+    : null;
+  if (!answer.success || !responderId ||
+      answer.data.actor.id !== responderId || answer.data.questionId !== question.id ||
+      answer.data.sourceRunId !== question.runId || question.specialistAssignmentId !== subject.assignmentId ||
+      answer.data.assignmentId !== subject.assignmentId ||
+      answer.data.sourceInputRevision !== subject.inputRevision ||
+      question.specialistInputRevision !== subject.inputRevision ||
+      question.specialistAnswerInputRevision !== answer.data.answeredInputRevision ||
+      !canonicalResponse || contentDigest(canonicalResponse) !== answer.data.responseSha256)
+    throw assignmentMediaUnavailable();
+  const current = await tx.execute(sql`
+    SELECT assignment.id FROM specialist_assignments assignment
+    JOIN specialist_input_revisions input ON input.assignment_id=assignment.id AND input.revision=assignment.input_revision
+    WHERE assignment.id=${subject.assignmentId} AND assignment.project_id=${projectId}
+      AND assignment.status='active' AND input.revision=${answer.data.answeredInputRevision}
+      AND input.digest=${answer.data.inputSha256}
+      AND specialist_run_has_input(${question.runId}, assignment.id, input.revision, input.digest)
+    FOR SHARE OF assignment, input
+  `);
+  if (current.rows.length !== 1) throw assignmentMediaUnavailable();
+  const input = await readAuthorizedAssignmentInput(
+    tx, { kind: "execution", runId: question.runId, nodeAttemptId },
+    subject.assignmentId, answer.data.answeredInputRevision,
+  );
+  if (input.digest !== answer.data.inputSha256) throw assignmentMediaUnavailable();
+  return answer.data;
+}
+
+function assignmentMediaUnavailable(): MaisterError {
+  return new MaisterError("PRECONDITION", "The assignment's answer file no longer belongs to its current input", {
+    details: { reason: "answer_media_delivery_unavailable" },
+  });
+}
 
 /** Decode retained native metadata without treating caller form fields as server authority. */
 export function decodeAssignmentQuestionSubject(

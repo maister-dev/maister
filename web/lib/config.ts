@@ -33,10 +33,12 @@ import {
   type NodeMcpsConfig,
 } from "@/lib/config.schema";
 import {
+  MEDIA_STRUCTURED_ASK_ENGINE_MIN,
   STRUCTURED_ASK_ENGINE_MIN,
   structuredAskDeclaration,
-  structuredAskPublicationSchema,
+  versionedStructuredAskPublicationSchema,
   type StructuredAsk,
+  type MediaStructuredAsk,
 } from "@/lib/structured-ask";
 import { MaisterError } from "@/lib/errors";
 import { FLOW_NATIVE_CONTRACT_ENGINE_MIN } from "@/lib/run-results/flow-native-contract";
@@ -1225,6 +1227,42 @@ function firstOrchestratorWithIncompleteBudget(nodes: NodeDef[]): {
 // Cross-reference + cycle + engine validation for a graph (`nodes[]`) manifest
 // (ADR-026). zod has already validated node/gate shape; this enforces the
 // graph-level invariants that zod cannot express.
+function validateFormAnswerConsumers(nodes: NodeDef[], engineMin: string, flowYamlPath: string) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  function reaches(start: NodeDef, target: string): boolean {
+    const seen = new Set([start.id]);
+    const pending = [start];
+    for (const node of pending) {
+      for (const edge of Object.values(node.transitions ?? {})) {
+        const id = transitionNodeId(edge);
+        if (id === target) return true;
+        const next = id && byId.get(id);
+        if (next && !seen.has(next.id)) {
+          seen.add(next.id);
+          pending.push(next);
+        }
+      }
+    }
+    return false;
+  }
+
+  for (const node of nodes) {
+    const bindings = node.input?.form_answers;
+    if (!bindings) continue;
+    if (!semverGte(engineMin, MEDIA_STRUCTURED_ASK_ENGINE_MIN))
+      throw new MaisterError("CONFIG", `input.form_answers requires compat.engine_min >= ${MEDIA_STRUCTURED_ASK_ENGINE_MIN} in ${flowYamlPath}`);
+    if (!["ai_coding", "orchestrator", "judge", "cli", "check"].includes(node.type))
+      throw new MaisterError("CONFIG", `Unsupported form answer consumer "${node.id}" in ${flowYamlPath}`);
+    if (new Set(bindings.map((binding) => binding.as)).size !== bindings.length)
+      throw new MaisterError("CONFIG", `Duplicate form answer aliases on "${node.id}" in ${flowYamlPath}`);
+    for (const binding of bindings) {
+      const form = byId.get(binding.form);
+      if (form?.type !== "form" || !reaches(form, node.id))
+        throw new MaisterError("CONFIG", `Form answer binding "${binding.as}" requires a predecessor form in ${flowYamlPath}`);
+    }
+  }
+}
+
 export function validateGraphManifest(
   manifest: FlowYamlV1,
   nodes: NodeDef[],
@@ -1245,6 +1283,7 @@ export function validateGraphManifest(
   }
 
   const engineMin = manifest.compat?.engine_min ?? "";
+  validateFormAnswerConsumers(nodes, engineMin, flowYamlPath);
 
   if (
     usesAutonomousCompletionSyntax(manifest) &&
@@ -2349,7 +2388,7 @@ export async function readHitlFormSchemaDoc(
   flowInstallPath: string,
   relPath: string,
   engineMin: string | undefined,
-): Promise<FormSchema | StructuredAsk> {
+): Promise<FormSchema | StructuredAsk | MediaStructuredAsk> {
   const { data, resolvedPath } = await readFlowSchemaDocument(
     flowInstallPath,
     relPath,
@@ -2358,15 +2397,18 @@ export async function readHitlFormSchemaDoc(
   if (structuredAskDeclaration(data) === undefined) {
     return parseFormSchemaDoc(data, `invalid form_schema (${resolvedPath})`);
   }
-  if (!semverGte(engineMin ?? "", STRUCTURED_ASK_ENGINE_MIN))
-    throw new MaisterError(
-      "CONFIG",
-      `Structured Ask requires compat.engine_min >= ${STRUCTURED_ASK_ENGINE_MIN}`,
-    );
-  const parsed = structuredAskPublicationSchema.safeParse(data);
+  const parsed = versionedStructuredAskPublicationSchema.safeParse(data);
 
   if (!parsed.success)
     throw new MaisterError("CONFIG", "Invalid Structured Ask form document");
+  const requiredEngine = parsed.data.version === 2
+    ? MEDIA_STRUCTURED_ASK_ENGINE_MIN
+    : STRUCTURED_ASK_ENGINE_MIN;
+  if (!semverGte(engineMin ?? "", requiredEngine))
+    throw new MaisterError(
+      "CONFIG",
+      `Structured Ask requires compat.engine_min >= ${requiredEngine}`,
+    );
 
   return parsed.data;
 }

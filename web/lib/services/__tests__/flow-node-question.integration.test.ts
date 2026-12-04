@@ -1,6 +1,6 @@
 import type { Db } from "@/lib/execution-host/db";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { sql, eq, and } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -21,6 +21,9 @@ import {
   assignments,
   projectTokens,
   executionEvents,
+  executionRuntimeObjects,
+  hitlMediaUses,
+  mediaPublications,
   executionCommands,
   runSessionIncarnations,
 } from "@/lib/db/schema";
@@ -53,7 +56,6 @@ import { markHostReadiness, retireHost } from "@/lib/execution-host/hosts";
 import { executionHosts as registeredHosts } from "@/lib/db/schema";
 import { runPass2 } from "@/lib/runs/keepalive-sweeper";
 import {
-  seedLocalHost,
   seedProject,
   seedRun,
   seedWorkspace,
@@ -76,6 +78,7 @@ import {
 } from "@/lib/queries/hitl";
 import { getCrossProjectHitlInbox } from "@/lib/queries/portfolio";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
+import { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } from "@/lib/services/structured-ask-uploads";
 
 let database: StartedPostgresTestDb;
 let db: Db;
@@ -117,11 +120,132 @@ function askRequest(body: unknown, secret?: string): NextRequest {
   });
 }
 
+it("CT-MQ-01 opens one v2 question with sealed author material on a supporting Flow host", async () => {
+  const fake = createFakeExecutionHost();
+  const projectId = await seedProject(database.db);
+  const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Running" });
+  await seedWorkspace(database.db, {
+    runId, projectId,
+    worktreePath: "/tmp/flow-media/work",
+    parentRepoPath: "/tmp/flow-media",
+  });
+  const { host, assignment, hosts } = await fakeExecutionHosts(db, { fake, runId });
+  if (!assignment) throw new Error("Missing fixture assignment");
+  await db.update(registeredHosts)
+    .set({ capabilities: { structuredAskMediaVersion: 2 } })
+    .where(eq(registeredHosts.id, host.id));
+  const client = await hosts.forAssignment(assignment);
+  const hold = Promise.withResolvers<{ stopReason: "end_turn"; meta: null }>();
+  fake.setPromptBehavior(() => hold.promise);
+  try {
+    const stepId = "review";
+    const session = await client.createSession({
+      stepId, sessionName: stepId, executor: { agent: "claude", model: "mock" },
+    });
+    await client.prompt(session.hostSessionId, { stepId, prompt: "Review the layout" }, {
+      admitOwner: await seedNodePromptOwner(db, client, session.hostSessionId, { stepId }),
+    });
+    const [attempt] = await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, runId));
+    const token = await issueFlowQuestionNodeToken({
+      projectId, runId, nodeAttemptId: attempt.id, agentId: "reviewer",
+      assignmentId: assignment.id, promptOrdinal: 0, db,
+    });
+    const attachmentId = randomUUID();
+    const objectId = randomUUID();
+    const sha256 = "a".repeat(64);
+    await db.insert(executionRuntimeObjects).values({
+      id: objectId, runId, executionHostId: host.id,
+      kind: "diagnostic", logicalName: "layout.json", mimeType: "application/json",
+      state: "available", sizeBytes: 2n, sha256, generation: 1,
+      sealedAt: new Date(), retentionClass: "run",
+    });
+    await db.insert(mediaPublications).values({
+      id: attachmentId, runId, producerScope: "flow:review", intentKey: "layout",
+      requestDigest: sha256, sourceKind: "named_output",
+      sourceWitness: { attemptId: attempt.id, outputName: "layout" },
+      objectId, reservedObjectId: objectId, state: "available",
+      sizeBytes: 2n, sha256, generation: 1, verifiedMediaType: "application/json",
+    });
+    const input = {
+      requestKey: "layout-review", question: "Approve?",
+      schema: { kind: "structured_ask", version: 2, sections: [{
+        title: "Layout", questions: [{
+          id: "approve", label: "Approve?", type: "boolean", required: true,
+          attachments: [{ kind: "run_attachment", attachmentId }],
+        }, {
+          id: "correction", label: "Correction", type: "file", required: false,
+        }],
+      }] },
+    };
+    const rejected = await postFlowNodeHumanAsk(askRequest({
+      ...input, schema: { ...input.schema, sections: [{
+        title: "Layout", questions: input.schema.sections[0].questions.map((question) => ({
+          ...question, attachments: [{ kind: "run_attachment", attachmentId: randomUUID() }],
+        })),
+      }] },
+    }, token.secret));
+    expect(rejected.status).toBe(409);
+    expect(await db.select().from(hitlRequests).where(eq(hitlRequests.runId, runId))).toEqual([]);
+
+    const response = await postFlowNodeHumanAsk(askRequest(input, token.secret));
+    expect(response.status).toBe(202);
+    const receipt = await response.json();
+    const replay = await postFlowNodeHumanAsk(askRequest(input, token.secret));
+    expect(await replay.json()).toEqual(receipt);
+    expect(await db.select().from(hitlRequests).where(eq(hitlRequests.runId, runId)))
+      .toMatchObject([{ id: receipt.questionId, schema: { structuredAsk: input.schema } }]);
+    expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, receipt.questionId)))
+      .toMatchObject([{ role: "author", publicationId: attachmentId, fieldId: "approve" }]);
+
+    await expect.poll(async () => {
+      await db.update(hitlRequests).set({ flowReconciledAt: new Date(0) }).where(eq(hitlRequests.id, receipt.questionId));
+      await recoverFlowNodeQuestions(db, hosts);
+      return (await db.select().from(hitlRequests).where(eq(hitlRequests.id, receipt.questionId)))[0]?.activationState;
+    }).toBe("active");
+    await db.transaction((tx) => settleFlowNodeQuestionWait(tx, runId, assignment.id));
+    expect((await db.select().from(runs).where(eq(runs.id, runId)))[0]?.status).toBe("NeedsInputIdle");
+    const [human] = await db.insert(users).values({
+      email: "direct-flow-media@example.test", accountStatus: "active",
+    }).returning();
+    await db.insert(projectMembers).values({ projectId, userId: human.id, role: "member" });
+    const bytes = Buffer.from('{"layout":"checkout"}');
+    const owner = {
+      runId, requestId: receipt.questionId, fieldId: "correction", userId: human.id,
+    };
+    const sha256Correction = createHash("sha256").update(bytes).digest("hex");
+    const draft = await reserveStructuredAskUpload(db, owner, {
+      intentKey: "exact-correction", expectedDraftVersion: 0, name: "correction.json",
+      byteSize: bytes.length, sha256: sha256Correction,
+      declaredMediaType: "application/json",
+    });
+    expect(draft).toMatchObject({ replayed: false, receipt: { state: "reserved", draftVersion: 1 } });
+    await uploadStructuredAskMedia(db, owner, draft.receipt.uploadId, new Request("http://localhost/upload", {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-digest": `sha-256=:${Buffer.from(sha256Correction, "hex").toString("base64")}:`,
+      },
+      body: new Uint8Array(bytes),
+    }), hosts);
+    await expect.poll(() => readStructuredAskUpload(db, owner)).toMatchObject({
+      state: "sealed", attachmentId: expect.any(String),
+    });
+    const staged = await readStructuredAskUpload(db, owner);
+    if (!("attachmentId" in staged) || !staged.attachmentId) throw new Error("Correction seal unavailable");
+    await expect(answerFlowNodeQuestion(db, runId, receipt.questionId, human.id, {
+      answers: { approve: true, correction: { attachmentId: staged.attachmentId } },
+    })).resolves.toMatchObject({ status: 202, receipt: { state: "accepted" } });
+    expect(await db.select().from(hitlMediaUses).where(eq(hitlMediaUses.requestId, receipt.questionId)))
+      .toContainEqual(expect.objectContaining({ role: "answer", fieldId: "correction", publicationId: staged.attachmentId }));
+  } finally {
+    hold.resolve({ stopReason: "end_turn", meta: null });
+  }
+});
+
 it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from their exact checkpoint witnesses", async () => {
   const fake = createFakeExecutionHost();
   const projectId = await seedProject(database.db);
 
-  await seedLocalHost(database.db, fake.identity);
   const runId = await seedRun(database.db, {
     projectId,
     status: "Running",
@@ -220,6 +344,46 @@ it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from th
           ),
         ),
       ).resolves.toMatchObject({ status: 413 });
+      const versionsBefore = await db
+        .select({ id: hitlRequests.id })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.runId, runId));
+      const unavailableMedia = await postFlowNodeHumanAsk(
+        askRequest(
+          {
+            ...input,
+            schema: {
+              kind: "structured_ask",
+              version: 2,
+              sections: [
+                {
+                  title: "Layout",
+                  questions: [
+                    {
+                      id: "image",
+                      label: "Correction",
+                      type: "image",
+                      required: false,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          token.secret,
+        ),
+      );
+      expect(unavailableMedia.status).toBe(409);
+      expect(await unavailableMedia.json()).toMatchObject({
+        details: { reason: "structured_ask_version_unavailable" },
+      });
+      expect(
+        await db
+          .select({ id: hitlRequests.id })
+          .from(hitlRequests)
+          .where(eq(hitlRequests.runId, runId)),
+      ).toEqual(versionsBefore);
+
       const accepted = await postFlowNodeHumanAsk(
         askRequest(input, token.secret),
       );
@@ -1188,9 +1352,10 @@ it("IT-ASK-MIGRATE preserves live and historical legacy questions and the specia
       );
     const trigger = () =>
       prior.pool.query(
-        "SELECT pg_get_functiondef('guard_specialist_question_subject()'::regprocedure) AS definition",
+        "SELECT pg_get_triggerdef(oid) AS definition FROM pg_trigger WHERE tgname = 'hitl_specialist_question_guard' AND tgrelid = 'hitl_requests'::regclass",
       );
     const [before, guard] = await Promise.all([read(), trigger()]);
+    expect(guard.rowCount).toBe(1);
 
     await upgradeMainTestDb(prior, cutoff);
     expect((await read()).rows).toEqual(before.rows);

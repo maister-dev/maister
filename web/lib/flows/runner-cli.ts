@@ -3,6 +3,7 @@ import "server-only";
 import type { ExecutionFlowContext as FlowContext, StepResult } from "./types";
 import type { FlowDriverClaim } from "./graph/driver-claim";
 import type { AddressedCliWorkload } from "./addressed-workload";
+import type { FormAnswerBinding } from "@/lib/config.schema";
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -194,6 +195,7 @@ export type RunCliStepCtx = {
   context: FlowContext;
   timeoutMs?: number;
   driver?: Readonly<{ claim: FlowDriverClaim; signal: AbortSignal }>;
+  formAnswers?: Readonly<{ attemptId: string; bindings: readonly FormAnswerBinding[] }>;
   // M26 P1 (ADR-063): set only when the node declares `output.result` — arms
   // the MAISTER_OUTPUT_FILE transport with the per-attempt filename. Absent =
   // no transport provisioning (no MAISTER_OUTPUT_FILE in the child env).
@@ -251,6 +253,7 @@ export async function runCliStep(
       runId: ctx.runId,
       timeoutMs,
       driver: ctx.driver,
+      formAnswers: ctx.formAnswers,
       ...(step.command.includes("{{") ? { templateValues } : {}),
     });
 

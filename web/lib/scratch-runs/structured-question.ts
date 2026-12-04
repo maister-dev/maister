@@ -41,12 +41,14 @@ import {
   lockPersonalHumanAnswer,
   parseHumanAnswerNote,
 } from "@/lib/services/human-hitl-authority";
+import { assertMediaQuestionAssignment } from "@/lib/services/structured-ask-media";
+import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
 import {
   canonicalStructuredAskResponse,
   validateStructuredAskResponse,
   structuredAskDeclaration,
-  structuredAskSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
 const log = pino({
@@ -72,12 +74,12 @@ export async function requestScratchQuestion(
   tokenId: string,
   body: ScopedHumanAskBody,
 ) {
-  const parsed = structuredAskSchema.safeParse(body.schema);
+  const parsed = versionedStructuredAskPublicationSchema.safeParse(body.schema);
 
   if (!parsed.success)
     throw new MaisterError(
       "CONFIG",
-      "Scratch requires a Structured Ask v1 form",
+      "Scratch requires a Structured Ask form",
     );
 
   return db.transaction(async (tx) => {
@@ -228,6 +230,8 @@ export async function requestScratchQuestion(
       );
     const questionId = randomUUID();
 
+    if (parsed.data.version === 2)
+      await assertMediaQuestionAssignment(tx, assignment.id, session.runnerSnapshot);
     await createHitlRequest(
       tx,
       {
@@ -431,6 +435,7 @@ export async function answerScratchQuestion(
       question.schema,
       input.response,
     );
+    await claimStructuredAskMedia(tx, question, attribution, response);
     await tx
       .update(hitlRequests)
       .set({ response, additionalNote: note, answerAttribution: attribution })

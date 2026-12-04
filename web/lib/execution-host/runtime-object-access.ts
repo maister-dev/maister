@@ -2,13 +2,17 @@ import "server-only";
 
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
+
 import { requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { assertRunKnowledgeDisclosure, isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 
 function runtimeObjectNotFound(): MaisterError {
   return new MaisterError("PRECONDITION", "runtime object was not found", {
@@ -16,9 +20,21 @@ function runtimeObjectNotFound(): MaisterError {
   });
 }
 
-function assertNotIsolatedLibrarianRun(loaded: RuntimeObjectWithRun): void {
+function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun): void {
   if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
     throw runtimeObjectNotFound();
+  }
+  if (loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();
+}
+
+async function authorizeCapturedObject(loaded: RuntimeObjectWithRun, userId: string): Promise<void> {
+  try {
+    await getDb().transaction(authorizeRunMediaReader(loaded.object.runId, userId));
+  } catch (error) {
+    if (isRunKnowledgeUnavailable(error) ||
+        (isMaisterError(error) && error.details?.reason === "resource_unavailable"))
+      throw runtimeObjectNotFound();
+    throw error;
   }
 }
 
@@ -26,7 +42,9 @@ export async function authorizeRuntimeObjectActor(
   loaded: RuntimeObjectWithRun,
   userId: string,
 ): Promise<void> {
-  assertNotIsolatedLibrarianRun(loaded);
+  assertNativeObjectVisibility(loaded);
+  if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
+    return authorizeCapturedObject(loaded, userId);
 
   if (loaded.companyId) {
     try {
@@ -94,7 +112,9 @@ export async function authorizeRuntimeObjectContentActor(
   loaded: RuntimeObjectWithRun,
   userId: string,
 ): Promise<void> {
-  await assertNotIsolatedLibrarianRun(loaded);
+  assertNativeObjectVisibility(loaded);
+  if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
+    return authorizeCapturedObject(loaded, userId);
 
   if (loaded.projectId) {
     if (loaded.runKind === "scratch") {

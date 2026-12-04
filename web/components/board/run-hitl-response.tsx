@@ -26,7 +26,7 @@ import { ArrowPathIcon } from "@heroicons/react/24/outline";
 import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
 import {
   structuredAskDeclaration,
-  structuredAskSchema,
+  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import { Button } from "@/components/ui/button";
 import { flowQuestionAgent } from "@/lib/hitl-response-contract";
@@ -135,6 +135,7 @@ export interface RunHitlResponseProps {
   canRetryDelivery?: boolean;
   displayedAskResponse?: { answers: Record<string, unknown> };
   lookupLabels?: Record<string, Record<string, string>>;
+  declarationFingerprint?: string;
   storedResponse: HitlStoredResponse | null;
   availableOptions?: BudgetBreachAvailableOption[];
   // ADR-161: the server-owned interrupt matrix, passed straight through.
@@ -162,7 +163,7 @@ export interface RunHitlResponseProps {
 }
 
 export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
-  const definition = structuredAskSchema.safeParse(
+  const definition = versionedStructuredAskPublicationSchema.safeParse(
     structuredAskDeclaration(props.schema),
   );
 
@@ -186,9 +187,9 @@ export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
           : undefined
       }
       canAct={props.canAct && Boolean(props.currentUserId)}
-      pendingDelivery={
-        props.answerState === "answer_stored" && props.canRetryDelivery === true
-      }
+      canRetryDelivery={props.canRetryDelivery}
+      declarationFingerprint={props.declarationFingerprint}
+      pendingDelivery={props.answerState === "answer_stored"}
       requestId={props.hitlRequestId}
       runId={props.runId}
       schema={definition.data}

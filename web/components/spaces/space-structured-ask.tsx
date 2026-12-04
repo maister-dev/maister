@@ -49,6 +49,7 @@ export function SpaceStructuredAsk({
       }
       closed={!ask.canAnswer}
       lookup={lookup}
+      questionMediaBase={base}
       requestKey={"space:" + message.id}
       schema={ask.schema}
       submit={

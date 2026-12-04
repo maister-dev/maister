@@ -1,7 +1,9 @@
 import "server-only";
 
-import type { Db } from "./db";
-import type { workspaces } from "@/lib/db/schema";
+import type { Db, ExecutionDbTransaction } from "./db";
+import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal } from "../../../runtime/workspace-change-preview";
+import type { MediaPublication, MediaPublicationSource } from "./media-publication-evidence";
+import type { NamedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import type {
   WorkspaceDiffQuery,
   WorkspaceInputObject,
@@ -12,6 +14,7 @@ import type {
 
 import { z } from "zod";
 
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
   WORKSPACE_LOG_MAX_BYTES,
@@ -21,27 +24,150 @@ import {
   WORKSPACE_LOG_OBJECT_NAME,
   WORKSPACE_REVIEW_MAX_BYTES,
   WORKSPACE_REVIEW_OBJECT_NAME,
+  workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 
 import { WorkspaceGitReviewFileSchema } from "./workspace-prepare-schema";
+import { getActiveAssignment } from "./assignments";
+import { createExecutionHosts } from "./client";
 import { runEventWakeBus } from "./events/run-wake";
+import { reserveMediaPublicationIntent } from "./media-publication-evidence";
 import {
   getRuntimeObjectForRun,
+  publishRuntimeObject,
   readRuntimeObjectContent,
 } from "./runtime-objects";
 import {
+  captureAddressedWorkspaceAttachment,
+  lockWorkspaceCaptureSource,
   readAddressedWorkspaceDiff,
   readAddressedWorkspaceLog,
   readAddressedWorkspaceStatus,
 } from "./workspace-preparation";
 
-import { MaisterError } from "@/lib/errors";
+import { workspaces } from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { readLocalWorktreeMedia } from "@/lib/worktree";
 
 type WorkspaceReview = Readonly<{
   db: Db;
   workspace: typeof workspaces.$inferSelect;
   signal: AbortSignal;
 }>;
+
+type WorktreeMediaSelection = Pick<WorkspaceAttachmentCapture["payload"], "intentKey" | "witness" | "path" | "side"> &
+  Readonly<{ displayName: string }>;
+
+type WorkspaceMediaCapture = Readonly<{
+  publication: MediaPublication;
+  replayed: boolean;
+  seal: WorkspaceAttachmentSeal;
+  authorize: (tx: ExecutionDbTransaction) => Promise<void>;
+}>;
+
+/** Reserve locally before dispatch so only the corresponding host event can register the object. */
+export async function captureAddressedWorkspaceMedia(
+  input: WorkspaceReview & Readonly<{
+    producerScope: string;
+    selection: WorktreeMediaSelection;
+    authorize: (tx: ExecutionDbTransaction) => Promise<void>;
+    producer?: { attemptId: string; outputName: string; declaredOutput?: true; visualEvidence?: NamedVisualEvidence };
+  }>,
+): Promise<WorkspaceMediaCapture> {
+  const { workspace } = input;
+  if (workspace.ownershipKind !== "host_owned" || !workspace.executionHostId || !workspace.workspaceGeneration)
+    throw new MaisterError("PRECONDITION", "Workspace capture has no retained source", { details: { reason: "workspace_released" } });
+
+  return captureRunWorkspaceMedia(input);
+}
+
+export async function captureRunWorkspaceMedia(
+  input: Parameters<typeof captureAddressedWorkspaceMedia>[0],
+): Promise<WorkspaceMediaCapture> {
+  const { db, workspace, selection, producerScope, signal, authorize, producer } = input;
+  const { baseCommit, runId } = workspace;
+  const hosted = workspace.ownershipKind === "host_owned";
+  const workspaceGeneration = workspace.workspaceGeneration ?? 1;
+  if (!baseCommit || !GIT_OBJECT_ID.test(baseCommit) || workspace.removedAt || (!hosted && producer))
+    throw new MaisterError("PRECONDITION", "Workspace capture has no retained source", { details: { reason: "workspace_released" } });
+
+  signal.throwIfAborted();
+  const { publication, assignment, replayed } = await db.transaction(async (tx) => {
+    await authorize(tx);
+    const selected = await getActiveAssignment(tx, runId);
+    if (!selected)
+      throw new MaisterError("CONFLICT", "Workspace capture has no current assignment", { details: { reason: "stale_witness" } });
+    const active = await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: selected.id, assignmentEpoch: selected.epoch });
+    const witness = {
+      workspaceId: workspace.id,
+      workspaceGeneration,
+      witness: selection.witness,
+      path: selection.path,
+      side: selection.side,
+      displayName: selection.displayName,
+      base: baseCommit,
+      executionHostId: active.executionHostId,
+      assignmentId: active.id,
+      assignmentEpoch: active.epoch,
+    };
+    const requestSource = producer
+      ? { ...witness, kind: "named_output" as const, attemptId: producer.attemptId, outputName: producer.outputName,
+          ...(producer.declaredOutput && { declaredOutput: producer.declaredOutput }) }
+      : { ...witness, kind: "workspace_capture" as const };
+    const source: MediaPublicationSource = requestSource.kind === "named_output"
+      ? { ...requestSource, ...(producer?.visualEvidence ? { visualEvidence: producer.visualEvidence } : {}) }
+      : { ...requestSource, visualEvidence: {
+          role: selection.side === "base" ? "before" : "after",
+          pair: workspaceEvidenceDigest({ workspaceId: workspace.id, workspaceGeneration, witness: selection.witness, path: selection.path }),
+        } };
+    const receipt = await reserveMediaPublicationIntent(tx, {
+      runId, producerScope, intentKey: selection.intentKey, source,
+      requestDigest: workspaceEvidenceDigest(requestSource),
+    });
+
+    return { assignment: active, ...receipt };
+  });
+  const recheck = async (tx: ExecutionDbTransaction): Promise<void> => {
+    await authorize(tx);
+    await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: assignment.id, assignmentEpoch: assignment.epoch });
+  };
+  signal.throwIfAborted();
+  const seal = hosted ? await captureAddressedWorkspaceAttachment(db, workspace, {
+    commandId: publication.reservedObjectId,
+    runId,
+    assignmentId: assignment.id,
+    assignmentEpoch: assignment.epoch,
+    payload: { intentKey: selection.intentKey, path: selection.path, side: selection.side,
+      witness: selection.witness, workspaceGeneration, base: baseCommit,
+      ...(producer?.declaredOutput && { declaredOutput: producer.declaredOutput }) },
+  }, authorize) : await (async (): Promise<WorkspaceAttachmentSeal> => {
+    const bytes = await readLocalWorktreeMedia({
+      workspaceId: workspace.id,
+      worktreePath: workspace.worktreePath ?? "",
+      parentRepoPath: workspace.parentRepoPath ?? "",
+      base: baseCommit,
+      selection: { sourceWitness: selection.witness, path: selection.path, side: selection.side },
+      signal,
+    }).catch((error: unknown) => {
+      if (isMaisterError(error) && error.details?.reason === "stale_source")
+        throw new MaisterError("CONFLICT", "Workspace capture witness is stale", { details: { reason: "stale_witness" } });
+      throw error;
+    });
+    await db.transaction(recheck);
+    const client = await createExecutionHosts({ db }).forAssignment(assignment);
+    const { objectId, metadata } = await publishRuntimeObject({
+      client, objectId: publication.reservedObjectId, kind: "diagnostic", logicalName: WORKSPACE_CAPTURE_OBJECT_NAME,
+      mimeType: "application/octet-stream", retentionClass: "run", bytes,
+    });
+    if (metadata.generation !== 1 || !metadata.sha256 || metadata.sizeBytes !== bytes.byteLength)
+      throw new MaisterError("ACP_PROTOCOL", "Workspace capture seal differs from the uploaded object");
+
+    return { objectId, generation: metadata.generation, sha256: metadata.sha256, byteSize: metadata.sizeBytes };
+  })();
+  await db.transaction(recheck);
+
+  return { publication, replayed, seal, authorize: recheck };
+}
 
 const logPage = z
   .object({

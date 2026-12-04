@@ -13,6 +13,9 @@ import { useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { OutdatedThreadsSection } from "@/components/workbench/outdated-threads";
+import { ChangesMediaReview } from "@/components/workbench/changes-media-review";
+import { isPdfReviewCandidate, passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
+import { recordingMediaTypeForPath } from "../../../runtime/recording-media";
 import { ReviewCommentComposer } from "@/components/workbench/review-comment-composer";
 import {
   ReviewThreadStack,
@@ -451,6 +454,7 @@ export function anchorSideOf(side: SplitSide): ReviewCommentSide {
 }
 
 export interface DiffViewProps {
+  mediaRunId?: string;
   files: RunDiffFile[];
   perFile: PreparedFile[];
   labels: DiffViewLabels;
@@ -675,6 +679,7 @@ export function DiffView({
   truncated = false,
   renderUnavailable = false,
   review,
+  mediaRunId,
 }: DiffViewProps): ReactElement {
   const { resolvedTheme } = useTheme();
   const router = useRouter();
@@ -959,6 +964,9 @@ export function DiffView({
             className="min-h-0 flex-1 overflow-auto"
             data-testid="diff-view-rich"
           >
+            {mediaRunId && activePath && (isPdfReviewCandidate(activePath) || passiveMediaTypeForPath(activePath) || recordingMediaTypeForPath(activePath))
+              ? <ChangesMediaReview key={activePath} runId={mediaRunId} path={activePath} />
+              : null}
             {diffFile ? (
               // `key` remounts git-diff-view on theme/body-mode toggle so the
               // wrapper chrome and highlight mode re-apply without fetching or

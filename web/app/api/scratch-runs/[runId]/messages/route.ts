@@ -5,6 +5,7 @@ import pino from "pino";
 
 import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession } from "@/lib/authz";
+import { verifyLivePreviewCapture } from "@/lib/product-workspace/live-preview-capture";
 import { parseScratchRequest } from "@/lib/scratch-runs/request";
 import { sendScratchUserMessage } from "@/lib/scratch-runs/service";
 import { scratchMessageInputSchema } from "@/lib/scratch-runs/types";
@@ -38,10 +39,15 @@ export async function POST(
       "POST /api/scratch-runs/[runId]/messages parsed request",
     );
 
+    const uploadedFiles = parsed.uploadedFiles.map((file, index) => {
+      const receipt = parsed.livePreviewReceipts?.[index];
+      if (!receipt) return file;
+      return { ...file, sourceProvenance: verifyLivePreviewCapture(receipt, { ...file, runId, userId: user.id }) };
+    });
     const response = await sendScratchUserMessage({
       runId,
       body: parsed.body,
-      uploadedFiles: parsed.uploadedFiles,
+      uploadedFiles,
     });
 
     return NextResponse.json(response, { status: 202 });

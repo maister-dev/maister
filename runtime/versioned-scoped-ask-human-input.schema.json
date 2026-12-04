@@ -1,0 +1,2302 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10000
+    },
+    "schema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/__schema0"
+            },
+            {
+              "$ref": "#/definitions/__schema86"
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "$ref": "#/definitions/__schema94"
+            },
+            "fields": {
+              "$ref": "#/definitions/__schema95"
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "fields"
+          ],
+          "additionalProperties": {
+            "$ref": "#/definitions/__schema98"
+          }
+        }
+      ]
+    },
+    "requestKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "question",
+    "schema",
+    "requestKey"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "__schema0": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "structured_ask"
+        },
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "sections": {
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema1"
+          }
+        },
+        "contextRefs": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema79"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "sections"
+      ],
+      "additionalProperties": false
+    },
+    "__schema1": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "$ref": "#/definitions/__schema2"
+        },
+        "description": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/__schema4"
+            }
+          ]
+        },
+        "questions": {
+          "minItems": 1,
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema5"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "questions"
+      ],
+      "additionalProperties": false
+    },
+    "__schema2": {
+      "type": "string",
+      "allOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        },
+        {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      ],
+      "maxLength": 256
+    },
+    "__schema3": {
+      "type": "string",
+      "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+    },
+    "__schema4": {
+      "type": "string",
+      "allOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        },
+        {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      ],
+      "maxLength": 1000
+    },
+    "__schema5": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema9"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema10"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema13"
+            },
+            "options": {
+              "$ref": "#/definitions/__schema14"
+            },
+            "allowCustom": {
+              "$ref": "#/definitions/__schema16"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema17"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema18"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema20"
+            },
+            "options": {
+              "$ref": "#/definitions/__schema14"
+            },
+            "allowCustom": {
+              "$ref": "#/definitions/__schema16"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema21"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema22"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema24"
+            },
+            "minLength": {
+              "$ref": "#/definitions/__schema25"
+            },
+            "maxLength": {
+              "$ref": "#/definitions/__schema26"
+            },
+            "placeholder": {
+              "$ref": "#/definitions/__schema27"
+            },
+            "pattern": {
+              "$ref": "#/definitions/__schema28"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema29"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema30"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema31"
+            },
+            "minLength": {
+              "$ref": "#/definitions/__schema25"
+            },
+            "maxLength": {
+              "$ref": "#/definitions/__schema26"
+            },
+            "placeholder": {
+              "$ref": "#/definitions/__schema27"
+            },
+            "pattern": {
+              "$ref": "#/definitions/__schema28"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema32"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema33"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema35"
+            },
+            "step": {
+              "$ref": "#/definitions/__schema36"
+            },
+            "unit": {
+              "$ref": "#/definitions/__schema37"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema38"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema39"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema40"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema41"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema42"
+            },
+            "step": {
+              "$ref": "#/definitions/__schema36"
+            },
+            "unit": {
+              "$ref": "#/definitions/__schema37"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema34"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema34"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "min",
+            "max"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema43"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema44"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema46"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema47"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema48"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema49"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema50"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema52"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema53"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema54"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema55"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema56"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema58"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema59"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema60"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema61"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema62"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema64"
+            },
+            "trueLabel": {
+              "$ref": "#/definitions/__schema65"
+            },
+            "falseLabel": {
+              "$ref": "#/definitions/__schema66"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema67"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema68"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema70"
+            },
+            "items": {
+              "$ref": "#/definitions/__schema71"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema73"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema74"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema76"
+            },
+            "mode": {
+              "$ref": "#/definitions/__schema77"
+            },
+            "source": {
+              "$ref": "#/definitions/__schema78"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "mode",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema6": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "__schema7": {
+      "type": "boolean"
+    },
+    "__schema8": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema4"
+        }
+      ]
+    },
+    "__schema9": {
+      "type": "string",
+      "const": "single_select"
+    },
+    "__schema10": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema11"
+        }
+      ]
+    },
+    "__schema11": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/definitions/__schema12"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "custom": {
+              "$ref": "#/definitions/__schema12"
+            }
+          },
+          "required": [
+            "custom"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema12": {
+      "type": "string",
+      "allOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        },
+        {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      ],
+      "maxLength": 256
+    },
+    "__schema13": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema11"
+        }
+      ]
+    },
+    "__schema14": {
+      "minItems": 1,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema15"
+      }
+    },
+    "__schema15": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/definitions/__schema12"
+        },
+        "label": {
+          "$ref": "#/definitions/__schema2"
+        },
+        "description": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/__schema4"
+            }
+          ]
+        },
+        "recommended": {
+          "type": "boolean"
+        },
+        "pros": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema4"
+          }
+        },
+        "cons": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema4"
+          }
+        },
+        "consequence": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/__schema4"
+            }
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "__schema16": {
+      "type": "boolean"
+    },
+    "__schema17": {
+      "type": "string",
+      "const": "multi_select"
+    },
+    "__schema18": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema19"
+        }
+      ]
+    },
+    "__schema19": {
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema11"
+      }
+    },
+    "__schema20": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema19"
+        }
+      ]
+    },
+    "__schema21": {
+      "type": "string",
+      "const": "text"
+    },
+    "__schema22": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema23"
+        }
+      ]
+    },
+    "__schema23": {
+      "type": "string",
+      "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+      "maxLength": 4096,
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema3"
+        }
+      ]
+    },
+    "__schema24": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema23"
+        }
+      ]
+    },
+    "__schema25": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4096
+    },
+    "__schema26": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4096
+    },
+    "__schema27": {
+      "type": "string",
+      "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+      "maxLength": 256,
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema3"
+        }
+      ]
+    },
+    "__schema28": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "__schema29": {
+      "type": "string",
+      "const": "textarea"
+    },
+    "__schema30": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema23"
+        }
+      ]
+    },
+    "__schema31": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema23"
+        }
+      ]
+    },
+    "__schema32": {
+      "type": "string",
+      "const": "number"
+    },
+    "__schema33": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema34": {
+      "type": "number"
+    },
+    "__schema35": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema36": {
+      "exclusiveMinimum": 0,
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema37": {
+      "type": "string",
+      "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$",
+      "maxLength": 32,
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema3"
+        }
+      ]
+    },
+    "__schema38": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema39": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema40": {
+      "type": "string",
+      "const": "range"
+    },
+    "__schema41": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema42": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema34"
+        }
+      ]
+    },
+    "__schema43": {
+      "type": "string",
+      "const": "date"
+    },
+    "__schema44": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema45"
+        }
+      ]
+    },
+    "__schema45": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+    },
+    "__schema46": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema45"
+        }
+      ]
+    },
+    "__schema47": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema45"
+        }
+      ]
+    },
+    "__schema48": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema45"
+        }
+      ]
+    },
+    "__schema49": {
+      "type": "string",
+      "const": "time"
+    },
+    "__schema50": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema51"
+        }
+      ]
+    },
+    "__schema51": {
+      "type": "string",
+      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "__schema52": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema51"
+        }
+      ]
+    },
+    "__schema53": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema51"
+        }
+      ]
+    },
+    "__schema54": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema51"
+        }
+      ]
+    },
+    "__schema55": {
+      "type": "string",
+      "const": "datetime"
+    },
+    "__schema56": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema57"
+        }
+      ]
+    },
+    "__schema57": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+    },
+    "__schema58": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema57"
+        }
+      ]
+    },
+    "__schema59": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema57"
+        }
+      ]
+    },
+    "__schema60": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema57"
+        }
+      ]
+    },
+    "__schema61": {
+      "type": "string",
+      "const": "boolean"
+    },
+    "__schema62": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema63"
+        }
+      ]
+    },
+    "__schema63": {
+      "type": "boolean"
+    },
+    "__schema64": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema63"
+        }
+      ]
+    },
+    "__schema65": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema2"
+        }
+      ]
+    },
+    "__schema66": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema2"
+        }
+      ]
+    },
+    "__schema67": {
+      "type": "string",
+      "const": "ranking"
+    },
+    "__schema68": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema69"
+        }
+      ]
+    },
+    "__schema69": {
+      "minItems": 2,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema12"
+      }
+    },
+    "__schema70": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema69"
+        }
+      ]
+    },
+    "__schema71": {
+      "minItems": 2,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema72"
+      }
+    },
+    "__schema72": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/__schema12"
+        },
+        "label": {
+          "$ref": "#/definitions/__schema2"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "__schema73": {
+      "type": "string",
+      "const": "lookup"
+    },
+    "__schema74": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema75"
+        }
+      ]
+    },
+    "__schema75": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/__schema12"
+        },
+        {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema12"
+          }
+        }
+      ]
+    },
+    "__schema76": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema75"
+        }
+      ]
+    },
+    "__schema77": {
+      "type": "string",
+      "enum": [
+        "single",
+        "multiple"
+      ]
+    },
+    "__schema78": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "server"
+            },
+            "catalog": {
+              "type": "string",
+              "enum": [
+                "projects",
+                "tasks",
+                "branches",
+                "repo_files",
+                "users",
+                "runners",
+                "flows",
+                "brain_records"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "catalog"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "static"
+            },
+            "options": {
+              "minItems": 1,
+              "maxItems": 256,
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/__schema72"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "options"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema79": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/__schema80"
+            },
+            "path": {
+              "$ref": "#/definitions/__schema81"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/__schema82"
+            },
+            "path": {
+              "$ref": "#/definitions/__schema81"
+            },
+            "startLine": {
+              "$ref": "#/definitions/__schema83"
+            },
+            "endLine": {
+              "$ref": "#/definitions/__schema83"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "startLine",
+            "endLine"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/definitions/__schema84"
+        },
+        {
+          "$ref": "#/definitions/__schema85"
+        }
+      ]
+    },
+    "__schema80": {
+      "type": "string",
+      "const": "file"
+    },
+    "__schema81": {
+      "type": "string",
+      "allOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        },
+        {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      ],
+      "maxLength": 4096
+    },
+    "__schema82": {
+      "type": "string",
+      "const": "hunk"
+    },
+    "__schema83": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "__schema84": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "task"
+        },
+        "key": {
+          "type": "string",
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_-]*-[1-9][0-9]*$"
+            }
+          ],
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "kind",
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "__schema85": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "brain_record"
+        },
+        "recordId": {
+          "$ref": "#/definitions/__schema12"
+        },
+        "revisionId": {
+          "$ref": "#/definitions/__schema12"
+        }
+      },
+      "required": [
+        "kind",
+        "recordId",
+        "revisionId"
+      ],
+      "additionalProperties": false
+    },
+    "__schema86": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "structured_ask"
+        },
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "sections": {
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema87"
+          }
+        },
+        "contextRefs": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema90"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "sections"
+      ],
+      "additionalProperties": false
+    },
+    "__schema87": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "$ref": "#/definitions/__schema2"
+        },
+        "description": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/__schema4"
+            }
+          ]
+        },
+        "questions": {
+          "minItems": 1,
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema88"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "questions"
+      ],
+      "additionalProperties": false
+    },
+    "__schema88": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            },
+            "type": {
+              "type": "string",
+              "const": "file"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            },
+            "type": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema9"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema10"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema13"
+            },
+            "options": {
+              "$ref": "#/definitions/__schema14"
+            },
+            "allowCustom": {
+              "$ref": "#/definitions/__schema16"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema17"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema18"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema20"
+            },
+            "options": {
+              "$ref": "#/definitions/__schema14"
+            },
+            "allowCustom": {
+              "$ref": "#/definitions/__schema16"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema21"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema22"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema24"
+            },
+            "minLength": {
+              "$ref": "#/definitions/__schema25"
+            },
+            "maxLength": {
+              "$ref": "#/definitions/__schema26"
+            },
+            "placeholder": {
+              "$ref": "#/definitions/__schema27"
+            },
+            "pattern": {
+              "$ref": "#/definitions/__schema28"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema29"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema30"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema31"
+            },
+            "minLength": {
+              "$ref": "#/definitions/__schema25"
+            },
+            "maxLength": {
+              "$ref": "#/definitions/__schema26"
+            },
+            "placeholder": {
+              "$ref": "#/definitions/__schema27"
+            },
+            "pattern": {
+              "$ref": "#/definitions/__schema28"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema32"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema33"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema35"
+            },
+            "step": {
+              "$ref": "#/definitions/__schema36"
+            },
+            "unit": {
+              "$ref": "#/definitions/__schema37"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema38"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema39"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema40"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema41"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema42"
+            },
+            "step": {
+              "$ref": "#/definitions/__schema36"
+            },
+            "unit": {
+              "$ref": "#/definitions/__schema37"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema34"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema34"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "min",
+            "max"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema43"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema44"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema46"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema47"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema48"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema49"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema50"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema52"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema53"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema54"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema55"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema56"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema58"
+            },
+            "min": {
+              "$ref": "#/definitions/__schema59"
+            },
+            "max": {
+              "$ref": "#/definitions/__schema60"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema61"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema62"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema64"
+            },
+            "trueLabel": {
+              "$ref": "#/definitions/__schema65"
+            },
+            "falseLabel": {
+              "$ref": "#/definitions/__schema66"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema67"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema68"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema70"
+            },
+            "items": {
+              "$ref": "#/definitions/__schema71"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema2"
+            },
+            "required": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "description": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "type": {
+              "$ref": "#/definitions/__schema73"
+            },
+            "defaultValue": {
+              "$ref": "#/definitions/__schema74"
+            },
+            "recommended": {
+              "$ref": "#/definitions/__schema76"
+            },
+            "mode": {
+              "$ref": "#/definitions/__schema77"
+            },
+            "source": {
+              "$ref": "#/definitions/__schema78"
+            },
+            "contextRefs": {
+              "$ref": "#/definitions/__schema89"
+            },
+            "attachments": {
+              "$ref": "#/definitions/__schema92"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "required",
+            "type",
+            "mode",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema89": {
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema90"
+      }
+    },
+    "__schema90": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/__schema80"
+            },
+            "path": {
+              "$ref": "#/definitions/__schema91"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/__schema82"
+            },
+            "path": {
+              "$ref": "#/definitions/__schema91"
+            },
+            "startLine": {
+              "$ref": "#/definitions/__schema83"
+            },
+            "endLine": {
+              "$ref": "#/definitions/__schema83"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "startLine",
+            "endLine"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/definitions/__schema84"
+        },
+        {
+          "$ref": "#/definitions/__schema85"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "workspace_file"
+            },
+            "path": {
+              "$ref": "#/definitions/__schema91"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema91": {
+      "allOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+        },
+        {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        {
+          "$ref": "#/definitions/__schema81"
+        }
+      ]
+    },
+    "__schema92": {
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema93"
+      }
+    },
+    "__schema93": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run_attachment"
+            },
+            "attachmentId": {
+              "$ref": "#/definitions/__schema12"
+            }
+          },
+          "required": [
+            "kind",
+            "attachmentId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "product_artifact_revision"
+            },
+            "revisionId": {
+              "$ref": "#/definitions/__schema12"
+            }
+          },
+          "required": [
+            "kind",
+            "revisionId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema94": {
+      "type": "number",
+      "const": 1
+    },
+    "__schema95": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/__schema96"
+      }
+    },
+    "__schema96": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "enum",
+            "array",
+            "object",
+            "json"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "default": {},
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema96"
+          }
+        },
+        "items": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/__schema97"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": {}
+    },
+    "__schema97": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "enum",
+            "array",
+            "object",
+            "json"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/__schema96"
+          }
+        },
+        "items": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/__schema97"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": {}
+    },
+    "__schema98": {}
+  }
+}

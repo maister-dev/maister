@@ -225,7 +225,18 @@ async function compact(db: Db, row: Candidate, retiredAt: Date) {
       receiptEvidence: null,
       result: null,
       lastError: null,
-      payload: {},
+      payload: sql`coalesce((
+        SELECT jsonb_build_object('deliveredResourceDigests', jsonb_agg(DISTINCT encode(sha256(convert_to(value->>'objectId', 'UTF8')), 'hex')))
+        FROM jsonb_array_elements(CASE
+          WHEN ${executionCommands.state} = 'succeeded' AND ${executionCommands.kind} = 'session.prompt'
+            AND ${executionCommands.ownerKind} = 'flow_node_attempt'
+            THEN ${executionCommands.requestCanonicalJson}::jsonb #> '{payload,contentBlocks}'
+          WHEN ${executionCommands.state} = 'succeeded' AND ${executionCommands.kind} = 'workspace.run'
+            THEN ${executionCommands.payload}->'answerFiles'
+        END) entry(value)
+        WHERE jsonb_typeof(value->'objectId') = 'string'
+        HAVING count(*) > 0
+      ), '{}'::jsonb)`,
       updatedAt: retiredAt,
     })
     .where(

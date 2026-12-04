@@ -308,6 +308,7 @@ export function placementOf(
   source: AnchorDiffSource | null,
   root: ReviewComment,
 ): Placement {
+  if (root.imageAnchor) return "image";
   if (!source) return "outdated";
 
   const { filePath, side, line, lineContent } = root;

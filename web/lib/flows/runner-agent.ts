@@ -201,6 +201,7 @@ export type AgentSessionCapabilities = Pick<
 
 export type RunAgentStepCtx = {
   waitContentNodes?: readonly string[];
+  formAnswerBindings?: readonly import("@/lib/config.schema").FormAnswerBinding[];
   resultContract?: RunResultContract | null;
   knowledgeAccess?: KnowledgeAccessCapture | null;
   runtimeRoot: string;
@@ -2108,12 +2109,22 @@ async function runNewSession(
             facade.name,
           );
         }
+        const questionVersion = nodeQuestion
+          ? await (await import("@/lib/services/structured-ask-media"))
+              .readMediaQuestionVersion(ctx.db ?? getDb(), client.assignment.id, {
+                adapter: ctx.runner?.adapter ?? ctx.executor.agent, model: ctx.executor.model,
+              })
+          : undefined;
         sessionCapabilities.mcpServers = [
           ...(sessionCapabilities.mcpServers ?? []),
           nodeQuestion
             ? {
                 ...facade,
-                env: { ...facade.env, MAISTER_ASK_HUMAN_ORIGIN: "flow-node" },
+                env: {
+                  ...facade.env,
+                  MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
+                  ...(questionVersion && { MAISTER_SCOPED_ASK_VERSION: questionVersion }),
+                },
               }
             : facade,
         ];
@@ -2206,12 +2217,29 @@ async function runNewSession(
         hostSessionId,
         ctx.signal,
       );
+      const mediaRecipient = promptOwner.variant === "node" && promptOwner.promptOrdinal > 0 && ctx.nodeAttemptId
+        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, promptOrdinal: promptOwner.promptOrdinal }
+        : null;
+      const packageRecipient = ctx.formAnswerBindings?.length && ctx.nodeAttemptId
+        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, bindings: ctx.formAnswerBindings }
+        : null;
+      const mediaDelivery = mediaRecipient || packageRecipient ? await import("@/lib/services/flow-question-media-delivery") : null;
+      const answerMedia = mediaRecipient && mediaDelivery
+        ? await mediaDelivery.prepareFlowQuestionMedia(ctx.db ?? getDb(), mediaRecipient, ctx.signal)
+        : [];
+      const packageMedia = packageRecipient && mediaDelivery
+        ? await mediaDelivery.preparePackageAnswerMedia(ctx.db ?? getDb(), packageRecipient, ctx.signal)
+        : [];
+      const attachments = [...answerMedia, ...packageMedia.map(({ objectId, mimeType, name }) => ({
+        type: "runtime_object" as const, objectId, mimeType, name,
+      }))];
       const handle = await client.prompt(
         hostSessionId,
         {
           stepId: ctx.stepId,
           nodeAttemptId: ctx.nodeAttemptId,
           prompt: resolvedPrompt,
+          ...(attachments.length > 0 ? { contentBlocks: [{ type: "text" as const, text: resolvedPrompt }, ...attachments] } : {}),
         },
         {
           admitOwner: async (tx) => {
@@ -2220,6 +2248,8 @@ async function runNewSession(
                 throw new FlowDriverClaimLost(ctx.flowDriverClaim);
               await assertFlowDriverClaim(tx, ctx.flowDriverClaim);
             }
+            if (mediaRecipient && mediaDelivery) await mediaDelivery.assertFlowQuestionMedia(tx, mediaRecipient, answerMedia);
+            if (packageRecipient && mediaDelivery) await mediaDelivery.assertPackageAnswerMedia(tx, packageRecipient, packageMedia.map(({ objectId }) => objectId));
             const admission =
               promptOwner.variant === "node" ||
               promptOwner.variant === "permission_resume"

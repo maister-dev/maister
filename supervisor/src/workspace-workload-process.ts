@@ -62,6 +62,7 @@ export async function executeWorkspaceWorkloadProcess(
     register: (group: number) => void;
     outputFile?: string;
     flowInstallPath?: string;
+    answerFiles: Readonly<Record<string, string>>;
   }>,
 ): Promise<WorkloadProcessResult> {
   input.signal.throwIfAborted();
@@ -160,6 +161,7 @@ export async function executeWorkspaceWorkloadProcess(
             ...(input.flowInstallPath
               ? { MAISTER_FLOW_DIR: input.flowInstallPath }
               : {}),
+            ...input.answerFiles,
           },
         },
         (error) => {

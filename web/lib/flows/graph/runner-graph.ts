@@ -47,6 +47,7 @@ import { hookEnvDefaults, resolveHooksConfig } from "../hooks-config";
 import { bindExecution, runAgentStep } from "../runner-agent";
 import { runCliStep } from "../runner-cli";
 import { nodeWorkloadDeclarationId } from "../addressed-workload-input";
+import { retainAddressedVisualOutput } from "./visual-output";
 import {
   parsePlanReviewContract,
   type PlanReviewV1,
@@ -208,7 +209,9 @@ import {
   readHitlFormSchemaDoc,
   validateFormSchemaVersion,
 } from "@/lib/config";
-import { storeHumanAskForm } from "@/lib/services/agent-question-contract";
+import { assertMediaQuestionAssignment, bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
+import { isMediaStructuredAsk, storeHumanAskForm } from "@/lib/services/agent-question-contract";
+import { formAnswerBindingProblem } from "@/lib/flows/artifact-validate";
 import { semverGte } from "@/lib/flows/engine-version";
 import {
   assertNodeLaunchable,
@@ -1446,7 +1449,21 @@ export async function runFormCollect(
   );
 
   if ("schemaVersion" in document) validateFormSchemaVersion(document, FORM_SCHEMA_VERSION);
-  const schema = storeHumanAskForm(document);
+  const v2 = isMediaStructuredAsk(document);
+  const bindingProblem = formAnswerBindingProblem(loaded.manifest.nodes ?? [], node.id, document);
+  if (bindingProblem) throw new MaisterError("CONFIG", bindingProblem);
+  if (!v2 && settings.form_attachment_bindings !== undefined)
+    throw new MaisterError("CONFIG", "Form attachments require a Structured Ask v2 document");
+  const schema = storeHumanAskForm(
+    v2
+      ? await bindFormAuthorMedia(ctx.db, loaded.run.id, document, settings.form_attachment_bindings ?? {})
+      : document,
+  );
+  if (v2) {
+    if (!ctx.nodeAttemptId || !loaded.run.projectId || loaded.run.companyId)
+      throw new MaisterError("CONFIG", "Structured Ask v2 requires its project form attempt");
+    schema.formNodeAttemptId = ctx.nodeAttemptId;
+  }
 
   const prompt = `Awaiting form input for "${node.id}"`;
   const needsInputPath = path.join(dir, "needs-input.json");
@@ -1464,6 +1481,11 @@ export async function runFormCollect(
   const criticality = settings.criticality ?? null;
 
   const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
+    if (v2) {
+      const [run] = await tx.select({ assignmentId: runs.executionAssignmentId })
+        .from(runs).where(eq(runs.id, loaded.run.id)).for("no key update");
+      await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null);
+    }
     await createHitlRequest(
       tx,
       {
@@ -1685,10 +1707,14 @@ async function executeNodeAction(
     case "cli":
     case "check": {
       const project = requireRepositoryFlowRun(loaded);
+      const bindings = def.input?.form_answers;
+      if (bindings && ctx.worktreePath)
+        throw new MaisterError("CONFIG", "Form answer files require a configured addressed workload host");
       return runCliStep(
         { id: node.id, type: "cli", command: def.action.command },
         {
           ...common,
+          ...(bindings ? { formAnswers: { attemptId: ctx.nodeAttemptId, bindings } } : {}),
           ...(ctx.worktreePath
             ? {
                 worktreePath: ctx.worktreePath,
@@ -1866,6 +1892,7 @@ async function executeNodeAction(
             ...common,
             worktreePath: ctx.worktreePath,
             waitContentNodes: waitReferences.nodes,
+            formAnswerBindings: def.input?.form_answers,
             scheduledRequestSnapshot: loaded.run.scheduledRequestSnapshot,
             // Thread the caller's db — runner-agent's resolved_prompt persist
             // and event-consumer seams must never fall back to env getDb(),
@@ -2029,6 +2056,7 @@ async function executeNodeAction(
       return runFormCollect(node, loaded, def.settings, {
         runtimeRoot: ctx.runtimeRoot,
         db: ctx.db,
+        nodeAttemptId: ctx.nodeAttemptId,
       });
     default:
       throw new MaisterError(
@@ -4400,7 +4428,7 @@ export async function runGraph(
                         ...projectTokenInput,
                         publicationAssignmentId,
                       });
-              const facadeServer = await agentFacadeMcpServerForRun(
+              const descriptor = await agentFacadeMcpServerForRun(
                 db,
                 runId,
                 issued.secret,
@@ -4412,6 +4440,11 @@ export async function runGraph(
                       ? "product-flow"
                       : "project-run",
               );
+              const { readMediaQuestionVersion } = await import("@/lib/services/structured-ask-media");
+              const mediaPublisher = publicationAssignmentId && await readMediaQuestionVersion(db, publicationAssignmentId) === "2";
+              const facadeServer = descriptor && mediaPublisher ? {
+                ...descriptor, env: { ...descriptor.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" },
+              } : descriptor;
 
               if (!facadeServer && productTaskNode)
                 throw new MaisterError(
@@ -4853,6 +4886,43 @@ export async function runGraph(
             waitAssignmentId,
           );
       };
+      const addressedVisualOutputs = artifactEnforcementActive && loaded.workspace?.ownershipKind === "host_owned"
+        ? (node.output?.produces ?? []).flatMap((item) => item.path && item.visual_evidence ? [{ ...item, path: item.path }] : [])
+        : [];
+      type VisualArtifact = typeof addressedVisualOutputs[number];
+      const recordVisualArtifact = async (produces: VisualArtifact, validity: "current" | "failed"): Promise<void> => {
+        const claim = opts.driver?.claim;
+        const media = await retainAddressedVisualOutput(rootDb, {
+          runId, nodeAttemptId, id: produces.id, path: produces.path,
+          signal: opts.driver?.signal,
+          ...(claim && { assertDriver: (tx: Db) => assertFlowDriverClaim(tx, claim) }),
+        });
+        await db.transaction(async (tx: Db) => {
+          await media.authorize(tx);
+          const artifact = {
+            id: `run:${nodeAttemptId}:${produces.id}`,
+            runId, nodeAttemptId, nodeId: node.id, attempt: nodeAttemptNumber,
+            artifactDefId: produces.id, kind: produces.kind, producer: "runner" as const,
+            locator: { kind: "execution-object" as const, objectId: media.objectId, mediaName: media.name },
+            hash: media.sha256, sizeBytes: media.sizeBytes, validity,
+            visibility: produces.visibility ?? "internal", retention: produces.retention ?? "run",
+          };
+          if (validity === "failed") await recordArtifact(artifact, tx);
+          else await recordCurrentArtifact({ ...artifact, requiredFor: produces.requiredFor }, tx);
+        });
+      };
+      const retainFailedVisualOutputs = async (): Promise<void> => {
+        for (const produces of addressedVisualOutputs) {
+          try {
+            await recordVisualArtifact(produces, "failed");
+          } catch (error) {
+            if (isFlowDriverClaimLost(error) || isFencedError(error) || isProjectionTransactionUnavailable(error)) throw error;
+            log2.warn({ nodeAttemptId, artifactId: produces.id,
+              ...(isMaisterError(error) ? { code: error.code, reason: refusalReason(error) } : { code: "CRASH" }),
+            }, "failed-node-visual-output-unavailable");
+          }
+        }
+      };
 
       if (result.needsInput) {
         if (!(await parkNodeForInput())) return;
@@ -4901,6 +4971,7 @@ export async function runGraph(
 
       if (!result.ok) {
         const code = (result.errorCode ?? "PRECONDITION") as MaisterErrorCode;
+        await retainFailedVisualOutputs();
 
         const failRetry = await recordActionFailure(
           node,
@@ -5220,6 +5291,7 @@ export async function runGraph(
           const errorReason = gateOutcome.blockingFailureReason;
           const errorCode = errorReason ? "ACP_PROTOCOL" : "PRECONDITION";
 
+          await retainFailedVisualOutputs();
           await markNodeFailed(nodeAttemptId, { errorCode }, db);
           failed = true;
           runErrorCode = errorCode;
@@ -5367,7 +5439,21 @@ export async function runGraph(
         for (const produces of node.output.produces) {
           if (planReviewCapturedArtifactIds.has(produces.id)) continue;
 
-          if (produces.path !== undefined) {
+          const visual = addressedVisualOutputs.find(({ id }) => id === produces.id);
+          if (visual) {
+            try {
+              await recordVisualArtifact(visual, "current");
+            } catch (error) {
+              if (isFlowDriverClaimLost(error) || isFencedError(error) || isProjectionTransactionUnavailable(error)) throw error;
+              const refusal = isMaisterError(error) ? error : new MaisterError("CRASH", "Visual output capture failed", { cause: error });
+              runErrorCode = refusal.code;
+              runErrorReason = refusalReason(refusal);
+              await markNodeFailed(nodeAttemptId, { errorCode: refusal.code, stdout: "Visual output could not be retained" }, db);
+              log2.warn({ nodeAttemptId, artifactId: visual.id, code: refusal.code, reason: runErrorReason }, "visual-output-capture-refused");
+              failed = true;
+              break;
+            }
+          } else if (produces.path !== undefined) {
             // File kind: verify a regular file exists under the run dir.
             // stat().isFile() (not access()) so an empty/dot path resolving to
             // the run directory is rejected, never recorded as a file artifact.
