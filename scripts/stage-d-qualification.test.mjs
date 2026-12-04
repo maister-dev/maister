@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  qualifyControlSamples, qualifyControlTranscripts, validateArchivedStageDQualification, validateStageDQualification,
+  qualifyControlSamples, qualifyControlTranscripts, validateArchivedStageDQualification, validateArchivedStageDScenarioQualification,
+  validateStageDQualification,
 } from "./stage-d-qualification.mjs";
 
 function measurements() {
@@ -109,7 +110,7 @@ test("QL-HIN-03 requires every production and physical report with its candidate
   }
 });
 
-test("release evidence checks each outcome against signed builds and the scenario's own receipt and result", async () => {
+test("release evidence checks each outcome against signed builds and the scenario's own receipt and result", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "maister-stage-d-release-"));
   const evidence = join(directory, "evidence.json");
   const verificationKey = join(directory, "verification.pem");
@@ -117,7 +118,8 @@ test("release evidence checks each outcome against signed builds and the scenari
   const revision = "e".repeat(40);
   const attempt = "observed-1";
   const topology = "productionProxy";
-  const webBuildId = "web-production";
+  const buildSuffix = "c6002328-2402-4cd6-8ad6-0cfb9d172c9a";
+  const webBuildId = `stage-d-${revision}-${buildSuffix}`;
   const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
   async function write(name, data) {
     const bytes = JSON.stringify(data);
@@ -146,10 +148,11 @@ test("release evidence checks each outcome against signed builds and the scenari
     }
     artifacts = [1, 2, 3].map((n) => ({ hostId: `host-${n}`, storeId: `store-${n}`, buildId: build, sha256: archives[0].sha256 }));
     artifacts.push({ ...artifacts[0], buildId: archives[1].buildId, sha256: archives[1].sha256 });
+    artifacts.push({ ...artifacts[1], buildId: archives[1].buildId, sha256: archives[1].sha256 });
     artifacts.push({ hostId: "protocol-host", storeId: "protocol-store", buildId: archives[2].buildId, sha256: archives[2].sha256 });
     const controlSamples = measurements();
-    const controlLogs = await Promise.all(["wss", "httpsPoll"].map((mode) => write(mode === "wss" ? "wss-controls.log" : "https-controls.log", {
-      evidence: "stage-d-production-web-two-replicas", artifactBuild: build, webBuildId, controlledWorkloadSocket: false,
+    const writeControls = (buildId) => Promise.all(["wss", "httpsPoll"].map((mode) => write(mode === "wss" ? "wss-controls.log" : "https-controls.log", {
+      evidence: "stage-d-production-web-two-replicas", artifactBuild: build, webBuildId: buildId, controlledWorkloadSocket: false,
       tls: true, proxyRejectedUpgrade: true, crossReplicaDiagnostics: true,
       controlSamples: controlSamples.filter((sample) => sample.mode === mode),
       controlLoad: { fallbackAvailabilityMs: 500, heldTransfers: 100, maxBufferedBytes: 65536 },
@@ -161,6 +164,9 @@ test("release evidence checks each outcome against signed builds and the scenari
         acceptedAt: "2026-12-04T12:00:00Z", terminalSequence, terminalEventId: `event-${name}` },
       result: { status: "Review", runId: name, terminalEventId: `event-${name}` } };
     };
+    const retainedRun = makeRun("checkpointed", "host-2");
+    const checkpoint = { runId: retainedRun.runId, hostId: retainedRun.hostId, assignmentId: retainedRun.assignmentId,
+      epoch: retainedRun.epoch, commandId: "checkpoint" };
     const cases = [
       ...["wss", "httpsPoll"].map((mode) => ["D-A", mode, [makeRun(mode, "host-3")], {
         newHostId: "host-3", priorOccupiedHostIds: ["host-1", "host-2"], queuedRequestId: `request-${mode}`,
@@ -181,21 +187,24 @@ test("release evidence checks each outcome against signed builds and the scenari
         lostAcceptanceCommandId: `command-${mode}`, matchedReceiptCommandId: `command-${mode}`,
         executionCount: 1, resultCount: 1, diffSha256: "5".repeat(64),
       }]),
-      ["D-D", "mixed", [makeRun("upgrade", "host-1")], {
-        upgrade: { hostId: "host-1", storeId: "store-1", beforeBuild: archives[1].buildId, afterBuild: build },
+      ["D-D", "mixed", [makeRun("upgrade", "host-1"), retainedRun], {
+        upgrade: { hostId: "host-1", storeId: "store-1", beforeBuild: archives[1].buildId, afterBuild: build,
+          compatibleRun: { runId: "upgrade", buildId: archives[1].buildId } },
         incompatible: { hostId: "protocol-host", buildId: archives[2].buildId, status: 426, noDelivery: true },
         revoked: { hostId: "host-1", status: 403, noDelivery: true },
-        narrow: { buildId: archives[1].buildId, operations: ["project.facade.https-proof.v1"],
-          beforeCommandId: "checkpoint", recoveredCommandId: "checkpoint",
-          beforeAssignmentId: "retained", recoveredAssignmentId: "retained", checkpointRunRefused: true },
+        narrow: { buildId: archives[1].buildId, storeId: "store-2", operations: ["project.facade.https-proof.v1"],
+          waiting: { ...checkpoint, state: "queued", reason: "waiting_for_transport_capability" },
+          recovered: { ...checkpoint, state: "succeeded", receipt: { ...retainedRun.receipt, commandId: checkpoint.commandId,
+            terminalEventId: "checkpoint-terminal" } }, checkpointRunRefused: true },
       }],
       ["D-E", "httpsPoll", [makeRun("fallback", "host-2")], {
         fallbackRunId: "fallback", fallbackHostId: "host-2", mode: "httpsPoll", outstandingReceive: true, upgradeStatus: 403,
       }],
     ];
-    const envelope = { schemaVersion: 2, revision, attempt, topology, cleanup: "passed", webBuildId,
+    const envelope = { schemaVersion: 3, revision, attempt, topology, cleanup: "passed", webBuildId,
       candidateBuildId: build, archives, source: { kind: "local" } };
     async function publish(suppliedCases = cases, changes = {}) {
+      const observedWebBuildId = changes.webBuildId ?? webBuildId;
       const qualification = {};
       const scenarios = [];
       const machineTranscripts = [];
@@ -208,15 +217,16 @@ test("release evidence checks each outcome against signed builds and the scenari
         });
         scenarios.push({ id, mode, sha256: report.sha256 });
         if (id === "D-F") {
-          machineTranscripts.push(await write("physical.log", { evidence: "stage-d-physical-operator", webBuildId,
+          machineTranscripts.push(await write("physical.log", { evidence: "stage-d-physical-operator", webBuildId: observedWebBuildId,
             qualification: { "D-F/physical": { runs, facts } },
             artifacts: artifacts.map(({ hostId, storeId, buildId }) => ({ hostId, storeId, buildId })) }));
           for (const machine of facts.machines)
             machineTranscripts.push(await write(machine.operatorReceipt, { evidence: "stage-d-physical-machine", revision, attempt, machine }));
         }
       }
-      const transcript = await write("production.log", { evidence: "stage-d-production-web-two-replicas", webBuildId, qualification,
+      const transcript = await write("production.log", { evidence: "stage-d-production-web-two-replicas", webBuildId: observedWebBuildId, qualification,
         artifacts: artifacts.map(({ hostId, storeId, buildId }) => ({ hostId, storeId, buildId })) });
+      const controlLogs = await writeControls(observedWebBuildId);
       await write("evidence.json", { ...envelope, ...changes, transcripts: [transcript, ...controlLogs, ...machineTranscripts], scenarios });
     }
     await publish();
@@ -246,6 +256,51 @@ test("release evidence checks each outcome against signed builds and the scenari
       await publish(modified);
       await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), reason);
     }
+    await t.test("refuses a failed Run in the third-host scenario", async () => {
+      const modified = structuredClone(cases);
+      modified[0][2][0].result.status = "Failed";
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /successful Run/u);
+    });
+    await t.test("refuses a checkpoint witness without assignment IDs", async () => {
+      const modified = structuredClone(cases);
+      delete modified[5][3].narrow.waiting.assignmentId;
+      delete modified[5][3].narrow.recovered.assignmentId;
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /checkpoint assignment/u);
+    });
+    await t.test("refuses a completed Run unrelated to mixed-version recovery", async () => {
+      const modified = structuredClone(cases);
+      modified[5][2] = [makeRun("unrelated", "host-2")];
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /observed Runs and owners/u);
+    });
+    await t.test("refuses a changed checkpoint epoch or a missing receipt", async () => {
+      const modified = structuredClone(cases);
+      const { recovered } = modified[5][3].narrow;
+      recovered.epoch += 1;
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /original Run, owner, assignment, epoch and command/u);
+      recovered.epoch -= 1;
+      delete recovered.receipt;
+      await publish(modified);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /retained receipt must match/u);
+    });
+    await t.test("refuses evidence from a foreign or unbound Web build", async () => {
+      for (const wrongBuild of [`stage-d-${"a".repeat(40)}-${buildSuffix}`, "ordinary-next-build"]) {
+        await publish(cases, { webBuildId: wrongBuild });
+        await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /Web build.*revision/u);
+      }
+    });
+    await t.test("reads v2 only in historical mode", async () => {
+      const historical = structuredClone(cases);
+      const { narrow } = historical[5][3];
+      Object.assign(narrow, { beforeCommandId: checkpoint.commandId, recoveredCommandId: checkpoint.commandId,
+        beforeAssignmentId: checkpoint.assignmentId, recoveredAssignmentId: checkpoint.assignmentId });
+      await publish(historical, { schemaVersion: 2, webBuildId: "archived-web" });
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /schema v3/u);
+      assert.equal((await validateArchivedStageDScenarioQualification(evidence, revision, attempt, expected)).archivedSchemaVersion, 2);
+    });
     const missingNarrow = structuredClone(cases);
     delete missingNarrow[5][3].narrow;
     await publish(missingNarrow);

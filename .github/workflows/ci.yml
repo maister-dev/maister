@@ -708,6 +708,8 @@ jobs:
           -t 'recovers headless enrollment and rotation'
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
+        env:
+          MAISTER_STAGE_D_BUILD: "1"
       - name: Qualify Stage D through the production TLS proxy
         working-directory: web
         env:

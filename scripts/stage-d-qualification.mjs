@@ -150,7 +150,14 @@ export async function validateArchivedStageDQualification(file, expectedRevision
 
 const supportProbe = "project.facade.https-proof.v1";
 const closedResultStates = ["Review", "Done", "Failed", "Crashed", "Abandoned"];
+const successfulResultStates = ["Review", "Done"];
 const reportName = /^[a-z0-9][a-z0-9-]{0,79}\.log$/u;
+const stageDWebBuildId = /^stage-d-([a-f0-9]{40})-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+
+export function assertStageDWebBuild(buildId, expectedRevision) {
+  assert.equal(typeof buildId === "string" ? stageDWebBuildId.exec(buildId)?.[1] : undefined, expectedRevision,
+    "Production Web build must identify the exact candidate revision; rebuild with MAISTER_STAGE_D_BUILD=1");
+}
 
 function proveRun(run, artifacts) {
   assert(run && typeof run === "object", "Every scenario needs a Run witness");
@@ -158,15 +165,18 @@ function proveRun(run, artifacts) {
     requireNonEmpty(run[field], `Run witness is missing ${field}`);
   assert(artifacts.some((artifact) => artifact.hostId === run.hostId), "Run assignment has no observed artifact");
   assert(Number.isSafeInteger(run.epoch) && run.epoch > 0, "Run assignment requires a positive epoch");
-  const receipt = run.receipt;
-  assert(receipt?.commandId === run.commandId && receipt.assignmentId === run.assignmentId &&
-    receipt.epoch === run.epoch, "The retained receipt must match the command, assignment and epoch");
+  proveReceipt(run.receipt, run);
+  assert(run.result?.runId === run.runId && closedResultStates.includes(run.result.status) &&
+    run.result.terminalEventId === run.receipt.terminalEventId, "The observed Run result must correlate to the retained receipt");
+}
+
+function proveReceipt(receipt, command) {
+  assert(receipt?.commandId === command.commandId && receipt.assignmentId === command.assignmentId &&
+    receipt.epoch === command.epoch, "The retained receipt must match the command, assignment and epoch");
   assert(Number.isFinite(Date.parse(receipt.acceptedAt)) && typeof receipt.terminalSequence === "string" &&
     /^(0|[1-9]\d*)$/u.test(receipt.terminalSequence),
     "A durable host acceptance time and terminal outbox sequence are required");
   requireNonEmpty(receipt.terminalEventId, "The retained receipt must identify the terminal event");
-  assert(run.result?.runId === run.runId && closedResultStates.includes(run.result.status) &&
-    run.result.terminalEventId === receipt.terminalEventId, "The observed Run result must correlate to the retained receipt");
 }
 
 function requireRun(runs, runId, hostId) {
@@ -225,17 +235,11 @@ function proveScenario(witness, artifacts, controls, catalog) {
       break;
     }
     case "D-D": {
-      const { upgrade, narrow, incompatible, revoked } = facts;
+      const { upgrade, incompatible, revoked } = facts;
       assert(upgrade?.hostId && upgrade.storeId && upgrade.beforeBuild !== upgrade.afterBuild &&
         artifacts.some((row) => row.hostId === upgrade.hostId && row.storeId === upgrade.storeId && row.buildId === upgrade.beforeBuild) &&
         artifacts.some((row) => row.hostId === upgrade.hostId && row.storeId === upgrade.storeId && row.buildId === upgrade.afterBuild),
       "An upgrade must observe distinct signed builds on the same host and store");
-      assert(narrow?.operations?.includes(supportProbe) && !narrow.operations.includes("checkpointSession") &&
-        narrow.beforeCommandId === narrow.recoveredCommandId && narrow.beforeAssignmentId === narrow.recoveredAssignmentId &&
-        narrow.checkpointRunRefused === true, "The mandatory downlevel checkpoint witness must retain the same command and assignment");
-      requireNonEmpty(narrow.recoveredCommandId, "The recovered checkpoint command is required");
-      assert(catalog.get(narrow.buildId)?.manifest.release.includes("-qualification.without-checkpoint.") &&
-        artifacts.some((row) => row.buildId === narrow.buildId), "The checkpoint witness must identify the signed narrower build");
       assert(incompatible?.status === 426 && incompatible.noDelivery === true &&
         catalog.get(incompatible.buildId)?.manifest.release.includes("-qualification.unsupported-wire.") &&
         artifacts.some((row) => row.hostId === incompatible.hostId && row.buildId === incompatible.buildId) &&
@@ -272,16 +276,76 @@ function proveScenario(witness, artifacts, controls, catalog) {
   }
 }
 
+function proveNarrowProfile(narrow, artifacts, catalog) {
+  assert(Array.isArray(narrow?.operations) && narrow.operations.includes(supportProbe) && !narrow.operations.includes("checkpointSession") &&
+    narrow.checkpointRunRefused === true, "The mandatory downlevel checkpoint witness must show capability refusal");
+  assert(catalog.get(narrow.buildId)?.manifest.release.includes("-qualification.without-checkpoint.") &&
+    artifacts.some((row) => row.buildId === narrow.buildId), "The checkpoint witness must identify the signed narrower build");
+}
+
+function proveArchivedScenario(witness, artifacts, catalog) {
+  if (witness.id !== "D-D") return;
+  const { narrow } = witness.facts;
+  proveNarrowProfile(narrow, artifacts, catalog);
+  assert(narrow.beforeCommandId === narrow.recoveredCommandId && narrow.beforeAssignmentId === narrow.recoveredAssignmentId,
+    "The mandatory downlevel checkpoint witness must retain the same command and assignment");
+  requireNonEmpty(narrow.recoveredCommandId, "The recovered checkpoint command is required");
+}
+
+function proveReleaseScenario(witness, artifacts, catalog) {
+  assert(witness.runs.every((run) => successfulResultStates.includes(run.result.status)),
+    "Each required execution must produce a successful Run result");
+  if (witness.id === "D-F") {
+    assert(witness.facts.machines.every((machine) => catalog.get(machine.buildId)?.manifest.revision === witness.revision),
+      "Every physical supervisor must be built from the candidate revision");
+  }
+  if (witness.id !== "D-D") return;
+  const { upgrade, narrow } = witness.facts;
+  proveNarrowProfile(narrow, artifacts, catalog);
+  const preUpgrade = requireRun(witness.runs, upgrade.compatibleRun?.runId, upgrade.hostId);
+  assert.equal(upgrade.compatibleRun.buildId, upgrade.beforeBuild, "The compatible Run must use the signed pre-upgrade build");
+  const { waiting, recovered } = narrow;
+  requireNonEmpty(waiting?.assignmentId, "A retained checkpoint assignment must be recorded before recovery");
+  requireNonEmpty(recovered?.assignmentId, "A recovered checkpoint assignment must be recorded");
+  requireNonEmpty(waiting.commandId, "The original checkpoint command is required");
+  requireNonEmpty(waiting.hostId, "The checkpoint owner is required");
+  const run = requireRun(witness.runs, waiting.runId, waiting.hostId);
+  assert(run.runId !== preUpgrade.runId && run.assignmentId === waiting.assignmentId && run.epoch === waiting.epoch &&
+    run.commandId !== waiting.commandId, "The retained checkpoint must belong to the successful recovered Run and its original assignment");
+  assert(artifacts.some((row) => row.hostId === run.hostId && row.storeId === narrow.storeId && row.buildId === narrow.buildId),
+    "The narrower build must be observed on the checkpoint owner and its store");
+  assert(waiting.state === "queued" && waiting.reason === "waiting_for_transport_capability" && recovered.state === "succeeded" &&
+    ["runId", "hostId", "assignmentId", "epoch", "commandId"].every((field) => waiting[field] === recovered[field]),
+    "Checkpoint recovery must retain the original Run, owner, assignment, epoch and command");
+  proveReceipt(recovered.receipt, recovered);
+  assert.notEqual(recovered.receipt.terminalEventId, run.receipt.terminalEventId,
+    "Checkpoint recovery requires its own terminal event");
+}
+
+const archivedScenarioEvidence = { schemaVersion: 2, proveScenario: proveArchivedScenario };
+const releaseEvidence = { schemaVersion: 3, validateWebBuild: assertStageDWebBuild, proveScenario: proveReleaseScenario };
+
 export async function validateStageDQualification(file, expectedRevision, expectedAttempt, expected = {}) {
+  return validateScenarioQualification(file, expectedRevision, expectedAttempt, expected, releaseEvidence);
+}
+
+export async function validateArchivedStageDScenarioQualification(file, expectedRevision, expectedAttempt, expected = {}) {
+  const summary = await validateScenarioQualification(file, expectedRevision, expectedAttempt, expected, archivedScenarioEvidence);
+  return { ...summary, archivedSchemaVersion: archivedScenarioEvidence.schemaVersion };
+}
+
+async function validateScenarioQualification(file, expectedRevision, expectedAttempt, expected, contract) {
   assert(revision.test(expectedRevision), "The expected candidate revision must be supplied");
   requireNonEmpty(expectedAttempt, "The expected qualification attempt must be supplied");
   const encoded = await readFile(file);
   const envelope = JSON.parse(encoded);
-  assert.equal(envelope.schemaVersion, 2, "Historical evidence must use the explicit archived v1 reader; current release requires scenario-specific evidence");
+  assert.equal(envelope.schemaVersion, contract.schemaVersion,
+    "Current qualification requires schema v3; use the explicit archived mode to inspect historical evidence");
   const { topology, verificationKey, operatorKey, repository, runId } = expected;
   assert(topology === "productionProxy" || topology === "physical", "Supply the expected qualification topology");
   assert.equal(envelope.topology, topology, "Qualification topology differs from the requested gate");
   assert.equal(envelope.revision, expectedRevision, "Evidence belongs to another candidate");
+  contract.validateWebBuild?.(envelope.webBuildId, expectedRevision);
   assert.equal(envelope.attempt, expectedAttempt, "Evidence belongs to another qualification attempt");
   assert.equal(envelope.cleanup, "passed", "Fixture teardown must be recorded");
   if (topology === "productionProxy") {
@@ -360,6 +424,7 @@ export async function validateStageDQualification(file, expectedRevision, expect
     assert.deepEqual(observed.qualification?.[`${witness.id}/${witness.mode}`], { runs: witness.runs, facts: witness.facts },
       "Scenario report does not match its source observations");
     proveScenario(witness, artifacts, controls, catalog);
+    contract.proveScenario(witness, artifacts, catalog);
     if (witness.id === "D-F") {
       const { machines } = witness.facts;
       assert.equal(new Set(machines.map((machine) => machine.operatorReceipt)).size, 3,
@@ -388,11 +453,15 @@ if (import.meta.main) {
     const { positionals: [path, candidate, attempt], values } = parseArgs({ allowPositionals: true, options: {
       topology: { type: "string" }, "verification-key": { type: "string" }, "operator-key": { type: "string" },
       repository: { type: "string" }, "run-id": { type: "string" }, "archived-v1": { type: "boolean" },
+      "archived-v2": { type: "boolean" },
     } });
     assert(path && candidate && attempt, "Usage: node scripts/stage-d-qualification.mjs EVIDENCE_JSON CANDIDATE_SHA ATTEMPT --topology MODE --verification-key PATH");
-    report = values["archived-v1"] ? await validateArchivedStageDQualification(resolve(path), candidate, attempt)
-      : await validateStageDQualification(resolve(path), candidate, attempt, { topology: values.topology,
-        verificationKey: values["verification-key"], operatorKey: values["operator-key"], repository: values.repository, runId: values["run-id"] });
+    assert(!(values["archived-v1"] && values["archived-v2"]), "Choose one historical evidence format");
+    const expected = { topology: values.topology, verificationKey: values["verification-key"], operatorKey: values["operator-key"],
+      repository: values.repository, runId: values["run-id"] };
+    if (values["archived-v1"]) report = await validateArchivedStageDQualification(resolve(path), candidate, attempt);
+    else if (values["archived-v2"]) report = await validateArchivedStageDScenarioQualification(resolve(path), candidate, attempt, expected);
+    else report = await validateStageDQualification(resolve(path), candidate, attempt, expected);
   }
   process.stdout.write(JSON.stringify(report) + "\n");
 }

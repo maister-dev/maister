@@ -31,7 +31,7 @@ import {
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
 import { createQualificationBulkGate, measureInstalledControl, type ControlSample } from "./stage-d-control-qualification";
-import { observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
+import { observeInstalledCheckpoint, observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 
 const exec = promisify(execFile);
@@ -1158,14 +1158,21 @@ async function qualifyBetweenReplicas(): Promise<string> {
       assert(after);
       recovery = { before: original, after, commandId, independent };
     }
-    let retainedCheckpoint: { commandId: string; assignmentId: string; generation: string; operations: string[];
-      narrowBuild: string; recoveredCommandId: string; recoveredAssignmentId: string } | undefined;
+    type CheckpointObservation = { commandId: string; runId: string; assignmentId: string; epoch: number;
+      hostId: string; state: string; reason: string | null };
+    let retainedCheckpoint: { storeId: string; operations: string[]; buildId: string; waiting: CheckpointObservation;
+      recovered: CheckpointObservation & { receipt: Awaited<ReturnType<typeof observeInstalledCheckpoint>> } } | undefined;
     const readCheckpoint = async () => (await database.pool.query<{
-      id: string; assignment_id: string; assignment_state: string; host_id: string; state: string; reason: string | null;
-    }>(`SELECT command.id, command.execution_assignment_id AS assignment_id, command.execution_host_id AS host_id,
+      id: string; run_id: string; assignment_id: string; epoch: number; assignment_state: string; host_id: string; state: string; reason: string | null;
+    }>(`SELECT command.id, command.run_id, command.execution_assignment_id AS assignment_id,
+        command.assignment_epoch AS epoch, command.execution_host_id AS host_id,
         assignment.state AS assignment_state, command.state, command.last_error->'details'->>'reason' AS reason
         FROM execution_commands command JOIN execution_assignments assignment ON assignment.id=command.execution_assignment_id
         WHERE command.run_id=$1 AND command.kind='session.checkpoint'`, [questionRunId])).rows[0];
+    const checkpointObservation = (row: NonNullable<Awaited<ReturnType<typeof readCheckpoint>>>): CheckpointObservation => ({
+      commandId: row.id, runId: row.run_id, hostId: row.host_id, assignmentId: row.assignment_id,
+      epoch: row.epoch, state: row.state, reason: row.reason,
+    });
     if (narrowRelease && questionBarrier) {
       const readPrompt = async () => (await database.pool.query<{ assignment_id: string; state: string }>(
         `SELECT execution_assignment_id AS assignment_id,state FROM execution_commands
@@ -1220,9 +1227,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
       });
       const recovered = await readCheckpoint();
       assert(recovered);
-      retainedCheckpoint = { commandId: waiting.id, assignmentId: original.assignment_id, generation,
-        operations: capability.operations, narrowBuild: narrowRelease.manifest.buildId,
-        recoveredCommandId: recovered.id, recoveredAssignmentId: recovered.assignment_id };
+      const observedRecovery = checkpointObservation(recovered);
+      retainedCheckpoint = { storeId: narrowed.store_id, operations: capability.operations, buildId: narrowRelease.manifest.buildId,
+        waiting: checkpointObservation(waiting),
+        recovered: { ...observedRecovery, receipt: await observeInstalledCheckpoint(database, installed, observedRecovery) } };
     }
     const readQuestion = async () => (await database.pool.query<{ id: string; prompt: string }>(
       `SELECT id,prompt FROM hitl_requests WHERE run_id=$1 AND kind='agent_question'
@@ -1425,11 +1433,8 @@ async function qualifyBetweenReplicas(): Promise<string> {
     await stop(rejected.connector);
     qualificationObservations["D-D/mixed"] = {
       runs: [preUpgradeRun, await observeInstalledRun(database, installed, answeredQuestion.runId, "workspace.prepare")], facts: {
-        upgrade: upgradedHost,
-        narrow: { buildId: retainedCheckpoint.narrowBuild, operations: retainedCheckpoint.operations,
-          beforeCommandId: retainedCheckpoint.commandId, recoveredCommandId: retainedCheckpoint.recoveredCommandId,
-          beforeAssignmentId: retainedCheckpoint.assignmentId, recoveredAssignmentId: retainedCheckpoint.recoveredAssignmentId,
-          checkpointRunRefused },
+        upgrade: { ...upgradedHost, compatibleRun: { runId: preUpgradeRun.runId, buildId: upgradedHost.beforeBuild } },
+        narrow: { ...retainedCheckpoint, checkpointRunRefused },
         incompatible: { hostId: identity.host_id, buildId: incompatible.manifest.buildId, status: 426, noDelivery: true },
         revoked: { hostId: lease.host_id, status: 403, noDelivery: true },
       },

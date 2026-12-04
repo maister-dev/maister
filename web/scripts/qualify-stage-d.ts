@@ -5,7 +5,7 @@ import { copyFile, mkdir, open, readdir, readFile, writeFile } from "node:fs/pro
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { validateStageDQualification } from "../../scripts/stage-d-qualification.mjs";
+import { assertStageDWebBuild, validateStageDQualification } from "../../scripts/stage-d-qualification.mjs";
 import { supervisorArchiveName, verifySupervisorArchive } from "../../runtime/supervisor-release-verification.mjs";
 import { readInstalledHostArtifact } from "./stage-d-installed-run";
 import type { StageDRunProof } from "./stage-d-run-proof";
@@ -48,6 +48,8 @@ const evidenceDir = resolve(values["evidence-dir"]);
 const artifactEvidenceDirectory = join(evidenceDir, "artifacts");
 assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), revision,
   "Qualify the checked-out candidate revision");
+const webBuildId = (await readFile(".next/BUILD_ID", "utf8")).trim();
+assertStageDWebBuild(webBuildId, revision);
 await mkdir(artifactEvidenceDirectory, { recursive: true });
 await copyFile(verificationKey, join(evidenceDir, "release-verification.pem"));
 const names = (await readdir(archivesDirectory)).filter((name) => supervisorArchiveName.test(name));
@@ -76,7 +78,6 @@ assert.match(narrow.release, /-qualification\.without-checkpoint\./u);
 assert.match(incompatible.release, /-qualification\.unsupported-wire\./u);
 const builds = new Map([candidate, previous, narrow, incompatible].map((build) => [build.buildId, build]));
 assert.equal(builds.size, 4, "Qualification requires four distinguishable signed builds");
-const webBuildId = (await readFile(".next/BUILD_ID", "utf8")).trim();
 const transcripts: { name: string; sha256: string }[] = [];
 const scenarios: { id: string; mode: string; sha256: string }[] = [];
 
@@ -150,7 +151,7 @@ await run("https-controls", ["--control-samples", "50", "--control-mode", "https
 
 const source = process.env.GITHUB_ACTIONS === "true" ? { kind: "hosted", repository, runId } : { kind: "local" };
 const archives = [...builds.values()].map(({ name, sha256, buildId }) => ({ name, sha256, buildId }));
-const evidence = { schemaVersion: 2, revision, attempt, topology: "productionProxy", cleanup: "passed",
+const evidence = { schemaVersion: 3, revision, attempt, topology: "productionProxy", cleanup: "passed",
   webBuildId, candidateBuildId: candidate.buildId, source, archives, transcripts, scenarios };
 const evidencePath = join(evidenceDir, "evidence.json");
 await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx", mode: 0o600 });
