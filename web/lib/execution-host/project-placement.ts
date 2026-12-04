@@ -13,6 +13,9 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError, isMaisterError } from "@/lib/errors";
+import { compileManifest } from "@/lib/flows/graph/compile";
+import { flowTraversalRequirements } from "@/lib/flows/graph/traversal-requirements";
+import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -72,19 +75,26 @@ async function occupancy(db: Db, hostId: string, exceptIntentId: string | undefi
   return { occupied: current.occupied, lastAssigned: Number(current.last_assigned) };
 }
 
+async function requiresSessionCheckpoint(db: Db, flowRevisionId: string | undefined): Promise<boolean> {
+  if (!flowRevisionId) return true;
+  const [flow] = await db.select({ manifest: flowRevisions.manifest })
+    .from(flowRevisions).where(eq(flowRevisions.id, flowRevisionId));
+  if (!flow) return true;
+  const manifest = parseExecutableStoredFlowManifest(flow.manifest, {
+    code: "CONFIG",
+    surface: "project-host-placement",
+    manifestLabel: "accepted Flow revision",
+  });
+  return flowTraversalRequirements(compileManifest(manifest)).ownedPrompts;
+}
+
 async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
   if (missingProjectRunOperations(lease.effectiveOperations).length)
     return { reason: "host_transport_operations_unavailable" } as const;
-  if (!lease.effectiveOperations.includes("checkpointSession")) {
-    const [flow] = demand.flowRevisionId ? await db.select({ needsCheckpoint: sql<boolean>`exists (
-      SELECT 1 FROM jsonb_array_elements(${flowRevisions.manifest}->'nodes') node
-      WHERE node->>'type' IN ('ai_coding','judge','orchestrator')
-    )` }).from(flowRevisions).where(eq(flowRevisions.id, demand.flowRevisionId)) : [];
-    if (!flow || flow.needsCheckpoint)
-      return { reason: "host_transport_operations_unavailable" } as const;
-  }
+  if (!lease.effectiveOperations.includes("checkpointSession") && await requiresSessionCheckpoint(db, demand.flowRevisionId))
+    return { reason: "host_transport_operations_unavailable" } as const;
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
     .from(executionHostEnrollments).innerJoin(executionHostObservations,
       eq(executionHostObservations.hostId, executionHostEnrollments.hostId))

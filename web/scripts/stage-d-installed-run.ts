@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 
+import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema, type TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 import { seedTaskLaunchFixture, type TaskLaunchFixture } from "../test-support/task-launch-admission";
 import { git } from "../test-support/git-fixture";
@@ -18,6 +19,9 @@ export const taskTitle = "Queued before enrollment";
 export const pollingTaskTitle = "Run after HTTPS fallback";
 export const waitingPinnedTitle = "Wait for the pinned supervisor";
 export const questionTaskTitle = "Answer the enrolled supervisor";
+export const checkpointGateTaskTitle = "Wait for a supervisor with session checkpoints";
+export const bulkAssetTaskTitle = "Publish the qualification transfer object";
+export const controlProbePrompt = "Stage D qualification: exercise permission and cancellation";
 export const activateWorkload = fileURLToPath(new URL(
   "../../supervisor/test/fixtures/activate-workload.py",
   import.meta.url,
@@ -163,6 +167,55 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
     [randomUUID(), randomUUID(), randomUUID(), fixture.projectId, ...titles, flowId, waitingPinnedTitle, fixture.flowId],
   );
   return titles;
+}
+
+export async function seedCheckpointGateTask(database: StartedPostgresTestDb, fixture: TaskLaunchFixture): Promise<void> {
+  const flowId = await seedInstalledFixtureFlow(database, fixture, {
+    schemaVersion: 1, name: "Checkpoint-required gate fixture",
+    nodes: [{ id: "work", type: "cli", action: { command: "true" }, transitions: { success: "done" },
+      pre_finish: { gates: [{ id: "review", kind: "ai_judgment", mode: "blocking", prompt: "Review the change" }] } }],
+  });
+  const taskId = randomUUID();
+  await database.pool.query(
+    "INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,8,$3,'Run one ACP-backed gate',$4)",
+    [taskId, fixture.projectId, checkpointGateTaskTitle, flowId],
+  );
+}
+
+export async function seedControlQualificationTasks(
+  database: StartedPostgresTestDb, root: string, fixture: TaskLaunchFixture, samplesPerMode: number,
+): Promise<readonly string[]> {
+  const bulkFlowId = await seedInstalledFixtureFlow(database, fixture, {
+    schemaVersion: 1, name: "Qualification range source",
+    nodes: [{ id: "work", type: "cli", action: {
+      command: `test -s "$MAISTER_FLOW_DIR/qualification.bin" && printf '%s\\n' '${proofOutput}' >> ${proofFile}`,
+    }, transitions: { success: "done" } }],
+  });
+  const installation = join(root, "qualification-assets");
+  await mkdir(installation);
+  await writeFile(join(installation, "qualification.bin"), Buffer.alloc(MAX_OBJECT_RESPONSE_BYTES, "Stage D range witness\n"));
+  await database.pool.query("UPDATE flow_revisions SET installed_path=$2 WHERE flow_ref_id=$1", [bulkFlowId, installation]);
+  await database.pool.query("UPDATE flows SET installed_path=$2 WHERE id=$1", [bulkFlowId, installation]);
+  const { agentId } = await seedTaskAgentFlowFacadeFixture(database, { root, projectId: fixture.projectId,
+    flowId: fixture.flowId, triggers: ["flow"] });
+  const flowId = await seedInstalledFixtureFlow(database, fixture, {
+    schemaVersion: 1, name: "Qualification control workload",
+    nodes: [{ id: "work", type: "ai_coding", settings: { agent: agentId },
+      action: { prompt: controlProbePrompt }, transitions: { success: "done" } }],
+  });
+  const taskIds = Array.from({ length: samplesPerMode * 2 }, () => randomUUID());
+  await database.pool.query(
+    `INSERT INTO tasks(id,project_id,number,title,prompt,flow_id)
+      VALUES ($1,$2,9,$3,'Publish one frozen asset',$4)`,
+    [randomUUID(), fixture.projectId, bulkAssetTaskTitle, bulkFlowId],
+  );
+  await database.pool.query(
+    `INSERT INTO tasks(id,project_id,number,title,prompt,flow_id)
+      SELECT probe.id,$2,probe.ordinality + 100,'Transfer control probe '||probe.ordinality,'Request input then wait for cancellation',$3
+      FROM unnest($1::text[]) WITH ORDINALITY AS probe(id,ordinality)`,
+    [taskIds, fixture.projectId, flowId],
+  );
+  return taskIds;
 }
 
 export async function seedUngrantedProjectTask(database: StartedPostgresTestDb, fixture: TaskLaunchFixture): Promise<string> {

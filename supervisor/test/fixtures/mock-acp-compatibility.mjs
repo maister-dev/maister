@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -176,10 +177,39 @@ class CompatibilityAgent {
 
   async prompt(params) {
     const text = promptText(params);
+    if (text.includes("Stage D qualification: exercise permission and cancellation")) {
+      const stopped = Promise.withResolvers();
+      this.pendingQuestion.set(params.sessionId, stopped.resolve);
+      try {
+        const result = await this.connection.requestPermission({
+          sessionId: params.sessionId,
+          toolCall: { toolCallId: "stage-d-control", kind: "edit", title: "Stage D control latency probe" },
+          options: [{ optionId: "allow_once", kind: "allow_once", name: "Allow once" }],
+        });
+        if (result.outcome.outcome !== "selected" || result.outcome.optionId !== "allow_once")
+          throw new Error("Expected the operator's recorded permission answer");
+        await appendFile(path.join(this.workspaces.get(params.sessionId).cwd, "stage-d-proof.txt"), "Control permission applied\n");
+        await stopped.promise;
+        return { stopReason: "cancelled" };
+      } finally {
+        this.pendingQuestion.delete(params.sessionId);
+      }
+    }
     if (text.includes("Stage D qualification: ask for a marker")) {
       const session = this.workspaces.get(params.sessionId);
       const answer = text.match(/Stage D marker [a-f0-9-]{36}/u)?.[0];
-      if (!answer) return this.requestStageDAnswer(params.sessionId, session);
+      if (!answer) {
+        const barrier = process.env.MAISTER_FIXTURE_STAGE_D_QUESTION_BARRIER;
+        if (barrier) {
+          const until = performance.now() + 30_000;
+          for (;;) {
+            if ((await readFile(barrier, "utf8")).trim() === "release") break;
+            if (performance.now() >= until) throw new Error("Timed out waiting for the qualification question barrier");
+            await delay(50);
+          }
+        }
+        return this.requestStageDAnswer(params.sessionId, session);
+      }
       await appendFile(path.join(session.cwd, "stage-d-proof.txt"), `${answer}\n`);
       return { stopReason: "end_turn" };
     }

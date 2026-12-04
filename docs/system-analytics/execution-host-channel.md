@@ -51,6 +51,8 @@ commands on HTTPS. Older connectors can still negotiate health, capabilities
 and diagnostics on that mode. Both transports reconstruct command arguments
 from the original ledger row. HTTPS connections post correlated replies
 independently of their outstanding receive.
+The connector uses distinct HTTPS connection pools for the held receive and
+for control replies. Bounded object transfers use a separate data client.
 
 The additional `delivery.https-poll.events.v1` capability enables outbox pages
 and cumulative ACKs. The consumer resumes at the persisted contiguous cursor.
@@ -79,6 +81,14 @@ and reply paths lose authority. The successor key can read the committed
 activation if both POST replies are lost. Before retrying an ambiguous
 session command, Web checks the original receipt and rejects contradictory
 identity or digest evidence.
+
+A Flow with an ACP action or gate requires the session checkpoint operation in
+its active profile. Placement checks the compiled, accepted revision, including
+gates on otherwise CLI-only nodes. A host missing this operation can still
+run an eligible CLI-only Flow. If a bound Flow's question checkpoint reaches a
+profile without checkpoints, Web records `waiting_for_transport_capability`
+on the queued command. The same assignment retains its slot, and question
+reconciliation retries the original checkpoint ID on a capable generation.
 
 | Observation | Response and retry |
 |---|---|

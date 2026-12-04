@@ -1,4 +1,5 @@
 import type { KeyObject } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import type {
   DeliveryRequest,
   ExecutionDeliveryScope,
@@ -8,6 +9,7 @@ import type { ExecutionHostControlReply } from "../../../runtime/execution-host-
 import type { ObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
 
 import { randomUUID } from "node:crypto";
+import { Agent, request as httpsRequest } from "node:https";
 import { setTimeout } from "node:timers/promises";
 
 import pino from "pino";
@@ -47,29 +49,21 @@ const errorSchema = z.object({
 
 class PollNetworkError extends Error {}
 
-async function bodyWithinLimit(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader)
-    throw new PollNetworkError("HTTPS delivery returned an empty body");
-  const chunks: Uint8Array[] = [];
+async function bodyWithinLimit(response: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
   let bytes = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.length;
-      if (bytes > maxBatchBytes) {
-        await reader.cancel();
-        throw new Error("HTTPS delivery batch exceeded its byte limit");
-      }
-      chunks.push(value);
-    }
-    return JSON.parse(
-      new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)),
-    );
-  } finally {
-    reader.releaseLock();
+  for await (const chunk of response) {
+    assertBuffer(chunk);
+    bytes += chunk.length;
+    if (bytes > maxBatchBytes)
+      throw new Error("HTTPS delivery batch exceeded its byte limit");
+    chunks.push(chunk);
   }
+  return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)));
+}
+
+function assertBuffer(chunk: unknown): asserts chunk is Buffer {
+  if (!Buffer.isBuffer(chunk)) throw new Error("HTTPS delivery did not return bytes");
 }
 
 export async function runHttpsControlChannel(
@@ -90,6 +84,8 @@ export async function runHttpsControlChannel(
   const serverEpoch = Date.parse(input.serverTime);
   const close = new AbortController();
   const signal = AbortSignal.any([input.signal, close.signal]);
+  const receiveAgent = new Agent({ proxyEnv: process.env, keepAlive: true, maxSockets: 1 });
+  const replyAgent = new Agent({ proxyEnv: process.env, keepAlive: true, maxSockets: 16 });
   const running = new Set<Promise<void>>();
   let previousPollNonce: string | undefined;
   let failure: unknown;
@@ -105,27 +101,29 @@ export async function runHttpsControlChannel(
       body,
       privateKey,
     );
+    const bytes = Buffer.from(JSON.stringify(body));
+    const deadline = AbortSignal.timeout(request === "receive" ? 32_000 : 5000);
     try {
-      const response = await fetch(
-        new URL(deliveryRequestPaths[request], origin),
-        {
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        const outbound = httpsRequest(new URL(deliveryRequestPaths[request], origin), {
           method: "POST",
-          redirect: "manual",
-          headers: { authorization, "content-type": "application/json" },
-          signal: AbortSignal.any([
-            signal,
-            AbortSignal.timeout(request === "receive" ? 32_000 : 5000),
-          ]),
-          body: JSON.stringify(body),
-        },
-      );
-      if (response.status === 204)
+          agent: request === "receive" ? receiveAgent : replyAgent,
+          headers: { authorization, "content-type": "application/json", "content-length": bytes.length },
+          signal: AbortSignal.any([signal, deadline]),
+        }, resolve);
+        outbound.once("error", reject);
+        outbound.end(bytes);
+      });
+      if (response.statusCode === 204) {
+        response.resume();
         return request === "receive" ? emptyReceive : null;
+      }
       const result = await bodyWithinLimit(response);
-      if (response.ok) return result;
+      const status = response.statusCode ?? 502;
+      if (status >= 200 && status < 300) return result;
       const problem = errorSchema.safeParse(result);
       throw new ConnectorRequestError(
-        response.status,
+        status,
         problem.success ? problem.data.reason : undefined,
         request,
       );
@@ -135,10 +133,8 @@ export async function runHttpsControlChannel(
         throw new ConnectorTlsError(
           `HTTPS delivery TLS certificate validation failed for ${origin}`,
         );
-      if (
-        error instanceof TypeError ||
-        (error instanceof Error && error.name === "TimeoutError")
-      )
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (deadline.aborted || code === "ECONNRESET" || code === "EPIPE" || code === "ETIMEDOUT" || code === "ECONNREFUSED" || code === "ERR_STREAM_PREMATURE_CLOSE")
         throw new PollNetworkError(
           `HTTPS delivery ${request} timed out or disconnected`,
         );
@@ -330,6 +326,8 @@ export async function runHttpsControlChannel(
     if (!signal.aborted && !failure) failure = error;
   } finally {
     close.abort();
+    receiveAgent.destroy();
+    replyAgent.destroy();
     await heartbeat;
     await Promise.all(running);
   }

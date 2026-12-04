@@ -491,6 +491,7 @@ export function createExecutionHosts(
         result: TResult,
       ) => Promise<void | SessionBindingDisposition>;
       onReject?: (tx: Db, error: unknown) => Promise<void>;
+      deferBeforeSend?: (error: unknown) => boolean;
       resultSummary?: (result: TResult) => Record<string, unknown> | null;
     };
 
@@ -528,6 +529,7 @@ export function createExecutionHosts(
         send: (env) => send(env as CommandEnvelope<TPayload>),
         onAck: opts.onAck,
         onReject: opts.onReject,
+        deferBeforeSend: opts.deferBeforeSend,
         resultSummary: opts.resultSummary,
         logger,
         sleep: deps.sleep,
@@ -1050,7 +1052,12 @@ export function createExecutionHosts(
                   env,
                   timeoutFor("session.checkpoint"),
                 ),
-              { targetSessionId: sessionId },
+              {
+                targetSessionId: sessionId,
+                deferBeforeSend: (error) => isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE" &&
+                  (error.details?.reason === "execution_host_lease_unavailable" ||
+                    (error.details?.reason === "waiting_for_transport_capability" && error.details.operation === "checkpointSession")),
+              },
             );
           },
         });

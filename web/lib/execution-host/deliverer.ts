@@ -301,6 +301,8 @@ export type DeliverOptions<TResult> = {
   // kind that passes it also keeps an exhausted UNKNOWN outcome open for the
   // receipt fold instead of marking it failed — the effect may have happened.
   onReject?: (tx: Db, error: unknown) => Promise<void>;
+  // The caller owns a durable continuation that can re-deliver this command ID.
+  deferBeforeSend?: (error: unknown) => boolean;
   resultSummary?: (result: TResult) => Record<string, unknown> | null;
   logger?: Logger;
   sleep?: (ms: number) => Promise<void>;
@@ -412,6 +414,19 @@ export async function deliverCommand<TResult>(
       result = await opts.send(opts.envelope);
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
+
+      if (claimed.row && opts.deferBeforeSend?.(err)) {
+        const deferredAt = now();
+        await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
+          state: "queued",
+          deliveringSince: null,
+          maxAttempts: claimed.row.maxAttempts + 1,
+          lastError: errorRecord(err),
+        }, { logger, now: deferredAt });
+        logger.info({ commandId: opts.command.id, hostId: opts.command.executionHostId, kind },
+          "command-waiting-for-transport-capability");
+        throw err;
+      }
 
       if (err instanceof SessionInventoryPending) {
         if (

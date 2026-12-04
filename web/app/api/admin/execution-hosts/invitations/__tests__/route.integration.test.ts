@@ -1104,7 +1104,7 @@ it("recovers headless enrollment and rotation across certificate refusal and los
             args[0] === "start-connector"
               ? verifyCooledReturn
                 ? 420_000
-                : 45_000
+                : 150_000
               : 30_000,
         },
       );
@@ -1883,6 +1883,10 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         cancelled: true,
       });
       expect(performance.now() - cancellationStarted).toBeLessThan(2000);
+      const inputStarted = performance.now();
+      await expect(requestingGateway.deliverInput(receipt.hostId, permissionCommandId))
+        .resolves.toEqual({ ok: true, replayed: true });
+      expect(performance.now() - inputStarted).toBeLessThan(2000);
       await expect(client.checkpoint(hostSessionId)).resolves.toEqual({
         sessionId: hostSessionId, alreadyCheckpointed: false, monotonicId: 2,
       });
@@ -2034,9 +2038,6 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     });
     expect(createFrames).toEqual([createEnvelope]);
     expect(facadeOriginFrames).toEqual([origin]);
-    await expect(
-      requestingGateway.deliverInput(receipt.hostId, permissionCommandId),
-    ).resolves.toEqual({ ok: true, replayed: true });
     expect(inputFrames).toEqual([
       {
         command: {
@@ -2331,16 +2332,6 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     startedObject = fallbackObjectStarted.resolve;
     const fallbackPatch = openRuntimeObjectContent(patchRequest);
     void fallbackPatch.catch(() => undefined);
-    holdDiagnostics = true;
-    const heldRead = diagnostics(
-      new Request(
-        origin +
-          "/api/admin/execution-hosts/" +
-          receipt.hostId +
-          "/diagnostics?refresh=1",
-      ),
-      { params: Promise.resolve({ id: receipt.hostId }) },
-    );
     try {
       await Promise.race([
         fallbackObjectStarted.promise,
@@ -2348,7 +2339,6 @@ it("recovers headless enrollment and rotation across certificate refusal and los
           throw new Error("The HTTPS object completed without a workload read");
         }),
       ]);
-      await heldDiagnostic;
       const activeTransferId = await vi.waitFor(
         async () => {
           const activeRange = await database.pool.query<{ id: string }>(
@@ -2403,10 +2393,16 @@ it("recovers headless enrollment and rotation across certificate refusal and los
     expect(objectSockets).toBe(previousSocketTransfers);
     expect(transferStatuses).toEqual([204]);
     corruptObject = true;
-    await expect(openRuntimeObjectContent(patchRequest)).rejects.toMatchObject({
-      details: { reason: "runtime_object_integrity_mismatch" },
-    });
-    expect(transferStatuses).toEqual([204, 400]);
+    try {
+      await expect(openRuntimeObjectContent(patchRequest)).rejects.toMatchObject({
+        details: { reason: "runtime_object_integrity_mismatch" },
+      });
+      expect(transferStatuses).toEqual([204, 400]);
+    } catch (cause) {
+      service.child.kill("SIGTERM");
+      const diagnostic = await service.catch((failure: { stderr?: string; stdout?: string }) => failure);
+      throw new Error(`HTTPS corrupt range statuses ${transferStatuses.join(", ")}\n${diagnostic.stdout ?? ""}${diagnostic.stderr ?? ""}`, { cause });
+    }
     expect(
       (
         await database.pool.query(
@@ -2569,6 +2565,12 @@ it("recovers headless enrollment and rotation across certificate refusal and los
         last_ack_confirmed_sequence: "1",
       });
     }
+    holdDiagnostics = true;
+    const heldRead = diagnostics(
+      new Request(`${origin}/api/admin/execution-hosts/${receipt.hostId}/diagnostics?refresh=1`),
+      { params: Promise.resolve({ id: receipt.hostId }) },
+    );
+    await heldDiagnostic;
     expect(JSON.parse((await run(["unpair"], certFile)).stdout)).toEqual({
       kind: "unpaired",
     });

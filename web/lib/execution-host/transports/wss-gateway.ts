@@ -514,11 +514,16 @@ export function createExecutionHostWssGateway(
   ): Promise<ExecutionHostReadResult> {
     const lease = await readActiveDeliveryLease(db, hostId);
 
-    if (!lease || !lease.effectiveOperations.includes(request.operation)) {
+    if (!lease) {
       throw unavailable(
-        "execution_host_operation_unavailable",
-        "The active transport cannot deliver this command",
+        "execution_host_lease_unavailable",
+        "The original execution host has no active delivery lease",
       );
+    }
+    if (!lease.effectiveOperations.includes(request.operation)) {
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host is waiting for a capable transport", {
+        details: { reason: "waiting_for_transport_capability", hostId, operation: request.operation, mode: lease.mode },
+      });
     }
     const delivery =
       lease.mode === "wss" && lease.gatewayId === gatewayId

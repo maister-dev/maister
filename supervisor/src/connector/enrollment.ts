@@ -65,9 +65,7 @@ export function isConnectorCertificateError(error: unknown): boolean {
   const code =
     failure?.code ??
     (failure?.cause as NodeJS.ErrnoException | undefined)?.code;
-  return Boolean(
-    code && (code.startsWith("ERR_TLS_") || tlsFailures.has(code)),
-  );
+  return typeof code === "string" && (code.startsWith("ERR_TLS_") || tlsFailures.has(code));
 }
 
 export class ConnectorRequestError extends Error {
