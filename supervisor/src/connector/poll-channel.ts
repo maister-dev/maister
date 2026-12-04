@@ -7,6 +7,7 @@ import type {
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { ExecutionHostControlReply } from "../../../runtime/execution-host-control";
 import type { ObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
+import type { SlotAdmission } from "./slot-admission";
 
 import { randomUUID } from "node:crypto";
 import { Agent, request as httpsRequest } from "node:https";
@@ -76,7 +77,7 @@ export async function runHttpsControlChannel(
     heartbeatInterval: number;
     effectiveOperations: readonly string[];
     signal: AbortSignal;
-    admitWorkspacePreparation: () => Promise<void>;
+    admitLocalSlot: SlotAdmission;
   }>,
 ): Promise<void> {
   const { origin, scope, privateKey } = input;
@@ -226,7 +227,7 @@ export async function runHttpsControlChannel(
           signal,
           input.hostKey,
           origin,
-          input.admitWorkspacePreparation,
+          input.admitLocalSlot,
         );
     } catch (error) {
       if (

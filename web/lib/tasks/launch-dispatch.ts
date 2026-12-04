@@ -17,6 +17,7 @@ import {
 import {
   claimTaskLaunchIntent,
   lockedTaskLaunchClaim,
+  reacquireTaskLaunchLeaseForDeferral,
   renewTaskLaunchClaim,
 } from "./launch-dispatch-claim";
 import {
@@ -30,7 +31,7 @@ import {
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
 import { launchRefusal } from "./launch-resolution";
-import { isTaskLaunchContention } from "./launch-contention";
+import { isTaskLaunchAdmissionWait, isTaskLaunchContention } from "./launch-contention";
 
 import {
   launchAcceptedTaskAgentRun,
@@ -351,6 +352,8 @@ export async function deferQueuedTaskLaunchIntent(
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await lockTaskLaunchReservation(tx, initial.taskId);
+    if (initial.state === "preparing" && (initial.runId || initial.originalRunId)) return;
+    if (!await reacquireTaskLaunchLeaseForDeferral(tx, initial)) return;
     const reason =
       isMaisterError(error) && typeof error.details?.reason === "string"
         ? error.details.reason
@@ -370,15 +373,7 @@ export async function deferQueuedTaskLaunchIntent(
         and(
           eq(taskLaunchIntents.id, intentId),
           eq(taskLaunchIntents.stateVersion, initial.stateVersion),
-          or(
-            eq(taskLaunchIntents.state, "queued"),
-            and(
-              eq(taskLaunchIntents.state, "preparing"),
-              isNull(taskLaunchIntents.runId),
-              isNull(taskLaunchIntents.originalRunId),
-              sql`${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()`,
-            ),
-          ),
+          eq(taskLaunchIntents.state, initial.state),
         ),
       )
       .returning();
@@ -479,7 +474,7 @@ export async function prepareTaskLaunchIntent(
     claim = await claimTaskLaunchIntent(db, intentId);
   } catch (error) {
     if (pgErrorOf(error)) throw error;
-    if (isTaskLaunchContention(error))
+    if (isTaskLaunchAdmissionWait(error))
       await deferQueuedTaskLaunchIntent(db, intentId, error);
     else await holdQueuedTaskLaunchIntent(db, intentId, error);
 

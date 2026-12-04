@@ -968,6 +968,15 @@ Project eligibility, capabilities, liveness, capacity and drain have
 separate decisions. The [scheduler](scheduler.md#addressed-placement-stage-c)
 owns capacity and lease transitions.
 
+An enrolled connector that negotiates `capacity.local-claims.v1` records each
+assignment in its private, durable `slots.json` before relaying workspace
+preparation, the first workload or session creation. The slot limit comes from
+the local owner configuration. Replays use the recorded assignment's claim.
+When the local limit is reached, the connector asks Web for positive release
+evidence using its current delivery key. Web checks the exact host and
+assignment against its quiescence predicate. Unknown or ambiguously accepted
+work stays charged across a process restart or transport change.
+
 ### Workspace protocol 1
 
 An accepted workload records its native process group before the shell is

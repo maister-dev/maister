@@ -45,6 +45,7 @@ export function deliveryHandoverProofBytes(
 export const deliveryRequestPaths = {
   receive: "/api/execution-host/v1/receive",
   send: "/api/execution-host/v1/send",
+  slotReleases: "/api/execution-host/v1/slot-releases",
 } as const;
 export type DeliveryRequest = keyof typeof deliveryRequestPaths;
 

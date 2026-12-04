@@ -707,6 +707,75 @@ paths:
                 type: integer
                 minimum: 1
                 maximum: 60
+  /api/execution-host/v1/slot-releases:
+    post:
+      operationId: stageDHostSlotReleases
+      summary: Verify which durable local slot claims can be released
+      description: >
+        Requires capacity.local-claims.v1 and a fresh proof from the current
+        WSS or HTTPS delivery key. Web returns only requested assignments on
+        this host with no remaining execution risk. Unknown IDs remain held.
+      security:
+        - DeliveryProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sessionId, generation, held]
+              properties:
+                sessionId:
+                  type: string
+                  format: uuid
+                generation:
+                  type: string
+                  pattern: '^[1-9][0-9]{0,18}$'
+                held:
+                  type: array
+                  maxItems: 1024
+                  uniqueItems: true
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "200":
+          description: Positively settled local slot claims
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sessionId, generation, released]
+                properties:
+                  sessionId:
+                    type: string
+                    format: uuid
+                  generation:
+                    type: string
+                    pattern: '^[1-9][0-9]{0,18}$'
+                  released:
+                    type: array
+                    maxItems: 1024
+                    uniqueItems: true
+                    items:
+                      type: string
+                      format: uuid
+        "400":
+          description: Malformed claim list
+        "401":
+          description: Invalid or replayed delivery proof
+        "403":
+          description: Revoked credential or inactive owner
+        "409":
+          description: Stale generation or local slot accounting was not negotiated
+        "413":
+          description: Request exceeds its byte limit
+        "429":
+          description: Delivery proof quota reached
+        "503":
+          description: Web unavailable
   /api/execution-host/v1/transfers/{id}:
     parameters:
       - name: id

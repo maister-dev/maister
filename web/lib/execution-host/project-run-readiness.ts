@@ -30,6 +30,7 @@ import { requireAppliedProjectBinding } from "./project-binding-delivery";
 import { WorkspaceRevisionObservationSchema } from "./workspace-prepare-schema";
 
 const readinessLifetimeMs = 60_000;
+const readinessRefreshLeadMs = 15_000;
 const smokeLifetimeMs = 24 * 60 * 60_000;
 const facadeEvidence = z.strictObject({
   state: z.literal("ready"),
@@ -85,6 +86,7 @@ export async function pendingProjectRunnerReadiness(
       AND binding.binding_ack_action = 'install' AND binding.revoked_at IS NULL
       AND project.execution_host_source_revision::text = binding.source_revision
       AND (readiness.expires_at IS NULL OR readiness.expires_at <= statement_timestamp()
+          + make_interval(secs=>${readinessRefreshLeadMs / 1_000})
         OR readiness.observation_id <> observed.observation_id
         OR readiness.effective_profile_digest <> ${executionProfileDigest(lease)}
         OR runner.updated_at > readiness.checked_at)

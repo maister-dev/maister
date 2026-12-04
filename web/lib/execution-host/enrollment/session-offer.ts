@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../../runtime/execution-host-slot-claims";
+
 import {
   EXECUTION_HOST_SESSION_OFFER_TTL_MS,
   executionHostModes,
@@ -260,9 +262,8 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: modeOperations.filter((operation) =>
-        hello.capabilities.includes(operation),
-      ),
+      effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY]
+        .filter((operation) => hello.capabilities.includes(operation)),
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + EXECUTION_HOST_SESSION_OFFER_TTL_MS),

@@ -287,6 +287,7 @@ export async function claimTaskLaunchIntent(
 
     if (!available) {
       if (existingReservation) {
+        if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
         const [queued] = await tx
           .update(taskLaunchIntents)
           .set({
@@ -310,6 +311,7 @@ export async function claimTaskLaunchIntent(
     let executionHostId = effectiveTaskLaunchHostId(intent);
     const selection = placementRequest ? await selectTaskLaunchHost(tx, intent, placementRequest) : null;
     if (selection && !selection.candidate) {
+      if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
       const [waiting] = await tx.update(taskLaunchIntents).set({
         state: "queued", stateVersion: intent.stateVersion + (intent.reason === selection.reason && intent.state === "queued" ? 0 : 1),
         reason: selection.reason, dueAt: sql`clock_timestamp()+interval '2 seconds'`,
@@ -543,6 +545,25 @@ export async function claimTaskLaunchIntent(
       identity,
     } satisfies TaskLaunchClaim;
   });
+}
+
+/** Fence the expired writer before publishing a deferral without executing any work. */
+export async function reacquireTaskLaunchLeaseForDeferral(
+  tx: Db, intent: typeof taskLaunchIntents.$inferSelect,
+): Promise<boolean> {
+  if (intent.state === "queued") return true;
+  if (intent.state !== "preparing") return false;
+  const [reclaimed] = await tx.update(taskLaunchIntents).set({
+    leaseToken: randomUUID(),
+    leaseExpiresAt: sql`clock_timestamp()+make_interval(secs=>${LEASE_SECONDS})`,
+    updatedAt: sql`clock_timestamp()`,
+  }).where(and(
+    eq(taskLaunchIntents.id, intent.id),
+    eq(taskLaunchIntents.state, "preparing"),
+    eq(taskLaunchIntents.stateVersion, intent.stateVersion),
+    sql`${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()`,
+  )).returning({ id: taskLaunchIntents.id });
+  return Boolean(reclaimed);
 }
 
 export async function renewTaskLaunchClaim(

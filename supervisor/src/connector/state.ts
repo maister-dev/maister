@@ -5,6 +5,8 @@ import { isAbsolute, join } from "node:path";
 
 import { z } from "zod";
 
+import { LOCAL_SLOT_PROOF_MAX_BYTES, MAX_LOCAL_SLOT_CLAIMS } from "../../../runtime/execution-host-slot-claims";
+
 export const slotCount = z.number().int().min(1).max(1024);
 export const credentialShape = z.strictObject({
   instanceId: z.uuid(),
@@ -73,7 +75,13 @@ const transportPreferenceShape = z.strictObject({
 export type ConnectorFallback = NonNullable<
   z.infer<typeof transportPreferenceShape>["fallback"]
 >;
-type ConnectorFile = "state.json" | "transport.json";
+type ConnectorFile = "state.json" | "transport.json" | "slots.json";
+const localSlotShape = z.strictObject({
+  version: z.literal(1),
+  hostId: z.string().min(1).max(128),
+  held: z.array(z.uuid()).max(MAX_LOCAL_SLOT_CLAIMS),
+});
+type LocalSlotClaims = z.infer<typeof localSlotShape>;
 
 export async function connectorDirectory(): Promise<string> {
   const directory = process.env.MAISTER_CONNECTOR_STATE_DIRECTORY;
@@ -113,7 +121,7 @@ async function readConnectorRecord(
       !info.isFile() ||
       info.uid !== process.getuid?.() ||
       (info.mode & 0o077) !== 0 ||
-      info.size > 4096
+      info.size > (filename === "slots.json" ? LOCAL_SLOT_PROOF_MAX_BYTES : 4096)
     )
       throw new Error("Connector state must be an owner-only regular file");
     const contents = await handle.readFile("utf8");
@@ -170,6 +178,19 @@ export async function saveConnectorState(
   state: ConnectorState,
 ): Promise<void> {
   await writeConnectorRecord(directory, "state.json", state);
+}
+
+export async function readLocalSlotClaims(directory: string, hostId: string): Promise<LocalSlotClaims> {
+  const record = await readConnectorRecord(directory, "slots.json");
+  if (record === undefined) return { version: 1, hostId, held: [] };
+  const claims = localSlotShape.parse(record);
+  if (claims.hostId !== hostId && claims.held.length > 0)
+    throw new Error("This supervisor retains slot claims from a different enrolled host. Reconcile that owner before reuse.");
+  return { ...claims, hostId };
+}
+
+export async function saveLocalSlotClaims(directory: string, claims: LocalSlotClaims): Promise<void> {
+  await writeConnectorRecord(directory, "slots.json", localSlotShape.parse(claims));
 }
 
 export async function saveConnectorFallback(

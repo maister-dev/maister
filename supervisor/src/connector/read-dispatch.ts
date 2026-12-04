@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import type { SlotAdmission } from "./slot-admission";
 import type {
   ObjectDataCommand,
   ObjectTransferOffer,
@@ -110,10 +111,9 @@ export async function executeWorkloadControl(
   connection: AbortSignal,
   hostKey?: string,
   webOrigin?: string,
-  admitWorkspacePreparation?: () => Promise<void>,
+  admitLocalSlot?: SlotAdmission,
 ): Promise<ExecutionHostReadResult> {
-  if (request.operation === "sendWorkspacePreparation")
-    await admitWorkspacePreparation?.();
+  await admitLocalSlot?.(request, connection);
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
@@ -361,7 +361,7 @@ export function bindWorkloadControl(
   >,
   hostKey: string,
   objectData?: ObjectDataConnector,
-  admitWorkspacePreparation?: () => Promise<void>,
+  admitLocalSlot?: SlotAdmission,
 ): void {
   const inFlight = new Map<string, string>();
   const offers = new Map<string, ObjectTransferOffer>();
@@ -458,7 +458,7 @@ export function bindWorkloadControl(
               disconnected.signal,
               hostKey,
               objectData?.origin,
-              admitWorkspacePreparation,
+              admitLocalSlot,
             );
         } catch (error) {
           if (

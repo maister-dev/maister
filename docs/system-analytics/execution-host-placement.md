@@ -32,6 +32,14 @@ until an eligible supervisor is available.
 
 Board, external API, MCP and scheduled admissions converge on the same request identity. The scheduler ranks feasible requests under the existing lock and rechecks assignment, eligibility, readiness and limits. It rotates equal-ranked Flow and Agent pools for the same last slot and wakes after a committed release or readiness change. The claim pins shared-worktree children and re-entry to the retained owner. Company and Librarian admission use their existing authorities.
 
+Both pools compare priority and admission class for the last free slot. A
+retained resume uses its original host. The most recent committed debit on that
+host breaks equal-ranked ties between pools. An expired preparer reacquires its
+lease before publishing a transient deferral, so a readiness gap retains the
+existing Run identity and debit. An explicitly pinned project with a withdrawn
+grant needs a new authorized decision. The readiness worker refreshes evidence
+15 seconds before it expires, and admission still checks the current expiry.
+
 ### Wire compatibility
 
 An omitted placement inherits at submission. A legacy host ID explicitly pins. Stage D accepts an additional closed policy through the [v2 launch codec](../../runtime/task-launch-v2.schema.json). Select the v2 HTTP representation using its media type on create, preview, cancel, replace and read. The corresponding write sends that Content-Type. Web returns Vary on Accept. MCP projects the same v2 launch and receipt shapes while preserving the current tool grammar for legacy calls. The scoped request key persists the HTTP or MCP operation receipt separately from the mutable status representation. A replay reauthorizes disclosure and returns the saved response. A v1-only reader gets a typed 406 on a v2-only request. An unrepresentable v1 write fails before creating a reservation. Legacy settings preserve the existing ETag and null inheritance while their preference remains representable.

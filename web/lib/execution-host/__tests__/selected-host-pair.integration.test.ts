@@ -1,18 +1,20 @@
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -38,11 +40,16 @@ import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/schedu
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
+import { dispatchBoundTaskLaunchIntent, holdQueuedTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import { MaisterError } from "@/lib/errors";
 import { seedRun } from "@/test-support/execution-host-seed";
 import { git } from "@/test-support/git-fixture";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-facade";
 
 const session = vi.hoisted(() => ({ userId: "" }));
 
@@ -53,6 +60,143 @@ async function identityOf(url: string): Promise<{ hostKey: string; bootId: strin
   if (!health.ok) throw new Error("The fixture supervisor did not become healthy");
   return (await health.json()).host;
 }
+
+async function killAdmissionWorker(checkpoint: "provisional" | "bound", intentId: string): Promise<void> {
+  const child = fork(resolve("test-support/stage-d-admission-process.ts"), [intentId, checkpoint], {
+    execArgv: ["--import", "tsx", "--import", resolve("scripts/_register-shim.mjs")],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  let diagnostics = "";
+  const append = (data: Buffer): void => {
+    diagnostics = (diagnostics + data.toString("utf8")).slice(-8_192);
+  };
+  child.stdout?.on("data", append);
+  child.stderr?.on("data", append);
+  const exited = new Promise<NodeJS.Signals | null>((onExit, onError) => {
+    child.once("exit", (_code, signal) => onExit(signal));
+    child.once("error", onError);
+  });
+  const ready = Promise.withResolvers<unknown>();
+  child.once("message", ready.resolve);
+  const timeout = setTimeout(() => ready.reject(new Error(`Admission worker did not reach ${checkpoint}: ${diagnostics}`)), 25_000);
+  try {
+    const notice = await Promise.race([ready.promise, exited.then(() => {
+      throw new Error(`Admission worker exited before ${checkpoint}: ${diagnostics}`);
+    })]);
+    expect(notice).toEqual({ checkpoint });
+  } finally {
+    clearTimeout(timeout);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      expect(await exited).toBe("SIGKILL");
+    }
+  }
+}
+
+async function expireAdmissionLease(database: Awaited<ReturnType<typeof startMainPostgresTestDb>>, intentId: string): Promise<void> {
+  await database.db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.update(taskLaunchIntents).set({ leaseExpiresAt: sql`clock_timestamp()+interval '100 milliseconds'` })
+      .where(eq(taskLaunchIntents.id, intentId));
+  });
+  await vi.waitFor(async () => {
+    const { rows: [row] } = await database.pool.query<{ expired: boolean }>(
+      "SELECT lease_expires_at <= clock_timestamp() AS expired FROM task_launch_intents WHERE id=$1", [intentId],
+    );
+    expect(row.expired).toBe(true);
+  });
+}
+
+it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignment binding", async () => {
+  const database = await startMainPostgresTestDb({ databaseName: "stage_d_admission_workers" });
+  const db: Db = database.db;
+  const root = await mkdtemp(join(tmpdir(), "stage-d-admission-workers-"));
+  const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
+  const supervisor = await startRealSupervisor({
+    env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) },
+    fixtureAdapters: ["codex"],
+  });
+  try {
+    session.userId = userId;
+    const { hostKey } = await identityOf(supervisor.url);
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostKey);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    const registered = await ensureLocalExecutionDataPlane({ db });
+    if (registered.status !== "registered") throw new Error("The fixture supervisor failed registration");
+    const { id: hostId } = registered.host;
+    const [task] = await db.insert(tasks).values({
+      id: randomUUID(), projectId, number: 1, title: "Recover the worker-owned slot",
+      prompt: "Check the approved repository", flowId, runnerId,
+    }).returning();
+    const placement = { kind: "pinned", executionHostId: hostId } as const;
+    const preview = await taskLaunchV2Preview(db, task.id, { flowId, placement });
+    const accepted = await acceptVersionedInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId: task.id, flowId, placement, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+    }, randomUUID());
+    const intentId = accepted.requestId;
+    await reconcilePendingTaskLaunchSources(db);
+
+    await killAdmissionWorker("provisional", intentId);
+    const readIntent = async () => (await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, intentId)))[0];
+    const readDebit = async () => (await database.pool.query<{
+      host_id: string; run_id: string; state: string; assignment_id: string | null;
+    }>("SELECT host_id,run_id,state,assignment_id FROM task_launch_host_reservations WHERE intent_id=$1", [intentId])).rows;
+    const pending = await readIntent();
+    expect(pending).toMatchObject({ state: "preparing", runId: null, preparationIdentity: { executionHostId: hostId } });
+    const provisional = await readDebit();
+    expect(provisional).toEqual([{ host_id: hostId, state: "provisional", run_id: expect.any(String), assignment_id: null }]);
+    const runId = provisional[0].run_id;
+    expect(await listCommandsForRun(db, runId)).toEqual([]);
+    await expireAdmissionLease(database, intentId);
+
+    await db.update(executionHosts).set({ readiness: "unknown" }).where(eq(executionHosts.id, hostId));
+    await promoteNextPending({ db, pool: "flow" });
+    expect(await readIntent()).toMatchObject({
+      state: "queued", reason: "launch_execution_host_unavailable",
+      runId: null, preparationIdentity: pending.preparationIdentity,
+    });
+    expect(await readDebit()).toEqual(provisional);
+    expect(await listCommandsForRun(db, runId)).toEqual([]);
+    await db.update(executionHosts).set({ readiness: "ready" }).where(eq(executionHosts.id, hostId));
+    await vi.waitFor(async () => {
+      const { rows: [row] } = await database.pool.query<{ due: boolean }>(
+        "SELECT due_at<=clock_timestamp() AS due FROM task_launch_intents WHERE id=$1", [intentId],
+      );
+      expect(row.due).toBe(true);
+    }, { timeout: 5_000 });
+
+    await killAdmissionWorker("bound", intentId);
+    expect(await readIntent()).toMatchObject({ state: "run_bound", runId, preparationIdentity: pending.preparationIdentity });
+    const assignment = await getActiveAssignment(db, runId);
+    expect(assignment).toMatchObject({ executionHostId: hostId, epoch: 1 });
+    expect(await readDebit()).toEqual([{ host_id: hostId, state: "transferred", run_id: runId, assignment_id: assignment?.id }]);
+    const [queued] = await listCommandsForRun(db, runId);
+    expect(queued).toMatchObject({ kind: "workspace.prepare", state: "queued", attempts: 0 });
+    const transport = transportForExecutionHost(registered.host);
+    expect(await transport.getWorkspaceCommandReceipt?.(queued.id)).toBeNull();
+
+    await dispatchBoundTaskLaunchIntent(db, intentId);
+    await vi.waitFor(async () => {
+      expect(await transport.getWorkspaceCommandReceipt?.(queued.id))
+        .toMatchObject({ commandId: queued.id, phase: "completed" });
+    }, { timeout: 15_000 });
+    expect(await listCommandsForRun(db, runId)).toEqual([
+      expect.objectContaining({ id: queued.id, executionAssignmentId: assignment?.id, attempts: 1 }),
+    ]);
+  } finally {
+    await stopRuntimeEventConsumers();
+    await closeDb();
+    vi.unstubAllEnvs();
+    try {
+      await supervisor.kill();
+    } finally {
+      await database.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}, 180_000);
 
 it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "stage_d_queue_prefix" });
@@ -118,6 +262,100 @@ it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async ()
     vi.unstubAllEnvs();
     try {
       await Promise.all([primary.kill(), secondary.kill()]);
+    } finally {
+      await database.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}, 180_000);
+
+it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a flow debit", async () => {
+  const database = await startMainPostgresTestDb({ databaseName: "stage_d_pool_contention" });
+  const db: Db = database.db;
+  const root = await mkdtemp(join(tmpdir(), "stage-d-pool-contention-"));
+  const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
+  const supervisor = await startRealSupervisor({ env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) }, fixtureAdapters: ["codex"] });
+  try {
+    session.userId = userId;
+    const identity = await identityOf(supervisor.url);
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", identity.hostKey);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    const registered = await ensureLocalExecutionDataPlane({ db });
+    if (registered.status !== "registered") throw new Error("The fixture supervisor failed registration");
+    const actor = await interactiveTaskLaunchPrincipal();
+    const { agentId, installedPath } = await seedTaskAgentFlowFacadeFixture(database, { projectId, flowId, root, triggers: ["manual"] });
+    const source = join(installedPath, "maister-agents", "facade.md");
+    await writeFile(source, (await readFile(source, "utf8")).replace(/^flow:.*\n/mu, ""));
+    const { id: hostId } = registered.host;
+    const placement = { kind: "pinned", executionHostId: hostId } as const;
+    const submit = async (number: number, selection: { agentId: string } | { flowId: string }) => {
+      const [task] = await db.insert(tasks).values({ id: randomUUID(), projectId, number, title: `Pool probe ${number}`,
+        prompt: "Run the pool probe", flowId, runnerId, priority: "normal" }).returning();
+      const preview = await taskLaunchV2Preview(db, task.id, { ...selection, placement });
+      const receipt = await acceptVersionedInteractiveTaskLaunch(db, actor, {
+        taskId: task.id, ...selection, placement, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+      }, randomUUID());
+      expect(["accepted", "pendingSource"]).toContain(receipt.kind);
+      return receipt.requestId;
+    };
+    const firstFlow = await submit(1, { flowId });
+    const waitingFlow = await submit(2, { flowId });
+    const waitingAgent = await submit(3, { agentId });
+    await reconcilePendingTaskLaunchSources(db);
+    for (const id of [firstFlow, waitingFlow, waitingAgent]) {
+      const [accepted] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, id));
+      expect(accepted?.state).toBe("queued");
+    }
+    const first = await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      return claimTaskLaunchIntent(tx, firstFlow);
+    });
+    expect(first?.identity).toMatchObject({ executionHostId: hostId });
+    await expireAdmissionLease(database, firstFlow);
+    await holdQueuedTaskLaunchIntent(db, firstFlow, new MaisterError("PRECONDITION", "The fixture refused the untouched source"));
+
+    const parked = await seedRun(db, { projectId, runKind: "flow", status: "NeedsInputIdle" });
+    const previous = await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      const assignment = await mintAssignment(tx, { runId: parked, hostId, reason: "launch" });
+      await releaseAssignmentForRun(tx, parked, "checkpointed");
+      await tx.update(runs).set({ resumeRequestedAt: new Date() }).where(eq(runs.id, parked));
+      return assignment;
+    });
+    expect(await promoteNextPending({ db, pool: "agent" })).toMatchObject({ promotedRunId: null });
+    const resumeRun = vi.fn(async (_runId: string) => {});
+    expect(await promoteNextPending({ db, pool: "flow", resumeRun })).toMatchObject({ promotedRunId: parked });
+    expect(resumeRun).toHaveBeenCalledWith(parked);
+    expect(await getActiveAssignment(db, parked)).toMatchObject({ executionHostId: hostId, epoch: previous.epoch + 1 });
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await releaseAssignmentForRun(tx, parked, "fixture_complete");
+      await tx.update(runs).set({ status: "Done", endedAt: new Date() }).where(eq(runs.id, parked));
+    });
+
+    expect(await promoteNextPending({ db, pool: "flow" })).toMatchObject({ promotedRunId: null });
+    const [untouched] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, waitingFlow));
+    expect(untouched).toMatchObject({ state: "queued", runId: null, preparationIdentity: null });
+    await promoteNextPending({ db, pool: "agent" });
+    const [winner] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, waitingAgent));
+    expect(winner).toMatchObject({ runId: expect.any(String), preparationIdentity: { executionHostId: hostId } });
+    if (!winner.runId) throw new Error("The winning agent did not bind its Run");
+    const [prepare] = await listCommandsForRun(db, winner.runId);
+    expect(prepare.kind).toBe("workspace.prepare");
+    const transport = transportForExecutionHost(registered.host);
+    await vi.waitFor(async () => {
+      expect(await transport.getWorkspaceCommandReceipt?.(prepare.id)).toMatchObject({
+        phase: "completed", commandId: prepare.id, owner: { runId: winner.runId },
+      });
+    }, { timeout: 15_000 });
+  } finally {
+    await stopRuntimeEventConsumers();
+    await closeDb();
+    vi.unstubAllEnvs();
+    try {
+      await supervisor.kill();
     } finally {
       await database.stop();
       await rm(root, { recursive: true, force: true });

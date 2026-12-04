@@ -23,9 +23,10 @@ import {
   currentFlowQuestionResumeEligible,
   loadFlowQuestionCheckpointHost,
 } from "@/lib/execution-host/flow-question-source";
-import { taskLaunchIntents } from "@/lib/db/schema";
+import { taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
+import { previewFreshTaskLaunchHost } from "@/lib/execution-host/project-placement";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
-import { isTaskLaunchContention } from "@/lib/tasks/launch-contention";
+import { isTaskLaunchAdmissionWait } from "@/lib/tasks/launch-contention";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import { countTaskLaunchPreparationSlots } from "@/lib/tasks/launch-capacity";
 import { getDb } from "@/lib/db/client";
@@ -47,6 +48,7 @@ import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import {
+  previewRetainedHostSlot,
   readFullyReservedHosts,
   readHostCapacityWaitReason,
   reserveRunHostCapacity,
@@ -76,13 +78,14 @@ import {
   type C2CandidateRow,
 } from "@/lib/scheduler/c2-eligibility";
 import {
+  CLASS_RANK,
   orderAdmissions,
   priorityWeightSql,
   projectShareAllowsC2,
   reserveAllowsC2,
   type AdmissionCandidate,
 } from "@/lib/tasks/admission-selector";
-import { type TaskPriority } from "@/lib/tasks/criticality";
+import { weightOf, type TaskPriority } from "@/lib/tasks/criticality";
 import {
   resolveAutoReserve,
   resolveEdgeDrain,
@@ -1060,79 +1063,117 @@ export async function promoteNextPending(
       );
     }
 
-    // C1 — Pending runs in the pool. LEFT JOIN tasks for the LIVE priority (a run
-    // with no task → normal weight). workspace_mode + root_run_id feed the
-    // one-writer-per-shared-tree skip (ADR-099). Scan without row locks; historical
-    // continuations claim one Run below, while new intents keep reservation order.
-    const c1rows: Array<{
-      id: string;
-      runKind: string;
-      workspaceMode: string | null;
-      rootRunId: string | null;
-      parentRunId: string | null;
-      priority: string | null;
-      startedAt: Date | null;
-      resumeStartedAt: Date | null;
-      projectId: string | null;
-      waitId: string | null;
-      waitQueuedAt: Date | null;
-    }> = await tx
-      .select({
-        id: runs.id,
-        runKind: runs.runKind,
-        workspaceMode: runs.workspaceMode,
-        rootRunId: runs.rootRunId,
-        parentRunId: runs.parentRunId,
-        priority: tasks.priority,
-        startedAt: runs.startedAt,
-        resumeStartedAt: runs.resumeStartedAt,
-        projectId: runs.projectId,
-        waitId: pendingWaitColumn("id"),
-        waitQueuedAt: pendingWaitColumn("queued_at").mapWith(runs.startedAt),
-      })
-      .from(runs)
-      .leftJoin(tasks, eq(runs.taskId, tasks.id))
-      .where(pendingContinuationAvailable(pool))
-      .orderBy(...pendingContinuationOrder())
-      .limit(Math.max(1, cap));
+    async function readContinuations(targetPool: SchedulerPool, poolCap: number): Promise<AdmissionCandidate[]> {
+      // C1 — Pending runs in the pool. LEFT JOIN tasks for the LIVE priority (a run
+      // with no task → normal weight). workspace_mode + root_run_id feed the
+      // one-writer-per-shared-tree skip (ADR-099). Scan without row locks; historical
+      // continuations claim one Run below, while new intents keep reservation order.
+      const c1rows: Array<{
+        id: string;
+        runKind: string;
+        companyId: string | null;
+        workspaceMode: string | null;
+        rootRunId: string | null;
+        parentRunId: string | null;
+        priority: string | null;
+        startedAt: Date | null;
+        resumeStartedAt: Date | null;
+        projectId: string | null;
+        waitId: string | null;
+        waitQueuedAt: Date | null;
+      }> = await tx
+        .select({
+          id: runs.id,
+          runKind: runs.runKind,
+          companyId: runs.companyId,
+          workspaceMode: runs.workspaceMode,
+          rootRunId: runs.rootRunId,
+          parentRunId: runs.parentRunId,
+          priority: tasks.priority,
+          startedAt: runs.startedAt,
+          resumeStartedAt: runs.resumeStartedAt,
+          projectId: runs.projectId,
+          waitId: pendingWaitColumn("id"),
+          waitQueuedAt: pendingWaitColumn("queued_at").mapWith(runs.startedAt),
+        })
+        .from(runs)
+        .leftJoin(tasks, eq(runs.taskId, tasks.id))
+        .where(pendingContinuationAvailable(targetPool))
+        .orderBy(...pendingContinuationOrder())
+        .limit(Math.max(1, poolCap));
 
-    // C3 — answered-idle resumables: NeedsInputIdle + resume_requested_at set, the
-    // backing task NOT paused (INV-10). The FIFO key is resume_requested_at.
-    const c3rows: Array<{
-      id: string;
-      runKind: string;
-      workspaceMode: string | null;
-      rootRunId: string | null;
-      parentRunId: string | null;
-      priority: string | null;
-      resumeRequestedAt: Date | null;
-    }> = await tx
-      .select({
-        id: runs.id,
-        runKind: runs.runKind,
-        workspaceMode: runs.workspaceMode,
-        rootRunId: runs.rootRunId,
-        parentRunId: runs.parentRunId,
-        priority: tasks.priority,
-        resumeRequestedAt: runs.resumeRequestedAt,
-      })
-      .from(runs)
-      .leftJoin(tasks, eq(runs.taskId, tasks.id))
-      .where(
-        and(
-          eq(runs.status, "NeedsInputIdle"),
-          isNotNull(runs.resumeRequestedAt),
-          currentFlowQuestionResumeEligible(tx),
-          inArray(runs.runKind, POOL_RUN_KINDS[pool]),
-          sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
-          queuedRunHasAvailableSlots(),
-        ),
-      )
-      .orderBy(
-        sql`${priorityWeightSql(tasks.priority)} desc`,
-        asc(runs.resumeRequestedAt),
-      )
-      .limit(Math.max(1, cap));
+      // C3 — answered-idle resumables: NeedsInputIdle + resume_requested_at set, the
+      // backing task NOT paused (INV-10). The FIFO key is resume_requested_at.
+      const c3rows: Array<{
+        id: string;
+        runKind: string;
+        companyId: string | null;
+        workspaceMode: string | null;
+        rootRunId: string | null;
+        parentRunId: string | null;
+        priority: string | null;
+        resumeRequestedAt: Date | null;
+      }> = await tx
+        .select({
+          id: runs.id,
+          runKind: runs.runKind,
+          companyId: runs.companyId,
+          workspaceMode: runs.workspaceMode,
+          rootRunId: runs.rootRunId,
+          parentRunId: runs.parentRunId,
+          priority: tasks.priority,
+          resumeRequestedAt: runs.resumeRequestedAt,
+        })
+        .from(runs)
+        .leftJoin(tasks, eq(runs.taskId, tasks.id))
+        .where(
+          and(
+            eq(runs.status, "NeedsInputIdle"),
+            isNotNull(runs.resumeRequestedAt),
+            currentFlowQuestionResumeEligible(tx),
+            inArray(runs.runKind, POOL_RUN_KINDS[targetPool]),
+            sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
+            queuedRunHasAvailableSlots(),
+          ),
+        )
+        .orderBy(
+          sql`${priorityWeightSql(tasks.priority)} desc`,
+          asc(runs.resumeRequestedAt),
+        )
+        .limit(Math.max(1, poolCap));
+      return [
+        ...c1rows.map((r) => ({
+          cls: "C1" as const,
+          priority: r.priority as TaskPriority | null,
+          fifoMs: r.waitQueuedAt?.getTime() ?? r.startedAt?.getTime() ?? 0,
+          ref: {
+            runId: r.id,
+            runKind: r.runKind,
+            companyId: r.companyId,
+            workspaceMode: r.workspaceMode,
+            rootRunId: r.rootRunId,
+            parentRunId: r.parentRunId,
+            resumeStartedAt: r.resumeStartedAt,
+            waitId: r.waitId,
+            projectId: r.projectId,
+          },
+        })),
+        ...c3rows.map((r) => ({
+          cls: "C3" as const,
+          priority: r.priority as TaskPriority | null,
+          fifoMs: r.resumeRequestedAt?.getTime() ?? 0,
+          ref: {
+            runId: r.id,
+            runKind: r.runKind,
+            companyId: r.companyId,
+            workspaceMode: r.workspaceMode,
+            rootRunId: r.rootRunId,
+            parentRunId: r.parentRunId,
+          },
+        })),
+      ];
+    }
+    const continuations = await readContinuations(pool, cap);
 
     // Accepted task requests join C1 at their original acceptance time. Ownership
     // is claimed only for the selected candidate; Git remains outside this transaction.
@@ -1144,43 +1185,117 @@ export async function promoteNextPending(
     const fullPinOrder = sql`CASE WHEN ${taskLaunchIntents.preparationIdentity} IS NULL
       AND ${taskLaunchIntents.runId} IS NULL
       AND ${pinnedHost}=ANY(${sql.param(fullHosts)}::text[]) THEN 1 ELSE 0 END`;
-    const acceptedRows: Array<{
-      id: string;
-      priority: string | null;
-      acceptedAt: Date;
-    }> = await tx
-      .select({
-        id: taskLaunchIntents.id,
-        priority: tasks.priority,
-        acceptedAt: taskLaunchIntents.acceptedAt,
-      })
-      .from(taskLaunchIntents)
-      .innerJoin(tasks, eq(tasks.id, taskLaunchIntents.taskId))
-      .innerJoin(projects, eq(projects.id, taskLaunchIntents.projectId))
-      .where(
+    function acceptedInPool(budget: Readonly<{ pool: "flow" | "agent"; live: number; cap: number }>): Promise<Array<{
+      id: string; priority: TaskPriority | null; acceptedAt: Date;
+    }>> {
+      return tx
+        .select({
+          id: taskLaunchIntents.id,
+          priority: tasks.priority,
+          acceptedAt: taskLaunchIntents.acceptedAt,
+        })
+        .from(taskLaunchIntents)
+        .innerJoin(tasks, eq(tasks.id, taskLaunchIntents.taskId))
+        .innerJoin(projects, eq(projects.id, taskLaunchIntents.projectId))
+        .where(
         sql`(
       ${taskLaunchIntents.state}='queued' AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
       OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()
       OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
-    ) AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${pool}
+    ) AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${budget.pool}
       AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
         AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
           SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
             AND preparing_agent.status='Running'))
-      AND (${selfPreparation}>0 OR (${liveCount + reservedC2}-${selfPreparation}<${cap}
+      AND (${selfPreparation}>0 OR (${budget.live + reservedC2}-${selfPreparation}<${budget.cap}
       AND (${taskLaunchIntents.basis}->>'kind'<>'automatic' OR ${taskLaunchIntents.settingsSnapshot}->>'kind'='agent' OR ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution' OR (
-        ${liveCount + reservedC2}-${selfPreparation}<${cap - resolveAutoReserve()}
+        ${budget.live + reservedC2}-${selfPreparation}<${budget.cap - resolveAutoReserve()}
         AND (${projects.taskQueueSettings}->>'maxInFlightAuto' IS NULL OR
           ${automaticProjectFootprintSql(sql`${taskLaunchIntents.projectId}`)}-${selfPreparation}<(${projects.taskQueueSettings}->>'maxInFlightAuto')::integer)
       ))))`,
-      )
-      .orderBy(
-        ...(fullHosts.length ? [fullPinOrder] : []),
-        sql`${priorityWeightSql(tasks.priority)} desc`,
-        asc(taskLaunchIntents.acceptedAt),
-        asc(taskLaunchIntents.id),
-      )
-      .limit(100);
+        )
+        .orderBy(
+          ...(fullHosts.length ? [fullPinOrder] : []),
+          sql`${priorityWeightSql(tasks.priority)} desc`,
+          asc(taskLaunchIntents.acceptedAt),
+          asc(taskLaunchIntents.id),
+        )
+        .limit(100);
+    }
+    const acceptedRows = await acceptedInPool({ pool, live: liveCount, cap });
+    const peerPool = pool === "flow" ? "agent" : "flow";
+    const acceptedCandidates = (rows: typeof acceptedRows): AdmissionCandidate[] => rows.map((row) => ({
+      cls: "C1", priority: row.priority, fifoMs: row.acceptedAt.getTime(), ref: { intentId: row.id },
+    }));
+    type HostSlot = Readonly<{ hostId: string; occupied: number; total: number }>;
+
+    async function previewIntent(intent: typeof taskLaunchIntents.$inferSelect) {
+      const [request] = await tx.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, intent.id));
+      if (!request) return;
+      try {
+        return await previewFreshTaskLaunchHost(tx, intent, request);
+      } catch (error) {
+        if (!isMaisterError(error)) throw error;
+        return undefined;
+      }
+    }
+
+    async function previewRetention(candidate: AdmissionCandidate): Promise<HostSlot | undefined> {
+      const { runId, companyId, runKind } = candidate.ref;
+      if (!runId || companyId !== null || (runKind !== "flow" && runKind !== "agent")) return;
+      const placed = await getLatestAssignment(tx, runId);
+      if (!placed || placed.state !== "released") return;
+      return previewRetainedHostSlot(tx, placed.executionHostId);
+    }
+
+    async function readPeerHead() {
+      const { cap: peerCap, fence: peerFence } = await effectivePoolCap(tx, peerPool);
+      if (peerFence) return;
+      const live = await countLiveRuns(tx, peerPool);
+      if (live >= peerCap) return;
+      const candidates = orderAdmissions([
+        ...acceptedCandidates(await acceptedInPool({ pool: peerPool, live, cap: peerCap })),
+        ...await readContinuations(peerPool, peerCap),
+      ]);
+      for (const peer of candidates) {
+        let host: HostSlot | undefined;
+        if (typeof peer.ref.intentId === "string") {
+          const [intent] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, peer.ref.intentId));
+          if (intent) host = await previewIntent(intent);
+        } else host = await previewRetention(peer);
+        if (host) return { peer, host };
+      }
+    }
+
+    let opposingHead: ReturnType<typeof readPeerHead> | undefined;
+    async function yieldLastSlotToPeer(candidate: AdmissionCandidate, host: HostSlot | undefined): Promise<boolean> {
+      if (!host || host.occupied + 1 !== host.total) return false;
+      opposingHead ??= readPeerHead();
+      const contender = await opposingHead;
+      if (!contender || contender.host.hostId !== host.hostId) return false;
+      const delta = weightOf(candidate.priority) - weightOf(contender.peer.priority);
+      if (delta) return delta < 0;
+      const rank = CLASS_RANK[candidate.cls] - CLASS_RANK[contender.peer.cls];
+      if (rank) return rank > 0;
+      const { rows: [last] }: { rows: Array<{ pool: "flow" | "agent" }> } = await tx.execute(sql`
+        SELECT awards.pool FROM (
+          SELECT debit.pool, debit.reserved_at, debit.intent_id AS id
+          FROM task_launch_host_reservations debit WHERE debit.host_id=${host.hostId}
+          UNION ALL
+          SELECT run.run_kind, debit.reserved_at, assignment.id
+          FROM execution_host_slot_reservations debit
+          JOIN execution_assignments assignment ON assignment.id=debit.assignment_id
+          JOIN runs run ON run.id=assignment.run_id
+          WHERE assignment.execution_host_id=${host.hostId} AND run.company_id IS NULL
+            AND run.run_kind IN ('flow','agent')
+            AND NOT EXISTS (SELECT 1 FROM task_launch_host_reservations first_debit WHERE first_debit.assignment_id=assignment.id)
+        ) awards ORDER BY awards.reserved_at DESC, awards.id DESC LIMIT 1
+      `);
+      if (last) return last.pool === pool;
+      const fifo = candidate.fifoMs - contender.peer.fifoMs;
+      return fifo > 0 || (fifo === 0 &&
+        String(candidate.ref.intentId ?? candidate.ref.runId).localeCompare(String(contender.peer.ref.intentId ?? contender.peer.ref.runId)) > 0);
+    }
 
     // C2 — eligible fresh Backlog tasks, FLOW pool only. Cheap candidate rows are
     // fetched up front (ordered by weight); per-candidate eligibility + capacity
@@ -1192,8 +1307,7 @@ export async function promoteNextPending(
         : [];
 
     if (
-      c1rows.length === 0 &&
-      c3rows.length === 0 &&
+      continuations.length === 0 &&
       c2rows.length === 0 &&
       acceptedRows.length === 0
     ) {
@@ -1201,39 +1315,8 @@ export async function promoteNextPending(
     }
 
     const candidates: AdmissionCandidate[] = [
-      ...acceptedRows.map((r) => ({
-        cls: "C1" as const,
-        priority: r.priority as TaskPriority | null,
-        fifoMs: r.acceptedAt.getTime(),
-        ref: { intentId: r.id },
-      })),
-      ...c1rows.map((r) => ({
-        cls: "C1" as const,
-        priority: r.priority as TaskPriority | null,
-        fifoMs: r.waitQueuedAt?.getTime() ?? r.startedAt?.getTime() ?? 0,
-        ref: {
-          runId: r.id,
-          runKind: r.runKind,
-          workspaceMode: r.workspaceMode,
-          rootRunId: r.rootRunId,
-          parentRunId: r.parentRunId,
-          resumeStartedAt: r.resumeStartedAt,
-          waitId: r.waitId,
-          projectId: r.projectId,
-        },
-      })),
-      ...c3rows.map((r) => ({
-        cls: "C3" as const,
-        priority: r.priority as TaskPriority | null,
-        fifoMs: r.resumeRequestedAt?.getTime() ?? 0,
-        ref: {
-          runId: r.id,
-          runKind: r.runKind,
-          workspaceMode: r.workspaceMode,
-          rootRunId: r.rootRunId,
-          parentRunId: r.parentRunId,
-        },
-      })),
+      ...acceptedCandidates(acceptedRows),
+      ...continuations,
       ...c2rows.map((r) => ({
         cls: "C2" as const,
         priority: r.priority as TaskPriority | null,
@@ -1291,6 +1374,7 @@ export async function promoteNextPending(
             kind: "task_bound" as const,
             intentId: intent.id,
           };
+        if (intent?.state === "queued" && await yieldLastSlotToPeer(cand, await previewIntent(intent))) continue;
         try {
           const claim = await claimTaskLaunchIntent(tx, ref.intentId);
 
@@ -1300,7 +1384,7 @@ export async function promoteNextPending(
           const { holdQueuedTaskLaunchIntent, deferQueuedTaskLaunchIntent } =
             await import("@/lib/tasks/launch-dispatch");
 
-          if (isTaskLaunchContention(error))
+          if (isTaskLaunchAdmissionWait(error))
             await deferQueuedTaskLaunchIntent(tx, ref.intentId, error);
           else await holdQueuedTaskLaunchIntent(tx, ref.intentId, error);
         }
@@ -1309,6 +1393,7 @@ export async function promoteNextPending(
       if (liveCount >= cap) continue;
 
       if (cand.cls === "C1" || cand.cls === "C3") {
+        if (await yieldLastSlotToPeer(cand, await previewRetention(cand))) continue;
         const runId = ref.runId as string;
         const runKind = ref.runKind as string;
         // These are historical/already-committed continuations, not first-dispatch

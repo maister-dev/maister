@@ -1,0 +1,78 @@
+import { generateKeyPairSync, randomUUID, verify } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, it, vi } from "vitest";
+
+import type { ExecutionHostControl } from "../../../runtime/execution-host-control";
+import { deliveryProofBytes } from "../../../runtime/execution-host-http-proof";
+import { LOCAL_SLOT_CLAIMS_CAPABILITY, readSlotReleaseRequest } from "../../../runtime/execution-host-slot-claims";
+import { createLocalSlotAdmission } from "../connector/slot-admission";
+import { readConnectorState, readLocalSlotClaims, saveConnectorState } from "../connector/state";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("retains the accepted assignment across connector reattachment and only reuses a positively released slot", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "maister-local-slots-"));
+  const hostId = randomUUID();
+  const instanceId = randomUUID();
+  const first = randomUUID();
+  const next = randomUUID();
+  const sessionId = randomUUID();
+  const keys = generateKeyPairSync("ed25519");
+  const signalled = new Set<string>();
+  const known = new Set<string>();
+  const signal = new AbortController().signal;
+  const origin = "https://maister.local.test";
+  try {
+    await saveConnectorState(directory, { version: 1, slots: 1, paused: false, enrollment: {
+      origin, instanceId, attemptId: randomUUID(), invitationDigest: "a".repeat(64),
+      hostKey: "eh_test_capacity", storeId: randomUUID(), publicKey: "a".repeat(59), privateKey: "a".repeat(64),
+      credential: { instanceId, hostId, credentialId: randomUUID(), credentialGeneration: "1" },
+    } });
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      expect(url.origin).toBe(origin);
+      expect(url.pathname).toBe("/api/execution-host/v1/slot-releases");
+      const request = readSlotReleaseRequest(JSON.parse(String(init.body)));
+      expect(request).not.toBeNull();
+      if (!request) throw new Error("Malformed slot release request");
+      const match = /^Bearer ehs1\.([^.]+)\.([^.]+)\.([^.]+)\.([^.]+)\.([^.]+)$/u.exec(
+        new Headers(init.headers).get("authorization") ?? "",
+      );
+      if (!match) throw new Error("Missing delivery key proof");
+      const [, proofSessionId, generation, nonce, timestamp, signature] = match;
+      expect(verify(null, deliveryProofBytes({ sessionId: proofSessionId, generation }, "slotReleases", nonce, timestamp, request),
+        keys.publicKey, Buffer.from(signature, "base64url"))).toBe(true);
+      for (const claim of request.held) known.add(claim);
+      return Response.json({ sessionId: request.sessionId, generation: request.generation,
+        released: request.held.filter((id) => signalled.has(id)) });
+    });
+
+    const gate = (generation: string) => createLocalSlotAdmission({ directory, hostId, origin, advertisedSlots: 1,
+      active: { sessionId, generation, serverTime: new Date().toISOString(), effectiveOperations: [LOCAL_SLOT_CLAIMS_CAPABILITY] },
+      privateKey: keys.privateKey,
+    });
+    const start = (assignmentId: string): ExecutionHostControl => ({ operation: "sendWorkspacePreparation", arguments: [{
+      workspaceProtocol: 1,
+      owner: { kind: "assignment", hostKey: "eh_test_capacity", runId: assignmentId, assignmentId, assignmentEpoch: 1 },
+      command: { id: randomUUID(), issuedAt: new Date().toISOString(), kind: "workspace.prepare" },
+      payload: { mode: "emptyDirectory", inputDigest: "b".repeat(64) },
+    }] });
+    await gate("1")(start(first), signal);
+    const successor = gate("2");
+    await successor(start(first), signal);
+    await expect(successor(start(next), signal)).rejects.toThrow("durable slots are occupied");
+    expect(await readLocalSlotClaims(directory, hostId)).toMatchObject({ held: [first] });
+    expect(known).toEqual(new Set([first]));
+
+    signalled.add(first);
+    await successor(start(next), signal);
+    expect(await readLocalSlotClaims(directory, hostId)).toMatchObject({ held: [next] });
+    await saveConnectorState(directory, { ...await readConnectorState(directory), paused: true });
+    await expect(gate("3")(start(randomUUID()), signal)).rejects.toThrow("paused new work");
+    await gate("3")(start(next), signal);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

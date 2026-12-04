@@ -42,6 +42,16 @@ export async function lockPollLease(
   tx: Transaction,
   scope: PollScope,
 ): Promise<{ lease: Delivery; now: Date }> {
+  const active = await lockDeliveryLease(tx, scope);
+  if (active.lease.mode !== "httpsPoll")
+    throw new EnrollmentProblem(409, "stale_delivery_generation", "Open an HTTPS delivery session");
+  return active;
+}
+
+async function lockDeliveryLease(
+  tx: Transaction,
+  scope: PollScope,
+): Promise<{ lease: Delivery; now: Date }> {
   const [target] = await tx
     .select({ hostId: executionHostDelivery.hostId })
     .from(executionHostDelivery)
@@ -65,7 +75,6 @@ export async function lockPollLease(
         eq(executionHostDelivery.hostId, target.hostId),
         eq(executionHostDelivery.sessionId, scope.sessionId),
         eq(executionHostDelivery.generation, BigInt(scope.generation)),
-        eq(executionHostDelivery.mode, "httpsPoll"),
       ),
     );
   if (!host || !lease)
@@ -130,7 +139,7 @@ export async function authorizeDeliveryRequest(
     BigInt(generation) > 9_223_372_036_854_775_807n
   )
     throw unauthorized();
-  const { lease, now } = await lockPollLease(tx, body);
+  const { lease, now } = await (request === "slotReleases" ? lockDeliveryLease(tx, body) : lockPollLease(tx, body));
   if (Math.abs(Number(timestamp) - now.getTime()) > POLL_PROOF_TTL_MS)
     throw unauthorized();
   const key = decodeMachinePublicKey(lease.successorPublicKey);

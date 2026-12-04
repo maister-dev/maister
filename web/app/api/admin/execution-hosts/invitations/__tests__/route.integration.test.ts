@@ -32,6 +32,7 @@ import {
   deliveryHandoverProofBytes,
 } from "../../../../../../../runtime/execution-host-http-proof";
 import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
+import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../../../../../runtime/execution-host-slot-claims";
 import {
   objectDigest,
   objectEtag,
@@ -3259,7 +3260,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     }
     const freshPlan = await (
       await (
-        await makeOffer({ ...offerHello, observationId: randomUUID() })
+        await makeOffer({ ...offerHello, observationId: randomUUID(), capabilities: [...offerHello.capabilities, LOCAL_SLOT_CLAIMS_CAPABILITY] })
       )()
     ).json();
     const activeSocket = await attach(ports[1], freshPlan.offerId);
@@ -3322,6 +3323,39 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
       activeMode: "wss",
       negotiatedWireVersion: 1,
     });
+    const { POST: slotReleases } = await import("@/app/api/execution-host/v1/slot-releases/route");
+    const activeScope = { sessionId: active.sessionId, generation: active.generation };
+    const freeAssignmentId = randomUUID();
+    const busyAssignmentId = randomUUID();
+    const foreignAssignmentId = randomUUID();
+    const project = await seedProjectRow(database.db);
+    const [freeRunId, busyRunId, foreignRunId] = await Promise.all(Array.from({ length: 3 }, () =>
+      seedRun(database.db, { projectId: project.id })));
+    const foreignHostId = randomUUID();
+    await database.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+        VALUES (${foreignHostId},${`eh_${foreignHostId}`},'Different host','outbound','{"kind":"outbound"}')`);
+      await tx.execute(sql`INSERT INTO execution_assignments (id,run_id,execution_host_id,epoch,state,placement_reason,ended_at,released_reason)
+        VALUES (${freeAssignmentId},${freeRunId},${credential.hostId},1,'released','launch',now(),'completed'),
+               (${busyAssignmentId},${busyRunId},${credential.hostId},1,'released','launch',now(),'manual'),
+               (${foreignAssignmentId},${foreignRunId},${foreignHostId},1,'released','launch',now(),'completed')`);
+      await tx.insert(executionCommands).values({ id: randomUUID(), runId: busyRunId, executionAssignmentId: busyAssignmentId,
+        executionHostId: credential.hostId, assignmentEpoch: 1, kind: "session.create", state: "accepted", attempts: 1, maxAttempts: 3 });
+    });
+    const held = [freeAssignmentId, busyAssignmentId, foreignAssignmentId, randomUUID()];
+    const makeSlotRequest = (scope: typeof activeScope, signer: typeof replacement.privateKey): Request => {
+      const body = { ...scope, held };
+      return new Request(`${origin}/api/execution-host/v1/slot-releases`, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", authorization: deliveryAuthorization(scope, "slotReleases",
+          serverClock + performance.now(), body, signer) },
+      });
+    };
+    expect((await slotReleases(makeSlotRequest(sessionScope, successor.privateKey))).status).toBe(409);
+    const released = await slotReleases(makeSlotRequest(activeScope, replacement.privateKey));
+    expect(released.status).toBe(200);
+    expect(await released.json()).toEqual({ ...activeScope, released: [freeAssignmentId] });
     const { GET: currentSession } =
       await import("@/app/api/execution-host/v1/sessions/current/route");
     const recover = (

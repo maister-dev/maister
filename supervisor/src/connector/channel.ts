@@ -47,6 +47,7 @@ import {
   HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
 } from "../../../runtime/execution-host-object-transfer";
 import { readInstalledSupervisorRelease } from "../release-manifest";
+import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../runtime/execution-host-slot-claims";
 
 import {
   challengeShape,
@@ -62,8 +63,8 @@ import {
 import { observeProcessEnvironment } from "./environment";
 import { runHttpsControlChannel } from "./poll-channel";
 import { bindWorkloadControl } from "./read-dispatch";
+import { createLocalSlotAdmission } from "./slot-admission";
 import {
-  assertConnectorPreparationCapacity,
   connectorDirectory,
   readConnectorFallback,
   readConnectorState,
@@ -228,7 +229,8 @@ async function activateConnectorSession(
     offerExpiresAt: string;
     connection?: SocketCandidate;
     previous?: DeliverySession;
-    admitWorkspacePreparation: () => Promise<void>;
+    directory: string;
+    advertisedSlots: number;
   }>,
 ): Promise<DeliverySession> {
   const {
@@ -301,14 +303,20 @@ async function activateConnectorSession(
         throw new Error("Session activation changed its transport");
       return active;
     });
-  if (connection)
+  if (connection) {
+    const admission = ready.then((active) => createLocalSlotAdmission({
+      active, privateKey, directory: input.directory, advertisedSlots: input.advertisedSlots,
+      hostId: scope.hostId, origin,
+    }));
+    void admission.catch(() => undefined);
     bindWorkloadControl(
       connection.socket,
       ready,
       hostKey,
       { origin, privateKey },
-      input.admitWorkspacePreparation,
+      async (command, signal) => (await admission)(command, signal),
     );
+  }
   const active = await ready;
   log.info(
     {
@@ -461,7 +469,8 @@ async function pollWithUpgradeProbes(
     hostKey: string;
     earliestProbeAt: number;
     prepareWss: () => Promise<z.infer<typeof offerShape>>;
-    admitWorkspacePreparation: () => Promise<void>;
+    directory: string;
+    advertisedSlots: number;
     recordProbeDelay: (probeAfter: number) => Promise<void>;
     signal: AbortSignal;
   }>,
@@ -485,7 +494,10 @@ async function pollWithUpgradeProbes(
     heartbeatInterval: prior.active.heartbeatInterval,
     effectiveOperations: prior.active.effectiveOperations,
     signal: AbortSignal.any([signal, pollingStop.signal]),
-    admitWorkspacePreparation: input.admitWorkspacePreparation,
+    admitLocalSlot: createLocalSlotAdmission({
+      active: prior.active, privateKey: prior.privateKey, directory: input.directory,
+      advertisedSlots: input.advertisedSlots, hostId: input.scope.hostId, origin,
+    }),
   }).then(
     () => ({ kind: "poll" as const, error: undefined }),
     (error: unknown) => ({ kind: "poll" as const, error }),
@@ -648,6 +660,7 @@ export async function runConnectorChannel(): Promise<void> {
             HTTPS_POLL_EVENTS_CAPABILITY,
             HTTPS_POLL_OBJECT_READ_CAPABILITY,
             HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
+            LOCAL_SLOT_CLAIMS_CAPABILITY,
           ],
           ownerSlots: state.paused ? 0 : state.slots,
           daemonEnvironment,
@@ -724,8 +737,8 @@ export async function runConnectorChannel(): Promise<void> {
             scope,
             credentialKey: enrollment.privateKey,
             hostKey: workload.hostKey,
-            admitWorkspacePreparation: () =>
-              assertConnectorPreparationCapacity(directory, state.paused ? 0 : state.slots),
+            directory,
+            advertisedSlots: state.paused ? 0 : state.slots,
           };
           const delivery = await activateConnectorSession({
             ...activationContext,

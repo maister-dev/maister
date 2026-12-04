@@ -26,6 +26,7 @@ export function enrollmentError(
     | "unpair"
     | "receive"
     | "transfer"
+    | "slotReleases"
     | "send",
 ): Response {
   if (error instanceof EnrollmentProblem) {
