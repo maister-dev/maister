@@ -180,7 +180,6 @@ import { getOpenRelationBlockers } from "@/lib/social/relations";
 import {
   createExecutionHosts,
   isFencedError,
-  localHost,
   mintPlacement,
   releaseAssignmentForRun,
   type BoundClient,
@@ -423,7 +422,7 @@ export async function claimAgentResumeSlot(
   executionHosts?: ExecutionHosts,
 ): Promise<AgentResumeClaim> {
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await localHost({ db, transport: hosts.transport });
+  const placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
   const [current] = await db
     .select({ status: runs.status })
     .from(runs)
@@ -1666,18 +1665,17 @@ async function handlePermissionResponse(
   // resume: it requires a `workspaces` row a `none` / `repo_read` agent does
   // not have, and would fail the run terminally on an answered permission.
   const runAgentIdleResume = async (): Promise<NextResponse> => {
-    let placementHost: Awaited<ReturnType<typeof localHost>>;
+    let placementHost: Awaited<ReturnType<typeof resolveRunPlacementHost>>;
 
     try {
+      placementHost = await resolveRunPlacementHost(db, runId, {
+        transport: args.executionHosts.transport,
+      });
       await reconcileAgentPermissionResume(
         db,
         runId,
         args.executionHosts.transport,
       );
-      placementHost = await localHost({
-        db,
-        transport: args.executionHosts.transport,
-      });
     } catch (err) {
       if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE")
         throw err;
@@ -1865,11 +1863,10 @@ async function handlePermissionResponse(
         { status: 503 },
       );
     };
-    let placementHost: Awaited<ReturnType<typeof localHost>>;
+    let placementHost: Awaited<ReturnType<typeof resolveRunPlacementHost>>;
 
     try {
-      placementHost = await localHost({
-        db,
+      placementHost = await resolveRunPlacementHost(db, runId, {
         transport: args.executionHosts.transport,
       });
     } catch (err) {
@@ -6035,7 +6032,7 @@ export async function claimNodeInterruptResume(
   }
   if (current?.status !== "NeedsInputIdle") return "noop";
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await localHost({ db, transport: hosts.transport });
+  const placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
   const claim = await db.transaction(
     async (tx: any): Promise<NodeInterruptResumeClaim> => {
       await takeSchedulerLock(tx);
@@ -6637,8 +6634,7 @@ async function handleNodeInterruptResponse(args: {
   // ADR-166 D3: a restart appends a fresh attempt under a NEW driver generation;
   // the host is resolved before the claim so an unavailable host refuses the
   // restart whole instead of recording a decision no driver can pick up.
-  const placementHost = await localHost({
-    db,
+  const placementHost = await resolveRunPlacementHost(db, runId, {
     transport: executionHosts.transport,
   });
 

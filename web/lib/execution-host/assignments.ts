@@ -13,6 +13,7 @@ import pino, { type Logger } from "pino";
 
 import {
   executionAssignments,
+  executionHosts,
   runs,
   type ExecutionAssignment,
 } from "@/lib/db/schema";
@@ -21,11 +22,17 @@ import { isUniqueViolation } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
 import { assertCapacityOwnerQuiescent } from "./host-capacity";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 const defaultLog = pino({
   name: "execution-host",
   level: process.env.LOG_LEVEL ?? "info",
 }).child({ component: "assignments" });
+
+const retainedPlacementReasons = new Set<PlacementReason>([
+  "resume", "recover", "wait_resume", "rework_return", "gate_chat",
+  "scratch_recover", "node_interrupt", "node_restart",
+]);
 
 // Kinds admissible under a `released` assignment: an incarnation that has
 // ended may still tear its own sessions down (the orchestrator park checkpoint
@@ -141,6 +148,22 @@ export async function mintAssignment(
   // handle is harmless: the host answers `unknown_workspace` and the client
   // re-adopts once.
   const previous = await getLatestAssignment(tx, input.runId);
+  if (previous && retainedPlacementReasons.has(input.reason)) {
+    if (previous.executionHostId !== input.hostId)
+      throw new MaisterError("CONFLICT", "The Run's retained supervisor changed before the placement claim", {
+        details: { reason: "assignment_owner_changed", assignmentId: previous.id },
+      });
+    const [host] = await tx.select({ kind: executionHosts.kind, retiredAt: executionHosts.retiredAt })
+      .from(executionHosts).where(eq(executionHosts.id, input.hostId)).for("share");
+    if (host?.kind === "outbound") {
+      const lease = host.retiredAt ? undefined : await readActiveDeliveryLease(tx, input.hostId);
+      const operation = input.reason === "wait_resume" ? "sendWorkspaceWorkload" : "createSession";
+      if (!lease?.effectiveOperations.includes(operation))
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original supervisor lacks an active lease for the retained Run", {
+          details: { reason: "host_channel_unavailable", assignmentId: previous.id, operation },
+        });
+    }
+  }
   if (previous) await assertCapacityOwnerQuiescent(tx, input.runId);
   const inherited =
     previous && previous.executionHostId === input.hostId

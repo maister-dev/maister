@@ -575,7 +575,7 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
 }
 
 export async function readActiveDeliveryLease(
-  db: Db,
+  db: Pick<Db, "select">,
   hostId: string,
 ): Promise<ActiveDeliveryLease | undefined> {
   const [lease] = await activeDeliveryLeases(db, hostId);

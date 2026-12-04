@@ -42,9 +42,10 @@ export function isCheckpointedPermissionInputReceipt(
 export function isRejectedPermissionInputReceipt(
   receipt: CommandReceipt,
 ): boolean {
+  const reason = (receipt.body as { details?: { reason?: string } } | null)?.details?.reason;
   return (
     isPermissionInputTimeout(receipt) &&
-    !isCheckpointedPermissionInputReceipt(receipt)
+    (reason === "session_ended" || reason === "permission_not_pending")
   );
 }
 

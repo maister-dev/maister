@@ -420,7 +420,7 @@ import {
   usesHostWorkspacePreparation,
 } from "@/lib/execution-host/workspace-preparation";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
-import { hostForSelection } from "@/lib/execution-host/resolver";
+import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
@@ -4130,7 +4130,7 @@ export async function sendAgentMessage(
   // successor a refusal left behind; nothing is issued again.
   if (turn.variant === "steer")
     return agentMessageAnswer(_db, childRunId, turn.id);
-  const host = await localHost({ db: _db, transport: hosts.transport });
+  const host = await resolveRunPlacementHost(_db, childRunId, { transport: hosts.transport });
   const claim = await claimAgentMessage(_db, turn.id, host);
 
   if (claim.kind === "claimed") {
@@ -4423,8 +4423,7 @@ export async function reworkChildRun(
   // F1 shipped the shared half; this adds the own half (sibling-sweep miss).
   // ADR-166 D3: a rework re-entry is a new driver generation (`rework_return`)
   // minted inside the claim transaction; the local host resolves first.
-  const placementHost = await localHost({
-    db: _db as unknown as ExecutionDb,
+  const placementHost = await resolveRunPlacementHost(_db as unknown as ExecutionDb, childRunId, {
     transport: hosts.transport,
   });
   let claim: StateTransitionResult;
@@ -5245,8 +5244,7 @@ async function driveAgentSession(
           .limit(1);
 
         if (pending) {
-          const placement = await localHost({
-            db: _db,
+          const placement = await resolveRunPlacementHost(_db, runId, {
             transport: hosts.transport,
           });
           const claim = await claimAgentMessage(_db, pending.id, placement);

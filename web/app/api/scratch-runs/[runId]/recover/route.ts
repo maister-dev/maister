@@ -51,9 +51,9 @@ import {
 import { readScratchDialogStatus } from "@/lib/scratch-runs/turn-completion";
 import {
   createExecutionHosts,
-  localHost,
   mintPlacement,
 } from "@/lib/execution-host";
+import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 
 const { runs, scratchRuns, workspaces } = schemaModule as unknown as Record<
   string,
@@ -181,8 +181,7 @@ export async function POST(
       rows;
 
     const hosts = createExecutionHosts({ db: db as unknown as ExecutionDb });
-    const placementHost = await localHost({
-      db: db as unknown as ExecutionDb,
+    const placementHost = await resolveRunPlacementHost(db as unknown as ExecutionDb, runId, {
       transport: hosts.transport,
     });
 

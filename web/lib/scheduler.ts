@@ -45,7 +45,8 @@ import {
   markResumed,
 } from "@/lib/runs/state-transitions";
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import type { Db as HostDb } from "@/lib/execution-host/db";
+import { hasActiveDeliveryLease, readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import {
   previewRetainedHostSlot,
@@ -101,7 +102,7 @@ export { takeSchedulerLock } from "@/lib/scheduler/lock";
 const pendingWaitColumn = (column: "id" | "queued_at") =>
   sql`(SELECT w.${sql.identifier(column)} FROM run_waits w WHERE w.run_id=runs.id AND w.resume_state='queued' ORDER BY w.queued_at DESC LIMIT 1)`;
 
-const queuedWaitHostIsReady = sql`(
+const queuedWaitHostIsReady = (db: HostDb) => sql`(
   ${pendingWaitColumn("id")} IS NULL OR EXISTS (
     SELECT 1 FROM execution_assignments a
     JOIN execution_hosts h ON h.id = a.execution_host_id
@@ -116,7 +117,10 @@ const queuedWaitHostIsReady = sql`(
           )
         )
       )
-      AND h.readiness='ready' AND h.retired_at IS NULL
+      AND h.retired_at IS NULL AND (
+        (h.kind <> 'outbound' AND h.readiness='ready') OR
+        (h.kind = 'outbound' AND ${hasActiveDeliveryLease(db, sql`h.id`, ["sendWorkspaceWorkload"])})
+      )
   )
 )`;
 
@@ -392,14 +396,14 @@ function queuedRunHasAvailableSlots(): SQL<boolean> {
   ) AND (${assignmentBudgetAllowsDispatchSql(sql`runs.id`)})`;
 }
 
-function pendingContinuationAvailable(pool: SchedulerPool) {
+function pendingContinuationAvailable(db: HostDb, pool: SchedulerPool) {
   return and(
     eq(runs.status, "Pending"),
     workspacePreparationReadySql(sql`runs.id`),
     sql`(${runs.taskLaunchIntentId} IS NULL OR EXISTS (SELECT 1 FROM task_launch_intents continuation WHERE continuation.id=${runs.taskLaunchIntentId} AND continuation.dispatch_committed_at IS NOT NULL))`,
     inArray(runs.runKind, POOL_RUN_KINDS[pool]),
     queuedRunHasAvailableSlots(),
-    queuedWaitHostIsReady,
+    queuedWaitHostIsReady(db),
   );
 }
 
@@ -703,7 +707,7 @@ export async function tryStartRun(
           .select({ id: runs.id })
           .from(runs)
           .leftJoin(tasks, eq(runs.taskId, tasks.id))
-          .where(pendingContinuationAvailable(pool))
+          .where(pendingContinuationAvailable(tx, pool))
           .orderBy(...pendingContinuationOrder())
           .limit(1);
 
@@ -1090,7 +1094,7 @@ export async function promoteNextPending(
         })
         .from(runs)
         .leftJoin(tasks, eq(runs.taskId, tasks.id))
-        .where(pendingContinuationAvailable(targetPool))
+        .where(pendingContinuationAvailable(tx, targetPool))
         .orderBy(...pendingContinuationOrder())
         .limit(Math.max(1, poolCap));
 
@@ -1550,7 +1554,9 @@ export async function promoteNextPending(
             ? await getHostById(tx, previous.executionHostId)
             : null;
 
-          if (!host || host.retiredAt || host.readiness !== "ready") {
+          if (!host || host.retiredAt || (host.kind === "outbound"
+            ? !(await readActiveDeliveryLease(tx, host.id))?.effectiveOperations.includes("createSession")
+            : host.readiness !== "ready")) {
             log.warn(
               { runId, assignmentId: previous?.id ?? null },
               "promoteNextPending → queued scratch resume has no ready host; left queued",
@@ -1596,12 +1602,10 @@ export async function promoteNextPending(
             ? await getHostById(tx, previous.executionHostId)
             : null;
 
-          if (!host || host.retiredAt || host.readiness !== "ready") {
-            throw new MaisterError(
-              "EXECUTOR_UNAVAILABLE",
-              "queued agent resume requires its registered execution host",
-              { details: { runId, assignmentId: previous?.id ?? null } },
-            );
+          if (!host || host.retiredAt || (host.kind === "outbound"
+            ? !(await readActiveDeliveryLease(tx, host.id))?.effectiveOperations.includes("createSession")
+            : host.readiness !== "ready")) {
+            continue;
           }
           const resumed = await claimAgentIdleResumeInTransaction(tx, runId, {
             placement: { host },

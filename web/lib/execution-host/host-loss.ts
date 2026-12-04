@@ -8,10 +8,14 @@ import { z } from "zod";
 
 import {
   executionAssignments,
+  executionHostDelivery,
+  executionHostEnrollments,
   executionHostLosses,
+  executionHostObservations,
   executionHosts,
   runs,
   taskLaunchIntents,
+  taskLaunchHostReservations,
   users,
   workspaces,
 } from "@/lib/db/schema";
@@ -23,6 +27,10 @@ import {
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { emitTaskLaunchChanged } from "@/lib/tasks/launch-events";
 import { declareExecutionHostRegistryWriter, lockHostByKey } from "./hosts";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { databaseNow } from "./enrollment/invitations";
+import { recordHostRevocation } from "./enrollment/revoke";
+import { releaseUnboundTaskLaunchReservation } from "./project-placement";
 import { EXECUTION_HOST_PERMANENTLY_LOST } from "./types";
 import { EXECUTION_HOST_KEY_PATTERN } from "../../../runtime/execution-host-address";
 
@@ -75,11 +83,20 @@ export async function declareExecutionHostLoss(
         "An active global administrator must record host isolation",
       );
 
+    // Activation locks the enrollment before writing the registry row.
+    const [registered] = await tx.select({ id: executionHosts.id, kind: executionHosts.kind })
+      .from(executionHosts).where(eq(executionHosts.hostKey, hostKey));
+    const [enrollment] = registered?.kind === "outbound"
+      ? await tx.select().from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, registered.id)).for("update")
+      : [];
     const host = await lockHostByKey(tx, hostKey);
     if (
       !host ||
+      host.id !== registered?.id ||
+      host.kind !== registered.kind ||
       host.lastBootId !== observedBootId ||
-      !Array.isArray(host.capabilities.workspaceProtocol)
+      (host.kind !== "outbound" && !Array.isArray(host.capabilities.workspaceProtocol))
     )
       throw new MaisterError(
         "CONFLICT",
@@ -106,14 +123,29 @@ export async function declareExecutionHostLoss(
         replayed: true,
       };
     }
-    if (host.readiness !== "unavailable" && host.retiredAt === null)
-      throw new MaisterError(
-        "PRECONDITION",
-        "The supervisor is still registered as available",
-      );
-
-    const now = new Date();
-    await declareExecutionHostRegistryWriter(tx);
+    const now = await databaseNow(tx);
+    if (host.kind === "outbound") {
+      const [observed] = await tx.select().from(executionHostObservations)
+        .where(eq(executionHostObservations.hostId, host.id));
+      const [delivery] = await tx.select().from(executionHostDelivery)
+        .where(eq(executionHostDelivery.hostId, host.id)).for("update");
+      if (!enrollment?.storeId || observed?.bootId !== observedBootId ||
+        observed.descriptor.source !== "enrolled" ||
+        !observed.descriptor.capabilities?.includes("getWorkspaceCommandReceipt") ||
+        delivery?.bootId !== observedBootId)
+        throw new MaisterError("CONFLICT", "The authenticated store, boot or addressed profile changed");
+      if (!delivery.closedAt && delivery.expiresAt > now)
+        throw new MaisterError("PRECONDITION", "Isolate the enrolled supervisor and wait for its delivery lease to close", {
+          details: { reason: "execution_host_delivery_still_live" },
+        });
+      await declareStageDHostRegistryWriter(tx);
+      if (!enrollment.credentialRevokedAt)
+        await recordHostRevocation(tx, host.id, enrollment.revision, now);
+    } else {
+      if (host.readiness !== "unavailable" && host.retiredAt === null)
+        throw new MaisterError("PRECONDITION", "The supervisor is still registered as available");
+      await declareExecutionHostRegistryWriter(tx);
+    }
     await tx
       .update(executionHosts)
       .set({
@@ -175,14 +207,22 @@ export async function declareExecutionHostLoss(
       })
       .where(
         and(
-          eq(taskLaunchIntents.effectiveExecutionHostId, host.id),
+          or(
+            eq(taskLaunchIntents.effectiveExecutionHostId, host.id),
+            sql`${taskLaunchIntents.preparationIdentity}->>'executionHostId' = ${host.id}`,
+            sql`EXISTS (SELECT 1 FROM ${taskLaunchHostReservations} reservation
+              WHERE reservation.intent_id=${taskLaunchIntents.id} AND reservation.host_id=${host.id}
+              AND reservation.state='provisional')`,
+          ),
           inArray(taskLaunchIntents.state, ["queued", "preparing"]),
           isNull(taskLaunchIntents.runId),
         ),
       )
       .returning();
-    for (const intent of held)
+    for (const intent of held) {
+      if (host.kind === "outbound") await releaseUnboundTaskLaunchReservation(tx, intent.id);
       await emitTaskLaunchChanged(tx, intent, { type: "user", id: operatorId });
+    }
 
     return {
       executionHostId: host.id,

@@ -34,6 +34,10 @@ Board, external API, MCP and scheduled admissions converge on the same request i
 
 The launch worker also discovers parked Runs with a durable resume request when a Web process restarts or misses a wake. A partial PostgreSQL index serves this scan by pool. The scheduler rechecks eligibility and claims the original host under its admission lock before a resume can dispatch.
 
+Interactive Flow recovery, parked Agent answers and Scratch continuation resolve the current Run's last assignment before claiming a new epoch. The claim checks the current owner again inside its transaction. A Run with a recorded owner stays on that supervisor through changes to project defaults, host pressure, and a temporary loss of connectivity. Only a legacy Run with no assignment and no retained workspace owner can adopt the direct default.
+
+Permanent-loss recording requires an active administrator, the last authenticated boot of the enrolled store, an expired or closed delivery generation and an operator isolation reference. It fences renewed delivery before adjudicating the Runs and pre-Run reservations whose recorded owner was lost. The loss record, native receipts, retained workspaces and unresolved occupancy remain available for reconciliation.
+
 Both pools compare priority and admission class for the last free slot. A
 retained resume uses its original host. The most recent committed debit on that
 host breaks equal-ranked ties between pools. An expired preparer reacquires its
@@ -60,6 +64,7 @@ An omitted placement inherits at submission. A legacy host ID explicitly pins. S
 - **EDGE-HPL-03:** Race immediate and source-pending requests with the same key or different actors on one task, legacy Run admission, concurrent lane, deadline, cancel and replacement. Assert one logical reservation and truthful V1/V2 replay, including lost promotion response and changed permissions.
 - **EDGE-HPL-04:** Kill a worker between debit and assignment, retry a proven no-effect refusal and park/resume. Under cap shrink, revocation or ambiguous acceptance, assert each pool charge and physical debit by state in the §3 table.
 - **EDGE-HPL-01:** An old writer’s first claim after cutover must fail before any host effect. Populate and restore retained assignments, uncertain commands, queued pins and workspaces, then verify identity, counts, cursor and artifact digest across migration.
+- **EDGE-HPL-05:** A retained Flow or parked Agent can claim its next epoch on the enrolled owner when the direct supervisor is unavailable. A permanent-loss decision fences the owner while retaining accepted command evidence and unresolved slot debits.
 - **EDGE-HPL-02:** Verify predecessor startup refusal with the newer journal. Rehearse compatible rollback before new-format ownership and intake shutdown after it. The compatible reconciler still serves retained owners. A direct-to-outbound transfer preserves the same store and fences the old route.
 
 ## Linked artifacts

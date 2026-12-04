@@ -84,6 +84,11 @@ import {
   fakeExecutionHosts,
 } from "@/test-support/fake-execution-host";
 import { executionCommands } from "@/lib/db/schema";
+import { getLatestAssignment, mintAssignment } from "@/lib/execution-host/assignments";
+import { declareExecutionHostLoss } from "@/lib/execution-host/host-loss";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { seedRetainedOutboundOwner } from "@/test-support/retained-outbound-host";
 
 const workerRunFlow = vi.hoisted(() =>
   vi.fn<(runId: string, options?: RunFlowResumeOpts) => Promise<void>>(),
@@ -502,6 +507,56 @@ describe("resumeCrashedRun — resume-agent happy path (slot free)", () => {
 });
 
 describe("resumeCrashedRun — redispatch (session-less retry_safe node)", () => {
+  it("records permanent loss only after the enrolled owner's observed lease expires", async () => {
+    const runId = await seedRun({ status: "Running" });
+    const { hostId, hostKey, bootId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    const operatorId = randomUUID();
+    await db.insert(users).values({ id: operatorId, email: `${operatorId}@maister.local`, role: "admin", accountStatus: "active" });
+    const active = await testDatabase.db.transaction(async (tx) => {
+      const assignment = await mintAssignment(tx, { runId, hostId, reason: "resume" });
+      expect(await reserveRunHostCapacity(tx as unknown as Db, runId)).toBeNull();
+      return assignment;
+    });
+    const commandId = randomUUID();
+    await db.insert(executionCommands).values({ id: commandId, runId, executionAssignmentId: active.id,
+      executionHostId: hostId, assignmentEpoch: active.epoch, kind: "session.create", state: "accepted", attempts: 1, maxAttempts: 3 });
+    const loss = { hostKey, operatorId, observedBootId: bootId, isolationEvidenceRef: "fixture/isolated-enrolled-owner" };
+
+    await expect(declareExecutionHostLoss(testDatabase.db, loss)).rejects.toMatchObject({
+      details: { reason: "execution_host_delivery_still_live" },
+    });
+    await db.update(schemaModule.executionHostDelivery).set({ lastContactAt: new Date(0), expiresAt: new Date(15_000) })
+      .where(eq(schemaModule.executionHostDelivery.hostId, hostId));
+    await expect(declareExecutionHostLoss(testDatabase.db, loss)).resolves.toMatchObject({
+      executionHostId: hostId, abandonedRuns: [runId], replayed: false,
+    });
+    expect(await getLatestAssignment(testDatabase.db, runId)).toMatchObject({ id: active.id, executionHostId: hostId });
+    const [command] = await db.select().from(executionCommands).where(eq(executionCommands.id, commandId));
+    expect(command.state).toBe("accepted");
+    const [slot] = await db.select().from(schemaModule.executionHostSlotReservations)
+      .where(eq(schemaModule.executionHostSlotReservations.assignmentId, active.id));
+    expect(slot?.assignmentId).toBe(active.id);
+    const [credential] = await db.select({ revokedAt: schemaModule.executionHostEnrollments.credentialRevokedAt })
+      .from(schemaModule.executionHostEnrollments).where(eq(schemaModule.executionHostEnrollments.hostId, hostId));
+    expect(credential?.revokedAt).toBeInstanceOf(Date);
+  });
+
+  it("IT-EDGE-HPL-05 resumes a retained Flow on its enrolled owner despite the configured direct host", async () => {
+    const runId = await seedRun({ currentStepId: "verify" });
+    const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    resetResolverForTests();
+    const unavailable = vi.fn(async () => { throw new MaisterError("EXECUTOR_UNAVAILABLE", "Direct supervisor stopped"); });
+    const enrolledOnly = { ...hosts, transport: { ...hosts.transport, health: unavailable } };
+    const runFlow = vi.fn(async () => {
+      expect(await getLatestAssignment(testDatabase.db, runId)).toMatchObject({ executionHostId: hostId, epoch: 2 });
+    });
+
+    await expect(resumeCrashedRun(runId, { db, executionHosts: enrolledOnly, runFlow }))
+      .resolves.toEqual({ state: "redispatched" });
+    expect(runFlow).toHaveBeenCalledTimes(1);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
   it("Crashed run on a retry_safe check node → {state:'redispatched'}, runFlow called WITH crashResume target, NO createSession", async () => {
     const runId = await seedRun({
       status: "Crashed",

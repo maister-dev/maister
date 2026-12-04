@@ -6,6 +6,7 @@ import type { Db } from "./db";
 import { createLocalDirectTransport } from "./transports/local-direct";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { getHostById } from "./hosts";
+import { getAssignmentById } from "./assignments";
 
 import { configuredEventStreamLagAgeMs } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";
@@ -57,6 +58,22 @@ export async function transportForSelectedHostId(db: Db, hostId: string): Promis
       details: { reason: "host_identity_mismatch", hostId },
     });
   return transportForExecutionHost(host);
+}
+
+export async function readAssignedHostCommandReceipt(
+  db: Db,
+  assignmentId: string,
+  commandId: string,
+  defaultHostTransport: ExecutionHostTransport,
+) {
+  const assignment = await getAssignmentById(db, assignmentId);
+  const host = assignment && await getHostById(db, assignment.executionHostId);
+  if (!host)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original command assignment has no recorded supervisor", {
+      details: { reason: "host_missing", assignmentId },
+    });
+
+  return transportForExecutionHost(host, defaultHostTransport).getCommandReceipt(commandId);
 }
 
 export function setDefaultTransportForTests(

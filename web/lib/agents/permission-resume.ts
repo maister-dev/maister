@@ -35,6 +35,7 @@ import {
 } from "@/lib/db/schema";
 import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
 import { reconcilePromptCommand } from "@/lib/execution-host/prompt-reconciliation";
+import { readAssignedHostCommandReceipt } from "@/lib/execution-host/default-transport";
 import { markSucceeded, markFailed } from "@/lib/execution-host/commands";
 import { withdrawRefusedPermissionDelivery } from "@/lib/execution-host/permission-delivery";
 import { isRejectedPermissionInputReceipt } from "@/lib/execution-host/permission-handoff-evidence";
@@ -204,7 +205,7 @@ async function reconcilePermission(
   const evidence = await reconcilePromptCommand({
     db,
     commandId: source.agentPrompt.commandId,
-    lookupReceipt: (commandId) => transport.getCommandReceipt(commandId),
+    lookupReceipt: (commandId) => readAssignedHostCommandReceipt(db, source.agentPrompt.assignmentId, commandId, transport),
     signal: AbortSignal.timeout(30_000),
   });
   const command = evidence.command;
@@ -225,7 +226,7 @@ async function reconcilePermission(
       "agent_permission_resume_input_missing",
     );
   checkInput(source, response, command, input);
-  const receipt = await transport.getCommandReceipt(input.id);
+  const receipt = await readAssignedHostCommandReceipt(db, input.executionAssignmentId, input.id, transport);
 
   if (!receipt) return;
   checkInputReceipt(input, receipt);

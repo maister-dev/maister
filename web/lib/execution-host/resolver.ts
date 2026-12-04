@@ -3,7 +3,7 @@ import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { ExecutionHostTransport } from "./contracts";
 import type { RegistrationResult } from "./registrar";
 
-import { is } from "drizzle-orm";
+import { and, eq, is, isNull } from "drizzle-orm";
 import { NodePgTransaction } from "drizzle-orm/node-postgres";
 import pino, { type Logger } from "pino";
 
@@ -19,6 +19,7 @@ import { HOST_IDENTITY_MISMATCH_REASON } from "./types";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 import { MaisterError } from "@/lib/errors";
+import { workspaces } from "@/lib/db/schema";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -313,8 +314,11 @@ export async function resolveRunPlacementHost(
   opts: Pick<ResolveHostOptions, "transport" | "logger"> = {},
 ): Promise<ExecutionHost> {
   const previous = await getLatestAssignment(db, runId);
+  if (previous) return hostForAssignment(db, previous, opts);
+  const [workspace] = await db.select({ id: workspaces.id, executionHostId: workspaces.executionHostId })
+    .from(workspaces).where(and(eq(workspaces.runId, runId), eq(workspaces.ownershipKind, "host_owned"), isNull(workspaces.removedAt))).limit(1);
+  if (workspace?.executionHostId)
+    return hostForSelection(db, workspace.executionHostId, opts);
 
-  return previous
-    ? hostForAssignment(db, previous, opts)
-    : localHost({ ...opts, db });
+  return localHost({ ...opts, db });
 }

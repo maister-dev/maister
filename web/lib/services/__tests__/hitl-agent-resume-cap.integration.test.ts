@@ -15,6 +15,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as fullSchema from "@/lib/db/schema";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { seedRetainedOutboundOwner } from "@/test-support/retained-outbound-host";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -121,6 +124,17 @@ async function assignmentsOf(runId: string) {
 }
 
 describe("claimAgentResumeSlot — agent idle-resume cap-gate (INV-1)", () => {
+  it("claims the parked Agent on the original enrolled supervisor", async () => {
+    const runId = await seedAgentRun(await seedProject(), "NeedsInputIdle");
+    const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    resetResolverForTests();
+    const unavailable = async (): Promise<never> => { throw new Error("Direct supervisor stopped"); };
+
+    await expect(claimAgentResumeSlot(db, runId, { ...hosts, transport: { ...hosts.transport, health: unavailable } }))
+      .resolves.toMatchObject({ outcome: "claimed" });
+    expect(await getLatestAssignment(testDatabase.db, runId)).toMatchObject({ executionHostId: hostId, epoch: 2 });
+  });
+
   it("NeedsInputIdle at cap → DEFERS (queued): stamps resume_requested_at, stays idle (no bypass)", async () => {
     process.env.MAISTER_MAX_CONCURRENT_AGENTS = "1";
     const projectId = await seedProject();

@@ -62,9 +62,9 @@ import {
 import {
   createExecutionHosts,
   isFencedError,
-  localHost,
   mintPlacement,
 } from "@/lib/execution-host";
+import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 
 // Re-export the pure classifier from its canonical home so existing importers
 // (`@/lib/runs/recover`) keep working — the run-detail projection imports it
@@ -257,7 +257,7 @@ async function admitFlowRecovery(
   let placementHost;
 
   try {
-    placementHost = await localHost({ db, transport: hosts.transport });
+    placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
     if (source) {
       if (
         (await hosts.inventoryForRun(runId)).some(
@@ -271,7 +271,7 @@ async function admitFlowRecovery(
   } catch (err) {
     log.warn(
       { runId, err: err instanceof Error ? err.message : String(err) },
-      "resumeCrashedRun: local execution host unavailable — transient",
+      "resumeCrashedRun: retained execution host unavailable",
     );
 
     return { state: "transient" };
