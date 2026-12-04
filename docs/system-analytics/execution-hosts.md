@@ -1241,6 +1241,10 @@ command, retained owner, host receipt, and verified target agree.
 Concurrent Stop, cleanup and recovery callers reuse the retained
 `session.delete` for the same assignment and session. Completion still
 requires the canonical session exit evidence.
+Concurrent uploads of the same object generation use one command ID. After
+an interrupted transfer, Web checks the retained receipt and may resume the
+restartable upload on an authorized lease using the original ID and exact
+declared bytes. A temporary send failure preserves the request for recovery.
 The normal Web promotion route uses this flow for manual branch delivery.
 It requires current project authority, a Review-ready Run and a clean
 addressed checkout. The Review panel reads the host's sealed diff. Its

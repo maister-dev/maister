@@ -1,6 +1,6 @@
 import type { Db } from "./db";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
-import type { ExecutionRuntimeObject } from "@/lib/db/schema";
+import type { ExecutionCommand, ExecutionRuntimeObject } from "@/lib/db/schema";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type {
   CreateSessionResult,
@@ -55,6 +55,8 @@ import type {
   WaitHeadObservationRequest,
 } from "../../../runtime/wait-head";
 
+import { createHash } from "node:crypto";
+
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
@@ -78,7 +80,7 @@ import {
   createOwnedSession,
   type OwnedSessionOptions,
 } from "./owned-session-create";
-import { getCommand, isTerminalCommandState, requeueDelivering } from "./commands";
+import { casTransition, getCommand, isTerminalCommandState, requeueDelivering } from "./commands";
 import {
   COMMAND_POLICY,
   deliverCommand,
@@ -102,6 +104,7 @@ import {
   type RuntimeObjectBinding,
 } from "./runtime-object-evidence";
 import { assertRuntimeObjectHasNoMediaHold } from "./runtime-object-holds";
+import { readRuntimeObjectMetadata } from "./runtime-object-metadata";
 import { runEventWakeBus } from "./events/run-wake";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { streamCanonicalSessionEvents } from "./events/session-stream";
@@ -555,6 +558,40 @@ export function createExecutionHosts(
         : await issueForSession(db);
 
       return deliver(issued, send, opts);
+    }
+
+    async function deliverRetained<TPayload, TResult>(input: Readonly<{
+      kind: "session.delete" | "runtime_object.upload";
+      original: ExecutionCommand;
+      payload: TPayload;
+      send: (request: CommandEnvelope<TPayload>) => Promise<TResult>;
+      readResult: (result: unknown) => TResult;
+      pendingReason: string;
+      onAck?: ImmediateOptions<TResult>["onAck"];
+    }>): Promise<TResult> {
+      const { original, kind } = input;
+      const until = performance.now() + COMMAND_POLICY[kind].timeoutMs;
+      let row: ExecutionCommand | null = original;
+      while (row) {
+        if (row.state === "succeeded") return input.readResult(row.result);
+        if (isTerminalCommandState(row.state) || performance.now() >= until) break;
+        if (row.state === "queued" && row.attempts < row.maxAttempts &&
+          (!row.nextAttemptAt || row.nextAttemptAt.getTime() <= Date.now())) {
+          const envelope = buildEnvelope({ commandId: row.id, kind, issuedAt: row.createdAt,
+            hostKey: host.hostKey, assignmentId: current.id, assignmentEpoch: current.epoch,
+            runId: current.runId, payload: input.payload });
+          try {
+            return await deliver({ row, envelope }, input.send, { onAck: input.onAck });
+          } catch (error) {
+            if (!isMaisterError(error) || error.details?.reason !== "command_not_claimable") throw error;
+          }
+        }
+        await runEventWakeBus.wait(current.runId, Math.max(0, Math.min(250, until - performance.now())));
+        row = await getCommand(db, original.id);
+      }
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The retained execution command is awaiting a verified result", {
+        details: { reason: input.pendingReason, commandId: original.id },
+      });
     }
 
     // ADR-166 D5 transport timeouts come from the ONE per-kind policy table.
@@ -1157,45 +1194,20 @@ export function createExecutionHosts(
             .limit(1);
           return existing ?? (await issue(tx, kind, {}, sessionId)).row;
         });
-        const timeout = { timeoutMs: COMMAND_POLICY[kind].timeoutMs };
-        const until = performance.now() + timeout.timeoutMs;
-        let row: typeof original | null = original;
-        while (row) {
-          if (row.state === "succeeded") {
-            const outcome = row.result?.outcome;
+        return deliverRetained({
+          kind,
+          original,
+          payload: {},
+          send: (request) => transport.deleteSession(sessionId, request, timeoutFor(kind)),
+          readResult: (result) => {
+            const outcome = (result as { outcome?: unknown } | null)?.outcome;
             if (outcome !== "gone" && outcome !== "terminated")
               throw new MaisterError("ACP_PROTOCOL", "The retained session deletion has no verified result", {
-                details: { commandId: row.id },
+                details: { commandId: original.id },
               });
             return { outcome };
-          }
-          if (isTerminalCommandState(row.state) || performance.now() >= until) break;
-          if (row.state === "queued" && (!row.nextAttemptAt || row.nextAttemptAt.getTime() <= Date.now())) {
-            const envelope = buildEnvelope({
-              commandId: row.id,
-              kind,
-              issuedAt: row.createdAt,
-              hostKey: host.hostKey,
-              assignmentId: current.id,
-              assignmentEpoch: current.epoch,
-              runId: current.runId,
-              payload: {},
-            });
-            try {
-              return await deliver(
-                { row, envelope },
-                (request) => transport.deleteSession(sessionId, request, timeout),
-                {},
-              );
-            } catch (error) {
-              if (!isMaisterError(error) || error.details?.reason !== "command_not_claimable") throw error;
-            }
-          }
-          await runEventWakeBus.wait(current.runId, Math.max(0, Math.min(250, until - performance.now())));
-          row = await getCommand(db, original.id);
-        }
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The retained session deletion has not proved teardown", {
-          details: { reason: "agent_execution_quiescence_unproven", commandId: original.id },
+          },
+          pendingReason: "agent_execution_quiescence_unproven",
         });
       },
       async reserveRuntimeObject(payload) {
@@ -1316,22 +1328,57 @@ export function createExecutionHosts(
         return metadata;
       },
       async uploadRuntimeObject(input) {
+        const kind = "runtime_object.upload";
         const payload = {
           objectId: input.objectId,
           generation: input.generation,
           sizeBytes: input.bytes.byteLength,
           sha256: input.sha256,
         };
-        const issued = await issue(
-          db,
-          "runtime_object.upload",
-          payload,
-          input.objectId,
-        );
+        const binding = objectBinding(input.objectId, input.generation);
+        if (createHash("sha256").update(input.bytes).digest("hex") !== input.sha256)
+          throw new MaisterError("PRECONDITION", "Runtime upload bytes differ from the declared digest", {
+            details: { reason: "runtime_object_integrity_mismatch" },
+          });
+        const original = await db.transaction(async (tx) => {
+          const [object] = await tx.select().from(executionRuntimeObjects)
+            .where(eq(executionRuntimeObjects.id, input.objectId)).for("no key update");
+          if (!object || !runtimeObjectBindingMatches(object, binding) ||
+            object.declaredSizeBytes !== BigInt(payload.sizeBytes) || object.declaredSha256 !== payload.sha256 ||
+            (object.state !== "pending" && object.state !== "available"))
+            throw new MaisterError("CONFLICT", "Runtime object upload differs from its retained declaration", {
+              details: { reason: "runtime_object_integrity_mismatch", objectId: input.objectId },
+            });
+          const [existing] = await tx.select().from(executionCommands).where(and(
+            eq(executionCommands.executionAssignmentId, current.id),
+            eq(executionCommands.executionHostId, host.id),
+            eq(executionCommands.assignmentEpoch, current.epoch),
+            eq(executionCommands.kind, kind),
+            eq(executionCommands.targetSessionId, input.objectId),
+            sql`${executionCommands.payload}->'generation' = to_jsonb(${input.generation}::integer)`,
+            inArray(executionCommands.state, ["queued", "delivering", "accepted", "succeeded"]),
+          )).orderBy(sql`${executionCommands.state} = 'succeeded' DESC`, asc(executionCommands.createdAt), asc(executionCommands.id)).limit(1);
+          if (!existing) return (await issue(tx, kind, payload, input.objectId)).row;
+          if (existing.payload.sizeBytes !== payload.sizeBytes || existing.payload.sha256 !== payload.sha256)
+            throw new MaisterError("CONFLICT", "Runtime object upload differs from its original command", {
+              details: { reason: "runtime_object_integrity_mismatch", commandId: existing.id },
+            });
+          if (existing.state === "delivering" && existing.transportState === "reconciliation_required" &&
+            (!existing.nextAttemptAt || existing.nextAttemptAt.getTime() <= Date.now())) {
+            const rearmed = await casTransition(tx, existing.id, ["delivering"], existing.attempts, {
+              state: "queued", deliveringSince: null, nextAttemptAt: null,
+              maxAttempts: Math.max(existing.maxAttempts, existing.attempts + 1),
+            });
+            return rearmed.row ?? existing;
+          }
+          return existing;
+        });
 
-        const metadata = await deliver(
-          issued,
-          (env) =>
+        const metadata = await deliverRetained({
+          kind,
+          original,
+          payload,
+          send: (env) =>
             transport.uploadRuntimeObject({
               objectId: input.objectId,
               envelope: {
@@ -1345,21 +1392,12 @@ export function createExecutionHosts(
               },
               bytes: input.bytes,
             }),
-          {
-            targetSessionId: input.objectId,
-            onAck: async (tx, metadata) => {
-              await reduceRuntimeObjectEvidence(
-                tx,
-                objectBinding(input.objectId, input.generation),
-                {
-                  kind: "seal",
-                  source: "ack",
-                  metadata,
-                },
-              );
-            },
+          readResult: readRuntimeObjectMetadata,
+          pendingReason: "delivery_deferred",
+          onAck: async (tx, metadata) => {
+            await reduceRuntimeObjectEvidence(tx, binding, { kind: "seal", source: "ack", metadata });
           },
-        );
+        });
 
         runEventWakeBus.wake(current.runId);
 

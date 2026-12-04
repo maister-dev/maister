@@ -591,6 +591,17 @@ export async function deliverCommand<TResult>(
       }
 
       if (isUnknownOutcome(err)) {
+        if (kind === "runtime_object.upload" && attempts >= opts.command.maxAttempts) {
+          const at = now();
+          await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
+            state: "queued", deliveringSince: null, transportState: "reconciliation_required",
+            maxAttempts: attempts + 1, nextAttemptAt: new Date(at.getTime() + 30_000),
+            lastError: errorRecord(err),
+          }, { logger, now: at });
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "The immutable upload awaits its original receipt or bytes", {
+            cause: err, details: { reason: "delivery_deferred", commandId: opts.command.id },
+          });
+        }
         if (opts.onReject && attempts >= opts.command.maxAttempts) {
           logger.warn(
             {

@@ -385,7 +385,11 @@ describe("runtime object intent and seal reconciliation through a real host", ()
       },
     });
 
-    await client.uploadRuntimeObject(input);
+    const [original, replayed] = await Promise.all([
+      client.uploadRuntimeObject(input),
+      client.uploadRuntimeObject(input),
+    ]);
+    expect(replayed).toEqual(original);
     expect(commandIds).toHaveLength(2);
     expect(new Set(commandIds).size).toBe(1);
     expect(seals[1]).toEqual(seals[0]);

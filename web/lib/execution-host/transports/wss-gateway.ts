@@ -612,8 +612,12 @@ export function createExecutionHostWssGateway(
         error,
       );
     }
-    if (result.status === 404)
+    if (result.status === 404) {
+      // This call has already checked the immutable catalogue binding and the exact
+      // size and digest of the bytes. The host's restartable writer fences the same ID.
+      if (request.operation === "uploadRuntimeObject") return;
       throw unknownCommandOutcome(request.operation, OUTBOUND_RECEIPT_UNPROVEN);
+    }
     if (result.status !== 200)
       throw unknownCommandOutcome(
         request.operation,
@@ -645,6 +649,7 @@ export function createExecutionHostWssGateway(
           status: 202,
           body: { state: "accepted", commandId: receipt.commandId },
         };
+      if (receipt.phase === "accepted" && request.operation === "uploadRuntimeObject") return;
       if (receipt.phase === "accepted")
         throw unknownCommandOutcome(
           request.operation,
@@ -926,12 +931,16 @@ export function createExecutionHostWssGateway(
         throw error;
       throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
     }
-    if (result.status >= 400)
-      throw supervisorErrorToMaister(
+    if (result.status >= 400) {
+      const error = supervisorErrorToMaister(
         result.status,
         result.body,
         "ACP_PROTOCOL",
       );
+      if (error.details?.reason === "command_in_progress")
+        throw unknownCommandOutcome("uploadRuntimeObject", "command_receipt_pending", error);
+      throw error;
+    }
     try {
       const metadata = readRuntimeObjectMetadata(result.body);
 
