@@ -17,6 +17,8 @@ import sharp from "sharp";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { GET as readPreviewContent } from "@/app/api/preview-content/[sessionId]/[...parts]/route";
+import { POST as exchangePreviewSession } from "@/app/api/runs/[runId]/web-previews/[bundleId]/route";
+import { GET as readPreviewCatalog } from "@/app/api/runs/[runId]/web-previews/route";
 import { projectMembers, users, webPreviewSessions } from "@/lib/db/schema";
 import { bindMediaPublicationSeal, reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
@@ -33,7 +35,12 @@ import { createWebPreviewSession, revokeWebPreviewSession } from "../web-preview
 const exec = promisify(run);
 const require = createRequire(import.meta.url);
 let fixtureDb: Db;
+let fixtureReviewerId: string;
 vi.mock("@/lib/db/client", () => ({ getDb: () => fixtureDb }));
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => ({ id: fixtureReviewerId }),
+}));
 
 it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Playwright report in isolated browser sessions", async () => {
   const root = await mkdtempReal("r3-preview-report-");
@@ -71,6 +78,7 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   const project = await seedProjectRow(database.db);
   const runId = await seedRun(database.db, { projectId: project.id, runKind: "flow", status: "Review" });
   const reviewerId = randomUUID();
+  fixtureReviewerId = reviewerId;
   const otherId = randomUUID();
   await fixtureDb.insert(users).values([
     { id: reviewerId, email: "report-reviewer@example.test", accountStatus: "active" },
@@ -155,6 +163,22 @@ it("E2E-PVE-01 E2E-PVE-02 E2E-PVE-03 opens sealed static evidence and a real Pla
   vi.stubEnv("MAISTER_PREVIEW_LOCAL_HTTP", tls ? undefined : "1");
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const appOrigin = tls?.appOrigin ?? `http://127.0.0.1:${address.port}`;
+  const catalog = () => readPreviewCatalog(new Request(`${appOrigin}/api/runs/${runId}/web-previews`), {
+    params: Promise.resolve({ runId }),
+  });
+  expect(await (await catalog()).json()).toMatchObject({ interactiveAvailable: true });
+  vi.stubEnv("MAISTER_PREVIEW_ORIGIN_BASE", "https://previews.example.com");
+  expect(await (await catalog()).json()).toMatchObject({
+    interactiveAvailable: false,
+    items: expect.arrayContaining([expect.objectContaining({ id: staticBundle.id, profile: "static" })]),
+  });
+  const disabled = await exchangePreviewSession(new Request(`${appOrigin}/api/runs/${runId}/web-previews/${bundle.id}`, {
+    method: "POST",
+    headers: { origin: appOrigin },
+  }), { params: Promise.resolve({ runId, bundleId: bundle.id }) });
+  expect(disabled.status).toBe(412);
+  expect(await disabled.json()).toMatchObject({ details: { reason: "preview_origin_unavailable" } });
+  vi.stubEnv("MAISTER_PREVIEW_ORIGIN_BASE", tls?.previewOriginBase ?? `http://localhost:${address.port}`);
   const open = (userId: string) => createWebPreviewSession(fixtureDb, { runId, bundleId: bundle.id,
     reviewerId: userId, appOrigin });
   await expect(open(otherId)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });

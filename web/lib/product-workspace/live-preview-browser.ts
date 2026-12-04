@@ -21,6 +21,7 @@ const MAX_SOCKET_QUEUE = 16;
 const MAX_SOCKET_MESSAGE = 48 * 1024;
 const MAX_PENDING_INPUTS = 3;
 const SESSION_IDLE_MS = 5 * 60_000;
+const SESSION_SWEEP_MS = 5_000;
 const POINTER_TARGET_RADIUS = 24;
 const log = pino({ name: "live-preview-browser", level: process.env.LOG_LEVEL ?? "info" });
 const coordinate = z.number().int().min(0).max(1600);
@@ -59,8 +60,9 @@ type BrowserSession = {
   capture: Promise<Frame> | null;
   writes: Promise<unknown>;
   pendingInputs: number;
+  closing?: Promise<void>;
 };
-type Broker = { browser?: Promise<Browser>; sessions: Map<string, BrowserSession>; pending: number };
+type Broker = { browser?: Promise<Browser>; sessions: Map<string, BrowserSession>; pending: number; sweep?: NodeJS.Timeout };
 const KEY = Symbol.for("maister.live-preview-browsers");
 
 function broker(): Broker {
@@ -99,19 +101,53 @@ function ownerMatches(session: BrowserSession, input: BrowserOwner): boolean {
   return session.owner.runId === input.runId && session.owner.leaseId === input.leaseId && session.owner.userId === input.userId;
 }
 
-async function dispose(session: BrowserSession) {
-  if (broker().sessions.delete(session.id)) await session.context.close();
+function dispose(session: BrowserSession): Promise<void> {
+  return (session.closing ??= session.context.close().then(() => {
+    broker().sessions.delete(session.id);
+  }).finally(() => {
+    session.closing = undefined;
+  }));
+}
+
+function scheduleSessionSweep(db: Db, store: Broker): void {
+  if (store.sweep || !store.sessions.size) return;
+  store.sweep = setTimeout(() => {
+    void Promise.all([...store.sessions.values()].map(async (session) => {
+      const { owner, id } = session;
+      try {
+        if (session.lastAccess + SESSION_IDLE_MS > Date.now()) {
+          await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
+          return;
+        }
+      } catch (error) {
+        log.debug({ browserSessionId: id, leaseId: owner.leaseId, errorKind: error instanceof Error ? error.name : null },
+          "live-preview-browser-authority-ended");
+      }
+      try {
+        await dispose(session);
+        log.debug({ browserSessionId: id, leaseId: owner.leaseId }, "live-preview-browser-reaped");
+      } catch (error) {
+        log.warn({ browserSessionId: id, leaseId: owner.leaseId, errorKind: error instanceof Error ? error.name : null },
+          "live-preview-browser-close-deferred");
+      }
+    })).finally(() => {
+      store.sweep = undefined;
+      scheduleSessionSweep(db, store);
+    });
+  }, SESSION_SWEEP_MS);
+  store.sweep.unref();
 }
 
 async function ownedSession(db: Db, id: string, owner: BrowserOwner) {
   const session = broker().sessions.get(id);
-  if (!session || !ownerMatches(session, owner)) return unavailable();
+  if (!session || session.closing || !ownerMatches(session, owner)) return unavailable();
   try {
     await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
   } catch (error) {
     await dispose(session);
     throw error;
   }
+  if (session.closing || !broker().sessions.has(id)) return unavailable();
   session.lastAccess = Date.now();
   return session;
 }
@@ -261,8 +297,6 @@ async function bridgeLivePreviewSocket(db: Db, owner: BrowserOwner, socket: WebS
 export async function openLivePreviewBrowser(db: Db, owner: BrowserOwner) {
   await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
   const store = broker();
-  const unused = [...store.sessions.values()].filter(({ lastAccess }) => lastAccess + SESSION_IDLE_MS <= Date.now());
-  await Promise.all(unused.map(dispose));
   if (store.sessions.size + store.pending >= MAX_SESSIONS)
     throw new MaisterError("CONFLICT", "Every live preview browser slot is occupied");
   store.pending++;
@@ -319,6 +353,7 @@ export async function openLivePreviewBrowser(db: Db, owner: BrowserOwner) {
     const frame = await captureFrame(session);
     await getAuthorizedLivePreview(db, owner.runId, owner.leaseId, owner.userId);
     store.sessions.set(session.id, session);
+    scheduleSessionSweep(db, store);
     return { sessionId: session.id, ...view(frame) };
   } catch (error) {
     await context?.close();

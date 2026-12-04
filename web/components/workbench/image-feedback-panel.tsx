@@ -74,7 +74,7 @@ export function ImageFeedbackPanel({
   const t = useTranslations("mediaFeedback");
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<SelectedImage>();
-  const [region, setRegion] = useState<ImageRegion>({
+  const [draftRegion, setDraftRegion] = useState<ImageRegion>({
     kind: "point",
     x: 0.5,
     y: 0.5,
@@ -95,8 +95,9 @@ export function ImageFeedbackPanel({
       ? `${path}/feedback?${new URLSearchParams({ targetRunId: destination.runId })}`
       : `${path}/feedback`;
   const writable = destination.kind === "scratch" || destination.writable;
-  const validRegion = imageRegion.safeParse(region);
   const savedRegion = saved.find((item) => item.id === active)?.anchor.region;
+  const region = savedRegion ?? draftRegion;
+  const validRegion = imageRegion.safeParse(region);
 
   useEffect(() => {
     if (!open) return;
@@ -177,7 +178,7 @@ export function ImageFeedbackPanel({
 
   function changeRegion(next: ImageRegion): void {
     setActive(undefined);
-    setRegion(next);
+    setDraftRegion(next);
     setIntent(undefined);
     setStatus(null);
   }
@@ -279,9 +280,7 @@ export function ImageFeedbackPanel({
               alt={name}
               className="block h-auto max-w-full"
             />
-            {savedRegion ? (
-              <RegionMark region={savedRegion} />
-            ) : writable && validRegion.success ? (
+            {(savedRegion || writable) && validRegion.success ? (
               <RegionMark region={validRegion.data} />
             ) : null}
           </button>
@@ -295,9 +294,11 @@ export function ImageFeedbackPanel({
                     variant="ghost"
                     className="h-auto whitespace-normal text-left"
                     aria-pressed={item.id === active}
-                    onClick={() =>
-                      setActive(item.id === active ? undefined : item.id)
-                    }
+                    onClick={() => {
+                      setActive(item.id === active ? undefined : item.id);
+                      setIntent(undefined);
+                      setStatus(null);
+                    }}
                   >
                     {item.body}
                   </Button>

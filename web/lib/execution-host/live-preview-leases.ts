@@ -8,10 +8,10 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { executionAssignments, executionHosts, livePreviewLeases, livePreviewProfiles, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { lockProjectRepositoryReadGrant, lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import {
   closeHostLivePreviewSocket,
   openHostLivePreviewSocket,
@@ -39,12 +39,8 @@ function unavailable(message = "Live preview is unavailable"): never {
 
 export async function authorizeLivePreviewRun(tx: Db, runId: string, userId: string) {
   const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
-  if (!run?.projectId || (run.runKind === "scratch" && run.createdByUserId !== userId)) return unavailable();
-  if (!await lockProjectRepositoryReadGrant(tx, run.projectId, userId)) {
-    log.debug({ runId, reason: "repository_read_required" }, "live-preview-access-refused");
-    return unavailable();
-  }
-  await assertRunKnowledgeDisclosure(tx, { kind: "user", userId }, runId);
+  if (!run?.projectId) return unavailable();
+  await authorizeRunMediaReader(runId, userId)(tx);
   return { ...run, projectId: run.projectId };
 }
 
@@ -105,10 +101,14 @@ export async function touchLivePreview(db: Db, leaseId: string): Promise<void> {
     .where(and(eq(livePreviewLeases.id, leaseId), eq(livePreviewLeases.state, "ready")));
 }
 
+export function canOperateLivePreview(tx: Db, projectId: string, userId: string): Promise<boolean> {
+  return lockProjectWriteGrant(tx, projectId, userId, ["operateLivePreview"]);
+}
+
 export async function startManagedLivePreview(db: Db, input: { runId: string; profileId: string; intentKey: string; userId: string }) {
   const reservation = await db.transaction(async (tx) => {
     const run = await authorizeLivePreviewRun(tx, input.runId, input.userId);
-    if (!await lockProjectWriteGrant(tx, run.projectId, input.userId, ["launchRun"]))
+    if (!await canOperateLivePreview(tx, run.projectId, input.userId))
       throw new MaisterError("UNAUTHORIZED", "A project operator must start the preview");
     const [old] = await tx.select().from(livePreviewLeases)
       .where(and(eq(livePreviewLeases.runId, run.id), eq(livePreviewLeases.intentKey, input.intentKey)));
@@ -185,7 +185,7 @@ async function retire(db: Db, lease: ManagedLivePreview) {
 export async function stopManagedLivePreview(db: Db, runId: string, leaseId: string, userId: string) {
   const lease = await db.transaction(async (tx) => {
     const run = await authorizeLivePreviewRun(tx, runId, userId);
-    if (!await lockProjectWriteGrant(tx, run.projectId, userId, ["launchRun"]))
+    if (!await canOperateLivePreview(tx, run.projectId, userId))
       throw new MaisterError("UNAUTHORIZED", "A project operator must stop the preview");
     const [selected] = await tx.select().from(livePreviewLeases)
       .where(and(eq(livePreviewLeases.runId, runId), eq(livePreviewLeases.id, leaseId))).for("update");
@@ -203,7 +203,7 @@ export async function readManagedLivePreviewLogs(db: Db, runId: string, leaseId:
       .where(and(eq(livePreviewLeases.runId, runId), eq(livePreviewLeases.id, leaseId)));
     if (!lease) return unavailable();
     if (lease.state === "ready") return readActiveLease(tx, lease, run);
-    if (lease.containerId || !await lockProjectWriteGrant(tx, run.projectId, userId, ["launchRun"]))
+    if (lease.containerId || !await canOperateLivePreview(tx, run.projectId, userId))
       return unavailable();
     return lease;
   });

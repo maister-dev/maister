@@ -30476,7 +30476,7 @@ paths:
         - { name: before, in: query, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: Authorized page with up to 50 entries and interactive hosting availability.
+          description: Authorized page with up to 50 entries and interactive availability under the isolated-origin configuration.
           content:
             application/json:
               schema:
@@ -30673,9 +30673,10 @@ paths:
                 intentKey: { type: string, minLength: 1, maxLength: 128 }
       responses:
         "201": { description: Lease ID and its observed state and expiry. }
-        "403": { description: Workload authority required. }
+        "403": { description: Project admin or owner workload authority required. }
         "409": { description: "Capacity or intent conflict, or unavailable Run or repository source." }
         "422": { description: Invalid start command. }
+        "503": { description: The selected supervisor is unavailable. An uncertain start stays reserved until retirement is confirmed. }
   /api/runs/{runId}/live-previews/{leaseId}:
     parameters:
       - { name: runId, in: path, required: true, schema: { type: string } }
@@ -30702,6 +30703,7 @@ paths:
             text/event-stream: { schema: { type: string } }
         "400": { description: Required browser session or frame identifier omitted. }
         "409": { description: The session or frame is unavailable under current Run and repository source access. }
+        "503": { description: The selected supervisor is unavailable for the requested logs. }
     post:
       operationId: operateRunLivePreviewView
       summary: Open an isolated browser session or apply input, binding coordinates to the displayed frame
@@ -30759,8 +30761,9 @@ paths:
         - { name: sessionId, in: query, schema: { type: string, format: uuid } }
       responses:
         "204": { description: Session closed or application retirement confirmed. }
-        "403": { description: Workload authority required to stop the application. }
+        "403": { description: Project admin or owner workload authority required to stop the application. }
         "409": { description: The application or session is unavailable under current Run and repository source access. }
+        "503": { description: The selected supervisor could not confirm retirement. The application lease remains stopping. }
   /api/scratch-runs/{runId}/captures/{captureId}:
     parameters:
       - { name: runId, in: path, required: true, schema: { type: string } }

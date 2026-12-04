@@ -13,6 +13,8 @@ import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../../runtime/workspace-change-preview";
+
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
 import * as schema from "@/lib/db/schema";
@@ -141,6 +143,29 @@ function jsonReq(url: string, method: string, body?: unknown): NextRequest {
 
 function runCtx(runId: string) {
   return { params: Promise.resolve({ runId }) };
+}
+
+async function capturedObjectReader(runId: string, sha256: string) {
+  const { GET } = await import("@/app/api/runs/[runId]/runtime-objects/[objectId]/route");
+  const [assignment] = await db.select({ hostId: schema.executionAssignments.executionHostId })
+    .from(schema.runs)
+    .innerJoin(schema.executionAssignments, eq(schema.executionAssignments.id, schema.runs.executionAssignmentId))
+    .where(eq(schema.runs.id, runId));
+  expect(assignment).toBeDefined();
+  const objectId = randomUUID();
+  await db.insert(schema.executionRuntimeObjects).values({
+    id: objectId, runId, executionHostId: assignment.hostId,
+    kind: "attachment", logicalName: WORKSPACE_CAPTURE_OBJECT_NAME,
+    mimeType: "image/png", sizeBytes: 42n, sha256, generation: 1,
+    state: "available", retentionClass: "run", sealedAt: new Date(),
+  });
+  return {
+    objectId,
+    readMetadata: () => GET(
+      jsonReq(`/api/runs/${runId}/runtime-objects/${objectId}`, "GET"),
+      { params: Promise.resolve({ runId, objectId }) },
+    ),
+  };
 }
 
 async function runStagedLaunch(
@@ -889,6 +914,60 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
     }
   });
 
+  it("a project peer only sees retained Scratch media while both conversation and repository access hold", async () => {
+    const runId = await launchPrivateScratch();
+    const { authorizeLivePreviewRun } = await import("@/lib/execution-host/live-preview-leases");
+    const sha256 = "a".repeat(64);
+    const { objectId, readMetadata } = await capturedObjectReader(runId, sha256);
+    const captureId = randomUUID();
+    const viewport = { width: 800, height: 600 };
+    await db.insert(schema.scratchAttachments).values({
+      id: captureId, runId, kind: "uploaded_file", value: objectId,
+      fileName: "retained-frame.png", mimeType: "image/png", sha256,
+      sourceProvenance: {
+        kind: "live_preview_frame", leaseId: randomUUID(), sessionId: randomUUID(),
+        frameId: randomUUID(), viewport, sha256,
+      },
+    });
+    const readDetail = () => routes.detailGet(
+      jsonReq(`/api/scratch-runs/${runId}`, "GET"), runCtx(runId),
+    );
+    const readLiveApplication = (userId: string) =>
+      (db as unknown as Db).transaction((tx) => authorizeLivePreviewRun(tx, runId, userId));
+    const setVisibility = async (visibility: "project" | "private") => {
+      sessionState.userId = authorId;
+      const response = await routes.visibilityPatch(
+        jsonReq(`/api/scratch-runs/${runId}/visibility`, "PATCH", { visibility }),
+        runCtx(runId),
+      );
+      expect(response.status).toBe(200);
+      sessionState.userId = teammateId;
+    };
+
+    expect((await readMetadata()).status).toBe(200);
+    sessionState.userId = teammateId;
+    expect((await readMetadata()).status).toBe(404);
+    await setVisibility("project");
+    expect(await (await readDetail()).json()).toMatchObject({
+      attachments: [{ id: captureId, livePreviewCapture: { viewport } }],
+    });
+    expect(await (await readMetadata()).json()).toMatchObject({ objectId, sha256 });
+    await expect(readLiveApplication(teammateId))
+      .resolves.toMatchObject({ id: runId });
+
+    await setVisibility("private");
+    await expectUnavailable404(await readDetail());
+    expect((await readMetadata()).status).toBe(404);
+    await setVisibility("project");
+    sessionState.userId = viewerId;
+    const boardOnly = await readDetail();
+    expect(boardOnly.status).toBe(200);
+    expect(await boardOnly.json()).toMatchObject({ attachments: [] });
+    expect((await readMetadata()).status).toBe(404);
+    await expect(readLiveApplication(viewerId))
+      .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  });
+
   it("Suite B (EDGE-VIS-02, EDGE-VIS-03): demoted private author gets 200 read / 403 mutate; removed private author gets 404 run_unavailable", async () => {
     const tempAuthorId = randomUUID();
 
@@ -913,11 +992,12 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
     const captureId = randomUUID();
     const viewport = { width: 800, height: 600 };
     const sha256 = "a".repeat(64);
+    const { objectId, readMetadata } = await capturedObjectReader(runId, sha256);
     await db.insert(schema.scratchAttachments).values({
       id: captureId,
       runId,
       kind: "uploaded_file",
-      value: randomUUID(),
+      value: objectId,
       fileName: "layout.png",
       mimeType: "image/png",
       sha256,
@@ -938,6 +1018,7 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
     expect(await beforeDemotion.json()).toMatchObject({
       attachments: [{ id: captureId, livePreviewCapture: { viewport } }],
     });
+    expect(await (await readMetadata()).json()).toMatchObject({ objectId, sha256 });
 
     // Demote to viewer -> EDGE-VIS-03
     await db
@@ -954,6 +1035,7 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
     const afterDemotion = await readDetail();
     expect(afterDemotion.status).toBe(200);
     expect(await afterDemotion.json()).toMatchObject({ attachments: [] });
+    expect((await readMetadata()).status).toBe(404);
     expect(
       (
         await routes.commandsGet(

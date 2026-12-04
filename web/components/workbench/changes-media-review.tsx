@@ -58,6 +58,7 @@ export function ChangesMediaReview({
     <details
       className="shrink-0 border-b border-line bg-paper p-2"
       onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
         setExpanded(event.currentTarget.open);
         setManifest(null);
         setFailed(false);

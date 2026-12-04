@@ -3811,6 +3811,10 @@ paths:
                         - base
                         - index
                         - worktree
+                    declaredOutput:
+                      type: boolean
+                      enum: [true]
+                      description: Manager-only marker for a pinned Flow output captured from the working tree. The declared path can be Git-ignored.
       responses:
         "200":
           description: Fenced capture receipt.
@@ -3903,7 +3907,7 @@ paths:
       parameters:
         - { name: containerId, in: query, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
       responses:
-        "200": { description: The owned process is retired and cannot be started by a replay. }
+        "200": { description: The stop marker is durable and any overlapping startup has settled. The owned process is retired and cannot be started by a replay. }
   /runtime-live-previews/{leaseId}/logs:
     parameters:
       - { name: leaseId, in: path, required: true, schema: { type: string, format: uuid } }

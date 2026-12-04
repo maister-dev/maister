@@ -367,6 +367,7 @@ export function ResultWorkspace({
   handoff,
   canShare = false,
   canAnnotate = false,
+  canSendImageFeedback = false,
   followupProjectSlug,
   linkedMediaRunId,
 }: {
@@ -376,6 +377,7 @@ export function ResultWorkspace({
   handoff?: HandoffContext;
   canShare?: boolean;
   canAnnotate?: boolean;
+  canSendImageFeedback?: boolean;
   followupProjectSlug?: string;
   linkedMediaRunId?: string;
 }): ReactElement {
@@ -433,9 +435,9 @@ export function ResultWorkspace({
 
   return (
     <div className="grid min-w-0 gap-3">
-      <RunMediaGallery key={runId} runId={runId} feedback={canAnnotate ? { kind: "scratch", runId } : undefined} />
+      <RunMediaGallery key={runId} runId={runId} feedback={canSendImageFeedback ? { kind: "scratch", runId } : undefined} />
       {linkedMediaRunId && linkedMediaRunId !== runId ? (
-        <RunMediaGallery key={linkedMediaRunId} runId={linkedMediaRunId} feedback={canAnnotate ? { kind: "scratch", runId } : undefined} linked />
+        <RunMediaGallery key={linkedMediaRunId} runId={linkedMediaRunId} feedback={canSendImageFeedback ? { kind: "scratch", runId } : undefined} linked />
       ) : null}
       {canShare || links.length || (handoff && (item || handoff.discussion)) ? (
         <div className="flex flex-wrap items-start gap-2">

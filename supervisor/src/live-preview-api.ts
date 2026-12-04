@@ -11,7 +11,7 @@ import { z } from "zod";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
 import { isLivePreviewProfile, LIVE_PREVIEW_MAX_DURATION_MS, LIVE_PREVIEW_MAX_REQUEST_BYTES } from "../../runtime/live-preview-profile";
-import { livePreviewExecutorReady, livePreviewHttpResponse, readLivePreviewContainerLogs, retireExpiredLivePreviewContainers,
+import { livePreviewExecutorReady, livePreviewHttpResponse, readLivePreviewContainerLogs, retireDueLivePreviewContainers,
   startLivePreviewContainer, stopLivePreviewContainer } from "./live-preview-container";
 import { createLivePreviewSockets } from "./live-preview-sockets";
 import { SupervisorError } from "./types";
@@ -37,6 +37,18 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
   const stops = state.stateDirReal && join(state.stateDirReal, "live-preview-stops");
   const failedLogs = state.stateDirReal && join(state.stateDirReal, "live-preview-failed-logs");
   const logRetentionMs = 24 * 60 * 60_000;
+  const leaseEffects = new Map<string, Promise<void>>();
+
+  async function serializeLeaseEffect<Result>(leaseId: string, effect: () => Promise<Result>): Promise<Result> {
+    const result = Promise.resolve(leaseEffects.get(leaseId)).then(effect);
+    const settled = result.then(() => undefined, () => undefined);
+    leaseEffects.set(leaseId, settled);
+    try {
+      return await result;
+    } finally {
+      if (leaseEffects.get(leaseId) === settled) leaseEffects.delete(leaseId);
+    }
+  }
   function authorized(request: FastifyRequest): boolean {
     if (!ready || request.headers[EXECUTION_HOST_KEY_HEADER] !== state.hostKey) return false;
     const supplied = Buffer.from(request.headers.authorization ?? "");
@@ -85,42 +97,56 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
 
   app.post("/runtime-live-previews/:leaseId", { bodyLimit: 32 * 1024 }, async (request, reply) => {
     const leaseId = bind(request);
-    if (await wasStopped(leaseId)) throw refusal("Live preview lease was stopped");
     const input = startSchema.parse(request.body);
-    const fence = state.getFence(input.runId);
-    const resolved = workspaces.resolveForSession(input.workspaceId, { stepId: "live-preview" });
-    const workspace = state.getWorkspaceExecutionState(input.workspaceId);
-    if (!fence || fence.assignmentId !== input.assignmentId || fence.epoch !== input.epoch ||
-        resolved.runId !== input.runId || !workspace?.materializationDigest ||
-        input.expiresAt <= Date.now() || input.expiresAt - Date.now() > LIVE_PREVIEW_MAX_DURATION_MS)
-      throw refusal("Live preview no longer owns the selected workspace assignment");
     const abort = new AbortController();
     const cancel = () => abort.abort();
     reply.raw.once("close", cancel);
     try {
-      const receipt = await startLivePreviewContainer({
-        leaseId, worktree: resolved.cwd, profile: input.profile, expiresAt: input.expiresAt, signal: abort.signal,
-      });
-      const current = state.getFence(input.runId);
-      if (current?.assignmentId !== input.assignmentId || current.epoch !== input.epoch || await wasStopped(leaseId)) {
-        await stopLivePreviewContainer(leaseId, receipt.containerId);
-        throw refusal("Live preview assignment advanced before readiness");
-      }
-      request.log.info({ leaseId, runId: input.runId, epoch: input.epoch }, "live-preview-container-ready");
-      return receipt;
-    } catch (error) {
-      if (failedLogs) {
-        try {
-          const text = await readLivePreviewContainerLogs(leaseId);
-          await mkdir(failedLogs, { recursive: true, mode: 0o700 });
-          await writeFile(join(failedLogs, leaseId), text, { mode: 0o600 });
-        } catch (logError) {
-          request.log.warn({ leaseId, errorKind: logError instanceof Error ? logError.name : null },
-            "live-preview-failed-log-capture-unavailable");
+      return await serializeLeaseEffect(leaseId, async () => {
+        async function authorizeStart(): Promise<void> {
+          abort.signal.throwIfAborted();
+          if (await wasStopped(leaseId)) throw refusal("Live preview lease was stopped");
+          const fence = state.getFence(input.runId);
+          if (fence?.assignmentId !== input.assignmentId || fence.epoch !== input.epoch ||
+              input.expiresAt <= Date.now() || input.expiresAt - Date.now() > LIVE_PREVIEW_MAX_DURATION_MS)
+            throw refusal("Live preview no longer owns the selected workspace assignment");
         }
-      }
-      await stopLivePreviewContainer(leaseId);
-      throw error;
+        await authorizeStart();
+        const resolved = workspaces.resolveForSession(input.workspaceId, { stepId: "live-preview" });
+        const workspace = state.getWorkspaceExecutionState(input.workspaceId);
+        if (resolved.runId !== input.runId || !workspace?.materializationDigest)
+          throw refusal("Live preview no longer owns the selected workspace");
+        try {
+          const receipt = await startLivePreviewContainer({
+            leaseId, worktree: resolved.cwd, profile: input.profile, expiresAt: input.expiresAt,
+            signal: abort.signal, authorizeStart,
+          });
+          await authorizeStart();
+          request.log.info({ leaseId, runId: input.runId, epoch: input.epoch }, "live-preview-container-ready");
+          return receipt;
+        } catch (error) {
+          if (failedLogs) {
+            try {
+              if (!await wasStopped(leaseId)) {
+                const text = await readLivePreviewContainerLogs(leaseId);
+                await mkdir(failedLogs, { recursive: true, mode: 0o700 });
+                await writeFile(join(failedLogs, leaseId), text, { mode: 0o600 });
+              }
+            } catch (logError) {
+              request.log.warn({ leaseId, errorKind: logError instanceof Error ? logError.name : null },
+                "live-preview-failed-log-capture-unavailable");
+            }
+          }
+          try {
+            await recordStop(leaseId);
+            await stopLivePreviewContainer(leaseId);
+          } catch (cleanupError) {
+            request.log.warn({ leaseId, errorKind: cleanupError instanceof Error ? cleanupError.name : null },
+              "live-preview-retirement-deferred");
+          }
+          throw error;
+        }
+      });
     } finally {
       reply.raw.removeListener("close", cancel);
     }
@@ -128,11 +154,11 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
 
   app.delete("/runtime-live-previews/:leaseId", async (request) => {
     const leaseId = bind(request);
-    await recordStop(leaseId);
-    sockets.closeLease(leaseId);
     const { containerId } = z.object({ containerId: z.string().regex(/^[a-f0-9]{64}$/u).optional() })
       .parse(request.query);
-    const outcome = await stopLivePreviewContainer(leaseId, containerId);
+    await recordStop(leaseId);
+    sockets.closeLease(leaseId);
+    const outcome = await serializeLeaseEffect(leaseId, () => stopLivePreviewContainer(leaseId, containerId));
     request.log.info({ leaseId, retired: outcome.state === "stopped" }, "live-preview-container-retired");
     return outcome;
   });
@@ -218,7 +244,14 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
     sockets.sweep();
     if (scanning) return;
     scanning = true;
-    void Promise.all([retireExpiredLivePreviewContainers(), retireFailedLogs()]).then(([retired]) => {
+    const retireDue = async (leaseId: string, containerId: string, expiresAt: number): Promise<boolean> => {
+      if (expiresAt > Date.now() && !await wasStopped(leaseId)) return false;
+      await recordStop(leaseId);
+      sockets.closeLease(leaseId);
+      await serializeLeaseEffect(leaseId, () => stopLivePreviewContainer(leaseId, containerId));
+      return true;
+    };
+    void Promise.all([retireDueLivePreviewContainers(retireDue), retireFailedLogs()]).then(([retired]) => {
       if (retired) app.log.info({ retired }, "expired-live-preview-containers-retired");
     }).catch((error: unknown) => {
       app.log.warn({ errorKind: error instanceof Error ? error.name : "unknown" }, "live-preview-container-sweep-failed");

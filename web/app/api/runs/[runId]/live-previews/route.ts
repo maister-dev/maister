@@ -5,10 +5,9 @@ import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { livePreviewLeases, livePreviewProfiles } from "@/lib/db/schema";
-import { authorizeLivePreviewRun, isLivePreviewAvailable, startManagedLivePreview } from "@/lib/execution-host/live-preview-leases";
+import { authorizeLivePreviewRun, canOperateLivePreview, isLivePreviewAvailable, startManagedLivePreview } from "@/lib/execution-host/live-preview-leases";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { livePreviewProfileId } from "@/lib/project-config-persistence/live-preview";
-import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 type Context = { params: Promise<{ runId: string }> };
@@ -22,7 +21,7 @@ export async function GET(_request: Request, { params }: Context) {
     const db = getDb();
     const { assignmentId, ...snapshot } = await db.transaction(async (tx) => {
       const run = await authorizeLivePreviewRun(tx, runId, actor.id);
-      const canOperate = await lockProjectWriteGrant(tx, run.projectId, actor.id, ["launchRun"]);
+      const canOperate = await canOperateLivePreview(tx, run.projectId, actor.id);
       const profiles = canOperate ? await tx.select({ id: livePreviewProfiles.id, label: livePreviewProfiles.label })
         .from(livePreviewProfiles).where(and(eq(livePreviewProfiles.projectId, run.projectId),
           isNotNull(livePreviewProfiles.approvedDigest))) : [];

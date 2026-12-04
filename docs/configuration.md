@@ -2087,8 +2087,8 @@ preview host. Preserve the original Host header and omit request URLs from
 gateway logs because an exchange URL carries its short-lived ticket.
 The [Nginx preview sample](../deploy/maister-preview.nginx.conf.example)
 describes the separate virtual host. Validate the TLS certificate against an
-issued session hostname before enabling the profile. An absent origin disables
-interactive previews while leaving the passive profile available.
+issued session hostname before enabling the profile. An absent or invalid origin
+disables interactive previews while leaving the passive profile available.
 
 ### Managed live applications
 
@@ -2110,7 +2110,9 @@ authentication. [Live preview contract](system-analytics/preview-environments.md
 
 Project administrators save a profile through
 `PUT /api/projects/{slug}/live-preview-profiles` and approve its returned
-digest with `POST` on that resource. A profile revision contains a pinned
+digest with `POST` on that resource. Project admins and owners start and stop
+approved workloads. A project member with current Run and repository read
+access can review an existing lease. A profile revision contains a pinned
 local Docker image digest, executable, arguments, literal non-secret
 environment entries, application port, readiness path, and resource and
 time bounds. If the application requires a named WebSocket protocol such as
@@ -2122,6 +2124,8 @@ on the supplied `HOST=127.0.0.1`. Docker publishes no application port.
 
 The broker owns browser sessions within the Web process. Route one viewer's
 live-preview requests to the same Web instance. After a Web or browser
-restart the reviewer reopens the ready lease in a fresh session. A failed
+restart the reviewer reopens the ready lease in a fresh session. The broker
+periodically closes abandoned browser contexts when they idle, expire or lose
+their source grant. A failed
 readiness probe reports failure independently of Docker startup. Inspect the
 selected supervisor and the application's scoped logs before retrying.

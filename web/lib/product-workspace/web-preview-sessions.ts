@@ -23,12 +23,11 @@ const SESSION_COOKIE = "__Host-maister-preview";
 const tokenDigest = (value: string) => createHash("sha256").update(value).digest("hex");
 const makeToken = () => randomBytes(32).toString("base64url");
 
-function isolatedOrigin(sessionId: string, appOrigin: string): string {
+function configuredIsolatedOrigin(sessionId: string, appOrigin: string): string | null {
   const base = process.env.MAISTER_PREVIEW_ORIGIN_BASE;
-  if (!base) throw new MaisterError("PRECONDITION", "Isolated previews are disabled",
-    { details: { reason: "preview_origin_unavailable" } });
-  const url = new URL(base);
-  const app = new URL(appOrigin);
+  const url = base ? URL.parse(base) : null;
+  const app = URL.parse(appOrigin);
+  if (!url || !app) return null;
   const loopbackDevelopment = url.protocol === "http:" && url.hostname === "localhost" &&
     process.env.MAISTER_PREVIEW_LOCAL_HTTP === "1";
   const domain = getDomain(url.hostname, { allowPrivateDomains: true });
@@ -38,11 +37,15 @@ function isolatedOrigin(sessionId: string, appOrigin: string): string {
       (!loopbackDevelopment && (domain !== null || !appDomain ||
         url.hostname.endsWith(`.${app.hostname}`) || app.hostname.endsWith(`.${url.hostname}`) ||
         !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(url.hostname))))
-    throw new MaisterError("CONFIG", "Preview origins require a dedicated public suffix or loopback development");
+    return null;
   url.hostname = `${sessionId}.${url.hostname}`;
   if (!loopbackDevelopment && getDomain(url.hostname, { allowPrivateDomains: true }) !== url.hostname)
-    throw new MaisterError("CONFIG", "The preview hostname is not a distinct browser site");
+    return null;
   return url.origin;
+}
+
+export function isInteractiveWebPreviewAvailable(appOrigin: string): boolean {
+  return configuredIsolatedOrigin("preview-session", appOrigin) !== null;
 }
 
 export async function createWebPreviewSession(db: Db, input: {
@@ -50,19 +53,23 @@ export async function createWebPreviewSession(db: Db, input: {
 }) {
   const id = randomUUID();
   const ticket = makeToken();
-  const origin = isolatedOrigin(id, input.appOrigin);
   const now = Date.now();
   const expiresAt = new Date(now + ACCESS_TTL);
-  await db.transaction(async (tx) => {
+  const origin = await db.transaction(async (tx) => {
     const { bundle } = await authorizedWebPreviewBundle(tx, input.runId, input.bundleId, input.reviewerId);
     if (bundle.profile !== "interactive") return previewUnavailable();
+    const isolated = configuredIsolatedOrigin(id, input.appOrigin);
+    if (!isolated) throw new MaisterError("PRECONDITION", "Configure an isolated preview origin before opening this report", {
+      details: { reason: "preview_origin_unavailable" },
+    });
     await tx.delete(webPreviewSessions).where(and(eq(webPreviewSessions.reviewerId, input.reviewerId),
       lt(webPreviewSessions.expiresAt, new Date(now))));
     await tx.insert(webPreviewSessions).values({
-      id, bundleId: bundle.id, reviewerId: input.reviewerId, origin,
+      id, bundleId: bundle.id, reviewerId: input.reviewerId, origin: isolated,
       embedderOrigin: new URL(input.appOrigin).origin,
       exchangeDigest: tokenDigest(ticket), exchangeExpiresAt: new Date(now + EXCHANGE_TTL), expiresAt,
     });
+    return isolated;
   });
   log.info({ sessionId: id, bundleId: input.bundleId }, "web-preview-session-created");
   return { id, expiresAt, url: `${origin}/api/preview-content/${id}/exchange/${ticket}` };

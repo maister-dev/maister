@@ -98,6 +98,7 @@ export function RunMediaGallery({
     <details
       className="min-w-0 rounded-md border border-line bg-paper p-2"
       onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
         setOpen(event.currentTarget.open);
         setGallery(undefined);
         setFailed(false);

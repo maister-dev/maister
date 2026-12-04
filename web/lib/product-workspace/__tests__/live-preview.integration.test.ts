@@ -27,7 +27,7 @@ import { startRealSupervisor, useRealSupervisorUrl } from "@/test-support/real-s
 import { buildProductionWeb, signInWithCredentials, startRealWeb } from "@/test-support/real-web";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
-import { closeLivePreviewBrowser, inputLivePreviewBrowser, openLivePreviewBrowser, readLivePreviewFrame } from "../live-preview-browser";
+import { closeLivePreviewBrowser, inputLivePreviewBrowser, livePreviewFrameEvents, openLivePreviewBrowser, readLivePreviewFrame } from "../live-preview-browser";
 import { verifyLivePreviewCapture } from "../live-preview-capture";
 
 const network = process.env.MAISTER_R3_LIVE_TEST_NETWORK;
@@ -36,9 +36,16 @@ const deployed = process.env.MAISTER_R3_LIVE_DEPLOYED === "1";
 const fixture = `
 const http = require("node:http");
 const crypto = require("node:crypto");
+const { readFileSync, statSync } = require("node:fs");
 let connections = 0;
 const app = http.createServer((req, res) => {
   if (req.url === "/health") { res.end("ready"); return; }
+  if (req.url.startsWith("/review-module.mjs?")) {
+    res.setHeader("content-type", "text/javascript");
+    console.log("Fixture served review module");
+    res.end(readFileSync("/workspace/review-module.mjs"));
+    return;
+  }
   res.setHeader("content-type", "text/html");
   res.end(\`<!doctype html>
 <body style="margin:0">
@@ -70,20 +77,38 @@ const app = http.createServer((req, res) => {
       }
     });
   } else {
-    const ws = new WebSocket("ws://" + location.host + "/updates");
-    ws.onmessage = () => { indicator.style.background = "#284baa"; };
+    const ws = new WebSocket("ws://" + location.host + "/updates", "preview-fixture-hmr");
+    ws.onmessage = async ({ data }) => {
+      const module = await import("/review-module.mjs?v=" + encodeURIComponent(data));
+      indicator.style.background = module.indicatorColor;
+    };
   }
 </script>\`);
 });
 app.on("upgrade", (req, socket) => {
-  if (req.url !== "/updates") { socket.end(); return; }
+  if (req.url !== "/updates" || req.headers["sec-websocket-protocol"] !== "preview-fixture-hmr") {
+    socket.end();
+    return;
+  }
   const connection = ++connections;
   console.log("Fixture preview socket opened", connection);
   socket.on("data", () => socket.end());
-  socket.once("close", () => console.log("Fixture preview socket closed", connection));
   const accept=crypto.createHash("sha1").update(req.headers["sec-websocket-key"]+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-  socket.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: "+accept+"\\r\\n\\r\\n");
-  socket.write(Buffer.from([0x81, 0x02, 0x6f, 0x6b]));
+  socket.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Protocol: preview-fixture-hmr\\r\\nSec-WebSocket-Accept: "+accept+"\\r\\n\\r\\n");
+  let lastVersion;
+  const publishModuleRevision = () => {
+    const version = String(statSync("/workspace/review-module.mjs").mtimeMs);
+    if (lastVersion === version) return;
+    lastVersion = version;
+    const bytes = Buffer.from(version);
+    socket.write(Buffer.concat([Buffer.from([0x81, bytes.length]), bytes]));
+  };
+  publishModuleRevision();
+  const updates = setInterval(publishModuleRevision, 150);
+  socket.once("close", () => {
+    clearInterval(updates);
+    console.log("Fixture preview socket closed", connection);
+  });
 });
 app.listen(Number(process.env.PORT), "0.0.0.0", ()=>console.log("Qualified local app ready"));
 `;
@@ -96,6 +121,10 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   await mkdir(worktree, { mode: 0o755 });
   await chmod(root, 0o755);
   await writeFile(join(worktree, "app.cjs"), fixture, { mode: 0o644 });
+  const modulePath = join(worktree, "review-module.mjs");
+  const writeModuleColor = (color: string) => writeFile(modulePath,
+    `export const indicatorColor = ${JSON.stringify(color)};`, { mode: 0o644 });
+  await writeModuleColor("#284baa");
   if (deployed) await buildProductionWeb(join(root, "build.log"));
   const database = await startMainAndBrainPostgresTestDb({ databaseName: "r3_live_preview" });
   onTestFinished(() => database.stop());
@@ -156,7 +185,8 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   }
   const { runId, assignment } = await prepareActiveRun();
   const declaration: LivePreviewProfile = {
-    image: image!, executable: "/usr/bin/node", args: ["/workspace/app.cjs"], environment: {},
+    image: image!, executable: "/usr/bin/node", args: ["/workspace/app.cjs"],
+    environment: { MAISTER_PREVIEW_WS_PROTOCOLS: "preview-fixture-hmr" },
     port: 4321, readinessPath: "/health", cpuMillis: 500, memoryMiB: 128, processes: 32,
     idleMs: 120000, durationMs: 240000,
   };
@@ -180,14 +210,18 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   await expect(startManagedLivePreview(db, { runId, profileId: "demo", userId: ownerId, intentKey: "competing-demo" }))
     .rejects.toMatchObject({ code: "CONFLICT" });
   expect(await readManagedLivePreviewLogs(db, runId, lease.id, reviewerId)).toContain("Qualified local app ready");
+  await expect(start(reviewerId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  await expect(stopManagedLivePreview(db, runId, lease.id, reviewerId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   const owner = { runId, leaseId: lease.id, userId: reviewerId };
   const browser = await openLivePreviewBrowser(db, owner);
   expect(browser.viewport).toEqual({ width: 1024, height: 640 });
+  const readOwnerLogs = () => readManagedLivePreviewLogs(db, runId, lease.id, ownerId);
+  await expect.poll(readOwnerLogs, { timeout: 10_000 }).toContain("Fixture served review module");
   await expect.poll(async () => {
     const next = await inputLivePreviewBrowser(db, owner, browser.sessionId,
       { type: "resize", viewport: { width: 1024, height: 640 } });
     return pixel((await readLivePreviewFrame(db, owner, browser.sessionId, next.frameId)).png, 215, 120);
-  }).toEqual([40, 75, 170]);
+  }, { timeout: 10_000 }).toEqual([40, 75, 170]);
   const changed = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "type", text: "unique review draft" });
   const displayed = await readLivePreviewFrame(db, owner, browser.sessionId, changed.frameId);
   async function pixel(bytes: Buffer, left: number, top: number) {
@@ -209,7 +243,16 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   const clickedFrame = await inputLivePreviewBrowser(db, owner, browser.sessionId, { ...staleClick, frameId: websocket.frameId });
   expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, clickedFrame.frameId)).png, 308, 427))
     .toEqual([108, 52, 114]);
-  const scroll = { type: "scroll", frameId: clickedFrame.frameId, x: 310, y: 300, deltaX: 0, deltaY: 520 } as const;
+  await writeModuleColor("#af3d1e");
+  let hotFrameId = clickedFrame.frameId;
+  await expect.poll(async () => {
+    const next = await inputLivePreviewBrowser(db, owner, browser.sessionId, { type: "resize", viewport: websocket.viewport });
+    hotFrameId = next.frameId;
+    return pixel((await readLivePreviewFrame(db, owner, browser.sessionId, hotFrameId)).png, 215, 120);
+  }, { timeout: 10_000 }).toEqual([175, 61, 30]);
+  expect(await pixel((await readLivePreviewFrame(db, owner, browser.sessionId, hotFrameId)).png, 410, 40))
+    .toEqual([18, 123, 53]);
+  const scroll = { type: "scroll", frameId: hotFrameId, x: 310, y: 300, deltaX: 0, deltaY: 520 } as const;
   await inputLivePreviewBrowser(db, owner, browser.sessionId,
     scroll);
   await expect.poll(async () => {
@@ -255,7 +298,6 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   expect(await isLivePreviewAvailable(db, assignment.id)).toBe(true);
   const reopened = await openLivePreviewBrowser(db, owner);
   expect((await readLivePreviewFrame(db, owner, reopened.sessionId, reopened.frameId)).digest).toMatch(/^[a-f0-9]{64}$/);
-  const readOwnerLogs = () => readManagedLivePreviewLogs(db, runId, lease.id, ownerId);
   await expect.poll(async () => (await readOwnerLogs()).includes("Fixture preview socket opened 2"))
     .toBe(true);
   await expect(start(boardViewerId)).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
@@ -287,6 +329,25 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   if (!failed) throw new Error("Expected a reserved failed-start receipt");
   await reconcileManagedLivePreviews(db);
   expect(await readManagedLivePreviewLogs(db, runId, failed.id, ownerId)).toContain("Scoped failure log");
+
+  const expiring = await startManagedLivePreview(db, { runId, profileId: profile.id, userId: ownerId, intentKey: "browser-expiry" });
+  onTestFinished(() => stopManagedLivePreview(db, runId, expiring.id, ownerId));
+  const expiringOwner = { runId, leaseId: expiring.id, userId: ownerId };
+  const disconnected = await openLivePreviewBrowser(db, expiringOwner);
+  const events = await livePreviewFrameEvents(db, expiringOwner, disconnected.sessionId, AbortSignal.timeout(5_000));
+  const reader = events.getReader();
+  expect((await reader.read()).done).toBe(false);
+  await reader.cancel();
+  try {
+    await db.update(livePreviewLeases).set({ expiresAt: new Date(0) }).where(eq(livePreviewLeases.id, expiring.id));
+    // Let the periodic broker sweep run with no Open, frame read or stream active.
+    await new Promise((resolve) => setTimeout(resolve, 6_000));
+  } finally {
+    await db.update(livePreviewLeases).set({ expiresAt: expiring.expiresAt }).where(eq(livePreviewLeases.id, expiring.id));
+  }
+  await expect(readLivePreviewFrame(db, expiringOwner, disconnected.sessionId, disconnected.frameId))
+    .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
+  await stopManagedLivePreview(db, runId, expiring.id, ownerId);
 
   if (deployed) {
     const contenders = await Promise.all(Array.from({ length: 5 }, prepareActiveRun));
@@ -337,22 +398,30 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
     onTestFinished(() => externalBrowser.close());
     const browserContext = await externalBrowser.newContext({ extraHTTPHeaders: { cookie } });
     const page = await browserContext.newPage();
+    const frameResponses: number[] = [];
+    page.on("response", (response) => {
+      if (response.url().startsWith(url + "?") && new URL(response.url()).searchParams.has("frame"))
+        frameResponses.push(response.status());
+    });
     const previewPath = `/work/runs/${runId}/live/${productionLease.id}`;
     await page.goto(web.url + previewPath);
     const image = page.getByRole("img", { name: "Live application frame" });
     const frameButton = page.getByRole("button", { name: "Live application frame" });
     await image.waitFor();
-    await expect.poll(() => image.evaluate((element) => {
-      const displayedImage = element as HTMLImageElement;
-      if (!displayedImage.complete || !displayedImage.naturalWidth) return [];
-      const canvas = document.createElement("canvas");
-      canvas.width = displayedImage.naturalWidth;
-      canvas.height = displayedImage.naturalHeight;
-      const context = canvas.getContext("2d");
-      if (!context) return [];
-      context.drawImage(displayedImage, 0, 0);
-      return [...context.getImageData(215, 120, 1, 1).data].slice(0, 3);
-    })).toEqual([40, 75, 170]);
+    await expect.poll(async () => {
+      const visible = await image.evaluate((element) => {
+        const displayedImage = element as HTMLImageElement;
+        if (!displayedImage.complete || !displayedImage.naturalWidth) return [];
+        const canvas = document.createElement("canvas");
+        canvas.width = displayedImage.naturalWidth;
+        canvas.height = displayedImage.naturalHeight;
+        const context = canvas.getContext("2d");
+        if (!context) return [];
+        context.drawImage(displayedImage, 0, 0);
+        return [...context.getImageData(215, 120, 1, 1).data].slice(0, 3);
+      });
+      return { visible, frameLoaded: frameResponses.includes(200) };
+    }, { timeout: 10_000 }).toEqual({ visible: [175, 61, 30], frameLoaded: true });
     const captureButton = page.getByRole("button", { name: "Capture screenshot" });
     await expect.poll(() => captureButton.isEnabled()).toBe(true);
     function waitForInput() {

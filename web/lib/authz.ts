@@ -51,6 +51,7 @@ export const PROJECT_ACTION_MIN = {
   readScratchRun: "viewer",
   readRepoFiles: "member",
   launchRun: "member",
+  operateLivePreview: "admin",
   launchUnattended: "member",
   operateScratchRun: "member",
   renameScratchRun: "member",

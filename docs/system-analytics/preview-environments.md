@@ -53,19 +53,24 @@ profile revision with an image pinned by digest, a fixed executable and
 arguments, a bounded environment, one container port and a relative
 readiness path. The same profile declares CPU, memory, process, idle and
 absolute limits. A change produces a new digest and needs new approval.
-Viewing a live application or its logs requires current Run authorization and
-repository read access to the mounted checkout. Starting requires project
-workload authority and the current assignment fence. Stopping requires workload
-authority and retires the exact process owned by the selected lease.
+Viewing a live application or its ready-lease logs requires current Run
+authorization and repository read access to the mounted checkout. Starting,
+stopping and reading logs retained after failed startup require
+`operateLivePreview`, available to project admins and owners. Startup also
+requires the current assignment fence.
 
 The control plane reserves an expiring lease before dispatch. The executor
-uses the lease ID to name its container and records the immutable container
-ID before declaring Ready. Docker disables the workload network and publishes
+uses the lease ID to name its container and starts the exact container ID
+only after rechecking that lease. It records the immutable container ID
+before declaring Ready. Docker disables the workload network and publishes
 no port. The supervisor relays one connection at a time to the declared
 loopback port inside the exact container. Every request belongs to the same
-registered lease. The controller owns termination and restart cleanup, retaining an
-unconfirmed retirement while the container may still exist. An isolated
-browser context owns the displayed page, input queue and viewport. The broker
+registered lease. Stop records a durable marker, waits for in-flight startup
+to settle and confirms retirement before releasing the slot. The supervisor
+sweeps expired leases and containers with an existing stop marker. An isolated
+browser context owns the displayed page, input queue and viewport. The Web
+broker independently reaps idle contexts and contexts whose lease or read
+authority ended, including after a reviewer disconnects. The broker
 routes HTTP and WebSocket traffic to the application through the selected
 supervisor. The HTTP bridge forwards method, relative path, bounded body and
 content type. It supports same-origin redirects and excludes `Cookie`,
@@ -83,7 +88,7 @@ the reviewer and enters the Run’s Scratch draft on confirmation. Scratch
 verifies a short-lived receipt against the submitted PNG, Run and reviewer.
 The native attachment row retains the frame, browser session, lease,
 viewport and SHA-256 with the accepted message. The reader rechecks current
-Scratch ownership and repository access before exposing capture metadata or
+Scratch visibility and repository access before exposing capture metadata or
 the exact PNG, and again after retrieving its bytes. A read grant for the
 conversation alone does not expose capture entries.
 
@@ -96,11 +101,11 @@ conversation alone does not expose capture entries.
 - **PVE-05:** Fenced admission consumes one host slot per lease and exposes Ready only after the declared health probe succeeds for the exact workload incarnation.
 - **PVE-06:** HTTP and WebSocket requests stay bound to the registered service and reviewer session under current source access. Authority loss closes an open socket; reconnect cannot renew a revoked session.
 - **PVE-07:** Clicking or scrolling a stable visible target works while an unrelated area of the page updates. An expired frame or a changed document, route, viewport or picture at the pointer is refused without applying the action. Confirming a numbered frame attaches its exact PNG to the current draft with matching session, frame and viewport. A dismissed or expired capture sends nothing and the typed draft survives.
-- **PVE-08:** Expiry, terminal Run or explicit stop retires the owned process and route. Restart reconciles orphaned capacity without killing a replacement PID/port. Retained evidence still opens.
+- **PVE-08:** Expiry, terminal Run or explicit stop retires the owned process and route. An overlapping start cannot launch after a stopped receipt. A disconnected reviewer’s browser context is reaped without a subsequent open. Restart reconciles orphaned capacity without killing a replacement PID/port. Retained evidence still opens.
 
 ## Edge cases
 
-- **EDGE-PVE-01:** A deployment missing the isolated origin or required host isolation does not advertise interactive access. Existing filesystem previews remain usable.
+- **EDGE-PVE-01:** A deployment with an absent or invalid isolated origin or missing host isolation does not advertise interactive access. Existing filesystem previews remain usable.
 
 ## Linked artifacts
 

@@ -332,28 +332,34 @@ Historical runs with no native capture retain their existing access behavior.
 
 Results and checks is the primary evidence view. The provenance graph remains available through the same workbench address and preserves existing filters.
 Results show every effective blocker, including a gate recorded before a newer
-check in the same slot. An artifact preview shows up to 64 KiB. When clipped it
-shows plain text, an explicit truncation label and the original download link.
+check in the same slot. The legacy text payload preview shows up to 64 KiB.
+When clipped it shows plain text, an explicit truncation label and the
+original download link.
 
 ## Media review
 
-Changes opens the witnessed before and after sides with fit and actual-size controls. Artifacts opens the verified published revision on demand. Keep original download available under current source access. [Media screen behavior and acceptance](../../system-analytics/media-review.md)
+Changes opens the witnessed before and after sides with fit and actual-size
+controls. Artifacts opens the verified published revision on demand using
+the matching viewer. An opaque file has an original download. Availability
+follows current source access. [Media screen behavior and acceptance](../../system-analytics/media-review.md)
 
 Open **Files and media** in the evidence view to select a published file or
 compare two sealed images. The data viewer supports JSON trees and CSV/TSV
 tables with Raw available. A qualified Linux deployment can render one PDF
 page at a time. A reviewer can attach a point or rectangle comment to the
-oriented image and reopen it with the same published revision.
+oriented image and reopen it with the same published revision. When composing
+on an existing mark, the new comment uses the displayed region.
 
 ## Media and application review
 
 Open the media gallery in Workbench or Product to inspect evidence retained
 by the Run. Recordings have native playback and the original download.
 Web previews open a sanitized static document or an isolated published
-report. Use **Open in new tab** to start a separate review session.
+report. Collapsing the report pane keeps its current session. Use **Open in
+new tab** to start a separate review session.
 
 For an addressed Run with an approved profile, open **Live application**.
-Project operators can start or stop the service. With repository read access,
+Project admins and owners can start or stop the service. With repository read access,
 a reviewer can open a ready preview, change its viewport, use the path field
 or inspect the logs. If the preview changes before a click or scroll is
 applied, review the updated frame and try the action again. In a

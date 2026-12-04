@@ -121,8 +121,11 @@ export function MediaRepresentationView({
   if (dataType) return <MediaDataView key={src} text={text.body} mediaType={dataType} truncated={text.truncated} />;
 
   return (
-    <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-all text-xs">
-      {text.body}
-    </pre>
+    <>
+      {text.truncated ? <p role="status" className="text-sm text-mute">{mediaText("truncated")}</p> : null}
+      <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-all text-xs">
+        {text.body}
+      </pre>
+    </>
   );
 }

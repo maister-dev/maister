@@ -20,7 +20,7 @@ let relaySlots = 0;
 const inspectedContainer = z.tuple([z.object({
   Id: z.string().regex(/^[a-f0-9]{64}$/u),
   Config: z.object({ Labels: z.record(z.string(), z.string()) }),
-  State: z.object({ Running: z.boolean() }),
+  State: z.object({ Running: z.boolean(), Status: z.string() }),
 })]);
 const servicePortLabel = `${LIVE_PREVIEW_LABEL}.port`;
 const relayProgram = [
@@ -125,7 +125,9 @@ export async function livePreviewExecutorReady(): Promise<boolean> {
   return response.stdout.trim() === "null";
 }
 
-export async function retireExpiredLivePreviewContainers(now = Date.now()): Promise<number> {
+export async function retireDueLivePreviewContainers(
+  retire: (leaseId: string, containerId: string, expiresAt: number) => Promise<boolean>,
+): Promise<number> {
   if (!process.env.MAISTER_LIVE_PREVIEW_DOCKER_NETWORK) return 0;
   const result = await docker(["container", "ls", "-a", "--no-trunc", "--filter", `label=${LIVE_PREVIEW_LABEL}`,
     "--format", `{{.ID}} {{.Label "${LIVE_PREVIEW_LABEL}"}} {{.Label "${LIVE_PREVIEW_LABEL}.expires"}}`]);
@@ -133,29 +135,32 @@ export async function retireExpiredLivePreviewContainers(now = Date.now()): Prom
   for (const line of result.stdout.split("\n")) {
     const [containerId, leaseId, expiry] = line.trim().split(" ");
     if (!/^[a-f0-9]{64}$/u.test(containerId ?? "") || !/^[a-f0-9-]{36}$/u.test(leaseId ?? "") ||
-        !/^\d{13}$/u.test(expiry ?? "") || Number(expiry) > now) continue;
-    await stopLivePreviewContainer(leaseId, containerId);
-    retired++;
+        !/^\d{13}$/u.test(expiry ?? "")) continue;
+    if (await retire(leaseId, containerId, Number(expiry))) retired++;
   }
   return retired;
 }
 
 export async function startLivePreviewContainer(input: {
   leaseId: string; worktree: string; profile: LivePreviewProfile; expiresAt: number; signal: AbortSignal;
+  authorizeStart: () => Promise<void>;
 }): Promise<LivePreviewContainer> {
-  const { leaseId, profile, worktree, expiresAt, signal } = input;
+  const { leaseId, profile, worktree, expiresAt, signal, authorizeStart } = input;
   if (!await livePreviewExecutorReady()) throw serviceError("Live preview requires Docker network isolation");
   if (worktree.includes(",") || expiresAt <= Date.now()) throw serviceError("Live preview workspace or lease is invalid");
   let container = await inspect(leaseId, undefined, signal);
   if (!container) {
+    await authorizeStart();
     const directory = await mkdtemp(join(tmpdir(), "maister-preview-env-"));
     const file = join(directory, "environment");
     try {
       await writeFile(file, Object.entries({
         ...profile.environment, PORT: String(profile.port), HOST: "127.0.0.1",
       }).map(([key, value]) => `${key}=${value}`).join("\n") + "\n", { mode: 0o600, flag: "wx" });
+      // A delayed create after timeout or supervisor exit cannot launch code.
+      // The separately issued start always addresses an already-known container ID.
       await docker([
-        "run", "--detach", "--pull=never", "--name", nameOf(leaseId),
+        "create", "--pull=never", "--name", nameOf(leaseId),
         "--label", `${LIVE_PREVIEW_LABEL}=${leaseId}`, "--label", `${LIVE_PREVIEW_LABEL}.expires=${expiresAt}`,
         "--label", `${servicePortLabel}=${profile.port}`,
         "--network", "none",
@@ -166,11 +171,16 @@ export async function startLivePreviewContainer(input: {
         "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--user", "65532:65532",
         "--mount", `type=bind,source=${worktree},target=/workspace,readonly`, "--workdir", "/workspace",
         "--env-file", file, "--entrypoint", profile.executable, profile.image, ...profile.args,
-      ], signal);
+      ]);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
     container = await inspect(leaseId, undefined, signal);
+  }
+  if (container?.State.Status === "created") {
+    await authorizeStart();
+    await docker(["start", container.Id]);
+    container = await inspect(leaseId, container.Id, signal);
   }
   if (!container || !container.State.Running) throw serviceError("Live preview process exited before readiness");
   const deadline = Math.min(Date.now() + 15_000, expiresAt);

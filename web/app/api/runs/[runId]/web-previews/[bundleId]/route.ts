@@ -10,9 +10,13 @@ import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 type Context = { params: Promise<{ runId: string; bundleId: string }> };
 
 function failure(error: unknown) {
-  return isMaisterError(error) && error.details?.reason === "resource_unavailable"
-    ? privateJson({ message: "Preview unavailable" }, 404)
-    : privateErrorResponse(error, "Run web preview");
+  if (isMaisterError(error)) {
+    const reason = error.details?.reason;
+    if (reason === "resource_unavailable") return privateJson({ message: "Preview unavailable" }, 404);
+    if (reason === "preview_origin_unavailable")
+      return privateJson({ code: error.code, message: error.message, details: { reason } }, 412);
+  }
+  return privateErrorResponse(error, "Run web preview");
 }
 
 export async function GET(request: Request, { params }: Context) {

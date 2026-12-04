@@ -88,12 +88,14 @@ export function WebPreviewGallery({ runId }: Readonly<{ runId: string }>): React
   return (
     <details className="grid min-w-0 rounded-md border border-line bg-paper p-2"
       onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
         const isOpen = event.currentTarget.open;
         if (isOpen) setError(false);
         setOpen(isOpen);
       }}>
       <summary className="cursor-pointer text-sm font-semibold">{t("title")}</summary>
-      {open ? (
+      {/* Keep the iframe alive while collapsed. Its exchange URL is single-use. */}
+      {open || current ? (
         <div className="mt-2 grid min-w-0 gap-2">
           {error ? <p role="status" className="text-sm text-mute">{t("unavailable")}</p> : null}
           {!list && !error ? <p role="status" className="text-sm text-mute">{t("loading")}</p> : null}
