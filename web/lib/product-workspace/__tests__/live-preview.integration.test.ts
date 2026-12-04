@@ -441,6 +441,7 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
     const receipt = png.headers()["x-maister-capture-receipt"];
     const draft = page.getByRole("img", { name: "Screenshot of the displayed application frame" });
     await expect.poll(() => draft.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(1024);
+    expect(await page.getByRole("button", { name: "Add to conversation draft" }).count()).toBe(0);
     const bytes = new Uint8Array(await draft.evaluate(async (image) =>
       [...new Uint8Array(await (await fetch((image as HTMLImageElement).src)).arrayBuffer())]));
     const evidence = JSON.parse(Buffer.from(receipt.split(".")[0], "base64url").toString("utf8")) as {

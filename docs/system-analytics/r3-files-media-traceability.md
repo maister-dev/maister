@@ -18,7 +18,7 @@ All rows are Planned until the named primary test passes at the documented bound
 | MQ-12 | X · [Media questions](media-questions.md#expectations) | T19 | IT-MQ-12 · external HTTP and stdio MCP backed by the native owner | Implemented |
 | EDGE-MQ-01 | F/X · [Media questions](media-questions.md#edge-cases) | T09, T10, T17, T18 | IT-EDGE-MQ-01 · DB with resumed/reallocated supervisor | Implemented |
 | MP-01 | F · [Media publications](media-publications.md#expectations) | T06 | IT-MP-01 · Host and Git | Implemented |
-| MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay | Implemented |
+| MP-02 | F · [Media publications](media-publications.md#expectations) | T04, T06 | IT-MP-02 · Host receipt/event replay and finalization on the inherited workspace after a new assignment | Implemented |
 | MP-03 | F · [Media publications](media-publications.md#expectations) | T07, T12 | IT-MP-03 · addressed supervisor HTTP after worktree removal | Implemented |
 | MP-04 | F · [Media publications](media-publications.md#expectations) | T04, T08 | IT-MP-04 · runtime-object retention with concurrent DB transactions | Implemented |
 | MP-05 | F/S · [Media publications](media-publications.md#expectations) | T12, T20 | IT-MP-05 · split-service execution-host lane | Implemented |
@@ -27,14 +27,14 @@ All rows are Planned until the named primary test passes at the documented bound
 | MP-08 | S · [Media publications](media-publications.md#expectations) | T23 | IT-MP-08 · Provider move/restore with active reader | Implemented |
 | EDGE-MP-01 | F · [Media publications](media-publications.md#edge-cases) | T02, T04, T12 | IT-EDGE-MP-01 · populated migration and recovery DB lane | Implemented |
 | MRV-01 | F · [Visual file review](media-review.md#expectations) | T07 | E2E-MRV-01 · execution-data browser with real supervisor | Implemented |
-| MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser | Implemented |
+| MRV-02 | F · [Visual file review](media-review.md#expectations) | T03, T11 | E2E-MRV-02 · R1 and Workbench browser, with legacy Git and route coverage for the same comparison | Implemented |
 | MRV-03 | V · [Visual file review](media-review.md#expectations) | T13 | E2E-MRV-03 · Workbench/Product browser with bounded-decoder and isolated PDF companion lanes | Implemented |
 | MRV-04 | V · [Visual file review](media-review.md#expectations) | T14 | E2E-MRV-04 · Product/review browser under mixed grants | Implemented |
 | MRV-05 | V · [Visual file review](media-review.md#expectations) | T15 | E2E-MRV-05 · review browser and original Scratch/review recipient | Implemented |
 | MRV-06 | V · [Visual file review](media-review.md#expectations) | T16 | IT-MRV-06 · Flow evidence/gate DB | Implemented |
 | MRV-07 | M · [Visual file review](media-review.md#expectations) | T24 | QL-MRV-07 · real browser context and named producer | Implemented |
-| MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek | Implemented |
-| MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, cold/warm and concurrent | Implemented |
+| MRV-08 | M · [Visual file review](media-review.md#expectations) | T25 | E2E-MRV-08 · actual browser decode and seek, with authenticated Run and personal API range responses | Implemented |
+| MRV-09 | M · [Visual file review](media-review.md#expectations) | T26, T27 | QL-MRV-09 · measured browser/Host and Provider, including playback while original downloads are stalled | Implemented |
 | EDGE-MRV-01 | M · [Visual file review](media-review.md#edge-cases) | T26, T27 | IT-EDGE-MRV-01 · Host/provider cancel and integrity fault | Implemented |
 | PVE-01 | F/B · [Preview environments](preview-environments.md#expectations) | T07, T28 | E2E-PVE-01 · Product artifact review browser | Implemented |
 | PVE-02 | B · [Preview environments](preview-environments.md#expectations) | T28, T29, T30 | E2E-PVE-02 · real Playwright report through the Preview Content handler | Implemented |
@@ -42,7 +42,7 @@ All rows are Planned until the named primary test passes at the documented bound
 | PVE-04 | L · [Preview environments](preview-environments.md#expectations) | T31 | IT-PVE-04 · DB and addressed Host capability/trust | Implemented |
 | PVE-05 | L · [Preview environments](preview-environments.md#expectations) | T31, T32 | IT-PVE-05 · Host concurrent starts and readiness probe | Implemented |
 | PVE-06 | L · [Preview environments](preview-environments.md#expectations) | T33 | E2E-PVE-06 · named WebSocket relay, live module update, source-access loss and reconnect denial on an addressed supervisor | Implemented |
-| PVE-07 | L · [Preview environments](preview-environments.md#expectations) | T34 | E2E-PVE-07 · frame-bound input, transient state and exact capture | Implemented |
+| PVE-07 | L · [Preview environments](preview-environments.md#expectations) | T34 | E2E-PVE-07 · frame-bound input, transient state and exact capture, with a Scratch composer handoff check | Implemented |
 | PVE-08 | L · [Preview environments](preview-environments.md#expectations) | T32, T35 | QL-PVE-08 · local production Web and addressed-host interruption, retirement receipts and abandoned browser cleanup | Implemented |
 | EDGE-PVE-01 | B/L · [Preview environments](preview-environments.md#edge-cases) | T29, T31, T35 | IT-EDGE-PVE-01 · capability/readiness with incomplete deployment | Implemented |
 
@@ -50,3 +50,6 @@ Implementation status reflects this checkout. The [qualification record](../../.
 
 The [review repairs and regression evidence](../../.ai-factory/patches/2026-12-04-00.38.md)
 cover the native publication, answer, storage and live-preview boundaries.
+The [follow-up repairs](../../.ai-factory/patches/2026-12-04-11.09.md) cover
+successor assignments, concurrent delivery, legacy comparisons and the
+capture handoff to the Scratch draft.

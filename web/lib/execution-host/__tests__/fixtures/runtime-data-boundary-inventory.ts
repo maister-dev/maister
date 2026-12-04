@@ -4136,6 +4136,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["diffRangeBounded", false],
     ["diffRunWorkspace", false],
     ["diffWorkingTree", false],
+    ["readLocalCommittedWorkspace", false],
     ["readLocalWorktreeChangePreview", false],
     ["readLocalWorktreeMedia", false],
     ["diffWorkingTreeChangeStats", false],

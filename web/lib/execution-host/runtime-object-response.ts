@@ -27,25 +27,71 @@ const log = pino({
 });
 const BUFFER_BYTES = 64 * 1024;
 const RESPONSE_WAIT_MS = 35_000;
-const budgetKey = Symbol.for("maister.runtime-object-response-budget.v1");
+type SlotBudget = { used: number; limit: number };
+type ResponseReservation = Readonly<{
+  releaseVerification: () => void;
+  release: () => void;
+}>;
+const budgetKey = Symbol.for("maister.runtime-object-response-budget.v2");
 const processScope = globalThis as typeof globalThis & {
-  [budgetKey]?: { used: number; changes: EventEmitter };
+  [budgetKey]?: {
+    verification: SlotBudget;
+    downloads: SlotBudget;
+    recordingChunks: SlotBudget;
+    changes: EventEmitter;
+  };
 };
-const budget = (processScope[budgetKey] ??= { used: 0, changes: new EventEmitter() });
+const budget = (processScope[budgetKey] ??= {
+  verification: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+  downloads: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+  recordingChunks: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+  changes: new EventEmitter(),
+});
 
-function reserveResponse(signal?: AbortSignal): () => void {
+function hasResponseCapacity(delivery: SlotBudget): boolean {
+  return (
+    budget.verification.used < budget.verification.limit &&
+    delivery.used < delivery.limit
+  );
+}
+
+function reserveSlot(slot: SlotBudget): () => void {
+  let released = false;
+  slot.used++;
+  return () => {
+    if (released) return;
+    released = true;
+    slot.used--;
+    budget.changes.emit("released");
+  };
+}
+
+function reserveResponse(
+  delivery: SlotBudget,
+  signal?: AbortSignal,
+): ResponseReservation {
   if (signal?.aborted) throw responseAbortError();
-  if (budget.used >= MAX_ACTIVE_OBJECT_READS)
+  if (!hasResponseCapacity(delivery)) {
+    log.debug(
+      { verifying: budget.verification.used, delivering: delivery.used },
+      "runtime-object-response-busy",
+    );
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       "runtime object response verification is busy; retry the read",
       { details: { reason: "command_in_progress" } },
     );
+  }
 
-  budget.used++;
-  return () => {
-    budget.used--;
-    budget.changes.emit("released");
+  const releaseVerification = reserveSlot(budget.verification);
+  const releaseDelivery = reserveSlot(delivery);
+
+  return {
+    releaseVerification,
+    release() {
+      releaseVerification();
+      releaseDelivery();
+    },
   };
 }
 
@@ -125,7 +171,11 @@ export async function openVerifiedRuntimeObjectResponse(
   openResponse: () => Promise<RuntimeObjectContentStream>,
   opts: ReadOptions,
 ): Promise<RuntimeObjectContentStream> {
-  return openAdmittedResponse(openResponse, opts, reserveResponse(opts.signal));
+  return openAdmittedResponse(
+    openResponse,
+    opts,
+    reserveResponse(budget.downloads, opts.signal),
+  );
 }
 
 /** Backpressure for admitted recordings, which wait for a verifier without opening another read. */
@@ -136,7 +186,7 @@ export async function openQueuedRuntimeObjectResponse(
   const deadline = AbortSignal.timeout(RESPONSE_WAIT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   try {
-    while (budget.used >= MAX_ACTIVE_OBJECT_READS)
+    while (!hasResponseCapacity(budget.recordingChunks))
       await once(budget.changes, "released", { signal });
     signal.throwIfAborted();
   } catch (error) {
@@ -148,23 +198,28 @@ export async function openQueuedRuntimeObjectResponse(
       );
     throw responseAbortError();
   }
-  return openAdmittedResponse(openResponse, opts, reserveResponse(signal));
+
+  return openAdmittedResponse(
+    openResponse,
+    opts,
+    reserveResponse(budget.recordingChunks, signal),
+  );
 }
 
 async function openAdmittedResponse(
   openResponse: () => Promise<RuntimeObjectContentStream>,
   opts: ReadOptions,
-  release: () => void,
+  reservation: ResponseReservation,
 ): Promise<RuntimeObjectContentStream> {
   let content: RuntimeObjectContentStream;
   try {
     content = await openResponse();
   } catch (error) {
-    release();
+    reservation.release();
     throw error;
   }
 
-  return verifyAdmittedResponse(content, opts, release);
+  return verifyAdmittedResponse(content, opts, reservation);
 }
 
 /** Hash the actual bounded response before handing its exact anonymous descriptor to a caller. */
@@ -172,21 +227,21 @@ export async function verifyRuntimeObjectResponse(
   content: RuntimeObjectContentStream,
   opts: ReadOptions = {},
 ): Promise<RuntimeObjectContentStream> {
-  let release: () => void;
+  let reservation: ResponseReservation;
   try {
-    release = reserveResponse(opts.signal);
+    reservation = reserveResponse(budget.downloads, opts.signal);
   } catch (error) {
     await cancelPeer(content);
     throw error;
   }
 
-  return verifyAdmittedResponse(content, opts, release);
+  return verifyAdmittedResponse(content, opts, reservation);
 }
 
 async function verifyAdmittedResponse(
   content: RuntimeObjectContentStream,
   opts: ReadOptions,
-  releaseSlot: () => void,
+  reservation: ResponseReservation,
 ): Promise<RuntimeObjectContentStream> {
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
@@ -195,7 +250,7 @@ async function verifyAdmittedResponse(
     reader = content.body.getReader();
   } catch (error) {
     await cancelPeer(content);
-    releaseSlot();
+    reservation.release();
     throw error;
   }
   let directory: string | undefined;
@@ -237,7 +292,7 @@ async function verifyAdmittedResponse(
       } catch {
         throw responseStorageError();
       } finally {
-        releaseSlot();
+        reservation.release();
       }
     })());
 
@@ -283,6 +338,8 @@ async function verifyAdmittedResponse(
     }
     sourceFinished = true;
     reader.releaseLock();
+    // Slow clients hold only the delivery spool after the upstream bytes are verified.
+    reservation.releaseVerification();
     const verifiedFile = file;
     let offset = 0;
     const body = new ReadableStream<Uint8Array>(

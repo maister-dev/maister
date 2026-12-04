@@ -10204,7 +10204,8 @@ paths:
         (Implemented — AB-15) Before success, the manager checks representation
         identity and exact range/size against its catalogue, then hashes actual
         response bytes into an anonymous private spool (8 MiB per response,
-        two active responses). Content-Digest covers the selected response bytes;
+        two active ordinary delivery spools). The verification slot is released
+        when the size and digest checks finish. Content-Digest covers the selected response bytes;
         Repr-Digest covers the full representation. Encoded bodies, malformed or
         duplicate digests, and full-body range fallback are refused. Both content
         routes propagate cancellation and release temporary descriptors on EOF,
@@ -29034,8 +29035,8 @@ paths:
   /api/runs/{runId}/changes/media:
     get:
       operationId: readRunWorkbenchMedia
-      summary: Open an addressed Workbench file comparison
-      description: A session must retain current repository access to the Run and its source workspace. With only a path the result pins its changed-file sides. With side, workspaceId and witness it returns authorized passive or recording bytes. An absent side is null. Reads create no publication.
+      summary: Open a witnessed Workbench file comparison
+      description: A session must retain current repository access to the Run and its source workspace. Legacy Flow compares the pinned base and committed Run branch. Legacy Scratch and selected-supervisor workspaces compare the pinned base and working tree. With only a path the result pins its changed-file sides. With side, workspaceId and witness it returns authorized passive or recording bytes. An absent side is null. Reads create no publication.
       parameters:
         - { in: path, name: runId, required: true, schema: { type: string } }
         - { in: query, name: path, required: true, schema: { type: string, minLength: 1, maxLength: 4096 } }
@@ -30583,6 +30584,7 @@ paths:
     get:
       operationId: streamRunChunkedRecording
       summary: Stream verified WebM bytes or download the original
+      description: Verifies the first requested member before responding with success. Later members are verified before their bytes are returned.
       responses:
         "200":
           description: Complete representation. The original adds attachment disposition.
@@ -30594,7 +30596,12 @@ paths:
             video/webm: { schema: { type: string, format: binary } }
         "404": { description: Recording unavailable. }
         "416": { description: "Invalid or unsatisfiable range, with bytes */total in Content-Range." }
-        "503": { description: Streaming capacity unavailable. }
+        "503":
+          description: Streaming or initial verification capacity is unavailable, or the first member cannot be read from its backend.
+          headers:
+            Retry-After:
+              description: Retry delay in seconds when capacity is occupied.
+              schema: { type: integer, minimum: 1 }
     head:
       operationId: inspectRunChunkedRecording
       summary: Check the authorized recording headers without streaming its bytes
@@ -42794,6 +42801,10 @@ components:
         ]
       properties:
         runId: { type: string, format: uuid }
+        workspaceMedia:
+          type: boolean
+          enum: [true]
+          description: The Run scope can open a witnessed Workbench media comparison under current source access. Omitted when unavailable.
         scope:
           type: string
           enum: [run, review, since-last-review, last-node, uncommitted]

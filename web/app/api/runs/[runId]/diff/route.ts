@@ -2,6 +2,7 @@ import "server-only";
 
 import type { workspaces as workspaceTable } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { ProjectAccess } from "@/lib/authz";
 
 import { createHash } from "node:crypto";
 
@@ -9,7 +10,7 @@ import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { projectRolesForActions, requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import * as schemaModule from "@/lib/db/schema";
@@ -46,6 +47,7 @@ import {
   RUN_DIFF_SCOPES,
   type RunDiffScope,
 } from "@/lib/runs/diff-scopes";
+import { hasRetainedLegacyWorktree } from "@/lib/runs/external-worktree";
 import {
   readSharedRunWorktrees,
   usesSharedRunWorktree,
@@ -210,6 +212,14 @@ function assembleDiffHttpJson(
   }
 
   return `${serializedEnvelope.slice(0, -1)},"perFile":${perFileJson}}`;
+}
+
+function canCompareLegacyWorktreeMedia(
+  workspace: typeof workspaceTable.$inferSelect,
+  access: ProjectAccess | null | undefined,
+): boolean {
+  return access != null && hasRetainedLegacyWorktree(workspace) &&
+    projectRolesForActions(["readRepoFiles"]).includes(access.role);
 }
 
 function readCommitRangeDiff(input: {
@@ -633,7 +643,7 @@ export async function GET(
       });
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-      await authorizeScratchRead("readScratchRun");
+      const { access } = await authorizeScratchRead("readScratchRun");
 
       const bodyJson = assembleDiffHttpJson(
         {
@@ -643,6 +653,7 @@ export async function GET(
           baseCommit: scratch.baseCommit,
           sourceBranch: workspace.branch,
           targetBranch,
+          ...(canCompareLegacyWorktreeMedia(workspace, access) ? { workspaceMedia: true } : {}),
           truncated: prepared.truncated,
           files,
           renderUnavailableReason,
@@ -673,7 +684,7 @@ export async function GET(
       });
     }
 
-    await requireProjectAction(run.projectId, "readBoard");
+    const access = await requireProjectAction(run.projectId, "readBoard");
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
     const { workspace, project } = await loadFlowDiffRows(db, run);
@@ -886,6 +897,7 @@ export async function GET(
         targetBranch:
           workspace.targetBranch ?? workspace.baseBranch ?? project.mainBranch,
         reviewSourceFingerprint,
+        ...(scope === "run" && canCompareLegacyWorktreeMedia(workspace, access) ? { workspaceMedia: true } : {}),
         truncated: prepared.truncated,
         files,
         renderUnavailableReason,

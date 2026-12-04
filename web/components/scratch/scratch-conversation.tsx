@@ -28,7 +28,6 @@ import {
 } from "@/components/scratch/scratch-transcript";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
 import { useScratchDetailPage } from "@/components/scratch/use-scratch-detail-page";
-import { LivePreviewPanel } from "@/components/workbench/live-preview-panel";
 import { livePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
 import { ScratchPermissionPanel } from "@/components/scratch/scratch-permission-panel";
 import { ContextLimitMessage } from "@/components/runs/context-limit-message";
@@ -1038,11 +1037,11 @@ function ScratchConversationView({
           <ContextUsageMeter snapshot={context} />
         </div>
       ) : null}
-      {!compact && attachmentsEnabled ? <LivePreviewPanel runId={runId} /> : null}
       <ScratchComposer
         runId={runId}
         agent={composerAgent}
         attachmentsEnabled={attachmentsEnabled}
+        showLivePreview={messageEndpoint === undefined}
         catalog={commandCatalog}
         compact={compact}
         deliveryNotice={canSendWhileBusy(status) ? deliveryNotice : null}

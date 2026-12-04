@@ -10,7 +10,7 @@ import type {
 import type { QuickReply } from "@/lib/scratch-runs/transcript";
 import type { ReactElement } from "react";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
@@ -19,7 +19,8 @@ import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
-import { LIVE_PREVIEW_DRAFT_EVENT, type LivePreviewDraft } from "@/lib/product-workspace/live-preview-draft";
+import { LivePreviewPanel } from "@/components/workbench/live-preview-panel";
+import { rememberLivePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
 import {
   canCompose,
   canRecover,
@@ -47,6 +48,7 @@ export interface ScratchComposerProps {
   agent?: AdapterId;
   catalog?: ProjectCapabilityCatalogEntry[];
   attachmentsEnabled?: boolean;
+  showLivePreview?: boolean;
   recoverEnabled?: boolean;
   // Dock/compact placement (Flow Studio assistant): Send is overlaid bottom-right
   // over the input, with the attachment/busy chips overlaid bottom-left, so the
@@ -85,6 +87,7 @@ export function ScratchComposer({
   agent = "claude",
   catalog = [],
   attachmentsEnabled = true,
+  showLivePreview = false,
   recoverEnabled = true,
   compact = false,
   disabledReason = null,
@@ -161,17 +164,10 @@ export function ScratchComposer({
   // the next message instead of waiting for the turn.
   const composerEditable =
     disabledReason === null && (canUseComposer || agentBusy);
-  useEffect(() => {
-    if (!runId || !attachmentsEnabled || !composerEditable) return;
-    const receive = (raw: Event) => {
-      const event = raw as CustomEvent<LivePreviewDraft>;
-      if (event.defaultPrevented || event.detail?.runId !== runId || event.detail.file.type !== "image/png") return;
-      event.preventDefault();
-      setComposerFiles((files) => [...files, event.detail.file]);
-    };
-    window.addEventListener(LIVE_PREVIEW_DRAFT_EVENT, receive);
-    return () => window.removeEventListener(LIVE_PREVIEW_DRAFT_EVENT, receive);
-  }, [runId, attachmentsEnabled, composerEditable]);
+  function attachCapture(file: File, receipt: string): void {
+    rememberLivePreviewDraftReceipt(file, receipt);
+    setComposerFiles((files) => [...files, file]);
+  }
   const showStop = agentBusy && !!onInterrupt;
   const canSubmitMessage =
     !!content.trim() && (canUseComposer || sendsWhileBusy);
@@ -341,7 +337,7 @@ export function ScratchComposer({
     />
   );
 
-  return (
+  const form = (
     <form
       className={clsx(
         "min-w-0 max-w-full border-t border-line-soft px-4",
@@ -485,4 +481,11 @@ export function ScratchComposer({
       ) : null}
     </form>
   );
+
+  return <>
+    {showLivePreview && runId && !compact && attachmentsEnabled ? (
+      <LivePreviewPanel runId={runId} onAttachCapture={composerEditable ? attachCapture : undefined} />
+    ) : null}
+    {form}
+  </>;
 }

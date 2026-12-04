@@ -5,11 +5,13 @@ import type { Db } from "@/lib/execution-host/db";
 import { createHash } from "node:crypto";
 
 import { eq } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { isLiteralRepositoryPath } from "../../../../../../../runtime/repository-path";
 import { isPdfReviewCandidate } from "../../../../../../../runtime/passive-media-profile";
 import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "../../../../../../../runtime/recording-media";
+import { readGitChangePreview, readWitnessedGitSide } from "../../../../../../../runtime/workspace-change-preview";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
@@ -24,11 +26,16 @@ import {
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
 import {
-  readAddressedWorkspaceChangePreview,
-  readAddressedWorkspaceFileMedia,
-} from "@/lib/execution-host/workspace-preparation";
-import { listRunEvidenceWorkspaces } from "@/lib/runs/external-worktree";
+  hasRetainedLegacyWorktree,
+  listRunEvidenceWorkspaces,
+  readWorkspaceBranchComparison,
+  readWorkspaceChange,
+  readWorkspaceFileMedia,
+  workspaceWitness,
+} from "@/lib/runs/external-worktree";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+
+const log = pino({ name: "run-changes-media", level: process.env.LOG_LEVEL ?? "info" });
 
 const query = z
   .strictObject({
@@ -60,8 +67,9 @@ async function selectAuthorizedWorkspace(
     ? (await listRunEvidenceWorkspaces(db, run)).filter(
         (candidate) =>
           (!workspaceId || candidate.id === workspaceId) &&
-          candidate.ownershipKind === "host_owned" &&
-          !candidate.removedAt,
+          (candidate.ownershipKind === "host_owned"
+            ? !candidate.removedAt
+            : hasRetainedLegacyWorktree(candidate)),
       )
     : [];
   if (candidates.length !== 1 || !candidates[0].baseCommit)
@@ -72,7 +80,13 @@ async function selectAuthorizedWorkspace(
   if (workspace.runId !== runId)
     await authorizeRunMediaReader(workspace.runId, userId)(db);
 
-  return { workspace, base: candidates[0].baseCommit };
+  return {
+    workspace,
+    base: candidates[0].baseCommit,
+    source: workspace.ownershipKind === "legacy_path" && run?.runKind !== "scratch"
+      ? "legacy_branch" as const
+      : "worktree" as const,
+  };
 }
 
 export async function GET(
@@ -94,14 +108,14 @@ export async function GET(
       db.transaction((tx) =>
         selectAuthorizedWorkspace(tx, { runId, userId: user.id, workspaceId }),
       );
-    const { workspace, base } = await read();
+    const { workspace, base, source } = await read();
     const body = await (async () => {
       if (!side || !witness) {
-        const preview = await readAddressedWorkspaceChangePreview(
-          db,
-          workspace,
-          { mode: "changes", base, path },
-        );
+        const selection = { mode: "changes", path } as const;
+        const preview = source === "legacy_branch"
+          ? await readWorkspaceBranchComparison(workspace, base, request.signal,
+              (branch) => readGitChangePreview(branch, selection))
+          : await readWorkspaceChange(db, workspace, base, selection, request.signal);
         if (
           !("items" in preview) ||
           preview.items.length !== 1 ||
@@ -119,14 +133,11 @@ export async function GET(
           after: item.status === "deleted" ? null : item.path,
         });
       }
-      const bytes = Buffer.from(
-        await readAddressedWorkspaceFileMedia(
-          db,
-          workspace,
-          { base, sourceWitness: witness, path, side },
-          request.signal,
-        ),
-      );
+      const selection = { sourceWitness: witness, path, side };
+      const bytes = Buffer.from(source === "legacy_branch"
+        ? await readWorkspaceBranchComparison(workspace, base, request.signal,
+            (branch) => readWitnessedGitSide(branch, selection))
+        : await readWorkspaceFileMedia(db, workspace, { base, ...selection }, request.signal));
       if (isPdfReviewCandidate(path)) return pdfMediaPreviewResponse(bytes, request);
       const recording = recordingMediaTypeForPath(path);
       if (recording) {
@@ -154,12 +165,7 @@ export async function GET(
       return mediaPreviewResponse(await validatePassiveMedia(bytes, profile));
     })();
     const current = await read();
-    if (
-      current.workspace.id !== workspace.id ||
-      current.workspace.executionHostId !== workspace.executionHostId ||
-      current.workspace.workspaceGeneration !== workspace.workspaceGeneration ||
-      current.base !== base
-    )
+    if (current.source !== source || workspaceWitness(current.workspace) !== workspaceWitness(workspace))
       return privateJson(
         {
           message: "Workspace witness is stale",
@@ -168,6 +174,10 @@ export async function GET(
         409,
       );
 
+    log.debug(
+      { runId, workspaceId: workspace.id, owner: workspace.ownershipKind, source, side, status: body.status },
+      "[FIX:R3] Prepared witnessed worktree media response",
+    );
     return body;
   } catch (error) {
     if (isMaisterError(error)) {

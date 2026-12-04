@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import type { Db } from "../db";
+
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -6,15 +8,34 @@ import { resolve } from "node:path";
 
 import SwaggerParser from "@apidevtools/swagger-parser";
 import { chromium } from "@playwright/test";
-import { expect, it, onTestFinished } from "vitest";
+import { eq } from "drizzle-orm";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import {
   InvalidRecording,
   validateRecording,
 } from "../../../../runtime/recording-media";
-import { recordingRepresentation } from "../recording-representation";
-
+import { projectMembers, users } from "@/lib/db/schema";
+import { issueToken } from "@/lib/tokens/issue";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { startRealSupervisor, useRealSupervisorUrl as pinRealSupervisorUrl } from "@/test-support/real-supervisor";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
+
+import { mintAssignment } from "../assignments";
+import { createExecutionHosts } from "../client";
+import { defaultTransport } from "../default-transport";
+import { ingestRuntimeEvent } from "../events/ingest";
+import { projectCanonicalRuntimeObjects } from "../events/runtime-object-projector";
+import { bindMediaPublicationSeal, reserveMediaPublication } from "../media-publication-evidence";
+import { ensureLocalExecutionHost, resetRegistrarStateForTests } from "../registrar";
+import { primeResolverForTests, resetResolverForTests } from "../resolver";
+import { publishRuntimeObject } from "../runtime-objects";
+
+const session = vi.hoisted(() => ({ userId: "" }));
+let db: Db;
+vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: session.userId } }) }));
+vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 const webRepresentations = [
   "/api/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
@@ -39,16 +60,13 @@ type DocumentedRepresentation = {
   };
 };
 
-async function assertRecordingContracts(responseSet: {
+type RecordingResponses = {
   full: Response;
   suffix: Response;
   refused: Response;
-}): Promise<void> {
-  const responseVariants = [
-    responseSet.full,
-    responseSet.suffix,
-    responseSet.refused,
-  ];
+};
+
+async function assertRecordingContracts(web: RecordingResponses, personal: RecordingResponses): Promise<void> {
   const recordingHeaders = [
     "accept-ranges",
     "etag",
@@ -59,16 +77,17 @@ async function assertRecordingContracts(responseSet: {
     "content-disposition",
   ];
   const documents = [
-    { file: "web.openapi.yaml", paths: webRepresentations },
+    { file: "web.openapi.yaml", paths: webRepresentations, responseSet: web },
     {
       file: "external/operations.openapi.yaml",
       paths: [
         "/api/v1/ext/runs/{runId}/attachments/{attachmentId}/representations/{kind}",
       ],
+      responseSet: personal,
     },
   ];
 
-  for (const { file, paths } of documents) {
+  for (const { file, paths, responseSet } of documents) {
     const api = await SwaggerParser.dereference(resolve("../docs/api", file));
     const documented = api.paths as unknown as Record<
       string,
@@ -88,7 +107,7 @@ async function assertRecordingContracts(responseSet: {
           expect.objectContaining({ name: "If-Range", in: "header" }),
         ]),
       );
-      for (const response of responseVariants) {
+      for (const response of Object.values(responseSet)) {
         const contract = operation.get.responses[String(response.status)];
 
         expect(contract, `${path} HTTP ${response.status}`).toBeDefined();
@@ -115,6 +134,49 @@ async function assertRecordingContracts(responseSet: {
   }
 }
 
+async function publishRecordingFixture(bytes: Buffer) {
+  const database = await startMainPostgresTestDb({ databaseName: "r3_recording_representations" });
+  onTestFinished(() => database.stop());
+  db = database.db as Db;
+  const supervisor = await startRealSupervisor();
+  const restore = pinRealSupervisorUrl(supervisor.url);
+  resetRegistrarStateForTests();
+  resetResolverForTests();
+  onTestFinished(async () => { restore(); resetResolverForTests(); resetRegistrarStateForTests(); await supervisor.stop(); });
+  const transport = defaultTransport();
+  const registration = await ensureLocalExecutionHost({ db, transport });
+  if (registration.status !== "registered") throw new Error("Recording supervisor did not register");
+  primeResolverForTests(registration.host);
+
+  const { id: projectId } = await seedProjectRow(database.db);
+  const runId = await seedRun(database.db, { projectId, runKind: "flow" });
+  const userId = randomUUID();
+  session.userId = userId;
+  await db.insert(users).values({ id: userId, email: "recording-preview@example.test", accountStatus: "active" });
+  await db.insert(projectMembers).values({ projectId, userId, role: "member" });
+  const token = await issueToken({ projectId: null, ownerUserId: userId, name: "Recording reader",
+    tokenKind: "user", scopes: ["runs:media:read"] }, db);
+  const assignment = await db.transaction((tx) => mintAssignment(tx, { runId, hostId: registration.host.id, reason: "launch" }));
+  const client = await createExecutionHosts({ db, transport }).forAssignment(assignment);
+  const name = "layout.webm";
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const intent = await reserveMediaPublication(db, {
+    runId, producerScope: "recorded-output", intentKey: name, requestDigest: sha256,
+    source: { kind: "named_output", attemptId: randomUUID(), outputName: name, displayName: name },
+  });
+  await publishRuntimeObject({ client, objectId: intent.reservedObjectId, kind: "generated_artifact",
+    logicalName: name, mimeType: "video/webm", retentionClass: "run", bytes });
+  for await (const event of transport.streamRuntimeEvents({ signal: AbortSignal.timeout(5_000) })) {
+    await ingestRuntimeEvent({ db, executionHostId: registration.host.id, envelope: event });
+    await projectCanonicalRuntimeObjects({ db, runId });
+    if (event.eventType === "runtime_object.available") break;
+  }
+  await db.transaction((tx) => bindMediaPublicationSeal(tx, intent, {
+    generation: 1, sha256, sizeBytes: BigInt(bytes.length), verifiedMediaType: "video/webm",
+  }));
+  return { runId, attachmentId: intent.id, userId, token: token.secret };
+}
+
 it("E2E-MRV-07 E2E-MRV-08 validates a finalized Playwright recording and plays and seeks in Chromium", async () => {
   const directory = await mkdtempReal("r3-recordings-");
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
@@ -135,29 +197,42 @@ it("E2E-MRV-07 E2E-MRV-08 validates a finalized Playwright recording and plays a
   const bytes = await readFile(await video.path());
   expect(validateRecording(bytes, "video/webm")).toMatch(/^vp[89]$/);
   expect(() => validateRecording(bytes.subarray(0, bytes.length - 1), "video/webm")).toThrow(InvalidRecording);
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const { runId, attachmentId, userId, token } = await publishRecordingFixture(bytes);
+  const browserPath = `/api/runs/${runId}/attachments/${attachmentId}/representations/preview`;
+  const personalPath = `/api/v1/ext/runs/${runId}/attachments/${attachmentId}/representations/preview`;
+  const [{ GET: getBrowserMedia }, { GET: getPersonalMedia }] = await Promise.all([
+    import("@/app/api/runs/[runId]/attachments/[attachmentId]/representations/[kind]/route"),
+    import("@/app/api/v1/ext/runs/[runId]/attachments/[attachmentId]/[[...tail]]/route"),
+  ]);
   const intervals: Array<string | undefined> = [];
   const server = createServer(async (incoming, outgoing) => {
-    if (incoming.url !== "/recording.webm") {
+    if (incoming.url === "/") {
       outgoing.writeHead(200, { "Content-Type": "text/html" });
-      outgoing.end('<video aria-label="Recorded layout" controls preload="metadata" src="/recording.webm"></video>');
+      outgoing.end(`<video aria-label="Recorded layout" controls preload="metadata" src="${browserPath}"></video>`);
       return;
     }
-    intervals.push(incoming.headers.range);
-    const headers = new Headers();
-
-    if (incoming.headers.range) headers.set("Range", incoming.headers.range);
-    const ifRange = incoming.headers["if-range"];
-    if (typeof ifRange === "string") headers.set("If-Range", ifRange);
-    const response = recordingRepresentation(
-      new Request("http://localhost/recording.webm", { headers }),
-      bytes,
-      "video/webm",
-      { generation: 1, sha256 },
-    );
-
-    outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-    outgoing.end(Buffer.from(await response.arrayBuffer()));
+    try {
+      const headers = new Headers();
+      for (const name of ["range", "if-range", "authorization"]) {
+        const value = incoming.headers[name];
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const request = new Request(new URL(incoming.url ?? "/", "http://localhost"), { headers });
+      const common = { runId, attachmentId };
+      let response: Response;
+      if (incoming.url === browserPath) {
+        intervals.push(incoming.headers.range);
+        response = await getBrowserMedia(request, { params: Promise.resolve({ ...common, kind: "preview" }) });
+      } else if (incoming.url === personalPath) {
+        response = await getPersonalMedia(request, { params: Promise.resolve({ ...common, tail: ["representations", "preview"] }) });
+      } else {
+        response = new Response(null, { status: 404 });
+      }
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+      outgoing.end(Buffer.from(await response.arrayBuffer()));
+    } catch (error) {
+      outgoing.destroy(error instanceof Error ? error : undefined);
+    }
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -184,36 +259,35 @@ it("E2E-MRV-07 E2E-MRV-08 validates a finalized Playwright recording and plays a
     expect(target).toBeGreaterThan(0.65);
     await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).seeking)).toBe(false);
     expect(intervals.some((header) => header?.startsWith("bytes="))).toBe(true);
-    const suffix = await fetch(origin + "/recording.webm", {
-      headers: { Range: "bytes=-10" },
-    });
+    const assertRouteResponses = async (path: string, scope: Record<string, string>): Promise<RecordingResponses> => {
+      const read = (headers: Record<string, string>) => fetch(origin + path, { headers: { ...scope, ...headers } });
+      const suffix = await read({ Range: "bytes=-10" });
+      expect(suffix.status).toBe(206);
+      expect(Buffer.from(await suffix.arrayBuffer())).toEqual(bytes.subarray(-10));
+      expect(suffix.headers.get("content-range")).toBe(`bytes ${bytes.length - 10}-${bytes.length - 1}/${bytes.length}`);
 
-    expect(suffix.status).toBe(206);
-    expect(Buffer.from(await suffix.arrayBuffer())).toEqual(
-      bytes.subarray(-10),
-    );
-    expect(suffix.headers.get("content-range")).toBe(
-      `bytes ${bytes.length - 10}-${bytes.length - 1}/${bytes.length}`,
-    );
-    const refused = await fetch(origin + "/recording.webm", {
-      headers: { Range: `bytes=${bytes.length}-` },
-    });
+      const refused = await read({ Range: `bytes=${bytes.length}-` });
+      expect(refused.status).toBe(416);
+      expect(refused.headers.get("content-range")).toBe(`bytes */${bytes.length}`);
+      expect((await refused.arrayBuffer()).byteLength).toBe(0);
 
-    expect(refused.status).toBe(416);
-    expect(refused.headers.get("content-range")).toBe(
-      `bytes */${bytes.length}`,
-    );
-    expect((await refused.arrayBuffer()).byteLength).toBe(0);
-    const full = await fetch(origin + "/recording.webm", {
-      headers: { Range: "bytes=-10", "If-Range": '"stale-generation"' },
-    });
-
-    expect(full.status).toBe(200);
-    expect(full.headers.has("content-range")).toBe(false);
-    expect(Buffer.from(await full.arrayBuffer())).toEqual(bytes);
-    await assertRecordingContracts({ full, suffix, refused });
+      const full = await read({ Range: "bytes=-10", "If-Range": '"stale-generation"' });
+      expect(full.status).toBe(200);
+      expect(full.headers.has("content-range")).toBe(false);
+      expect(Buffer.from(await full.arrayBuffer())).toEqual(bytes);
+      return { full, suffix, refused };
+    };
+    const personalHeaders = { Authorization: `Bearer ${token}` };
+    await assertRecordingContracts(await assertRouteResponses(browserPath, {}),
+      await assertRouteResponses(personalPath, personalHeaders));
+    await db.delete(projectMembers).where(eq(projectMembers.userId, userId));
+    for (const [path, headers] of [[browserPath, {}], [personalPath, personalHeaders]] as const) {
+      const revoked = await fetch(origin + path, { headers });
+      expect(revoked.status).toBe(404);
+      expect(revoked.headers.has("etag")).toBe(false);
+    }
   } finally {
     await browser.close();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
-}, 40_000);
+}, 90_000);

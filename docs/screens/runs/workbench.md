@@ -339,7 +339,10 @@ original download link.
 ## Media review
 
 Changes opens the witnessed before and after sides with fit and actual-size
-controls. Artifacts opens the verified published revision on demand using
+controls. The Run scope compares the pinned base with the committed Run branch
+for retained legacy Flow checkouts. Legacy Scratch and selected-supervisor
+workspaces compare the pinned base with the working tree. Artifacts opens the
+verified published revision on demand using
 the matching viewer. An opaque file has an original download. Availability
 follows current source access. [Media screen behavior and acceptance](../../system-analytics/media-review.md)
 
@@ -367,5 +370,5 @@ Scratch conversation, capture the displayed frame, inspect it, and choose
 **Add to conversation draft**. Submit the draft normally to send it to the
 agent. The sent message links to the retained screenshot. Access follows the
 current Run and source permissions. A new tab opens a separate reviewer
-session. Add the screenshot to the matching Scratch conversation from its
-own preview panel.
+session for inspecting and discarding captured frames. Use the panel in
+the matching editable Scratch conversation to add a frame to its draft.

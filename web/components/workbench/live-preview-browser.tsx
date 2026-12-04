@@ -2,13 +2,13 @@
 
 import type { MouseEvent, ReactElement } from "react";
 import type { LivePreviewInput } from "@/lib/product-workspace/live-preview-browser";
+import type { AttachLivePreviewCapture } from "@/lib/product-workspace/live-preview-draft";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
-import { stageLivePreviewDraft } from "@/lib/product-workspace/live-preview-draft";
 
 const frameSchema = z.object({
   frameId: z.guid(), path: z.string(), viewport: z.object({ width: z.number(), height: z.number() }),
@@ -20,7 +20,11 @@ const staleInputSchema = z.object({
 });
 type Frame = z.infer<typeof frameSchema>;
 
-export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string; leaseId: string }>): ReactElement {
+export function LivePreviewBrowser({ runId, leaseId, onAttachCapture }: Readonly<{
+  runId: string;
+  leaseId: string;
+  onAttachCapture?: AttachLivePreviewCapture;
+}>): ReactElement {
   const t = useTranslations("livePreview");
   const endpoint = `/api/runs/${encodeURIComponent(runId)}/live-previews/${encodeURIComponent(leaseId)}`;
   const [sessionId, setSessionId] = useState<string>();
@@ -238,11 +242,11 @@ export function LivePreviewBrowser({ runId, leaseId }: Readonly<{ runId: string;
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="max-h-56 w-auto max-w-full object-contain" alt={t("capturedFrame")} src={draft.url} />
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" onClick={() => {
-          if (!stageLivePreviewDraft(runId, draft.file, draft.receipt)) { setError(t("conversationUnavailable")); return; }
+        {onAttachCapture ? <Button type="button" size="sm" onClick={() => {
+          onAttachCapture(draft.file, draft.receipt);
           setDraft(undefined);
           setFeedback(t("draftAdded"));
-        }}>{t("attachDraft")}</Button>
+        }}>{t("attachDraft")}</Button> : null}
         <Button type="button" size="sm" variant="secondary" onClick={() => setDraft(undefined)}>{t("discardCapture")}</Button>
       </div>
     </div> : null}

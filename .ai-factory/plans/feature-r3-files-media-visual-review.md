@@ -306,7 +306,7 @@ Pin every annotation to the immutable revision and digest. Use a validated HTML 
 
 An authorized operator approves a versioned preview profile for a project and host class. Pin the command or image and configuration, declared target port, readiness check, allowed egress, resource limits, idle/absolute expiry and cleanup. Recheck trust, Run access and assignment when starting. The supervisor runs the application in a disposable sandbox with a read-only checkout. It persists launch intent before spawn and records observed process identity before declaring readiness. The Web broker owns one isolated browser context per review session and relays bounded HTTP and WebSocket traffic to that lease through the selected supervisor. It requires current Run and repository source access for viewing, logs and the relay. The separate one-use origin exchange applies to immutable interactive reports. [Preview environment contract](../../docs/system-analytics/preview-environments.md)
 
-The review pane displays numbered viewport frames from the Web broker. A positional action carries the displayed frame ID; an obsolete frame yields the current frame and requires a new action. On **Capture**, the reviewer inspects the exact displayed PNG before adding it to the draft. Scratch verifies its signed receipt and retains the exact PNG with viewport, frame, session and lease provenance when sending. An expired frame requires a new capture. Opening a separate browser tab starts a fresh review session with its own input and viewport state.
+The review pane displays numbered viewport frames from the Web broker. A positional action carries the displayed frame ID; an obsolete frame yields the current frame and requires a new action. On **Capture**, the reviewer inspects the exact displayed PNG. The panel inside an editable Scratch conversation can add that frame to its draft. Scratch verifies its signed receipt and retains the exact PNG with viewport, frame, session and lease provenance when sending. An expired frame requires a new capture. A standalone tab starts a fresh review session with its own input and viewport, where the reviewer can inspect or discard a capture.
 
 The lease ties routing and capture to the assigned process and records enough identity for cleanup after an interruption.
 
@@ -443,9 +443,10 @@ user's open project Scratch question in the private Inbox. The queue now
 checks the conversation owner before counting or projecting the question.
 The same test passed with two accounts and reopened the owner's sealed
 draft in Inbox, then recovered the exact accepted correction from Run
-decision history. The populated PostgreSQL upgrade test retained the old
-answer and line-anchored thread after migrations 0435 and 0436, with no
-new publication or answer-media use fabricated from legacy data.
+decision history. The populated PostgreSQL upgrade from
+`0442_scratch_ambient_sources` applied the R3 migrations and retained the
+old answer and line-anchored thread without fabricating an attachment or
+answer-media use. [Populated upgrade](../../web/lib/db/__tests__/migration-r3-media.integration.test.ts)
 
 The same browser journey opens an unchanged tracked file and an untracked
 change's new-side hunk and follows the project task key. The Brain link opens

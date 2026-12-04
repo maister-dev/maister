@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { AttachLivePreviewCapture } from "@/lib/product-workspace/live-preview-draft";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -18,7 +19,10 @@ const catalog = z.object({
   leases: z.array(leaseSchema),
 });
 
-export function LivePreviewPanel({ runId }: Readonly<{ runId: string }>): ReactElement {
+export function LivePreviewPanel({ runId, onAttachCapture }: Readonly<{
+  runId: string;
+  onAttachCapture?: AttachLivePreviewCapture;
+}>): ReactElement {
   const t = useTranslations("livePreview");
   const endpoint = `/api/runs/${encodeURIComponent(runId)}/live-previews`;
   const [open, setOpen] = useState(false);
@@ -135,7 +139,9 @@ export function LivePreviewPanel({ runId }: Readonly<{ runId: string }>): ReactE
           ) : null}
         </div>
         {failedLogs !== undefined ? <pre className="max-h-56 overflow-auto whitespace-pre-wrap text-xs">{failedLogs || t("emptyLogs")}</pre> : null}
-        {show && lease?.state === "ready" ? <LivePreviewBrowser key={lease.id} runId={runId} leaseId={lease.id} /> : null}
+        {show && lease?.state === "ready" ? (
+          <LivePreviewBrowser key={lease.id} runId={runId} leaseId={lease.id} onAttachCapture={onAttachCapture} />
+        ) : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-mute">{t("unavailable")}</p> : null}
     </div> : null}

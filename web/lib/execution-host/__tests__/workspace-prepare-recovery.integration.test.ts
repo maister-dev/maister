@@ -19,7 +19,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { getAssignmentById } from "../assignments";
+import { getAssignmentById, releaseAssignmentForRun } from "../assignments";
 import { createExecutionHosts } from "../client";
 import { getCommand, listCommandsForRun } from "../commands";
 import {
@@ -184,7 +184,7 @@ it.each([
 it.each([
   {
     outcome:
-      "accepts a pathless board launch and runs its action and command gate in the selected checkout",
+      "finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
     refusedRoot: false,
     missingVisual: false,
   },
@@ -644,6 +644,15 @@ it.each([
     });
     expect(dispatchedChild.dispatchReceipt?.addressedPreparation?.handle)
       .not.toBe(rootWorkspace.executionWorkspaceId);
+    const resumed = missingVisual ? undefined : await db.transaction(async (tx) => {
+      const prepared = await releaseAssignmentForRun(tx, runId, "fixture_resume");
+      if (!prepared) throw new Error("The prepared Run did not release its assignment");
+      expect(prepared.id).toBe(rootWorkspace.preparationAssignmentId);
+      const next = await mintPlacement(tx, { runId, host, reason: "resume" });
+      expect(next.executionWorkspaceId).toBe(rootWorkspace.executionWorkspaceId);
+      expect(next.epoch).toBe(prepared.epoch + 1);
+      return next;
+    });
     const runtimeRoot = join(root, "web");
     const firstDriver = new AbortController();
     const startDriver = (signal: AbortSignal) =>
@@ -675,6 +684,27 @@ it.each([
     } finally {
       firstDriver.abort();
       expect(await first).toEqual({ state: "returned" });
+    }
+    if (resumed) {
+      const [attempt] = await db.select({ id: nodeAttempts.id }).from(nodeAttempts).where(and(
+        eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"), eq(nodeAttempts.status, "Running"),
+      ));
+      if (!attempt) throw new Error("The resumed producer must own the active node attempt");
+      const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
+      const { GET: scopedSources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
+      await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
+        .where(eq(executionHosts.id, host.id));
+      const credential = await issueProductPublicationNodeToken({
+        db, runId, projectId, nodeAttemptId: attempt.id, publicationAssignmentId: resumed.id,
+      });
+      const response = await scopedSources(new Request(`http://localhost/api/v1/ext/runs/${runId}/attachments/sources`, {
+        headers: { Authorization: `Bearer ${credential.secret}` },
+      }), { params: Promise.resolve({ runId }) });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        workspaceId: rootWorkspace.id,
+        indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
     }
 
     const driving = startDriver(AbortSignal.timeout(20_000));
@@ -801,6 +831,11 @@ it.each([
     if (summary.locator.kind !== "execution-object") throw new Error("The visual report has no retained seal");
     const retainedSummary = await readRuntimeObjectContent({ db, runId, objectId: summary.locator.objectId });
     expect(retainedSummary.object.sha256).toBe(summary.hash);
+    if (!resumed) throw new Error("The visual report must belong to a resumed assignment");
+    expect(retainedSummary.object).toMatchObject({
+      executionAssignmentId: resumed.id,
+      assignmentEpoch: resumed.epoch,
+    });
     expect(Buffer.from(retainedSummary.content.bytes).toString()).toBe("review evidence");
     const { readRunEvidence } = await import("@/lib/queries/evidence-graph");
     expect((await readRunEvidence(runId, db)).graph).toMatchObject({
@@ -1959,15 +1994,15 @@ async function assertAddressedRequirement({
     })();
     expect(stopped.status, await stopped.clone().text()).toBe(200);
     expect(await stopped.json()).toMatchObject({ runStatus: "Review", supervisorStopped: true });
-    expect(await getCommand(db, stoppedWork.id)).toMatchObject({
-      state: "succeeded",
-      result: { processOutcome: "cancelled", quiescence: "proved" },
-    });
     expect((await inspectProcessGroup(stopGroup.pgid)).state).toBe("retired");
     expect((await inspectProcessGroup(childGroup)).state).toBe("retired");
     // The stop receipt proves cancellation. The target's command result has
     // its own event and the canonical worker may project it just afterward.
     await vi.waitFor(async () => {
+      expect(await getCommand(db, stoppedWork.id)).toMatchObject({
+        state: "succeeded",
+        result: { processOutcome: "cancelled", quiescence: "proved" },
+      });
       expect(await getCommand(db, childCheck.id)).toMatchObject({
         state: "succeeded",
         result: { processOutcome: "cancelled", quiescence: "proved" },

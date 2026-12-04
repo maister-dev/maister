@@ -55,11 +55,15 @@ opaque. After verification, ingestion commits the manifest in one transaction.
 Each single-range response
 verifies only its touched members and emits verified bytes under backpressure.
 Storage migration preserves the logical member identity and uses the
-current verified provider version. Lost members fail the stream at the
+current verified provider version. The manager verifies the first requested
+member before returning success. A later lost member fails the stream at the
 first unverified slice. Web admits three recording responses and returns
-`503` before opening a fourth. Each chunk waits up to 35 seconds for one
-of two verification slots before opening its backend request. Cancellation
-interrupts the wait or pending read and releases the transfer slot.
+`503` with `Retry-After` if a fourth arrives or the first member cannot reserve
+verification capacity. Each chunk waits up to 35 seconds for one of two shared
+verification slots before opening its backend request. A verified ordinary
+download releases its verification slot while it holds its separate delivery
+spool. Cancellation interrupts the wait or pending read and releases the
+transfer slot.
 
 The local profile qualified a 153,225,818-byte VP9 recording on addressed
 filesystem and versioned S3-compatible storage. Five fresh browser visits
@@ -133,8 +137,12 @@ availability and accepted-but-undelivered state.
 
 Opening a visual change reads the chosen Git sides under one worktree witness.
 The Workbench compares the original base path with the current path on a rename.
-An added or deleted file shows the available side. The manager verifies source
-access and the workspace generation before and after retrieving the file.
+An added or deleted file shows the available side. A retained legacy Flow
+checkout reads its pinned base and committed Run branch. A legacy Scratch
+checkout snapshots its working tree through an isolated Git index. A selected-
+supervisor workspace reads its working tree through its host. The manager
+verifies source access and workspace identity before and after retrieving the
+file.
 Workspace preview reads do not create a publication. Capturing a copy for later
 review uses the separate explicit publication operation.
 

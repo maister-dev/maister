@@ -3,7 +3,7 @@ import "server-only";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { ProductPublisher } from "@/lib/product-workspace/artifact-publication";
 
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
@@ -18,7 +18,12 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import { mediaIntentKey, scopedMediaPublicationInput } from "./workspace-media";
-import { readAddressedWorkspaceChangePreview } from "@/lib/execution-host/workspace-preparation";
+import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import {
+  addressedWorkspaceMatchesAssignment,
+  lockWorkspaceCaptureSource,
+  readAddressedWorkspaceChangePreview,
+} from "@/lib/execution-host/workspace-preparation";
 import { settleWorkspaceMedia } from "@/lib/execution-host/workspace-media-publication";
 import { captureRunWorkspaceMedia } from "@/lib/execution-host/workspace-review";
 import { readLocalWorktreeChangePreview } from "@/lib/worktree";
@@ -100,14 +105,18 @@ async function readScopedIntent(
   return publication ?? null;
 }
 
-async function selectPublisherWorkspace(db: Db, publisher: ProductPublisher, workspaceId?: string) {
-  const candidates = await db.select().from(workspaces).where(and(
+async function selectPublisherWorkspace(tx: ExecutionDbTransaction, publisher: ProductPublisher, workspaceId?: string) {
+  const assignment = await lockCurrentSessionAssignment(tx, publisher);
+  if (!assignment || assignment.epoch !== publisher.assignmentEpoch || assignment.addressedStopRequestedAt) unavailable();
+
+  const candidates = await tx.select().from(workspaces).where(and(
     eq(workspaces.runId, publisher.runId),
-    or(eq(workspaces.ownershipKind, "legacy_path"), eq(workspaces.preparationAssignmentId, publisher.assignmentId)),
     isNull(workspaces.removedAt),
     workspaceId ? eq(workspaces.id, workspaceId) : undefined,
-  ));
-  const workspace = candidates.length === 1 ? candidates[0] : undefined;
+  )).for("share");
+  const owned = candidates.filter((candidate) => candidate.ownershipKind === "legacy_path" ||
+    addressedWorkspaceMatchesAssignment(candidate, assignment));
+  const workspace = owned.length === 1 ? owned[0] : undefined;
   if (!workspace?.baseCommit) unavailable();
 
   return { ...workspace, baseCommit: workspace.baseCommit };
@@ -131,10 +140,7 @@ export async function readScopedRunMediaSources(db: Db, publisher: ProductPublis
   signal.throwIfAborted();
   await db.transaction(async (tx) => {
     await publisher.recheck(tx);
-    const current = await selectPublisherWorkspace(tx, publisher, workspace.id);
-    if (current.workspaceGeneration !== workspace.workspaceGeneration || current.baseCommit !== workspace.baseCommit ||
-        current.worktreePath !== workspace.worktreePath || current.parentRepoPath !== workspace.parentRepoPath)
-      throw new MaisterError("CONFLICT", "Publication source changed", { details: { reason: "stale_witness" } });
+    await lockWorkspaceCaptureSource(tx, workspace, publisher);
   });
 
   if (!("items" in page) || !page.indexWitness)
@@ -223,8 +229,10 @@ async function publishBoundRunMedia(
     if (settled.state === "available")
       return { publication: settled, replayed: true };
   }
-  const workspace = await selectPublisherWorkspace(db, publisher,
-    source.kind === "workspace_capture" ? source.workspaceId : undefined);
+  const workspace = await db.transaction(async (tx) => {
+    await publisher.recheck(tx);
+    return selectPublisherWorkspace(tx, publisher, source.kind === "workspace_capture" ? source.workspaceId : undefined);
+  });
   if (source.kind === "named_output" && workspace.ownershipKind !== "host_owned") unavailable();
   const named = source.kind === "named_output"
     ? await db.transaction(async (tx) => {
@@ -247,7 +255,7 @@ async function publishBoundRunMedia(
               limit: 1,
             })
           ).sourceWitness;
-  const { publication, seal, replayed } = await captureRunWorkspaceMedia({
+  const { publication, seal, replayed, authorize } = await captureRunWorkspaceMedia({
     db,
     workspace,
     signal,
@@ -266,7 +274,7 @@ async function publishBoundRunMedia(
     publication: await settleWorkspaceMedia({
       db,
       publication,
-      authorize: publisher.recheck,
+      authorize,
       signal,
       hostSeal: seal,
     }),

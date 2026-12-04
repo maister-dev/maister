@@ -87,7 +87,6 @@
     "inputFrameChanged": "The application changed. Review the current frame and try again.",
     "attachDraft": "Add to conversation draft",
     "discardCapture": "Discard screenshot",
-    "conversationUnavailable": "Open this Run’s Scratch conversation to add the screenshot.",
     "draftAdded": "Screenshot added to your unsent draft.",
     "logs": "Logs",
     "emptyLogs": "No application logs yet.",

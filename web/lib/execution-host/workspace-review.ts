@@ -12,7 +12,6 @@ import type {
   WorkspaceLogQuery,
 } from "../../../runtime/workspace-prepare";
 
-import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
@@ -40,6 +39,7 @@ import {
 } from "./runtime-objects";
 import {
   captureAddressedWorkspaceAttachment,
+  lockWorkspaceCaptureSource,
   readAddressedWorkspaceDiff,
   readAddressedWorkspaceLog,
   readAddressedWorkspaceStatus,
@@ -58,6 +58,13 @@ type WorkspaceReview = Readonly<{
 type WorktreeMediaSelection = Pick<WorkspaceAttachmentCapture["payload"], "intentKey" | "witness" | "path" | "side"> &
   Readonly<{ displayName: string }>;
 
+type WorkspaceMediaCapture = Readonly<{
+  publication: MediaPublication;
+  replayed: boolean;
+  seal: WorkspaceAttachmentSeal;
+  authorize: (tx: ExecutionDbTransaction) => Promise<void>;
+}>;
+
 /** Reserve locally before dispatch so only the corresponding host event can register the object. */
 export async function captureAddressedWorkspaceMedia(
   input: WorkspaceReview & Readonly<{
@@ -66,7 +73,7 @@ export async function captureAddressedWorkspaceMedia(
     authorize: (tx: ExecutionDbTransaction) => Promise<void>;
     producer?: { attemptId: string; outputName: string; declaredOutput?: true; visualEvidence?: NamedVisualEvidence };
   }>,
-): Promise<{ publication: MediaPublication; replayed: boolean; seal: WorkspaceAttachmentSeal }> {
+): Promise<WorkspaceMediaCapture> {
   const { workspace } = input;
   if (workspace.ownershipKind !== "host_owned" || !workspace.executionHostId || !workspace.workspaceGeneration)
     throw new MaisterError("PRECONDITION", "Workspace capture has no retained source", { details: { reason: "workspace_released" } });
@@ -76,30 +83,21 @@ export async function captureAddressedWorkspaceMedia(
 
 export async function captureRunWorkspaceMedia(
   input: Parameters<typeof captureAddressedWorkspaceMedia>[0],
-): ReturnType<typeof captureAddressedWorkspaceMedia> {
+): Promise<WorkspaceMediaCapture> {
   const { db, workspace, selection, producerScope, signal, authorize, producer } = input;
-  const { baseCommit, executionHostId, runId } = workspace;
+  const { baseCommit, runId } = workspace;
   const hosted = workspace.ownershipKind === "host_owned";
   const workspaceGeneration = workspace.workspaceGeneration ?? 1;
   if (!baseCommit || !GIT_OBJECT_ID.test(baseCommit) || workspace.removedAt || (!hosted && producer))
     throw new MaisterError("PRECONDITION", "Workspace capture has no retained source", { details: { reason: "workspace_released" } });
 
   signal.throwIfAborted();
-  const recheck = async (tx: ExecutionDbTransaction): Promise<void> => {
-    await authorize(tx);
-    if (hosted) return;
-    const [current] = await tx.select().from(workspaces).where(and(
-      eq(workspaces.id, workspace.id), eq(workspaces.runId, runId), isNull(workspaces.removedAt),
-    )).for("share");
-    if (current?.ownershipKind !== "legacy_path" || current.worktreePath !== workspace.worktreePath ||
-        current.parentRepoPath !== workspace.parentRepoPath || current.baseCommit !== baseCommit)
-      throw new MaisterError("CONFLICT", "Workspace capture source changed", { details: { reason: "stale_witness" } });
-  };
   const { publication, assignment, replayed } = await db.transaction(async (tx) => {
-    await recheck(tx);
-    const active = await getActiveAssignment(tx, runId);
-    if (!active || (hosted && (active.id !== workspace.preparationAssignmentId || active.executionHostId !== executionHostId)))
+    await authorize(tx);
+    const selected = await getActiveAssignment(tx, runId);
+    if (!selected)
       throw new MaisterError("CONFLICT", "Workspace capture has no current assignment", { details: { reason: "stale_witness" } });
+    const active = await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: selected.id, assignmentEpoch: selected.epoch });
     const witness = {
       workspaceId: workspace.id,
       workspaceGeneration,
@@ -129,6 +127,10 @@ export async function captureRunWorkspaceMedia(
 
     return { assignment: active, ...receipt };
   });
+  const recheck = async (tx: ExecutionDbTransaction): Promise<void> => {
+    await authorize(tx);
+    await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: assignment.id, assignmentEpoch: assignment.epoch });
+  };
   signal.throwIfAborted();
   const seal = hosted ? await captureAddressedWorkspaceAttachment(db, workspace, {
     commandId: publication.reservedObjectId,
@@ -138,7 +140,7 @@ export async function captureRunWorkspaceMedia(
     payload: { intentKey: selection.intentKey, path: selection.path, side: selection.side,
       witness: selection.witness, workspaceGeneration, base: baseCommit,
       ...(producer?.declaredOutput && { declaredOutput: producer.declaredOutput }) },
-  }) : await (async (): Promise<WorkspaceAttachmentSeal> => {
+  }, authorize) : await (async (): Promise<WorkspaceAttachmentSeal> => {
     const bytes = await readLocalWorktreeMedia({
       workspaceId: workspace.id,
       worktreePath: workspace.worktreePath ?? "",
@@ -164,7 +166,7 @@ export async function captureRunWorkspaceMedia(
   })();
   await db.transaction(recheck);
 
-  return { publication, replayed, seal };
+  return { publication, replayed, seal, authorize: recheck };
 }
 
 const logPage = z

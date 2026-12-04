@@ -14,7 +14,7 @@ import type {
   WorkspacePullRequestStatus,
 } from "../../../runtime/workspace-prepare";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../../runtime/workspace-change-preview";
-import type { Db } from "./db";
+import type { Db, ExecutionDbTransaction } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { WorkspaceInputFile } from "./workspace-inputs";
@@ -22,6 +22,7 @@ import type { WorkspaceInputFile } from "./workspace-inputs";
 import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import pino from "pino";
 
 import { COMMAND_POLICY } from "./deliverer";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
@@ -29,9 +30,12 @@ import { issueCommand } from "./ledger";
 import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { encodeWorkspaceInputCapture } from "./workspace-input-capture";
 import { hostForAssignment } from "./resolver";
+import { lockCurrentSessionAssignment } from "./session-binding";
 
 import { executionAssignments, runs, workspaceInputCaptures, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+
+const log = pino({ name: "workspace-capture", level: process.env.LOG_LEVEL ?? "info" });
 
 type WorkspaceMetadata = Pick<
   typeof workspaces.$inferInsert,
@@ -130,6 +134,64 @@ type RetainedWorkspaceRead = Pick<
   | "preparationAssignmentId"
   | "removedAt"
 >;
+
+type WorkspaceCaptureSource = RetainedWorkspaceRead & Pick<
+  typeof workspaces.$inferSelect,
+  "id" | "runId" | "baseCommit" | "worktreePath" | "parentRepoPath"
+>;
+
+/** Same-host re-entry inherits the prepared handle. The preparation assignment stays historical. */
+export function addressedWorkspaceMatchesAssignment(
+  workspace: Pick<WorkspaceCaptureSource, "runId" | "ownershipKind" | "executionHostId" | "executionWorkspaceId">,
+  assignment: Pick<ExecutionAssignment, "runId" | "executionHostId" | "executionWorkspaceId">,
+): boolean {
+  return (
+    workspace.ownershipKind === "host_owned" &&
+    workspace.runId === assignment.runId &&
+    workspace.executionHostId === assignment.executionHostId &&
+    workspace.executionWorkspaceId !== null &&
+    workspace.executionWorkspaceId === assignment.executionWorkspaceId
+  );
+}
+
+function staleCapture(): never {
+  throw new MaisterError("CONFLICT", "Workspace capture assignment or source changed", {
+    details: { reason: "stale_witness" },
+  });
+}
+
+/** Check the fenced writer and the selected source under the same transaction. */
+export async function lockWorkspaceCaptureSource(
+  tx: Db,
+  source: WorkspaceCaptureSource,
+  fence: Readonly<{ assignmentId: string; assignmentEpoch: number }>,
+): Promise<ExecutionAssignment> {
+  const assignment = await lockCurrentSessionAssignment(tx, {
+    runId: source.runId,
+    assignmentId: fence.assignmentId,
+  });
+  if (!assignment || assignment.epoch !== fence.assignmentEpoch || assignment.addressedStopRequestedAt)
+    staleCapture();
+
+  const [current] = await tx.select().from(workspaces).where(and(
+    eq(workspaces.id, source.id), eq(workspaces.runId, source.runId), isNull(workspaces.removedAt),
+  )).for("share");
+  if (
+    !current ||
+    current.ownershipKind !== source.ownershipKind ||
+    current.baseCommit !== source.baseCommit ||
+    current.preparationAssignmentId !== source.preparationAssignmentId ||
+    current.workspaceGeneration !== source.workspaceGeneration ||
+    current.executionHostId !== source.executionHostId ||
+    current.executionWorkspaceId !== source.executionWorkspaceId ||
+    current.worktreePath !== source.worktreePath ||
+    current.parentRepoPath !== source.parentRepoPath ||
+    (current.ownershipKind === "host_owned" && !addressedWorkspaceMatchesAssignment(current, assignment))
+  )
+    staleCapture();
+
+  return assignment;
+}
 
 async function resolveAddressedWorkspaceRead(
   db: Db,
@@ -309,15 +371,22 @@ export async function readAddressedWorkspaceChangePreview(
 
 export async function captureAddressedWorkspaceAttachment(
   db: Db,
-  workspace: RetainedWorkspaceRead,
+  workspace: WorkspaceCaptureSource,
   input: WorkspaceAttachmentCapture,
+  authorize: (tx: ExecutionDbTransaction) => Promise<void>,
   defaultHostTransport = defaultTransport(),
 ): Promise<WorkspaceAttachmentSeal> {
   const { handle, generation, transport } = await resolveAddressedWorkspaceRead(db, workspace, defaultHostTransport);
-  if (generation !== input.payload.workspaceGeneration || workspace.preparationAssignmentId !== input.assignmentId)
-    throw new MaisterError("CONFLICT", "Workspace capture assignment changed", { details: { reason: "stale_witness" } });
+  if (input.runId !== workspace.runId || generation !== input.payload.workspaceGeneration) staleCapture();
   if (!transport.captureWorkspaceAttachment)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot capture workspace attachments");
+  await db.transaction(async (tx) => {
+    await authorize(tx);
+    await lockWorkspaceCaptureSource(tx, workspace, input);
+  });
+  if (workspace.preparationAssignmentId !== input.assignmentId)
+    log.debug({ runId: input.runId, workspaceId: workspace.id, assignmentEpoch: input.assignmentEpoch },
+      "workspace-capture-reuses-prepared-handle");
 
   return transport.captureWorkspaceAttachment(handle, input);
 }

@@ -31,7 +31,7 @@ import { projectCanonicalRuntimeObjects } from "../events/runtime-object-project
 import { bindMediaPublicationSeal, reserveMediaPublication } from "../media-publication-evidence";
 import { ensureLocalExecutionHost, resetRegistrarStateForTests } from "../registrar";
 import { primeResolverForTests, resetResolverForTests } from "../resolver";
-import { publishRuntimeObject } from "../runtime-objects";
+import { openRuntimeObjectContent, publishRuntimeObject } from "../runtime-objects";
 import { reconcileSharedMediaLocations } from "../shared-media-locations";
 
 const recordingFixture = process.env.MAISTER_R3_LARGE_RECORDING;
@@ -260,6 +260,25 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
   await expect(requestRecording({ Range: "bytes=0-127" }, false, cancelled.signal))
     .rejects.toMatchObject({ name: "AbortError" });
 
+  // Hold both ordinary response bodies after verification, as slow downloads do.
+  const [downloadObjectId] = backendObjectIds;
+  const stalledDownloads: ReadableStream<Uint8Array>[] = [];
+  try {
+    for (let index = 0; index < 2; index++) {
+      const { content } = await openRuntimeObjectContent({ db, runId, objectId: downloadObjectId });
+      stalledDownloads.push(content.body);
+    }
+    const boundary = RECORDING_CHUNK_BYTES;
+    const response = await requestRecording({ Range: `bytes=${boundary - 2}-${boundary + 8}` }, false,
+      AbortSignal.timeout(5_000));
+    expect(response.status).toBe(206);
+    const expected = Buffer.alloc(11);
+    await source.read(expected, 0, expected.length, boundary - 2);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(expected);
+  } finally {
+    await Promise.all(stalledDownloads.map((body) => body.cancel()));
+  }
+
   const readBytes = sharedStore?.readBytes ?? (() => supervisorBytes(supervisor.logFile, backendObjectIds));
   const readsBeforeBoundarySeek = await readBytes();
   const started = performance.now();
@@ -288,27 +307,30 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
   let peak = baseline;
   const sampleBuffers = () => { peak = Math.max(peak, process.memoryUsage().arrayBuffers); };
   const sampler = setInterval(sampleBuffers, 5);
+  const concurrentReads = new AbortController();
   const readers = [];
   try {
-    for (const start of [0, 4 * RECORDING_CHUNK_BYTES, 8 * RECORDING_CHUNK_BYTES]) {
-      const response = await requestRecording({ Range: `bytes=${start}-` });
+    const held = sharedStore?.holdTwoReads();
+    const opening = Promise.all([0, 4 * RECORDING_CHUNK_BYTES, 8 * RECORDING_CHUNK_BYTES]
+      .map((start) => requestRecording({ Range: `bytes=${start}-` }, false, concurrentReads.signal)));
+    try {
+      if (held) {
+        await Promise.race([held.reached, opening.then(() => {
+          throw new Error("Recording responses opened before their first provider reads");
+        })]);
+        // A normal but slow provider read may exceed the ordinary one-second retry budget.
+        await delay(1_250);
+      }
+    } finally {
+      held?.release();
+    }
+    for (const response of await opening) {
       expect(response.status).toBe(206);
       if (!response.body) throw new Error("Expected a stream for the stalled reader");
       readers.push(response.body.getReader());
     }
     expect((await requestRecording({ Range: "bytes=0-127" })).status).toBe(503);
-    const held = sharedStore?.holdTwoReads();
-    const consuming = Promise.all(readers.map((reader) => reader.read()));
-    try {
-      if (held) {
-        await Promise.race([held.reached, consuming]);
-        // A normal but slow provider read may exceed the ordinary one-second retry budget.
-        await Promise.race([delay(1_250), consuming]);
-      }
-    } finally {
-      held?.release();
-    }
-    const responses = await consuming;
+    const responses = await Promise.all(readers.map((reader) => reader.read()));
     expect(responses.map(({ value }) => value?.byteLength)).toEqual(Array(3).fill(RECORDING_CHUNK_BYTES));
     sampleBuffers();
     // A stalled client that has consumed one slice cannot cause the next backend read.
@@ -316,6 +338,7 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
     expect(await readBytes() - readsBeforeSlow).toBe(3 * RECORDING_CHUNK_BYTES);
   } finally {
     clearInterval(sampler);
+    concurrentReads.abort();
     await Promise.all(readers.map((reader) => reader.cancel()));
   }
   const concurrentBufferGrowth = peak - baseline;
@@ -427,6 +450,10 @@ it.for(["host-filesystem", "s3"] as const)("QL-MRV-09 IT-EDGE-MRV-01 qualifies s
   const remaining = await requestRecording({ Range: "bytes=0-31" });
   expect(remaining.status).toBe(206);
   expect((await remaining.arrayBuffer()).byteLength).toBe(32);
+  // A missing member at the beginning of a range fails before a success response.
+  await expect(requestRecording({ Range: `bytes=${RECORDING_CHUNK_BYTES}-` })).rejects.toMatchObject({
+    code: expect.any(String),
+  });
   await db.delete(recordingChunks).where(eq(recordingChunks.recordingId, recording.id));
   await expect(requestRecording()).rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
 });

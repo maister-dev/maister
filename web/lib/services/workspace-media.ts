@@ -179,7 +179,7 @@ export async function publishUserWorkspaceMedia(
       ),
     );
   if (!workspace) throw unavailable();
-  const { publication, replayed, seal } = await captureAddressedWorkspaceMedia({
+  const { publication, replayed, seal, authorize: authorizeCapture } = await captureAddressedWorkspaceMedia({
     db,
     workspace,
     producerScope: `user:${userId}`,
@@ -195,7 +195,7 @@ export async function publishUserWorkspaceMedia(
   const settled = await settleWorkspaceMedia({
     db,
     publication,
-    authorize,
+    authorize: authorizeCapture,
     signal,
     hostSeal: seal,
   });

@@ -28,6 +28,11 @@ available event. Web checks its reservation and the canonical event before
 validating the representation and making the attachment addressable. Capture
 replay returns the sealed generation after a restart or checkout cleanup.
 
+A same-host resume can inherit the prepared workspace handle. New captures
+check the current Run, host, handle, assignment epoch, and workspace generation.
+The workspace keeps its original preparation assignment for provenance. The
+publication and host event bind to the assignment that captured the bytes.
+
 Project Scratch publications follow the current conversation visibility and
 require repository and retained-source read authority. A teammate can inspect
 shared evidence after worktree cleanup. Hiding the conversation or removing

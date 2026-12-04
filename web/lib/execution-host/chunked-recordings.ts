@@ -11,7 +11,7 @@ import { z } from "zod";
 import { objectDigest, objectEtag } from "../../../runtime/object-integrity";
 import { InvalidRecording, RECORDING_CHUNK_BYTES, RECORDING_PILOT_MAX_BYTES, validateLargeWebm } from "../../../runtime/recording-media";
 import { chunkedRecordings, executionRuntimeObjects, mediaPublications, recordingChunks } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 
@@ -174,6 +174,10 @@ function headerFields(recording: Recording): Headers {
   });
 }
 
+function retryRecording(): Response {
+  return new Response(null, { status: 503, headers: { "Retry-After": "1", "Cache-Control": "private, no-store" } });
+}
+
 export async function streamChunkedRecording(db: Db, request: Request, runId: string, recordingId: string, userId: string, original: boolean) {
   const { recording, chunks } = await authorizedRecording(db, runId, recordingId, userId);
   const headers = headerFields(recording);
@@ -194,7 +198,7 @@ export async function streamChunkedRecording(db: Db, request: Request, runId: st
   // The request may have disconnected during the authorization query. An
   // already-aborted signal will not notify a listener registered below.
   request.signal.throwIfAborted();
-  if (activeStreams >= MAX_STREAMS) return new Response(null, { status: 503, headers: { "Retry-After": "1" } });
+  if (activeStreams >= MAX_STREAMS) return retryRecording();
   activeStreams++;
   const abort = new AbortController();
   const signal = AbortSignal.any([abort.signal, request.signal]);
@@ -202,26 +206,50 @@ export async function streamChunkedRecording(db: Db, request: Request, runId: st
   const stopPosition = Math.floor(end / RECORDING_CHUNK_BYTES);
   let verified = 0;
   let released = false;
-  let pulling = false;
+  let pulling = true;
+  let initial: Uint8Array | undefined;
   const release = () => {
     if (released || pulling) return;
     released = true;
+    initial = undefined;
     signal.removeEventListener("abort", release);
     activeStreams--;
     log.debug({ recordingId, requestedBytes: size, verifiedBytes: verified, activeStreams }, "chunked-recording-stream-closed");
   };
   signal.addEventListener("abort", release, { once: true });
+  const authorize = () => db.transaction(authorizeRunMediaReader(runId, userId));
+  const readMember = () => {
+    const chunk = chunks[position];
+    if (!chunk) return invalid("An admitted recording member is unavailable");
+    return readChunk(db, runId, chunk, signal);
+  };
+
+  try {
+    // A busy or unavailable first member must not commit successful range headers.
+    initial = await readMember();
+    await authorize();
+    signal.throwIfAborted();
+  } catch (error) {
+    pulling = false;
+    release();
+    if (!signal.aborted && isMaisterError(error) && error.details?.reason === "runtime_object_read_busy") {
+      log.debug({ recordingId, reason: error.details.reason }, "chunked-recording-admission-deferred");
+      return retryRecording();
+    }
+    throw error;
+  }
+  pulling = false;
+
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       pulling = true;
       let finished = false;
       try {
         signal.throwIfAborted();
-        const chunk = chunks[position];
-        if (!chunk) return invalid("An admitted recording member is unavailable");
         const offset = position * RECORDING_CHUNK_BYTES;
-        const bytes = await readChunk(db, runId, chunk, signal);
-        await db.transaction((tx) => authorizeRunMediaReader(runId, userId)(tx));
+        const bytes = initial ?? await readMember();
+        initial = undefined;
+        await authorize();
         signal.throwIfAborted();
         verified += bytes.length;
         controller.enqueue(bytes.subarray(Math.max(0, start - offset), Math.min(bytes.length, end - offset + 1)));
