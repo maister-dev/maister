@@ -176,6 +176,7 @@ it("merges delayed uploads with newer review edits and requires removal after a 
     ] }],
   });
   const pending = new Map<string, UploadRequest>();
+  const intentByUploadId = new Map<string, string>();
   const drafts = new Map<string, { uploadId: string | null; draftVersion: number; state: string; attachmentId?: string }>();
   class UploadRequest extends EventTarget {
     readonly upload = new EventTarget();
@@ -203,9 +204,18 @@ it("merges delayed uploads with newer review edits and requires removal after a 
     if (!field) throw new Error("Unexpected upload URL");
     const draft = drafts.get(field) ?? { uploadId: null, draftVersion: 0, state: "empty" };
     if (init?.method === "POST") {
-      const reserved = { uploadId: webcrypto.randomUUID(), draftVersion: draft.draftVersion + 1, state: "reserved" };
+      const { intentKey, expectedDraftVersion } = JSON.parse(String(init.body)) as {
+        intentKey: string;
+        expectedDraftVersion: number;
+      };
+      const replay = draft.uploadId !== null && intentByUploadId.get(draft.uploadId) === intentKey;
+      if (!replay && expectedDraftVersion !== draft.draftVersion)
+        return Response.json({ details: { reason: "stale_draft" } }, { status: 409 });
+      const reserved = replay ? draft : { uploadId: webcrypto.randomUUID(), draftVersion: draft.draftVersion + 1, state: "reserved" };
       drafts.set(field, reserved);
-      return Response.json(reserved);
+      if (reserved.uploadId) intentByUploadId.set(reserved.uploadId, intentKey);
+      const statusPath = `${url}/${reserved.uploadId}`;
+      return Response.json({ ...reserved, statusPath, contentPath: `${statusPath}/content` }, { status: replay ? 200 : 201 });
     }
     if (init?.method === "DELETE") {
       drafts.delete(field);
@@ -219,9 +229,10 @@ it("merges delayed uploads with newer review edits and requires removal after a 
   const submit = vi.fn(async () => undefined);
   const choice = (value: "yes" | "no") => host.querySelector<HTMLButtonElement>(`[data-testid="structured-ask-approve-${value}"]`)!;
   const send = () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-  async function selectFile(index: number) {
+  async function selectFile(index: number, size = 2) {
     const input = host.querySelectorAll<HTMLInputElement>('input[type="file"]')[index];
     const file = Object.assign(new File(["{}"], "sample.json"), { arrayBuffer: async () => new TextEncoder().encode("{}").buffer });
+    Object.defineProperty(file, "size", { value: size });
     Object.defineProperty(input, "files", { configurable: true, value: [file] });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
   }
@@ -233,7 +244,8 @@ it("merges delayed uploads with newer review edits and requires removal after a 
   }
   try {
     await act(async () => root.render(createElement(StructuredAskCard, {
-      schema, requestKey: "r3-concurrent-uploads", runId: "review-run", userId: "reviewer", submit,
+      schema, requestKey: "r3-concurrent-uploads", userId: "reviewer",
+      questionMediaBase: "/api/librarian/cards/review-question", submit,
     })));
     await act(async () => choice("yes").click());
     await selectFile(0);
@@ -250,12 +262,28 @@ it("merges delayed uploads with newer review edits and requires removal after a 
     expect.soft(choice("no").getAttribute("aria-pressed")).toBe("true");
     expect.soft(host.querySelector("textarea")?.value).toBe("Keep this review note");
 
+    const layoutGroup = host.querySelectorAll('[role="group"]')[0];
+    await selectFile(0, 8 * 1024 * 1024 + 1);
+    const check = [...layoutGroup.querySelectorAll("button")].find((button) => button.textContent === "checkUpload");
+    await act(async () => check!.click());
+    await act(async () => send());
+    expect(submit).not.toHaveBeenCalled();
+
     await selectFile(0);
     const replacement = await pendingTransfer("layout");
     await act(async () => replacement.settle(422));
     await act(async () => send());
     expect(submit).not.toHaveBeenCalled();
-    const layoutGroup = host.querySelectorAll('[role="group"]')[0];
+
+    const expired = drafts.get("layout")!;
+    drafts.set("layout", { ...expired, state: "expired" });
+    const retry = [...layoutGroup.querySelectorAll("button")].find((button) => button.textContent === "retryFile");
+    await act(async () => retry!.click());
+    const restarted = await pendingTransfer("layout");
+    expect(drafts.get("layout")).toMatchObject({ state: "reserved", draftVersion: expired.draftVersion + 1 });
+    expect(drafts.get("layout")?.uploadId).not.toBe(expired.uploadId);
+    await act(async () => restarted.settle(200));
+
     const remove = [...layoutGroup.querySelectorAll("button")].find((button) => button.textContent === "removeFile");
     await act(async () => remove!.click());
     await act(async () => send());

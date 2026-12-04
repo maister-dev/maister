@@ -145,6 +145,8 @@ describe("TOOL_SPECS registry", () => {
         "run_activity",
         "run_cancel",
         "run_attachment_publish",
+        "run_attachment_sources",
+        "run_attachment_status",
         "run_collect",
         "run_delegate",
         "run_discard",

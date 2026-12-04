@@ -651,6 +651,17 @@ export function structuredAskUsesRepositoryFiles(form: VersionedDeclaration): bo
 export const structuredAskResponseSchema = z.strictObject({
   answers: z.record(fieldId, z.unknown()),
 });
+
+export type PackageAnswerDelivery = "pending" | "delivered" | "refused";
+
+/** Read answers from a stored envelope that can also carry native owner metadata. */
+export function readStoredStructuredAskResponse(response: unknown) {
+  return structuredAskResponseSchema.safeParse(
+    response !== null && typeof response === "object" && "answers" in response
+      ? { answers: response.answers }
+      : undefined,
+  );
+}
 export const structuredAskNoteSchema = boundedText(NOTE_LENGTH)
   .transform((note) => (note.trim() ? note : undefined))
   .optional();
@@ -708,12 +719,9 @@ export function publicStructuredAskAnswers(
   form: VersionedStructuredAsk,
   response: unknown,
 ) {
-  const raw =
-    response && typeof response === "object" && "answers" in response
-      ? structuredAskResponseSchema.safeParse({ answers: response.answers })
-      : null;
+  const raw = readStoredStructuredAskResponse(response);
 
-  if (!raw?.success) return null;
+  if (!raw.success) return null;
   const hidden = new Set(
     form.sections
       .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)

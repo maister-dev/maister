@@ -253,6 +253,7 @@ test.beforeAll(async ({ browser }) => {
     "payload",
     JSON.stringify({
       projectId: fx.projectId,
+      visibility: "private",
       baseBranch: "main",
       name: scratchLaunchName,
       // The lane's real supervisor spawns the mock claude adapter.
@@ -395,7 +396,7 @@ test("C3: the artifact payload route applies the same policy to the same object"
   expect(await scratchName()).toBe(scratchLaunchName);
 });
 
-test("C4: anonymous, non-member and foreign-run access to the object is refused", async ({
+test("C4: anonymous, non-member and foreign-run access to a private Scratch object is refused", async ({
   browser,
   request,
 }) => {
@@ -413,7 +414,7 @@ test("C4: anonymous, non-member and foreign-run access to the object is refused"
     await signIn(outsider, fixtures.users.memberCandidate);
     const outsiderRead = await outsider.request.get(contentUrl("evil.html"));
 
-    expect(outsiderRead.status()).toBe(403);
+    expect(outsiderRead.status()).toBe(404);
     expect(outsiderRead.headers()["content-disposition"]).toBeUndefined();
 
     // The payload route over the same object carries the same grant.
@@ -437,7 +438,7 @@ test("C4: anonymous, non-member and foreign-run access to the object is refused"
       `/api/runs/${runId}/artifacts/${artifactId}/payload`,
     );
 
-    expect(outsiderPayload.status()).toBe(403);
+    expect(outsiderPayload.status()).toBe(404);
     expect(outsiderPayload.headers()["content-disposition"]).toBeUndefined();
   } finally {
     await outsider.close();
@@ -813,6 +814,27 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
     const metadata = await observer.request.get(`/api/runs/${runId}/attachments/${layout}`);
     expect(metadata.status()).toBe(404);
     expect(await metadata.text()).not.toContain("layout.png");
+
+    const changeVisibility = (visibility: "project" | "private") =>
+      request.patch(`/api/scratch-runs/${runId}/visibility`, {
+        headers: { origin: new URL(page.url()).origin },
+        data: { visibility },
+      });
+    try {
+      expect((await changeVisibility("project")).status()).toBe(200);
+      await viewer.goto(historyPath);
+      const shared = viewer.getByTestId("structured-ask-answered").filter({ hasText: question });
+      await expect(shared).toBeVisible();
+      await shared.locator("summary").click();
+      const sharedCorrection = shared.locator("dl > div").filter({ hasText: "Correction" });
+      await sharedCorrection.getByRole("button", { name: "Open attachment" }).press("Enter");
+      await expect.poll(() => sharedCorrection.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBeGreaterThan(0);
+    } finally {
+      expect((await changeVisibility("private")).status()).toBe(200);
+    }
+    await viewer.goto(historyPath);
+    await expect(viewer.getByRole("heading", { name: "404" })).toBeVisible();
   } finally {
     await observer.close();
   }

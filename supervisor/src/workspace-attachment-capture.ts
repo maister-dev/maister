@@ -31,7 +31,8 @@ export const workspaceAttachmentCaptureSchema = z.strictObject({
     witness: digest,
     path: z.string().refine(isLiteralRepositoryPath).refine(isPublicChangePath),
     side: z.enum(["base", "index", "worktree"]),
-  }),
+    declaredOutput: z.literal(true).optional(),
+  }).refine(({ declaredOutput, side }) => !declaredOutput || side === "worktree"),
 });
 const receiptSchema = z.strictObject({
   objectId: z.uuid(),
@@ -210,7 +211,7 @@ async function captureWorkspaceBytes(
   input: CaptureInput,
 ) {
   const {
-    payload: { workspaceGeneration, base, witness, path, side },
+    payload: { workspaceGeneration, base, witness, path, side, declaredOutput },
     commandId,
   } = input;
   const workspace = loadPreparedWorkspace(state, handle, workspaceGeneration);
@@ -230,6 +231,7 @@ async function captureWorkspaceBytes(
       sourceWitness: witness,
       path,
       side,
+      declaredOutput,
     });
     if (!bytes)
       throw new SupervisorError(

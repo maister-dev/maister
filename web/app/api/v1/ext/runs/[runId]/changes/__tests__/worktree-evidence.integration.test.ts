@@ -144,6 +144,13 @@ it("R1-08 preserves the exact dirty source, confines literal file reads, and bou
     { path: "readme.txt", status: "added" },
     { path: "remove.txt", status: "deleted" },
   ]);
+  const indexed = await changes(request("changes", { includeIndexWitness: "true" }), params);
+  expect(indexed.status).toBe(200);
+  expect(await indexed.json()).toMatchObject({
+    workspaceId,
+    sourceWitness: page.sourceWitness,
+    indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
   const witnessed = { workspaceId, sourceWitness: page.sourceWitness };
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
   if (!run) throw new Error("Missing worktree fixture Run");

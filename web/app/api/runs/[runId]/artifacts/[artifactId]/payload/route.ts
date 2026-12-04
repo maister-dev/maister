@@ -285,7 +285,7 @@ export async function GET(
       });
       const headers = new Headers({
         ...safeDownloadHeaders({
-          fileName: object.logicalName,
+          fileName: locator.mediaName ?? object.logicalName,
           mediaClass: "opaque",
         }),
       });

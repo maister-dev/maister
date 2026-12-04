@@ -54,9 +54,10 @@ import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
 import { manifestDigest } from "@/lib/flows/digest";
 import {
   collectReferencedSchemaPaths,
+  formAnswerBindingProblem,
   schemaDocUsesCoordinatorGrammar,
 } from "@/lib/flows/artifact-validate";
-import { isRootSchemaFilePath } from "@/lib/flows/editor/reference-sources";
+import { isRootSchemaFilePath, schemaRefToFilePath } from "@/lib/flows/editor/reference-sources";
 import {
   type DeclaredResultProfiles,
   resolveResultProfiles,
@@ -455,6 +456,7 @@ async function validatePackageRootSchemaReferences(args: {
   );
 
   const engineMin = args.manifest.compat?.engine_min ?? "";
+  const nodes = args.manifest.nodes ?? [];
 
   for (const reference of [...references].sort()) {
     if (reference !== reference.trim() || !isRootSchemaFilePath(reference)) {
@@ -467,6 +469,12 @@ async function validatePackageRootSchemaReferences(args: {
     const doc = outputReferences.has(reference)
       ? await readAndValidateFormSchemaDoc(args.installedPath, reference)
       : await readHitlFormSchemaDoc(args.installedPath, reference, engineMin);
+
+    for (const node of nodes) {
+      if (node.type !== "form" || schemaRefToFilePath(node.settings.form_schema) !== reference) continue;
+      const problem = formAnswerBindingProblem(nodes, node.id, doc);
+      if (problem) throw new MaisterError("FLOW_INSTALL", problem);
+    }
 
     // ADR-162 (C-11): the json field type and typed array items arrived with
     // engine 3.6.0. Refuse at install, where the manifest and the document meet.

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
-import type { VersionedStructuredAsk } from "@/lib/structured-ask";
+import type { PackageAnswerDelivery, VersionedStructuredAsk } from "@/lib/structured-ask";
 import type {
   StructuredAnswerPayload,
   StructuredAskAnswer,
@@ -29,6 +29,7 @@ export function RunStructuredAskCard({
   canAct,
   answer,
   pendingDelivery,
+  packageAnswerDelivery,
   canRetryDelivery,
   onRespond,
 }: Readonly<{
@@ -41,6 +42,7 @@ export function RunStructuredAskCard({
   canAct: boolean;
   answer?: StructuredAskAnswer | null;
   pendingDelivery?: boolean;
+  packageAnswerDelivery?: PackageAnswerDelivery;
   canRetryDelivery?: boolean;
   onRespond?: () => void;
 }>): ReactElement {
@@ -119,6 +121,7 @@ export function RunStructuredAskCard({
       <StructuredAskCard
         answer={current}
         awaitingDelivery={pendingDelivery || (!answer && saved !== null)}
+        packageAnswerDelivery={packageAnswerDelivery}
         declarationFingerprint={declarationFingerprint}
         lookup={lookup}
         requestKey={requestId}

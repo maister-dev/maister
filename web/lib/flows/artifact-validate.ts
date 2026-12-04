@@ -11,6 +11,7 @@
 // regardless of manifest parseability.
 
 import type { AuthoredFlowPackageFile } from "@/lib/catalog/authored-types";
+import type { NodeDef } from "@/lib/config.schema";
 
 import { parse as parseYaml } from "yaml";
 
@@ -18,6 +19,7 @@ import { parseAgentDefinition } from "@/lib/agents/definition";
 import {
   OUTPUT_COORDINATOR_ENGINE_MIN,
   formSchemaSchema,
+  nodeSchema,
 } from "@/lib/config.schema";
 import { isMaisterError } from "@/lib/errors-core";
 import {
@@ -133,6 +135,7 @@ export function validateArtifactContent(
 
     issues.push(
       ...validateFormSchemaReferences(taggedFiles, taggedFloors, resultRefs),
+      ...validateFormAnswerDocuments(input.files, input.manifest),
     );
   }
 
@@ -507,6 +510,7 @@ export function validatePackageArtifactContent(
 ): ArtifactContentIssue[] {
   const references = new Map<string, string | undefined>();
   const outputReferences = new Set<string>();
+  const answerIssues: ArtifactContentIssue[] = [];
 
   for (const file of files) {
     if (!isFlowPackageFilePath(file.path)) continue;
@@ -516,6 +520,7 @@ export function validatePackageArtifactContent(
 
       if (isRecord(manifest)) {
         addSchemaReferenceFloors(manifest, references, outputReferences);
+        answerIssues.push(...validateFormAnswerDocuments(files, manifest));
       }
     } catch {
       // Flow YAML parse/compile validation is server-authoritative; no inferred
@@ -526,7 +531,64 @@ export function validatePackageArtifactContent(
   return dedupeIssues([
     ...validateArtifactContent({ files, manifest: null }),
     ...validateFormSchemaReferences(files, references, outputReferences),
+    ...answerIssues,
   ]);
+}
+
+/** Validate the declared receipt route where the actual form document is available. */
+export function formAnswerBindingProblem(
+  nodes: readonly NodeDef[],
+  formId: string,
+  document: unknown,
+): string | undefined {
+  const form = versionedStructuredAskPublicationSchema.safeParse(document);
+  const fileFields =
+    form.success && form.data.version === 2
+      ? form.data.sections.flatMap(({ questions }) =>
+          questions.flatMap((question) =>
+            question.type === "file" || question.type === "image"
+              ? [question.id]
+              : [],
+          ),
+        )
+      : [];
+  const bindings = nodes.flatMap(
+    ({ input }) =>
+      input?.form_answers?.filter(({ form }) => form === formId) ?? [],
+  );
+  const boundFields = new Set(bindings.map(({ field }) => field));
+  for (const field of boundFields) {
+    if (!fileFields.includes(field))
+      return `Form answer binding for "${formId}" names undeclared or non-file field "${field}"`;
+  }
+  const missing = fileFields.find((field) => !boundFields.has(field));
+  if (missing)
+    return `Missing downstream form answer binding for "${formId}" field "${missing}"`;
+}
+
+function validateFormAnswerDocuments(
+  files: readonly Pick<AuthoredFlowPackageFile, "path" | "content">[],
+  manifest: Record<string, unknown>,
+): ArtifactContentIssue[] {
+  const nodes = nodeSchema.array().safeParse(manifest.nodes);
+  if (!nodes.success) return [];
+  const documents = new Map(files.map(({ path, content }) => [path, content]));
+  return nodes.data.flatMap((node): ArtifactContentIssue[] => {
+    if (node.type !== "form") return [];
+    const path = schemaRefToFilePath(node.settings.form_schema);
+    const content = documents.get(path);
+    if (content === undefined) return [];
+    let document: unknown;
+    try {
+      document = JSON.parse(content);
+    } catch {
+      return []; // Invalid JSON is reported by the document validator.
+    }
+    const message = formAnswerBindingProblem(nodes.data, node.id, document);
+    return message
+      ? [{ code: "form_schema_invalid", severity: "block", path, message }]
+      : [];
+  });
 }
 
 function validateFrontmatterFile(

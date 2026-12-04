@@ -7,6 +7,8 @@ that Run request. The transcript keeps the recorded decision after delivery.
 The **Human decisions** link opens the project Run's paginated, read-only
 history. Entries show the question, answer, responder, note and token badge
 where applicable. It uses the same disclosure boundary as the Run transcript.
+Project teammates with repository read access can inspect decisions from a
+shared Scratch Run. Hiding the Run withdraws that access.
 [HITL decision history](../../system-analytics/hitl.md#structured-ask-and-personal-acceptance-implemented)
 
 ## ADR-140 target state (Designed)

@@ -23,8 +23,10 @@ import {
   REPOSITORY_TREE_MAX_BYTES,
   boundedGitPreviewOutput,
   readGitChangePreview,
+  readWitnessedGitSide,
   type WorkspaceChangePreview,
   type WorkspaceChangeSelection,
+  type WorkspaceChangeSource,
   type WorkspacePreviewReason,
 } from "../../runtime/workspace-change-preview";
 
@@ -2747,14 +2749,33 @@ async function verifyPreviewWorktreePath(
 }
 
 /** Capture a read-only, immutable Git object view without staging in the operator's index. */
-export async function readLocalWorktreeChangePreview(input: {
+type LocalWorktreeSnapshot = {
   workspaceId: string;
   worktreePath: string;
   parentRepoPath: string;
   base: string;
-  selection: WorkspaceChangeSelection;
   signal: AbortSignal;
+};
+
+export async function readLocalWorktreeChangePreview(input: LocalWorktreeSnapshot & {
+  selection: WorkspaceChangeSelection;
 }): Promise<WorkspaceChangePreview> {
+  return readLocalWorktreeSnapshot(input, input.selection.includeIndexWitness === true,
+    (source) => readGitChangePreview(source, input.selection));
+}
+
+export async function readLocalWorktreeMedia(input: LocalWorktreeSnapshot & {
+  selection: Parameters<typeof readWitnessedGitSide>[1];
+}): Promise<Buffer> {
+  return readLocalWorktreeSnapshot(input, input.selection.side === "index",
+    (source) => readWitnessedGitSide(source, input.selection));
+}
+
+async function readLocalWorktreeSnapshot<T>(
+  input: LocalWorktreeSnapshot,
+  includeIndex: boolean,
+  read: (source: WorkspaceChangeSource) => Promise<T>,
+): Promise<T> {
   const wt = validate(absolutePathSchema, input.worktreePath, "worktreePath");
   const parent = validate(
     absolutePathSchema,
@@ -2820,19 +2841,23 @@ export async function readLocalWorktreeChangePreview(input: {
 
       if (!index) return fail("stale_source");
       const previewEnv = { ...env, ...await isolatedGitPreviewObjects(index, repositoryObjects) };
+      const writeTree = async (): Promise<string> =>
+        (await execute(wt, ["write-tree"], 8192, previewEnv)).toString("utf8").trim();
       await fsUtimes(index, 1, 1);
+      const indexTree = includeIndex ? await writeTree() : undefined;
       await execute(wt, ["add", "-A", "--", "."], 8192, previewEnv, disabledFilters);
-      const tree = (await execute(wt, ["write-tree"], 8192, previewEnv)).toString("utf8").trim();
+      const tree = await writeTree();
 
-      return readGitChangePreview({
+      return read({
         workspaceId: input.workspaceId,
         identity: [head],
         base: input.base,
         tree,
+        indexTree,
         fail,
         git: (args, max) =>
           boundedGitPreviewOutput(() => execute(wt, args, max + 1, previewEnv), max),
-      }, input.selection);
+      });
     });
 
     if (

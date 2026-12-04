@@ -138,6 +138,9 @@ review uses the separate explicit publication operation.
 ## Richer review profiles
 
 The original Download action remains available for any authorized generation.
+Generic file answers and captured originals retain bounded bytes when their
+type cannot produce a safe preview. An image-only question still requires a
+valid raster image.
 Open a representation only on selection. Data viewers keep a raw text tab and
 render values as text. Searching or sorting applies to the bounded representation
 in the current browser. On selection change, abort the obsolete read and discard
@@ -168,7 +171,12 @@ workspace generation, selected path and source witness. Publication pins the
 role together with the source attempt and seal. The gallery pairs files within
 the authorized Run. Each role is independent of the verified media type.
 
-The evidence graph links declared media to its producing attempt. The matched
-artifact instance supplies validity and the owning gate supplies the verdict.
+The evidence graph links declared media to its producing attempt. On an
+addressed Flow, finalization captures the producer's completed file under the
+attempt's own intent and records the sealed supervisor object as the native
+artifact. Earlier review links retain their sealed versions. A finalized
+output from a failed action or blocking gate remains
+visible as failed evidence. The matched artifact instance supplies validity
+and the owning gate supplies the verdict.
 A missing or stale artifact leaves the retained media reviewable where current
 grants allow it. Only the gate's declared, valid evidence can satisfy it.

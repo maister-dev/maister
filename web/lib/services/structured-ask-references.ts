@@ -49,13 +49,17 @@ import {
   readExternalWorktree,
 } from "@/lib/runs/external-worktree";
 import {
+  assertScratchRunVisibleForActor,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
+import {
   projectStructuredAskAnswer,
   projectStructuredAskDefaults,
 } from "@/lib/services/structured-ask-options";
 import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
-  structuredAskResponseSchema,
+  readStoredStructuredAskResponse,
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import { authorizeRunMediaReader } from "./workspace-media";
@@ -361,17 +365,22 @@ export async function readPinnedStructuredAskContext(
     .where(and(eq(hitlRequests.id, requestId), eq(runs.id, runId)));
 
   if (!row?.projectId) return null;
-  if (row.kind === "scratch" && row.scratchOwner !== userId)
-    throw new MaisterError("UNAUTHORIZED", "Question context is unavailable");
-  await requireProjectActionForUser(userId, row.projectId, "readRepoFiles");
-  const principal = { kind: "user" as const, userId };
-
-  await assertRunKnowledgeDisclosure(db, principal, runId);
   const form = versionedStructuredAskPublicationSchema.safeParse(
     structuredAskDeclaration(row.schema),
   );
-
   if (!form.success) return null;
+  const principal = { kind: "user" as const, userId };
+  const canReadMedia = () =>
+    db.transaction((tx) => canReadRunQuestionMedia(tx, runId, userId));
+
+  if (form.data.version === 2) {
+    if (!(await canReadMedia())) return null;
+  } else {
+    if (row.kind === "scratch" && row.scratchOwner !== userId)
+      throw new MaisterError("UNAUTHORIZED", "Question context is unavailable");
+    await requireProjectActionForUser(userId, row.projectId, "readRepoFiles");
+    await assertRunKnowledgeDisclosure(db, principal, runId);
+  }
   const ref = selectedContext(form.data, input);
   if (!ref) return null;
   const source = {
@@ -382,9 +391,7 @@ export async function readPinnedStructuredAskContext(
     principal,
   };
   if (form.data.version === 2) {
-    const patch = await readMediaWorktreeContext(db, source, ref, () =>
-      db.transaction((tx) => canReadRunQuestionMedia(tx, runId, userId)),
-    );
+    const patch = await readMediaWorktreeContext(db, source, ref, canReadMedia);
     return patch === null ? null : { ref, patch };
   }
 
@@ -701,9 +708,12 @@ export async function projectSessionRunStructuredAsk(
   const reader = { version: 1 as const, answeredVia: "session" as const, ownerUserId: userId };
   const owner = { id: scope.runId, projectId: scope.projectId, companyId: scope.companyId };
   if (form.data.version === 2) {
-    const [native] = await db.select({ kind: runs.runKind, scratchOwner: scratchRuns.createdByUserId })
-      .from(runs).leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id)).where(eq(runs.id, scope.runId));
-    if (!native || (native.kind === "scratch" && native.scratchOwner !== userId)) return undefined;
+    try {
+      await assertScratchRunVisibleForActor(db, scope.runId, userId);
+    } catch (error) {
+      if (isRunUnavailableError(error)) return undefined;
+      throw error;
+    }
     const definition = await projectSessionMediaDefinition(
       db,
       userId,
@@ -717,7 +727,7 @@ export async function projectSessionRunStructuredAsk(
     ]);
 
     if (answer) {
-      const raw = structuredAskResponseSchema.safeParse(response);
+      const raw = readStoredStructuredAskResponse(response);
       const { readPublishedRunMedia } = await import("./workspace-media");
       for (const field of schema.sections.flatMap<VersionedStructuredAskQuestion>(
         ({ questions }) => questions,

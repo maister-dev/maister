@@ -4,13 +4,17 @@ import type { BoundClient } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
 import type { PromptContentBlock } from "@/lib/execution-host";
 import type { FormAnswerBinding } from "@/lib/config.schema";
+import type { PackageAnswerDelivery } from "@/lib/structured-ask";
 
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import {
+  executionCommands,
   executionRuntimeObjects,
   hitlMediaUses,
   hitlRequests,
@@ -27,9 +31,13 @@ import {
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import { workspaceWorkloadCommandId } from "@/lib/execution-host/workspace-workloads";
+import { resolveManifest } from "@/lib/flows/graph/current-node-kind";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import { assertSpecialistQuestionMediaInput } from "@/lib/specialist-assignments/question-authority";
 import {
+  readStoredStructuredAskResponse,
   structuredAskDeclaration,
   structuredAskResponseSchema,
   versionedStructuredAskPublicationSchema,
@@ -53,6 +61,21 @@ type Resource = {
   mimeType: string;
   name: string;
 };
+
+function packageAnswerObjectId(
+  runId: string,
+  attemptId: string,
+  assignmentId: string,
+  alias: string,
+  publicationId: string,
+  sha256: string,
+): string {
+  return deterministicRuntimeObjectId({
+    runId,
+    sourceKey: `form-answer:${attemptId}:${assignmentId}:${alias}:${publicationId}`,
+    sha256,
+  });
+}
 
 function unavailable(): never {
   throw new MaisterError(
@@ -323,7 +346,7 @@ async function verifiedPackageMedia(
         : undefined;
     if (field?.type !== "file" && field?.type !== "image") unavailable();
     const response = structuredAskResponseSchema.safeParse(question.response);
-    const output = structuredAskResponseSchema.safeParse(vars);
+    const output = readStoredStructuredAskResponse(vars);
     if (!response.success || !output.success) unavailable();
     const value = response.data.answers[binding.field];
     const emitted = output.data.answers[binding.field];
@@ -401,17 +424,160 @@ async function verifiedPackageMedia(
     resources.push({
       alias: binding.as,
       original: object.id,
-      objectId: deterministicRuntimeObjectId({
-        runId,
-        sourceKey: `form-answer:${attemptId}:${assignment.id}:${binding.as}:${publication.id}`,
-        sha256: object.sha256,
-      }),
+      objectId: packageAnswerObjectId(runId, attemptId, assignment.id, binding.as, publication.id, object.sha256),
       sha256: object.sha256,
       mimeType: publication.verifiedMediaType,
       name: binding.as,
     });
   }
   return resources;
+}
+
+/** Project delivery from a completed native command for every visible submitted file. */
+export async function readPackageAnswerDelivery(
+  db: Db,
+  scope: Readonly<{
+    runId: string;
+    requestId: string;
+    kind: string;
+    formId: string;
+    storedSchema: unknown;
+  }>,
+  visibleAnswers: Readonly<Record<string, unknown>>,
+): Promise<PackageAnswerDelivery | undefined> {
+  const { runId, requestId, kind, formId, storedSchema } = scope;
+  if (
+    kind !== "form" ||
+    !storedSchema ||
+    typeof storedSchema !== "object" ||
+    !("formNodeAttemptId" in storedSchema)
+  )
+    return undefined;
+
+  const rows = await db
+    .select({
+      field: hitlMediaUses.fieldId,
+      publicationId: mediaPublications.id,
+      sha256: mediaPublications.sha256,
+    })
+    .from(hitlMediaUses)
+    .innerJoin(
+      mediaPublications,
+      and(
+        eq(mediaPublications.id, hitlMediaUses.publicationId),
+        eq(mediaPublications.runId, runId),
+      ),
+    )
+    .where(
+      and(
+        eq(hitlMediaUses.requestId, requestId),
+        eq(hitlMediaUses.role, "answer"),
+      ),
+    );
+  const files = new Map(
+    rows.flatMap((file) => {
+      const answer = visibleAnswers[file.field];
+      return typeof answer === "object" &&
+        answer !== null &&
+        "attachmentId" in answer &&
+        answer.attachmentId === file.publicationId &&
+        file.sha256
+        ? [[file.field, { ...file, sha256: file.sha256 }] as const]
+        : [];
+    }),
+  );
+  if (!files.size) return undefined;
+
+  const [run] = await db
+    .select({
+      flowRevisionId: runs.flowRevisionId,
+      flowId: runs.flowId,
+      status: runs.status,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  if (!run) return "refused";
+  const manifest = await resolveManifest(db, run);
+  const recipients = new Map(
+    (manifest?.nodes ?? []).flatMap((node) => {
+      const bindings = node.input?.form_answers?.filter(
+        ({ form, field }) => form === formId && files.has(field),
+      );
+      return bindings?.length
+        ? [[node.id, { type: node.type, bindings }] as const]
+        : [];
+    }),
+  );
+  const inProgress = isSettledRunStatus(run.status) ? "refused" : "pending";
+  if (!recipients.size) return inProgress;
+
+  const commands = await db
+    .select({
+      attemptId: nodeAttempts.id,
+      nodeId: nodeAttempts.nodeId,
+      assignmentId: executionCommands.executionAssignmentId,
+      commandId: executionCommands.id,
+    })
+    .from(nodeAttempts)
+    // A later gate or continuation can rebind the node attempt. Derive the
+    // resource identity from the command's immutable assignment instead.
+    .innerJoin(executionCommands, and(
+      eq(executionCommands.runId, nodeAttempts.runId),
+      eq(executionCommands.state, "succeeded"),
+      or(
+        and(
+          eq(executionCommands.kind, "session.prompt"),
+          eq(executionCommands.ownerKind, "flow_node_attempt"),
+          sql`${executionCommands.ownerRef}->>'nodeAttemptId' = ${nodeAttempts.id}`,
+        ),
+        and(
+          eq(executionCommands.kind, "workspace.run"),
+          inArray(nodeAttempts.nodeType, ["cli", "check"]),
+          sql`${executionCommands.payload} ?| array['answerFiles', 'deliveredResourceDigests']`,
+        ),
+      ),
+    ))
+    .where(
+      and(
+        eq(nodeAttempts.runId, runId),
+        inArray(nodeAttempts.nodeId, [...recipients.keys()]),
+      ),
+    );
+  const candidates = commands.flatMap(({ attemptId, nodeId, assignmentId, commandId }) => {
+    const recipient = recipients.get(nodeId);
+    if (!recipient) return [];
+    const workload = recipient.type === "cli" || recipient.type === "check";
+    if (workload && commandId !== workspaceWorkloadCommandId({ runId, assignmentId, operationKey: `node:${attemptId}` }))
+      return [];
+    return recipient.bindings.flatMap(({ as: alias, field }) => {
+      const file = files.get(field);
+      if (!file) return [];
+      const objectId = packageAnswerObjectId(
+        runId,
+        attemptId,
+        assignmentId,
+        alias,
+        file.publicationId,
+        file.sha256,
+      );
+      return [
+        sql`(${field}, ${commandId}, ${objectId}, ${createHash("sha256").update(objectId).digest("hex")})`,
+      ];
+    });
+  });
+  if (!candidates.length) return inProgress;
+
+  const delivered = await db.execute<{ field: string }>(sql`
+    WITH answer_targets(field, command_id, object_id, object_digest) AS (VALUES ${sql.join(candidates, sql`, `)})
+    SELECT DISTINCT target.field FROM answer_targets target
+    JOIN ${executionCommands} ON ${executionCommands.id} = target.command_id
+    WHERE ${executionCommands.runId} = ${runId} AND ${executionCommands.state} = 'succeeded'
+      AND (${executionCommands.payload}->'deliveredResourceDigests' @> jsonb_build_array(target.object_digest)
+        OR ${executionCommands.payload}->'answerFiles' @> jsonb_build_array(jsonb_build_object('objectId', target.object_id))
+        OR (${executionCommands.requestCanonicalJson}::jsonb #> '{payload,contentBlocks}')
+          @> jsonb_build_array(jsonb_build_object('type', 'runtime_object', 'objectId', target.object_id)))
+  `);
+  return delivered.rows.length === files.size ? "delivered" : inProgress;
 }
 
 export async function preparePackageAnswerMedia(

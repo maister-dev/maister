@@ -46,16 +46,17 @@ export async function GET(
     const loaded = await getRuntimeObjectForRun({ db, runId, objectId });
     if (!loaded) return privateJson({ message: "not found" }, 404);
     await authorizeRuntimeObjectContentActor(loaded, user.id);
-    const recording = recordingMediaTypeForPath(loaded.object.logicalName);
+    const mediaName = artifact.locator.mediaName ?? loaded.object.logicalName;
+    const recording = recordingMediaTypeForPath(mediaName);
     if (request.headers.has("range") && !recording)
       return privateJson(
         { message: "The selected preview does not support ranges" },
         416,
       );
     if (request.method === "HEAD") {
-      const candidate = isPdfReviewCandidate(loaded.object.logicalName)
+      const candidate = isPdfReviewCandidate(mediaName)
         ? "application/pdf"
-        : recording ?? passiveMediaProfile(loaded.object.logicalName, Buffer.alloc(0));
+        : recording ?? passiveMediaProfile(mediaName, Buffer.alloc(0));
 
       return candidate
         ? new Response(null, { headers: {
@@ -83,13 +84,13 @@ export async function GET(
       await authorizeRuntimeObjectContentActor(loaded, user.id);
       return recordingRepresentation(request, bytes, recording, { generation: loaded.object.generation, sha256: loaded.object.sha256 });
     }
-    if (isPdfReviewCandidate(loaded.object.logicalName)) {
+    if (isPdfReviewCandidate(mediaName)) {
       const response = await pdfMediaPreviewResponse(bytes, request);
       await authorizeRuntimeObjectContentActor(loaded, user.id);
 
       return response;
     }
-    const profile = passiveMediaProfile(loaded.object.logicalName, bytes);
+    const profile = passiveMediaProfile(mediaName, bytes);
     if (!profile)
       return privateJson(
         {

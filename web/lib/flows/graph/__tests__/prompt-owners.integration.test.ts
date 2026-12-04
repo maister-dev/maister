@@ -257,74 +257,230 @@ async function seedGate(kind: "ai_judgment" | "skill_check", prefixBytes = 0) {
 
 it("IT-MQ-07 delivers the sealed form response to its declared downstream agent", async () => {
   const db = database.db;
-  const installedPath = await mkdtemp(path.join(supervisor.runtimeRoot, "form-answer-"));
+  const installedPath = await mkdtemp(
+    path.join(supervisor.runtimeRoot, "form-answer-"),
+  );
   const declaration = {
-    kind: "structured_ask", version: 2, sections: [{
-      title: "Layout", questions: [{
-        id: "correction", type: "file", label: "Correction", required: true,
-      }],
-    }],
+    kind: "structured_ask",
+    version: 2,
+    sections: [
+      {
+        title: "Layout",
+        questions: [
+          {
+            id: "correction",
+            type: "file",
+            label: "Correction",
+            required: true,
+          },
+        ],
+      },
+    ],
   };
-  await writeFile(path.join(installedPath, "intake.json"), JSON.stringify(declaration));
+  await writeFile(
+    path.join(installedPath, "intake.json"),
+    JSON.stringify(declaration),
+  );
   const bytes = Buffer.from(JSON.stringify({ layout: randomUUID() }));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const seeded = await seedOwnerFlow([
-    {
-      id: "intake", type: "form", settings: { form_schema: "./intake.json" },
-      transitions: { success: "consumer" },
-    },
-    {
-      id: "consumer", type: "ai_coding",
-      input: { form_answers: [{ form: "intake", field: "correction", as: "LAYOUT" }] },
-      action: { prompt: `fixture-output:${JSON.stringify({
-        expectedAnswerFile: { alias: "LAYOUT", sha256 }, text: "Exact file read",
-      })}` },
-      transitions: { success: "done" },
-    },
-  ], { installedPath, engineMin: "3.17.0" });
-  const [reviewer] = await db.insert(users).values({
-    email: `${randomUUID()}@example.test`, accountStatus: "active",
-  }).returning();
-  await db.insert(projectMembers).values({ projectId: seeded.projectId, userId: reviewer.id, role: "member" });
+  const seeded = await seedOwnerFlow(
+    [
+      {
+        id: "intake",
+        type: "form",
+        settings: { form_schema: "./intake.json" },
+        transitions: { success: "consumer" },
+      },
+      {
+        id: "consumer",
+        type: "ai_coding",
+        input: {
+          form_answers: [{ form: "intake", field: "correction", as: "LAYOUT" }],
+        },
+        action: {
+          prompt: `fixture-output:${JSON.stringify({
+            expectedAnswerFile: { alias: "LAYOUT", sha256 },
+            terminalDelayMs: 3_000,
+            text: "Exact file read",
+          })}`,
+        },
+        transitions: { success: "done" },
+      },
+    ],
+    { installedPath, engineMin: "3.17.0" },
+  );
+  const [reviewer] = await db
+    .insert(users)
+    .values({
+      email: `${randomUUID()}@example.test`,
+      accountStatus: "active",
+    })
+    .returning();
+  await db
+    .insert(projectMembers)
+    .values({
+      projectId: seeded.projectId,
+      userId: reviewer.id,
+      role: "member",
+    });
   const hosts = createExecutionHosts({ db });
   const host = await localHost({ db, transport: hosts.transport });
-  await db.update(executionHosts)
-    .set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
-  const options = { db, runtimeRoot: supervisor.runtimeRoot, executionHosts: hosts };
+  await db
+    .update(executionHosts)
+    .set({
+      capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 },
+    })
+    .where(eq(executionHosts.id, host.id));
+  const options = {
+    db,
+    runtimeRoot: supervisor.runtimeRoot,
+    executionHosts: hosts,
+  };
   mediaFixtureDb = db;
   try {
     await runFlow(seeded.runId, options);
-  const [question] = await db.select().from(hitlRequests).where(eq(hitlRequests.runId, seeded.runId));
-  expect(question?.kind, JSON.stringify(logLines.slice(-18))).toBe("form");
-  const owner = { runId: seeded.runId, requestId: question.id, fieldId: "correction", userId: reviewer.id };
-  const staged = await reserveStructuredAskUpload(db, owner, {
-    intentKey: "layout", expectedDraftVersion: 0,
-    name: "correction.json", byteSize: bytes.byteLength, sha256, declaredMediaType: "application/json",
-  });
-  await uploadStructuredAskMedia(db, owner, staged.receipt.uploadId, new Request("http://localhost/upload", {
-    method: "PUT", headers: { "content-type": "application/octet-stream",
-      "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:` },
-    body: new Uint8Array(bytes),
-  }), hosts);
-  await expect.poll(() => readStructuredAskUpload(db, owner), { timeout: 10_000 })
-    .toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
-  const sealed = await readStructuredAskUpload(db, owner);
-  if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("Form reply was not sealed");
-  const response = { answers: { correction: { attachmentId: sealed.attachmentId } } };
-  const receipt = await respondToHitl({
-    runId: seeded.runId, hitlRequestId: question.id, body: { response },
-  }, {
-    kind: "user", userId: reviewer.id, label: "Test reviewer", preauthorizedProjectId: seeded.projectId,
-  }, options);
-  expect(receipt.status, await receipt.clone().text()).toBe(200);
-  await expect.poll(async () => {
-    const attempts = await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, seeded.runId));
-    return attempts.find(({ nodeId }) => nodeId === "consumer")?.status;
-  }, { timeout: 25_000 }).toBe("Succeeded");
-  const [formAttempt] = await db.select().from(nodeAttempts).where(and(
-    eq(nodeAttempts.runId, seeded.runId), eq(nodeAttempts.nodeId, "intake"),
-  ));
-    expect(formAttempt.vars).toEqual(response);
+    const [question] = await db
+      .select()
+      .from(hitlRequests)
+      .where(eq(hitlRequests.runId, seeded.runId));
+    expect(question?.kind, JSON.stringify(logLines.slice(-18))).toBe("form");
+    const owner = {
+      runId: seeded.runId,
+      requestId: question.id,
+      fieldId: "correction",
+      userId: reviewer.id,
+    };
+    const staged = await reserveStructuredAskUpload(db, owner, {
+      intentKey: "layout",
+      expectedDraftVersion: 0,
+      name: "correction.json",
+      byteSize: bytes.byteLength,
+      sha256,
+      declaredMediaType: "application/json",
+    });
+    await uploadStructuredAskMedia(
+      db,
+      owner,
+      staged.receipt.uploadId,
+      new Request("http://localhost/upload", {
+        method: "PUT",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
+        },
+        body: new Uint8Array(bytes),
+      }),
+      hosts,
+    );
+    await expect
+      .poll(() => readStructuredAskUpload(db, owner), { timeout: 10_000 })
+      .toMatchObject({ state: "sealed", attachmentId: expect.any(String) });
+    const sealed = await readStructuredAskUpload(db, owner);
+    if (!("attachmentId" in sealed) || !sealed.attachmentId)
+      throw new Error("Form reply was not sealed");
+    const response = {
+      answers: { correction: { attachmentId: sealed.attachmentId } },
+    };
+    const additionalNote = "Keep the original layout for mobile.";
+    const receipt = await respondToHitl(
+      {
+        runId: seeded.runId,
+        hitlRequestId: question.id,
+        body: { response, additionalNote },
+      },
+      {
+        kind: "user",
+        userId: reviewer.id,
+        label: "Test reviewer",
+        preauthorizedProjectId: seeded.projectId,
+      },
+      options,
+    );
+    expect(receipt.status, await receipt.clone().text()).toBe(200);
+    const { readProjectRunHumanDecisions } =
+      await import("@/lib/runs/human-decisions");
+    const readDecision = async () =>
+      (
+        await readProjectRunHumanDecisions(db, reviewer.id, {
+          runId: seeded.runId,
+          projectId: seeded.projectId,
+        })
+      ).items.find(({ id }) => id === question.id);
+    expect(await readDecision()).toMatchObject({
+      pendingDelivery: true,
+      packageAnswerDelivery: "pending",
+    });
+    await expect
+      .poll(
+        async () => {
+          const attempts = await db
+            .select()
+            .from(nodeAttempts)
+            .where(eq(nodeAttempts.runId, seeded.runId));
+          return attempts.find(({ nodeId }) => nodeId === "consumer")?.status;
+        },
+        { timeout: 25_000 },
+      )
+      .toBe("Succeeded");
+    const [formAttempt] = await db
+      .select()
+      .from(nodeAttempts)
+      .where(
+        and(
+          eq(nodeAttempts.runId, seeded.runId),
+          eq(nodeAttempts.nodeId, "intake"),
+        ),
+      );
+    expect(formAttempt.vars).toEqual({ ...response, additionalNote });
+    expect(await readDecision()).toMatchObject({
+      pendingDelivery: false,
+      packageAnswerDelivery: "delivered",
+    });
+    await expect
+      .poll(
+        async () =>
+          (await db.select().from(runs).where(eq(runs.id, seeded.runId)))[0]
+            ?.status,
+      )
+      .toBe("Review");
+    await db
+      .update(runs)
+      .set({ status: "Done" })
+      .where(eq(runs.id, seeded.runId));
+    const replacement = await db.transaction((tx) => mintAssignment(tx, {
+      runId: seeded.runId, hostId: host.id, reason: "recover",
+    }));
+    await db.update(nodeAttempts).set({ executionAssignmentId: replacement.id })
+      .where(and(eq(nodeAttempts.runId, seeded.runId), eq(nodeAttempts.nodeId, "consumer")));
+    expect(await readDecision()).toMatchObject({ pendingDelivery: false, packageAnswerDelivery: "delivered" });
+    const { retireEligibleCommands } =
+      await import("@/lib/execution-host/retirement");
+    const future = new Date(Date.now() + 8 * 24 * 60 * 60_000);
+    await expect
+      .poll(
+        async () => {
+          await retireEligibleCommands({ db, hosts, now: future });
+          const [prompt] = await db
+            .select({
+              retiredAt: executionCommands.retiredAt,
+              request: executionCommands.requestCanonicalJson,
+            })
+            .from(executionCommands)
+            .where(
+              and(
+                eq(executionCommands.runId, seeded.runId),
+                eq(executionCommands.kind, "session.prompt"),
+              ),
+            );
+          return prompt;
+        },
+        { timeout: 10_000 },
+      )
+      .toMatchObject({ retiredAt: expect.any(Date), request: null });
+    expect(await readDecision()).toMatchObject({
+      pendingDelivery: false,
+      packageAnswerDelivery: "delivered",
+    });
   } finally {
     mediaFixtureDb = undefined;
   }

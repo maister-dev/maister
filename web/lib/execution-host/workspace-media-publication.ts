@@ -9,8 +9,7 @@ import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "
 
 import { bindMediaPublicationSeal } from "./media-publication-evidence";
 import {
-  passiveMediaProfile,
-  validatePassiveMedia,
+  retainedPassiveMediaType,
 } from "./media-representation";
 import {
   getRuntimeObjectForRun,
@@ -73,13 +72,11 @@ export async function settleWorkspaceMedia(
     signal,
   });
   const bytes = Buffer.from(content.bytes);
-  const profile = passiveMediaProfile(path, bytes);
-  if (profile) await validatePassiveMedia(bytes, profile);
+  let verifiedMediaType: string = await retainedPassiveMediaType(path, bytes);
   const recordingType = recordingMediaTypeForPath(path);
   const recordingRequired = sourceWitness.visualEvidence &&
     typeof sourceWitness.visualEvidence === "object" &&
     "role" in sourceWitness.visualEvidence && sourceWitness.visualEvidence.role === "recording";
-  let verifiedMediaType: string = profile ?? "application/octet-stream";
   if (recordingRequired && !recordingType)
     throw new MaisterError("CONFIG", "The named recording output requires WebM or MP4", {
       details: { reason: "invalid_media" },

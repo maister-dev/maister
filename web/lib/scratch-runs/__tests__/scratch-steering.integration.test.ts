@@ -23,7 +23,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import sharp from "sharp";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -549,6 +549,35 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       expect(retained.status, await retained.clone().text().then((body) => retained.ok ? "" : body)).toBe(200);
       expect(Buffer.from(await retained.arrayBuffer())).toEqual(png);
       expect((await open("?view=original")).headers.get("content-disposition")).toContain("attachment");
+
+      const peer = {
+        ...MOCK_SESSION_USER,
+        id: randomUUID(),
+        email: `scratch-capture-${randomUUID()}@example.test`,
+        role: "member" as const,
+      };
+      await db.insert(schema.users).values(peer);
+      await db.insert(schema.projectMembers).values({ projectId, userId: peer.id, role: "member" });
+      const { requireActiveSession } = await import("@/lib/authz");
+      const { updateScratchRunVisibility } = await import("@/lib/scratch-runs/visibility-service");
+      const readAsPeer = () => {
+        vi.mocked(requireActiveSession).mockResolvedValueOnce(peer);
+        return open();
+      };
+      const setVisibility = (visibility: "project" | "private") =>
+        updateScratchRunVisibility({ db, runId, viewerUserId: USER_ID, visibility });
+      try {
+        expect((await readAsPeer()).status).toBe(404);
+        await setVisibility("project");
+        const shared = await readAsPeer();
+        expect(shared.status).toBe(200);
+        expect(Buffer.from(await shared.arrayBuffer())).toEqual(png);
+        await setVisibility("private");
+        expect((await readAsPeer()).status).toBe(404);
+      } finally {
+        await db.delete(schema.users).where(eq(schema.users.id, peer.id));
+      }
+
       await db.delete(schema.projectMembers).where(and(eq(schema.projectMembers.projectId, projectId),
         eq(schema.projectMembers.userId, USER_ID)));
       expect((await open()).status).toBe(404);
@@ -621,6 +650,88 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       await done;
     }
   }, 120_000);
+
+  it("IT-MP-02 publishes a Scratch screenshot through its native turn grant", async () => {
+    const { productScratchFacade } = await import("@/lib/product-workspace/scratch-publication-capability");
+    const { scratchQuestionFacade } = await import("@/lib/scratch-runs/question-facade");
+    const { verifyToken } = await import("@/lib/tokens/verify");
+    const { GET: sources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
+    const { POST: publish } = await import("@/app/api/v1/ext/runs/[runId]/attachments/route");
+    const { GET: status } = await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
+    const { POST: openQuestion } = await import("@/app/api/v1/ext/scratch/human-asks/route");
+    const [member] = await db.insert(schema.projectMembers)
+      .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" }).onConflictDoNothing().returning();
+    if (member) onTestFinished(async () => {
+      await db.delete(schema.projectMembers).where(eq(schema.projectMembers.id, member.id));
+    });
+    const { runId, done } = await launchHeld("Capture the proposed checkout screen", { launchKey: randomUUID() });
+    try {
+      await runningTurn(runId);
+      const executionDb = db as unknown as Db;
+      const { client } = await createExecutionHosts({ db: executionDb }).executionFor(runId);
+      const hostId = client.assignment.executionHostId;
+      const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
+      onTestFinished(async () => {
+        await db.update(schema.executionHosts).set({ capabilities: host.capabilities })
+          .where(eq(schema.executionHosts.id, hostId));
+      });
+      await db.update(schema.executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
+        .where(eq(schema.executionHosts.id, hostId));
+      const facade = await productScratchFacade(executionDb, client);
+      const token = facade?.env?.MAISTER_PROJECT_TOKEN;
+      if (!token) throw new Error("The Scratch facade did not issue publication authority");
+      expect(facade.env?.MAISTER_RUN_ATTACHMENT_PUBLISH).toBe("1");
+      expect((await verifyToken(token, executionDb)).scopes).toContain("run_attachment:publish");
+
+      const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
+      if (!workspace.worktreePath) throw new Error("The Scratch fixture requires a shared worktree");
+      const png = await sharp({ create: { width: 12, height: 12, channels: 3, background: "#2563eb" } }).png().toBuffer();
+      const screenshot = join(workspace.worktreePath, "layout.png");
+      await writeFile(screenshot, png);
+      await git(workspace.worktreePath, "add", "--", "layout.png");
+      await writeFile(screenshot, await sharp(png).negate().png().toBuffer());
+      const origin = "http://localhost:3000";
+      const url = `${origin}/api/v1/ext/runs/${runId}/attachments`;
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+      const sourcesResponse = await sources(new Request(`${url}/sources`, { headers }), { params: Promise.resolve({ runId }) });
+      expect(sourcesResponse.status, await sourcesResponse.clone().text()).toBe(200);
+      const page = await sourcesResponse.json();
+      expect(page).toMatchObject({ workspaceId: workspace.id, sourceWitness: expect.stringMatching(/^[a-f0-9]{64}$/), indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      const intentKey = "scratch-layout";
+      const opened = await publish(new Request(url, {
+        method: "POST", headers, body: JSON.stringify({ intentKey, name: "layout.png", source: {
+          kind: "workspace_capture", workspaceId: workspace.id, path: "layout.png", side: "index", witness: page.indexWitness,
+        } }),
+      }), { params: Promise.resolve({ runId }) });
+      expect([201, 202], await opened.clone().text()).toContain(opened.status);
+      const accepted = await opened.json();
+      await expect.poll(async () => {
+        const response = await status(new Request(`${url}/intents/${intentKey}`, { headers }), { params: Promise.resolve({ runId, intentKey }) });
+        return { status: response.status, state: (await response.json()).state };
+      }).toEqual({ status: 200, state: "sealed" });
+      const [attachment] = await db.select().from(schema.mediaPublications).where(eq(schema.mediaPublications.id, accepted.intentId));
+      expect(attachment).toMatchObject({ state: "available", verifiedMediaType: "image/png", sha256: createHash("sha256").update(png).digest("hex") });
+      const questionFacade = await scratchQuestionFacade(executionDb, client, null);
+      const askToken = questionFacade?.env?.MAISTER_PROJECT_TOKEN;
+      if (!askToken) throw new Error("The Scratch facade did not issue question authority");
+      const ask = await openQuestion(new NextRequest(`${origin}/api/v1/ext/scratch/human-asks`, {
+        method: "POST", headers: { ...headers, Authorization: `Bearer ${askToken}` },
+        body: JSON.stringify({ requestKey: "scratch-review-layout", question: "Can we ship this layout?", schema: {
+          kind: "structured_ask", version: 2, sections: [{ title: "Review", questions: [{
+            id: "approve", label: "Approve", type: "boolean", required: true,
+            attachments: [{ kind: "run_attachment", attachmentId: accepted.intentId }],
+          }] }],
+        } }),
+      }));
+      expect(ask.status, await ask.clone().text()).toBe(202);
+      const { questionId } = await ask.json();
+      expect(await db.select({ publicationId: schema.hitlMediaUses.publicationId }).from(schema.hitlMediaUses)
+        .where(eq(schema.hitlMediaUses.requestId, questionId))).toEqual([{ publicationId: accepted.intentId }]);
+    } finally {
+      await releasePrompt(runId, 1);
+      await done;
+    }
+  }, 90_000);
 
   it("PW-09 accepts one element comment via the native scratch owner and links its successor to v1", async () => {
     const { publishViaProductMcp } =
@@ -1695,6 +1806,45 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     const image = await readFile(new URL("../../../app/apple-icon.png", import.meta.url));
     const sha256 = createHash("sha256").update(image).digest("hex");
     const request = { intentKey: "correction", expectedDraftVersion: 0, name: "correction.png", byteSize: image.length, sha256, declaredMediaType: "image/png" };
+    const notePath = { ...path, fieldId: "notes" };
+    const noteUrl = draftUrl.replace("/correction/", "/notes/");
+    const noteDraft = await reserve(new Request(noteUrl, {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ ...request, intentKey: "expiring-note" }),
+    }), { params: Promise.resolve(notePath) });
+    expect(noteDraft.status).toBe(201);
+    const { uploadId: expiredDraft } = await noteDraft.json();
+    const bodyStarted = Promise.withResolvers<void>();
+    const continueBody = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        bodyStarted.resolve();
+        await continueBody.promise;
+        controller.enqueue(new Uint8Array(image));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const uploadInput: RequestInit & { duplex: "half" } = {
+      method: "PUT", duplex: "half", body,
+      headers: { origin, "content-type": "application/octet-stream",
+        "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:` },
+    };
+    const expiring = upload(new Request(`${noteUrl}/${expiredDraft}/content`, uploadInput),
+      { params: Promise.resolve({ ...notePath, uploadId: expiredDraft }) });
+    try {
+      await Promise.race([bodyStarted.promise, expiring.then(() => { throw new Error("The body never opened"); })]);
+      await db.update(schema.hitlMediaUploads).set({ expiresAt: new Date(0) })
+        .where(eq(schema.hitlMediaUploads.id, expiredDraft));
+    } finally {
+      continueBody.resolve();
+    }
+    const expired = await expiring;
+    expect(expired.status, await expired.clone().text()).toBe(410);
+    expect(await expired.json()).toMatchObject({ details: { reason: "stage_expired" } });
+    const [cleared] = await db.select({ lease: schema.hitlMediaUploads.ingressUntil })
+      .from(schema.hitlMediaUploads).where(eq(schema.hitlMediaUploads.id, expiredDraft));
+    expect(cleared).toEqual({ lease: null });
+
     const reserveDraft = (body = request) => reserve(new Request(draftUrl, {
       method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
     }), { params: Promise.resolve(path) });
@@ -1728,6 +1878,9 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     const replacements = await (async () => {
       try {
         await delayedSeal.awaitReached();
+        const parallel = await put(image.subarray(0, image.length - 1), abandonedDraft);
+        expect(parallel.status).toBe(409);
+        expect(await parallel.json()).toMatchObject({ details: { reason: "upload_in_progress" } });
 
         return await Promise.all(["replace-a", "replace-b"].map((intentKey) => reserveDraft({ ...request, intentKey, expectedDraftVersion: 1 })));
       } finally {
@@ -1744,6 +1897,9 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     expect((await put(image, abandonedDraft)).status).toBe(409);
     expect((await put(Buffer.alloc(8 * 1024 * 1024 + 1), uploadId)).status).toBe(413);
     expect((await put(image.subarray(0, image.length - 1), uploadId)).status).toBe(409);
+    // A new request can recover the same reserved bytes after a Web process loses its lease.
+    await db.update(schema.hitlMediaUploads).set({ ingressUntil: new Date(0) })
+      .where(eq(schema.hitlMediaUploads.id, uploadId));
     const staged = await put(image, uploadId);
     expect([200, 202], await staged.clone().text()).toContain(staged.status);
     const readDraft = async () => (await restore(new Request(draftUrl), { params: Promise.resolve(path) })).json();

@@ -121,6 +121,8 @@
     "optionUnavailable": "A selected option is no longer available. Choose another option.",
     "retryDelivery": "Retry delivery",
     "pendingDelivery": "Your answer is saved. Delivery is still pending.",
+    "deliveryRefused": "Your answer is saved. File delivery could not be confirmed.",
+    "deliveryConfirmed": "File delivered",
     "form": "Structured Ask",
     "yes": "Yes",
     "no": "No",

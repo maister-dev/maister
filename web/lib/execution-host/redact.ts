@@ -64,6 +64,9 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     ...(payload.templateContext === undefined ? {} : {
       templateContext: pickScalars(asObject(payload.templateContext), ["objectId", "sha256"]),
     }),
+    ...(Array.isArray(payload.answerFiles) ? {
+      answerFiles: payload.answerFiles.map((file) => pickScalars(asObject(file), ["alias", "objectId", "sha256"])),
+    } : {}),
   }),
   "workspace.cancel": (payload) => pickScalars(payload, ["generation", "targetCommandId"]),
   "workspace.checkpoint": (payload) => pickScalars(payload, ["generation"]),

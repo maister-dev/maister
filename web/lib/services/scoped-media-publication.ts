@@ -3,7 +3,7 @@ import "server-only";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { ProductPublisher } from "@/lib/product-workspace/artifact-publication";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 
 import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
@@ -20,7 +20,8 @@ import { namedVisualEvidence } from "@/lib/media-review/visual-evidence";
 import { mediaIntentKey, scopedMediaPublicationInput } from "./workspace-media";
 import { readAddressedWorkspaceChangePreview } from "@/lib/execution-host/workspace-preparation";
 import { settleWorkspaceMedia } from "@/lib/execution-host/workspace-media-publication";
-import { captureAddressedWorkspaceMedia } from "@/lib/execution-host/workspace-review";
+import { captureRunWorkspaceMedia } from "@/lib/execution-host/workspace-review";
+import { readLocalWorktreeChangePreview } from "@/lib/worktree";
 
 type Declaration = z.infer<typeof scopedMediaPublicationInput>;
 const outputDeclaration = z.object({
@@ -82,6 +83,7 @@ async function readScopedIntent(
   tx: ExecutionDbTransaction,
   publisher: ProductPublisher,
   intentKey: string,
+  producerScope: string,
 ) {
   await publisher.recheck(tx);
   const [publication] = await tx
@@ -90,12 +92,55 @@ async function readScopedIntent(
     .where(
       and(
         eq(mediaPublications.runId, publisher.runId),
-        eq(mediaPublications.producerScope, `turn:${publisher.turnId}`),
+        eq(mediaPublications.producerScope, producerScope),
         eq(mediaPublications.intentKey, intentKey),
       ),
     );
 
   return publication ?? null;
+}
+
+async function selectPublisherWorkspace(db: Db, publisher: ProductPublisher, workspaceId?: string) {
+  const candidates = await db.select().from(workspaces).where(and(
+    eq(workspaces.runId, publisher.runId),
+    or(eq(workspaces.ownershipKind, "legacy_path"), eq(workspaces.preparationAssignmentId, publisher.assignmentId)),
+    isNull(workspaces.removedAt),
+    workspaceId ? eq(workspaces.id, workspaceId) : undefined,
+  ));
+  const workspace = candidates.length === 1 ? candidates[0] : undefined;
+  if (!workspace?.baseCommit) unavailable();
+
+  return { ...workspace, baseCommit: workspace.baseCommit };
+}
+
+export async function readScopedRunMediaSources(db: Db, publisher: ProductPublisher, signal: AbortSignal) {
+  const workspace = await db.transaction(async (tx) => {
+    await publisher.recheck(tx);
+
+    return selectPublisherWorkspace(tx, publisher);
+  });
+  signal.throwIfAborted();
+  const selection = { mode: "changes", includeIndexWitness: true, limit: 1 } as const;
+  const page = workspace.ownershipKind === "host_owned"
+    ? await readAddressedWorkspaceChangePreview(db, workspace, { ...selection, base: workspace.baseCommit })
+    : await readLocalWorktreeChangePreview({
+        workspaceId: workspace.id, worktreePath: workspace.worktreePath ?? "",
+        parentRepoPath: workspace.parentRepoPath ?? "", base: workspace.baseCommit,
+        signal, selection,
+      });
+  signal.throwIfAborted();
+  await db.transaction(async (tx) => {
+    await publisher.recheck(tx);
+    const current = await selectPublisherWorkspace(tx, publisher, workspace.id);
+    if (current.workspaceGeneration !== workspace.workspaceGeneration || current.baseCommit !== workspace.baseCommit ||
+        current.worktreePath !== workspace.worktreePath || current.parentRepoPath !== workspace.parentRepoPath)
+      throw new MaisterError("CONFLICT", "Publication source changed", { details: { reason: "stale_witness" } });
+  });
+
+  if (!("items" in page) || !page.indexWitness)
+    throw new MaisterError("ACP_PROTOCOL", "The workspace owner did not provide its staged-content witness");
+
+  return { workspaceId: workspace.id, sourceWitness: page.sourceWitness, indexWitness: page.indexWitness };
 }
 
 export async function readScopedRunMedia(
@@ -106,7 +151,7 @@ export async function readScopedRunMedia(
 ) {
   if (!mediaIntentKey.safeParse(intentKey).success) unavailable();
   const publication = await db.transaction((tx) =>
-    readScopedIntent(tx, publisher, intentKey),
+    readScopedIntent(tx, publisher, intentKey, `turn:${publisher.turnId}`),
   );
   if (!publication) unavailable();
 
@@ -124,10 +169,31 @@ export async function publishScopedRunMedia(
   declaration: Declaration,
   signal: AbortSignal,
 ) {
-  const { runId, turnId } = publisher;
+  return publishBoundRunMedia(db, publisher, declaration, `turn:${publisher.turnId}`, signal);
+}
+
+export async function publishFinalFlowVisualOutput(
+  db: Db,
+  publisher: ProductPublisher,
+  output: { id: string; fileName: string },
+  signal: AbortSignal,
+) {
+  return publishBoundRunMedia(db, publisher, {
+    intentKey: output.id, name: output.fileName, source: { kind: "named_output", name: output.id },
+  }, `flow-visual-output:${publisher.turnId}`, signal);
+}
+
+async function publishBoundRunMedia(
+  db: Db,
+  publisher: ProductPublisher,
+  declaration: Declaration,
+  producerScope: string,
+  signal: AbortSignal,
+) {
+  const { turnId } = publisher;
   const { source, intentKey, name: displayName } = declaration;
   const previous = await db.transaction((tx) =>
-    readScopedIntent(tx, publisher, intentKey),
+    readScopedIntent(tx, publisher, intentKey, producerScope),
   );
   if (previous) {
     const bound = previous.sourceWitness;
@@ -157,23 +223,9 @@ export async function publishScopedRunMedia(
     if (settled.state === "available")
       return { publication: settled, replayed: true };
   }
-  const candidates = await db
-    .select()
-    .from(workspaces)
-    .where(
-      and(
-        eq(workspaces.runId, runId),
-        source.kind === "workspace_capture"
-          ? eq(workspaces.id, source.workspaceId)
-          : undefined,
-      ),
-    );
-  const retained = candidates.filter(
-    ({ removedAt, preparationAssignmentId }) =>
-      !removedAt && preparationAssignmentId === publisher.assignmentId,
-  );
-  const workspace = retained.length === 1 ? retained[0] : undefined;
-  if (!workspace?.baseCommit) unavailable();
+  const workspace = await selectPublisherWorkspace(db, publisher,
+    source.kind === "workspace_capture" ? source.workspaceId : undefined);
+  if (source.kind === "named_output" && workspace.ownershipKind !== "host_owned") unavailable();
   const named = source.kind === "named_output"
     ? await db.transaction(async (tx) => {
           await publisher.recheck(tx);
@@ -195,15 +247,16 @@ export async function publishScopedRunMedia(
               limit: 1,
             })
           ).sourceWitness;
-  const { publication, seal, replayed } = await captureAddressedWorkspaceMedia({
+  const { publication, seal, replayed } = await captureRunWorkspaceMedia({
     db,
     workspace,
     signal,
     authorize: publisher.recheck,
-    producerScope: `turn:${turnId}`,
+    producerScope,
     selection: { path, side, witness, intentKey, displayName },
     ...(source.kind === "named_output"
       ? { producer: { attemptId: turnId, outputName: source.name,
+          ...(!previous || previous.sourceWitness.declaredOutput === true ? { declaredOutput: true as const } : {}),
           ...(named?.visualEvidence && { visualEvidence: named.visualEvidence }),
         } }
       : {}),

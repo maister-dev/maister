@@ -29883,7 +29883,7 @@ paths:
           maxLength: 256
     put:
       summary: Seal a field upload
-      description: Verify the current reservation, declared length, digest and field media type before sealing. Implemented for browser project Scratch under ADR-237.
+      description: Verify the current reservation, declared length, digest and field media type before sealing. A competing transfer for the same stage receives 409 with reason upload_in_progress. Implemented for browser project Scratch under ADR-237.
       requestBody:
         required: true
         content:
@@ -30147,6 +30147,7 @@ paths:
     put:
       operationId: librarianQuestionUploadBytes
       summary: Transfer the exact reserved bytes
+      description: A competing transfer for the same stage receives 409 with reason upload_in_progress.
       parameters:
       - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
       requestBody:
@@ -30167,6 +30168,7 @@ paths:
         "410": { description: The stage expired. }
         "413": { description: Size limit or current draft quota exceeded. }
         "422": { description: File content failed media validation. }
+        "503": { description: The upload body timed out or storage is temporarily unavailable. }
   /api/space-discussions/{discussionId}/messages/{messageId}/question/fields/{fieldId}/uploads:
     parameters:
       - { name: discussionId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -30249,6 +30251,7 @@ paths:
     put:
       operationId: spaceQuestionUploadBytes
       summary: Transfer the exact reserved bytes
+      description: A competing transfer for the same stage receives 409 with reason upload_in_progress.
       parameters:
       - { name: Content-Digest, in: header, required: true, schema: { type: string, minLength: 1 } }
       requestBody:
@@ -30269,6 +30272,7 @@ paths:
         "410": { description: The stage expired. }
         "413": { description: Size limit or current draft quota exceeded. }
         "422": { description: File content failed media validation. }
+        "503": { description: The upload body timed out or storage is temporarily unavailable. }
   /api/librarian/cards/{cardId}/context:
     parameters:
       - { name: cardId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -43013,6 +43017,10 @@ components:
             - { $ref: "#/components/schemas/StructuredAskMedia" }
         closed: { type: boolean }
         pendingDelivery: { type: boolean }
+        packageAnswerDelivery:
+          type: string
+          enum: [pending, delivered, refused]
+          description: Delivery of the visible package file answer according to the declared downstream consumer receipt.
         canRetryDelivery: { type: boolean }
         answer:
           type: object

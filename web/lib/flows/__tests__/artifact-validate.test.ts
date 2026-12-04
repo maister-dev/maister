@@ -758,7 +758,7 @@ it("CT-MQ-01 validates media form packages at the media engine floor", () => {
       },
     ],
   };
-  const content = (floor: string, form: unknown) => [
+  const content = (floor: string, form: unknown, field: string | null = "correction") => [
     file(
       "flows/review/flow.yaml",
       [
@@ -767,6 +767,12 @@ it("CT-MQ-01 validates media form packages at the media engine floor", () => {
         "  - id: confirm",
         "    type: form",
         "    settings: { form_schema: ./schemas/ask.json }",
+        "    transitions: { success: consume }",
+        "  - id: consume",
+        "    type: ai_coding",
+        "    action: { prompt: Review the supplied file }",
+        ...(field === null ? [] : [`    input: { form_answers: [{ form: confirm, field: ${field}, as: LAYOUT }] }`]),
+        "    transitions: { success: done }",
       ].join("\n"),
     ),
     file("schemas/ask.json", JSON.stringify(form)),
@@ -775,6 +781,11 @@ it("CT-MQ-01 validates media form packages at the media engine floor", () => {
   expect(
     validatePackageArtifactContent(content("3.17.0", declaration)),
   ).toEqual([]);
+  for (const [field, problem] of [[null, /missing.*correction/i], ["accept", /non-file.*accept/i]] as const) {
+    expect(validatePackageArtifactContent(content("3.17.0", declaration, field))).toContainEqual(
+      expect.objectContaining({ code: "form_schema_invalid", severity: "block", message: expect.stringMatching(problem) }),
+    );
+  }
   expect(
     validatePackageArtifactContent(content("3.16.0", declaration)),
   ).toContainEqual(

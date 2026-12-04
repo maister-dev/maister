@@ -12,7 +12,7 @@ import {
 } from "../../../runtime/object-integrity";
 import { isDelimitedMediaType, passiveMediaTypeForPath } from "../../../runtime/passive-media-profile";
 
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { ARTIFACT_PREVIEW_MAX_BYTES } from "@/lib/http/artifact-preview";
 import { renderPdfPage } from "@/lib/media-review/pdf-page";
 import { parseStaticPreview } from "@/lib/product-workspace/static-preview";
@@ -204,6 +204,23 @@ export function passiveMediaProfile(
   bytes: Buffer,
 ): PassiveMediaType | null {
   return passiveMediaTypeForPath(name) ?? rasterType(bytes);
+}
+
+/** Preserve generic originals even when they cannot produce a bounded preview. */
+export async function retainedPassiveMediaType(
+  name: string,
+  bytes: Buffer,
+): Promise<PassiveMediaType | "application/octet-stream"> {
+  const profile = passiveMediaProfile(name, bytes);
+  if (!profile) return "application/octet-stream";
+  try {
+    await validatePassiveMedia(bytes, profile);
+    return profile;
+  } catch (error) {
+    if (!isMaisterError(error) || error.details?.reason !== "invalid_media")
+      throw error;
+    return "application/octet-stream";
+  }
 }
 
 export function mediaPreviewResponse(

@@ -6,6 +6,8 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
+import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../../../../../runtime/workspace-change-preview";
+
 import { httpStatusForAuthz, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
@@ -147,18 +149,22 @@ export async function GET(
     if (content.contentRange)
       headers.set("content-range", content.contentRange);
 
+    const recheckRepositoryAccess =
+      loaded.projectId &&
+      (loaded.runKind === "scratch" || loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME);
     const body = await protectRunKnowledgeStream(
       db,
       { kind: "user", userId: sessionUser.id },
       runId,
       content.body,
-      loaded.projectId && loaded.runKind === "scratch"
+      recheckRepositoryAccess
         ? async () => {
             await authorizeProjectScratchRun(
               db,
               runId,
               sessionUser.id,
               "readRepoFiles",
+              { allowMissingScratchRowForNonScratch: true },
             );
           }
         : undefined,

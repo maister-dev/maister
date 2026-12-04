@@ -841,8 +841,15 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     await expect(
       submit(owner, { ...submission, additionalNote: "Inconsistent retry" }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
-    const completed = await dispatchSpaceDiscussionTurn(database.db, answer1.turn!.turnId, { hosts });
-    expect(completed).toMatchObject({ status: "completed", turnId: answer1.turn!.turnId });
+    await actOnSpaceDiscussionTurn(database.db, owner, discussionId, continuation.id, "cancel-space-media", {
+      action: "cancel", expectedAttemptId: continuation.id, expectedStatus: "queued",
+    });
+    const retry = await actOnSpaceDiscussionTurn(database.db, owner, discussionId, continuation.id, "retry-space-media", {
+      action: "retry", expectedAttemptId: continuation.id, expectedStatus: "cancelled",
+    }, { dispatch: () => {} });
+    expect(retry).toMatchObject({ attemptSeq: 2, retriedFromTurnId: continuation.id });
+    const completed = await dispatchSpaceDiscussionTurn(database.db, retry.turnId, { hosts });
+    expect(completed).toMatchObject({ status: "completed", turnId: retry.turnId });
     expect(completed!.runId).not.toBe(draftOwner.runId);
     const payload = fake.callsOf("startPrompt").at(-1)?.envelope?.payload as {
       contentBlocks: Array<{ type: string; objectId: string }>;

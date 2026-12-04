@@ -1702,6 +1702,13 @@ describe("Agent owned prompts through the production launcher", () => {
       const { readRuntimeObjectContent } = await import("@/lib/execution-host/runtime-objects");
       const file = await readRuntimeObjectContent({ db, runId, objectId: resources[0].objectId });
       expect(Buffer.from(file.content.bytes)).toEqual(sample);
+      const { readProjectRunHumanDecisions } = await import("@/lib/runs/human-decisions");
+      const decisions = await readProjectRunHumanDecisions(db, "agent-permission-user", {
+        runId, projectId: initial.projectId!,
+      });
+      expect(decisions.items.find(({ id }) => id === followup.hitlRequestId)).toMatchObject({
+        kind: "structured_ask", response: { answers: { batch: "small", sample: { attachmentId: sealed.attachmentId } } },
+      });
       expect(
         (
           await db.select().from(runResults).where(eq(runResults.runId, runId))

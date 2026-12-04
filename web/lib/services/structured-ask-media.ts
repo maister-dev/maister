@@ -214,6 +214,29 @@ export async function bindFormAuthorMedia(
           .limit(1);
         if (attempt?.status !== "Succeeded") throw unavailableAuthorMedia();
 
+        const artifacts = await db
+          .select({
+            locator: artifactInstances.locator,
+            validity: artifactInstances.validity,
+            hash: artifactInstances.hash,
+            sizeBytes: artifactInstances.sizeBytes,
+          })
+          .from(artifactInstances)
+          .where(
+            and(
+              eq(artifactInstances.runId, runId),
+              eq(artifactInstances.nodeAttemptId, attempt.id),
+              eq(artifactInstances.artifactDefId, binding.output),
+            ),
+          )
+          .limit(2);
+        const [artifact] = artifacts;
+        if (artifacts.length > 1 || (artifact && artifact.validity !== "current"))
+          throw unavailableAuthorMedia();
+        const locator = artifact?.locator;
+        if (locator?.kind === "execution-object" && (!artifact?.hash || artifact.sizeBytes === null))
+          throw unavailableAuthorMedia();
+
         const candidates = await db
           .select({ id: mediaPublications.id })
           .from(mediaPublications)
@@ -224,6 +247,13 @@ export async function bindFormAuthorMedia(
               eq(mediaPublications.state, "available"),
               sql`${mediaPublications.sourceWitness}->>'attemptId' = ${attempt.id}`,
               sql`${mediaPublications.sourceWitness}->>'outputName' = ${binding.output}`,
+              locator?.kind === "execution-object" && artifact?.hash && artifact.sizeBytes !== null
+                ? and(
+                    eq(mediaPublications.objectId, locator.objectId),
+                    eq(mediaPublications.sha256, artifact.hash),
+                    eq(mediaPublications.sizeBytes, BigInt(artifact.sizeBytes)),
+                  )
+                : undefined,
             ),
           )
           .limit(2);

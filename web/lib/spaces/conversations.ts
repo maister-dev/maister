@@ -2647,11 +2647,24 @@ export async function spaceQuestionFilesForTurn(
   const question = await lockSpaceAsk(tx, actor, discussion, turn.message.askResponseToId);
   if (question.schema.version !== 2) return [];
   if (!question.origin.runId || question.source.structuredAskAnswer?.userId !== actor.id ||
-      turn.turn.attemptSeq !== 1 ||
       question.selectedProjectIds.some((id) => !authorizedProjectIds.includes(id) ||
         !turn.turn.selectedProjectIds.includes(id)) ||
       question.selectedProjectIds.length !== turn.turn.selectedProjectIds.length)
     throw discussionNotFound();
+  if (turn.turn.attemptSeq > 1) {
+    const [previous] = turn.turn.retriedFromTurnId ? await tx.select({ id: spaceDiscussionTurns.id })
+      .from(spaceDiscussionTurns).where(and(
+        eq(spaceDiscussionTurns.id, turn.turn.retriedFromTurnId),
+        eq(spaceDiscussionTurns.discussionId, discussionId),
+        eq(spaceDiscussionTurns.triggerMessageId, turn.message.id),
+        eq(spaceDiscussionTurns.requestedByUserId, actor.id),
+        eq(spaceDiscussionTurns.scopeGeneration, turn.turn.scopeGeneration),
+        eq(spaceDiscussionTurns.contextEpoch, turn.turn.contextEpoch),
+        lt(spaceDiscussionTurns.attemptSeq, turn.turn.attemptSeq),
+        inArray(spaceDiscussionTurns.status, ["cancelled", "failed", "timed_out", "stale_scope"]),
+      )).for("share") : [];
+    if (!previous) throw discussionNotFound();
+  }
   return [{ runId: question.origin.runId, requestId: question.source.id, userId: actor.id }];
 }
 

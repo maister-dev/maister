@@ -816,7 +816,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   run_changes: {
     description:
-      "List authorized changed paths and obtain the source witness for run_changed_file. Requires exact personal runs:changes:read.",
+      "List authorized changed paths and obtain the source witness for run_changed_file. Request includeIndexWitness for staged content. Requires exact personal runs:changes:read.",
     inputSchema: {
       type: "object",
       properties: {
@@ -825,6 +825,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         sourceWitness: { type: "string", pattern: "^[a-f0-9]{64}$" },
         cursor: { type: "string", minLength: 1, maxLength: 2048 },
         limit: { type: "integer", minimum: 1, maximum: 50 },
+        includeIndexWitness: { type: "boolean" },
       },
       required: ["runId"],
       additionalProperties: false,
@@ -1157,7 +1158,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   run_attachment_publish: {
-    description: "Publish a file declared by the current Run node or capture an exact Git side. Reuse the intent key after an uncertain response. Use the sealed attachmentId in Structured Ask.",
+    description: "Publish a declared Flow output from the current node or capture a file from the current Run workspace. Use run_attachment_sources for Git witnesses and run_attachment_status for the seal. Reuse the intent key after an uncertain response. Use the sealed attachmentId in Structured Ask.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["runId", "intentKey", "name", "source"],
       properties: {
@@ -1171,6 +1172,23 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
             path: { type: "string", minLength: 1, maxLength: 4096 }, side: { enum: ["base", "index", "worktree"] },
           } },
         ] },
+      },
+    },
+  },
+  run_attachment_sources: {
+    description: "Read the current publisher-owned workspace witnesses. Use sourceWitness for base and worktree bytes, and indexWitness for staged bytes.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["runId"],
+      properties: { runId: { type: "string", minLength: 1, maxLength: 192 } },
+    },
+  },
+  run_attachment_status: {
+    description: "Read the pending or sealed attachment receipt for this turn's publication intent.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["runId", "intentKey"],
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 192 },
+        intentKey: { type: "string", minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
       },
     },
   },
@@ -2659,6 +2677,8 @@ function resolveRouting(
       ]) {
         if (args[key] !== undefined) params.set(key, String(args[key]));
       }
+      if (name === "run_changes" && args.includeIndexWitness !== undefined)
+        params.set("includeIndexWitness", String(args.includeIndexWitness));
       const pathname = "/api/v1/ext/runs/" + runId + "/" + resource;
 
       return {
@@ -2767,6 +2787,10 @@ function resolveRouting(
 
       return { method: "POST", path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/attachments`, body: input };
     }
+    case "run_attachment_sources":
+      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/sources` };
+    case "run_attachment_status":
+      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/intents/${encodeURIComponent(String(args.intentKey))}` };
     case "run_collect": {
       const { childRunId, all } = args as {
         childRunId?: string;
@@ -3257,9 +3281,11 @@ export function toolNamesForToolset(
   askHumanOrigin?: string,
   mediaPublisher?: string,
 ): string[] {
-  const names = Object.keys(TOOL_SPECS).filter(
-    (name) => (toolset === "space-librarian" || !isSpaceRepositoryTool(name)) && name !== "run_attachment_publish",
-  );
+  const publicationTools = new Set(["run_attachment_publish", "run_attachment_sources", "run_attachment_status"]);
+  const mediaEnabled = mediaPublisher === "1" && (toolset === "product-flow" || toolset === "product-artifact");
+  const names = Object.keys(TOOL_SPECS).filter((name) =>
+    (toolset === "space-librarian" || !isSpaceRepositoryTool(name)) &&
+    (mediaEnabled || !publicationTools.has(name)));
 
   if (!isToolsetName(toolset)) {
     const personal = new Set<string>(PERSONAL_KNOWLEDGE_TOOLS);
@@ -3268,8 +3294,6 @@ export function toolNamesForToolset(
       (name) => !personal.has(name) && name !== "product_artifact_publish",
     );
   }
-  if (mediaPublisher === "1" && (toolset === "product-flow" || toolset === "product-artifact")) names.push("run_attachment_publish");
-
   const selection =
     toolset === "installation"
       ? installationToolNames(scopes)
@@ -3282,7 +3306,8 @@ export function toolNamesForToolset(
   }
 
   const allowed = new Set<string>(selection);
-  if (toolset === "product-artifact" && mediaPublisher === "1") allowed.add("run_attachment_publish");
+  if (toolset === "product-artifact" && mediaEnabled)
+    for (const name of publicationTools) allowed.add(name);
 
   if (toolset === "vault" && askHumanOrigin === "flow-node")
     allowed.add("ask_human");

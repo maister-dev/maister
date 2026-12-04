@@ -22,6 +22,8 @@ const draftSchema = z.strictObject({
     "expired",
   ]),
   attachmentId: z.string().optional(),
+  statusPath: z.string().optional(),
+  contentPath: z.string().optional(),
 });
 type Draft = z.infer<typeof draftSchema>;
 type FileAnswer = { attachmentId: string };
@@ -108,13 +110,13 @@ export function StructuredAskUploadField({
   const actionRevision = useRef(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [selection, setSelection] = useState<{ uploadId: string; name: string } | null>(null);
+  const [selection, setSelection] = useState<{ uploadId: string; file: File } | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState(false);
   const applyDraft = useEffectEvent((next: Draft) => {
-    choose(next);
-    onPending(hasUnresolvedStage(next));
+    const pending = reconcile(next);
+    setError(pending && next.state !== "reserved" && next.state !== "uploading");
   });
   const markPending = useEffectEvent(() => onPending(true));
 
@@ -149,7 +151,6 @@ export function StructuredAskUploadField({
       .then(requireDraft)
       .then((next) => {
         if (isCurrent() && next.state !== "uploading") {
-          setError(false);
           applyDraft(next);
         }
       })
@@ -167,6 +168,20 @@ export function StructuredAskUploadField({
         ? { attachmentId: next.attachmentId }
         : undefined,
     );
+  }
+
+  function reconcile(next: Draft): boolean {
+    const unmatched = file !== null &&
+      (selection?.file !== file || selection.uploadId !== next.uploadId);
+    if (unmatched) {
+      setDraft(next);
+      onAnswer(undefined);
+    } else {
+      choose(next);
+    }
+    const pending = unmatched || hasUnresolvedStage(next);
+    onPending(pending);
+    return pending;
   }
 
   async function refresh(draftUrl = url): Promise<Draft> {
@@ -188,7 +203,7 @@ export function StructuredAskUploadField({
       if (candidate.size > 8 * 1024 * 1024)
         throw new Error("Upload exceeds the file limit");
       const current = await refresh();
-      if (retry.current?.file !== candidate)
+      if (retry.current?.file !== candidate || current.state === "expired")
         retry.current = {
           file: candidate,
           key: crypto.randomUUID(),
@@ -215,7 +230,11 @@ export function StructuredAskUploadField({
         }),
       );
       if (!reserved.uploadId) throw new Error("Upload reservation is missing");
-      setSelection({ uploadId: reserved.uploadId, name: candidate.name });
+      if (reserved.state === "expired") {
+        retry.current = null;
+        throw new Error("Upload reservation expired");
+      }
+      setSelection({ uploadId: reserved.uploadId, file: candidate });
       choose(reserved);
       const ready = await transferFile(
         `${url}/${encodeURIComponent(reserved.uploadId)}/content`,
@@ -226,7 +245,11 @@ export function StructuredAskUploadField({
       choose(ready);
       onPending(hasUnresolvedStage(ready));
     } catch (failure) {
-      if (failure instanceof DraftRequestError && failure.reason === "stale_draft") retry.current = null;
+      if (
+        failure instanceof DraftRequestError &&
+        (failure.reason === "stale_draft" || failure.reason === "stage_expired")
+      )
+        retry.current = null;
       setError(true);
     } finally {
       setBusy(false);
@@ -274,10 +297,8 @@ export function StructuredAskUploadField({
     setBusy(true);
     onPending(true);
     try {
-      const current = await refresh(`${url}?settle=1`);
-      const unresolved = hasUnresolvedStage(current) || (!current.uploadId && file !== null && error);
-      setError(unresolved);
-      onPending(unresolved);
+      const current = await requireDraft(await fetch(`${url}?settle=1`, { cache: "no-store" }));
+      setError(reconcile(current));
     } catch {
       setError(true);
     } finally {
@@ -384,7 +405,7 @@ export function StructuredAskUploadField({
       ) : null}
       {draft?.state === "sealed" ? (
         <span role="status" className="break-all text-sm text-ink-2">
-          {selection && selection.uploadId === draft.uploadId && selection.name ? selection.name : t("fileReady")}
+          {selection?.uploadId === draft.uploadId && selection.file.name ? selection.file.name : t("fileReady")}
         </span>
       ) : null}
       {error ? (

@@ -10,7 +10,8 @@ import type {
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, gt, inArray, ne, notExists, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
@@ -50,6 +51,7 @@ import {
 } from "@/lib/execution-host/media-publication-evidence";
 import {
   passiveMediaProfile,
+  retainedPassiveMediaType,
   validatePassiveMedia,
 } from "@/lib/execution-host/media-representation";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
@@ -72,6 +74,9 @@ const draftLifetimeMs = 86_400_000;
 const principalLimit = 32 * 1024 * 1024;
 const projectLimit = 256 * 1024 * 1024;
 const liveUploadStates = ["reserved", "uploading", "sealed"] as const;
+const ingressLeaseMs = 300_000;
+const bodyDeadlineMs = 30_000;
+const log = pino({ name: "structured-ask-uploads", level: process.env.LOG_LEVEL ?? "info" });
 
 export const questionUploadDraftInput = z.strictObject({
   intentKey: z
@@ -124,6 +129,12 @@ function draftConflict(
 ): never {
   throw new MaisterError("CONFLICT", "The upload draft has changed", {
     details: { reason },
+  });
+}
+
+function expiredUploadDraft(): never {
+  throw new MaisterError("PRECONDITION", "Upload draft expired", {
+    details: { reason: "stage_expired" },
   });
 }
 
@@ -440,6 +451,7 @@ async function assertStageQuota(
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-user:" + owner.userId}, 631570))`,
   );
+  const receiving = gt(hitlMediaUploads.ingressUntil, sql`clock_timestamp()`);
   const [totals] = await tx
     .select({
       user: sql<number>`coalesce(sum(${hitlMediaUploads.sizeBytes}) filter (where ${hitlMediaUploads.responderId}=${owner.userId}), 0)`.mapWith(
@@ -454,9 +466,14 @@ async function assertStageQuota(
     .innerJoin(runs, eq(runs.id, hitlMediaUploads.runId))
     .where(
       and(
-        inArray(hitlMediaUploads.state, liveUploadStates),
-        gt(hitlMediaUploads.expiresAt, sql`now()`),
-        replaced ? ne(hitlMediaUploads.id, replaced) : undefined,
+        or(
+          receiving,
+          and(
+            inArray(hitlMediaUploads.state, liveUploadStates),
+            gt(hitlMediaUploads.expiresAt, sql`now()`),
+            replaced ? ne(hitlMediaUploads.id, replaced) : undefined,
+          ),
+        ),
         sql`(${runs.projectId}=${projectId} OR ${hitlMediaUploads.responderId}=${owner.userId})`,
       ),
     );
@@ -714,15 +731,25 @@ async function readReservedUpload(
     );
   if (parseObjectDigest(request.headers.get("content-digest")) !== sha256)
     uploadIntegrityConflict();
+  const deadline = AbortSignal.timeout(bodyDeadlineMs);
+  const signal = AbortSignal.any([request.signal, deadline]);
+  signal.throwIfAborted();
   const reader = request.body.getReader();
+  const abort = () => {
+    void reader.cancel(signal.reason).catch(() => {
+      log.debug({ reason: "cancel_failed" }, "upload-body-cancel-failed");
+    });
+  };
+  signal.addEventListener("abort", abort, { once: true });
   const chunks: Uint8Array[] = [];
   const digest = createHash("sha256");
   let read = 0;
   let complete = false;
   try {
     for (;;) {
-      request.signal.throwIfAborted();
+      signal.throwIfAborted();
       const next = await reader.read();
+      signal.throwIfAborted();
       if (next.done) {
         complete = true;
         break;
@@ -738,7 +765,14 @@ async function readReservedUpload(
       digest.update(next.value);
       chunks.push(next.value);
     }
+  } catch (error) {
+    if (error === deadline.reason)
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The upload body did not arrive before its deadline", {
+        cause: error, details: { reason: "upload_timeout" },
+      });
+    throw error;
   } finally {
+    signal.removeEventListener("abort", abort);
     try {
       if (!complete) await reader.cancel();
     } finally {
@@ -770,15 +804,11 @@ export async function uploadStructuredAskMedia(
       .from(hitlMediaUploads)
       .where(and(ownedStage(owner), eq(hitlMediaUploads.id, uploadId)));
     if (!stage || !draft) unavailable();
-    if (
-      draft.uploadId !== stage.id ||
-      !liveUploadStates.some((state) => state === stage.state)
-    )
+    if (draft.uploadId !== stage.id) draftConflict("stale_draft");
+    if (stage.state === "expired" || stage.expiresAt.getTime() <= Date.now())
+      expiredUploadDraft();
+    if (!liveUploadStates.some((state) => state === stage.state))
       draftConflict("stale_draft");
-    if (stage.expiresAt.getTime() <= Date.now())
-      throw new MaisterError("PRECONDITION", "Upload draft expired", {
-        details: { reason: "stage_expired" },
-      });
     const [publication] = await tx
       .select()
       .from(mediaPublications)
@@ -794,55 +824,98 @@ export async function uploadStructuredAskMedia(
       publication.sourceWitness.assignmentEpoch !== assignment.epoch
     )
       unavailable();
-    if (stage.state === "reserved")
-      await tx
-        .update(hitlMediaUploads)
-        .set({ state: "uploading" })
-        .where(eq(hitlMediaUploads.id, uploadId));
+    const [lease] = await tx.update(hitlMediaUploads).set({
+      state: stage.state === "reserved" ? "uploading" : stage.state,
+      ingressUntil: sql`date_trunc('milliseconds', clock_timestamp()) + ${ingressLeaseMs} * interval '1 millisecond'`,
+    }).where(and(
+      eq(hitlMediaUploads.id, uploadId),
+      eq(hitlMediaUploads.state, stage.state),
+      gt(hitlMediaUploads.expiresAt, sql`clock_timestamp()`),
+      or(isNull(hitlMediaUploads.ingressUntil), lte(hitlMediaUploads.ingressUntil, sql`clock_timestamp()`)),
+    )).returning({ until: hitlMediaUploads.ingressUntil });
+    if (!lease?.until) {
+      const [current] = await tx.select({
+        state: hitlMediaUploads.state,
+        expired: sql<boolean>`${hitlMediaUploads.expiresAt} <= clock_timestamp()`,
+      }).from(hitlMediaUploads).where(eq(hitlMediaUploads.id, uploadId));
+      if (!current) unavailable();
+      if (current.state === "expired" || current.expired) expiredUploadDraft();
+      if (stage.state !== current.state) draftConflict("stale_draft");
+      log.debug({ runId: owner.runId, uploadId }, "upload-ingress-busy");
+      throw new MaisterError("CONFLICT", "This upload is already in progress", {
+        details: { reason: "upload_in_progress" },
+      });
+    }
 
-    return { assignment, stage, publication, field: account.field };
+    return { assignment, stage, publication, field: account.field, until: lease.until };
   });
-  const { assignment, stage, publication, field } = admitted;
-  const bytes = await readReservedUpload(request, stage);
-  const { name, declaredMediaType } = publication.sourceWitness;
+  const { assignment, stage, publication, field, until } = admitted;
+  let failure: unknown;
+  try {
+    const bytes = await readReservedUpload(request, stage);
+    const mimeType = await verifiedUploadType(publication.sourceWitness, field.type, bytes);
+    const current = await readStructuredAskUpload(db, owner);
+    if (current.uploadId !== uploadId) draftConflict("stale_draft");
+    if (current.state === "expired") expiredUploadDraft();
+    if (!liveUploadStates.some((state) => state === current.state))
+      draftConflict("stale_draft");
+    if (current.state !== "sealed") {
+      const client = await hosts.forAssignment(assignment);
+      await publishRuntimeObject({
+        client,
+        objectId: publication.reservedObjectId,
+        kind: "attachment",
+        logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+        mimeType,
+        retentionClass: "run",
+        bytes,
+      });
+    }
+    let settled = await readStructuredAskUpload(db, owner);
+    if (settled.uploadId === uploadId && settled.state === "uploading") {
+      await runEventWakeBus.wait(owner.runId, 2_500, request.signal);
+      settled = await readStructuredAskUpload(db, owner);
+    }
+    if (settled.uploadId !== uploadId) draftConflict("stale_draft");
+    if (settled.state === "expired") expiredUploadDraft();
+
+    return settled;
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try {
+      await db.update(hitlMediaUploads).set({ ingressUntil: null }).where(and(
+        eq(hitlMediaUploads.id, uploadId),
+        eq(hitlMediaUploads.ingressUntil, until),
+      ));
+    } catch (error) {
+      log.warn({ runId: owner.runId, uploadId, reason: "ingress_release_failed" }, "upload-lease-release-deferred");
+      if (!failure) throw error;
+    }
+  }
+}
+
+async function verifiedUploadType(
+  witness: Record<string, unknown>,
+  fieldType: "file" | "image",
+  bytes: Buffer,
+): Promise<string> {
+  const { name, declaredMediaType } = witness;
   if (typeof name !== "string" || typeof declaredMediaType !== "string")
     unavailable();
+  if (fieldType === "file") return retainedPassiveMediaType(name, bytes);
+
   const profile = passiveMediaProfile(name, bytes);
   if (
-    field.type === "image" &&
-    ((profile !== "image/png" && profile !== "image/jpeg") ||
-      declaredMediaType !== profile)
+    (profile !== "image/png" && profile !== "image/jpeg") ||
+    declaredMediaType !== profile
   )
     throw new MaisterError("PRECONDITION", "Image upload is invalid", {
       details: { reason: "invalid_media" },
     });
-  if (profile) await validatePassiveMedia(bytes, profile);
-  const current = await readStructuredAskUpload(db, owner);
-  if (
-    current?.uploadId !== uploadId ||
-    !liveUploadStates.some((state) => state === current.state)
-  )
-    draftConflict("stale_draft");
-  if (current.state !== "sealed") {
-    const client = await hosts.forAssignment(assignment);
-    await publishRuntimeObject({
-      client,
-      objectId: publication.reservedObjectId,
-      kind: "attachment",
-      logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
-      mimeType: profile ?? "application/octet-stream",
-      retentionClass: "run",
-      bytes,
-    });
-  }
-  let settled = await readStructuredAskUpload(db, owner);
-  if (settled.uploadId === uploadId && settled.state === "uploading") {
-    await runEventWakeBus.wait(owner.runId, 2_500, request.signal);
-    settled = await readStructuredAskUpload(db, owner);
-  }
-  if (settled?.uploadId !== uploadId) draftConflict("stale_draft");
-
-  return settled;
+  await validatePassiveMedia(bytes, profile);
+  return profile;
 }
 
 export async function abandonStructuredAskUpload(

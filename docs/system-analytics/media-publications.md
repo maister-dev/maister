@@ -18,7 +18,7 @@ Reserved → verified → available publishes the seal once. A lost effect respo
 
 ## Process flows
 
-For a worktree capture, the selected host opens the witnessed side of a regular file, verifies that the selected bytes are stable and seals them. Web links the seal from the canonical host event. The shared store release copies and verifies the exact generation before moving the catalog pointer.
+For an addressed worktree capture, the selected host opens the witnessed side of a regular file, verifies that the selected bytes are stable and seals them. For a legacy shared worktree, Web reads the witnessed Git blob from its isolated index and hands the exact bytes to the assigned host through the runtime-object ledger. Web links the seal from the canonical host event. The shared store copies and verifies the exact generation before moving the catalog pointer.
 
 The filesystem capture binds an active assignment, the approved base commit,
 the workspace generation and the selected repository side. The index has its
@@ -27,6 +27,12 @@ the reserved runtime object ID and writes the terminal receipt with the
 available event. Web checks its reservation and the canonical event before
 validating the representation and making the attachment addressable. Capture
 replay returns the sealed generation after a restart or checkout cleanup.
+
+Project Scratch publications follow the current conversation visibility and
+require repository and retained-source read authority. A teammate can inspect
+shared evidence after worktree cleanup. Hiding the conversation or removing
+the repository grant withholds the evidence, including the backing runtime
+object's digest and size. The native question owner controls who can answer.
 
 ### Shared storage profile
 

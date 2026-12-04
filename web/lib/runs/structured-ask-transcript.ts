@@ -2,19 +2,20 @@ import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { Db } from "@/lib/execution-host/db";
-import type { VersionedStructuredAsk, VersionedStructuredAskQuestion } from "@/lib/structured-ask";
+import type { PackageAnswerDelivery, VersionedStructuredAsk, VersionedStructuredAskQuestion } from "@/lib/structured-ask";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { hitlRequests, runs } from "@/lib/db/schema";
+import { readPackageAnswerDelivery } from "@/lib/services/flow-question-media-delivery";
 import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 
 import {
   projectUnresolvedStructuredAsk,
+  readStoredStructuredAskResponse,
   structuredAskDeclaration,
-  structuredAskResponseSchema,
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
@@ -27,6 +28,7 @@ export type TranscriptStructuredAsk = {
   declarationFingerprint?: string;
   closed: boolean;
   pendingDelivery: boolean;
+  packageAnswerDelivery?: PackageAnswerDelivery;
   canRetryDelivery?: boolean;
   answer?: {
     response: { answers: Record<string, unknown> };
@@ -55,6 +57,8 @@ export async function resolveTranscriptAskReferences<
   const rows = await db
     .select({
       id: hitlRequests.id,
+      kind: hitlRequests.kind,
+      stepId: hitlRequests.stepId,
       schema: hitlRequests.schema,
       projectId: runs.projectId,
       companyId: runs.companyId,
@@ -77,14 +81,38 @@ export async function resolveTranscriptAskReferences<
       };
       const projection = await projectSessionRunStructuredAsk(db, userId, scope, row.schema, row.response);
       if (!projection) return message;
+      const delivery =
+        ask.answer &&
+        projection.displayedAskResponse &&
+        projection.schema.version === 2
+          ? await readPackageAnswerDelivery(
+              db,
+              {
+                runId,
+                requestId: row.id,
+                kind: row.kind,
+                formId: row.stepId,
+                storedSchema: row.schema,
+              },
+              projection.displayedAskResponse.answers,
+            )
+          : undefined;
       const enriched = {
         ...ask,
         schema: projection.schema,
         declarationFingerprint: projection.declarationFingerprint,
-        pendingDelivery: row.deliveredAt === null && ask.pendingDelivery,
-        ...(ask.answer && projection.displayedAskResponse && { answer: { ...ask.answer,
-          response: projection.displayedAskResponse, lookupLabels: projection.lookupLabels,
-        } }),
+        pendingDelivery: delivery
+          ? delivery === "pending"
+          : row.deliveredAt === null && ask.pendingDelivery,
+        ...(delivery && { packageAnswerDelivery: delivery }),
+        ...(ask.answer &&
+          projection.displayedAskResponse && {
+            answer: {
+              ...ask.answer,
+              response: projection.displayedAskResponse,
+              lookupLabels: projection.lookupLabels,
+            },
+          }),
       };
       return { ...message, structuredAsk: enriched };
     }),
@@ -143,13 +171,7 @@ export async function readTranscriptStructuredAsks(
       (row.kind === "agent_question"
         ? row.activation_state === "active"
         : row.status === "NeedsInput" || row.status === "NeedsInputIdle");
-    const answer = structuredAskResponseSchema.safeParse(
-      row.response &&
-        typeof row.response === "object" &&
-        "answers" in row.response
-        ? { answers: row.response.answers }
-        : undefined,
-    );
+    const answer = readStoredStructuredAskResponse(row.response);
     const channel = attribution.safeParse(row.answer_attribution);
     const safeForm = projectUnresolvedStructuredAsk(form.data);
     // Dynamic selections keep their existence and shape private until the owner

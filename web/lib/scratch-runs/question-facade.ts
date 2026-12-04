@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
+import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
 
 import { randomUUID } from "node:crypto";
 
@@ -22,7 +23,7 @@ export async function scratchQuestionFacade(
   db: Db,
   client: BoundClient,
   runner: { adapter: string; model: string } | null,
-) {
+): Promise<AgentMcpServer | null> {
   const { runId, id: assignmentId, epoch } = client.assignment;
   const credential = generateToken();
   const facade = await agentFacadeMcpServerForRun(

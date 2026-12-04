@@ -10080,6 +10080,11 @@ paths:
         - *a3
         - *a4
         - *a5
+        - name: includeIndexWitness
+          in: query
+          description: Request the exact staged-content witness on change-list reads.
+          schema:
+            type: boolean
       responses:
         "200":
           description: Authorized result.
@@ -10891,6 +10896,41 @@ paths:
           $ref: "#/components/responses/R3MediaError409"
         "503":
           $ref: "#/components/responses/R3MediaError503"
+  /api/v1/ext/runs/{runId}/attachments/sources:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 192 }
+    get:
+      operationId: scopedRunAttachmentSources
+      summary: Read the active publisher’s addressed workspace witnesses
+      x-required-scope: run_attachment:publish
+      security:
+        - projectToken: []
+      responses:
+        "200":
+          description: Current active source and its opaque worktree and staged-content witnesses.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workspaceId, sourceWitness, indexWitness]
+                properties:
+                  workspaceId: { type: string, minLength: 1, maxLength: 192 }
+                  sourceWitness: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  indexWitness: { type: string, pattern: '^[a-f0-9]{64}$' }
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          $ref: "#/components/responses/R3MediaError404"
+        "409":
+          $ref: "#/components/responses/R3MediaError409"
+        "503":
+          $ref: "#/components/responses/R3MediaError503"
   /api/v1/ext/runs/{runId}/attachments/intents/{intentKey}:
     parameters:
       - in: path
@@ -10907,9 +10947,14 @@ paths:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
     get:
+      operationId: scopedRunAttachmentStatus
       summary: Read the producer publication intent
       description: Designed in ADR-237. Current native owner and original source authority apply.
+      x-required-scope: run_attachment:publish
+      security:
+        - projectToken: []
       responses:
         "200":
           description: Immutable publication or exact replay.
@@ -11070,6 +11115,7 @@ paths:
     put:
       operationId: personalHitlUploadBytes
       summary: Transfer the exact reserved bytes
+      description: A competing transfer for the same stage receives 409 with reason upload_in_progress.
       x-required-scope: hitl:attachments:upload
       security:
         - projectToken: []
@@ -11093,6 +11139,7 @@ paths:
         "410": { description: The stage expired. }
         "413": { description: Size limit or current draft quota exceeded. }
         "422": { description: File content failed media validation. }
+        "503": { description: The upload body timed out or storage is temporarily unavailable. }
   /api/v1/ext/runs/{runId}/attachments/{attachmentId}:
     parameters:
       - { name: runId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -13482,6 +13529,7 @@ components:
           minLength: 1
           maxLength: 192
         sourceWitness: *a21
+        indexWitness: *a21
         items:
           type: array
           items:

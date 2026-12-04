@@ -186,15 +186,22 @@ it.each([
     outcome:
       "accepts a pathless board launch and runs its action and command gate in the selected checkout",
     refusedRoot: false,
+    missingVisual: false,
   },
   {
     outcome:
       "holds a pathless board launch whose supervisor refuses the preparation root",
     refusedRoot: true,
+    missingVisual: false,
+  },
+  {
+    outcome: "records a missing declared visual output as a failed node after the gate passes",
+    refusedRoot: false,
+    missingVisual: true,
   },
 ])(
   "C-05/C-08 $outcome",
-  async ({ refusedRoot }) => {
+  async ({ refusedRoot, missingVisual }) => {
     root = await mkdtemp(join(tmpdir(), "stage-c-pathless-graph-"));
     database = await startMainPostgresTestDb({
       databaseName: "eh_graph_workload",
@@ -225,7 +232,7 @@ it.each([
       await writeFile(setupPath, "printf prepared >> setup-output.txt\n");
     await writeFile(
       installedScript,
-      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\ncat graph-marker\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
+      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\nmkdir -p test-results\nprintf 'review evidence' > test-results/summary.txt\ncat graph-marker\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
       { mode: 0o755 },
     );
     await writeFile(
@@ -239,7 +246,7 @@ it.each([
     const manifest = {
       schemaVersion: 1,
       name: "addressed-graph",
-      compat: { engine_min: "1.2.0" },
+      compat: { engine_min: "3.17.0" },
       ...(!refusedRoot
         ? { requirements: [{ name: "Node runtime", probe: "node --version" }] }
         : {}),
@@ -276,7 +283,11 @@ it.each([
           action: { command },
           output: {
             result: { schema: "./result.json", required: true },
-            produces: [{ id: "delta", kind: "diff", requiredFor: ["review"] }, { id: "commits", kind: "commit_set", requiredFor: ["review"] }],
+            produces: [
+              { id: "delta", kind: "diff", requiredFor: ["review"] },
+              { id: "commits", kind: "commit_set", requiredFor: ["review"] },
+              { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", visual_evidence: { role: "report" } },
+            ],
           },
           pre_finish: {
             gates: [
@@ -689,12 +700,24 @@ it.each([
               .select({ status: runs.status })
               .from(runs)
               .where(eq(runs.id, runId)),
-          ).toEqual([{ status: "Review" }]);
+          ).toEqual([{ status: missingVisual ? "Failed" : "Review" }]);
         },
         { timeout: 10_000 },
       );
     } finally {
       expect(await driving).toEqual({ state: "returned" });
+    }
+    if (missingVisual) {
+      expect(await db.select({ status: nodeAttempts.status, errorCode: nodeAttempts.errorCode }).from(nodeAttempts)
+        .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
+        .toEqual([{ status: "Failed", errorCode: "PRECONDITION" }]);
+      expect(await db.select({ status: gateResults.status }).from(gateResults)
+        .where(and(eq(gateResults.runId, runId), eq(gateResults.gateId, "verify"))))
+        .toEqual([{ status: "passed" }]);
+      expect(await db.select({ id: artifactInstances.id }).from(artifactInstances)
+        .where(and(eq(artifactInstances.runId, runId), eq(artifactInstances.artifactDefId, "summary")))).toEqual([]);
+
+      return;
     }
     expect(
       await db
@@ -771,6 +794,19 @@ it.each([
     const capturedCommits = await readRuntimeObjectContent({ db, runId, objectId: commits.locator.objectId });
     expect(capturedCommits.object.sha256).toBe(commits.hash);
     expect(Buffer.from(capturedCommits.content.bytes).toString()).toMatch(/^[0-9a-f]+ fixture graph marker\n$/);
+    const [summary] = await db.select().from(artifactInstances).where(and(
+      eq(artifactInstances.runId, runId), eq(artifactInstances.artifactDefId, "summary"),
+    ));
+    expect(summary).toMatchObject({ kind: "generic_file", validity: "current", locator: { kind: "execution-object", mediaName: "summary.txt" } });
+    if (summary.locator.kind !== "execution-object") throw new Error("The visual report has no retained seal");
+    const retainedSummary = await readRuntimeObjectContent({ db, runId, objectId: summary.locator.objectId });
+    expect(retainedSummary.object.sha256).toBe(summary.hash);
+    expect(Buffer.from(retainedSummary.content.bytes).toString()).toBe("review evidence");
+    const { readRunEvidence } = await import("@/lib/queries/evidence-graph");
+    expect((await readRunEvidence(runId, db)).graph).toMatchObject({
+      nodes: expect.arrayContaining([expect.objectContaining({ id: `art:${summary.id}`, meta: expect.objectContaining({ visualEvidence: { role: "report" } }) })]),
+      edges: expect.arrayContaining([expect.objectContaining({ source: `na:${summary.nodeAttemptId}`, target: `art:${summary.id}`, kind: "output" })]),
+    });
     const [defaultDiff] = await db.select().from(artifactInstances).where(and(
       eq(artifactInstances.runId, runId), eq(artifactInstances.artifactDefId, "default:work:diff"),
     ));
@@ -913,7 +949,8 @@ async function assertAddressedRequirement({
   root = await mkdtemp(join(tmpdir(), "stage-c-preparation-recovery-"));
   const source = await initRepo(join(root, "origin"));
   await writeFile(join(source, "input.txt"), "original source\n");
-  await git(source, "add", "--", "input.txt");
+  await writeFile(join(source, ".gitignore"), "test-results/\n");
+  await git(source, "add", "--", "input.txt", ".gitignore");
   await git(source, "commit", "-m", "tracked source for revision fixture");
   const commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], {
     encoding: "utf8",
@@ -1295,7 +1332,7 @@ async function assertAddressedRequirement({
       manifest: { nodes: [{ id: nodeId, output: { produces: [
         { id: "source", path: "input.txt", visual_evidence: { role: "report" } },
         ...["demo", "failed", "incomplete"].map((id) => ({
-          id, path: `${id}.webm`, visual_evidence: { role: "recording" },
+          id, path: `test-results/${id}.webm`, visual_evidence: { role: "recording" },
         })),
       ] } }] },
       installedPath: installed, packageStatus: "Installed", setupStatus: "not_required",
@@ -1311,6 +1348,7 @@ async function assertAddressedRequirement({
     });
     const { POST: scopedPublish } = await import("@/app/api/v1/ext/runs/[runId]/attachments/route");
     const { GET: scopedStatus } = await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
+    const { GET: scopedSources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
     const scopedUrl = web.origin + `/api/v1/ext/runs/${runId}/attachments`;
     const headers = { authorization: `Bearer ${credential.secret}`, "content-type": "application/json" };
     const named = (name = "source", intentKey = `named-${name}`) => scopedPublish(new Request(scopedUrl, { method: "POST", headers,
@@ -1336,9 +1374,58 @@ async function assertAddressedRequirement({
       eq(artifactInstances.nodeAttemptId, namedAttemptId),
     )).toEqual([]);
     expect(await (await named()).json()).toEqual(namedReceipt);
+    const { authorizeRunBoundPublisher, RUN_ATTACHMENT_PUBLISH_SCOPE } = await import("@/lib/product-workspace/artifact-publisher");
+    const { verifyToken } = await import("@/lib/tokens/verify");
+    const { publishFinalFlowVisualOutput } = await import("@/lib/services/scoped-media-publication");
+    const { settleWorkspaceMedia } = await import("@/lib/execution-host/workspace-media-publication");
+    const publisher = await authorizeRunBoundPublisher(db, await verifyToken(credential.secret, db), runId, RUN_ATTACHMENT_PUBLISH_SCOPE);
+    await writeFile(selectedFile, "finalized report bytes\n");
+    try {
+      const signal = AbortSignal.timeout(15_000);
+      const final = await publishFinalFlowVisualOutput(db, publisher, { id: "source", fileName: "input.txt" }, signal);
+      await consumeRuntimeEventStreamOnce({ db, executionHostId: host.id, transport, owner: "fixture", maxEvents: 1, signal });
+      await projectCanonicalRuntimeObjects({ db, runId });
+      const finalized = await settleWorkspaceMedia({ db, publication: final.publication, authorize: publisher.recheck, signal });
+      expect(finalized).toMatchObject({ state: "available", sha256: createHash("sha256").update("finalized report bytes\n").digest("hex") });
+      expect(finalized.id).not.toBe(namedReceipt.attachmentId);
+      expect((await (await named()).json()).attachmentId).toBe(namedReceipt.attachmentId);
+      const { recordCurrentArtifact } = await import("@/lib/flows/graph/artifact-store");
+      const { bindFormAuthorMedia } = await import("@/lib/services/structured-ask-media");
+      const { mediaStructuredAskDeclarationSchema } = await import("@/lib/structured-ask");
+      const artifactId = `run:${namedAttemptId}:source`;
+      const form = {
+        kind: "structured_ask", version: 2, sections: [{ title: "Review", questions: [{
+          id: "approve", type: "boolean", label: "Approve?", required: true,
+          attachments: [{ kind: "run_attachment", attachmentId: "draft-output" }],
+        }] }],
+      } as const;
+      const resolveForm = () => bindFormAuthorMedia(db, runId, mediaStructuredAskDeclarationSchema.parse(form), {
+        "draft-output": { node: nodeId, output: "source" },
+      });
+      await db.update(nodeAttempts).set({ status: "Succeeded" }).where(eq(nodeAttempts.id, namedAttemptId));
+      try {
+        await recordCurrentArtifact({
+          id: artifactId, runId, nodeId, nodeAttemptId: namedAttemptId, attempt: 1, artifactDefId: "source",
+          kind: "generic_file", producer: "runner", locator: { kind: "execution-object", objectId: finalized.objectId! },
+          hash: finalized.sha256, sizeBytes: Number(finalized.sizeBytes),
+        }, db);
+        expect(await resolveForm()).toMatchObject({ sections: [{ questions: [{
+          attachments: [{ kind: "run_attachment", attachmentId: finalized.id }],
+        }] }] });
+        await db.update(artifactInstances).set({ hash: namedPublication.sha256 }).where(eq(artifactInstances.id, artifactId));
+        await expect(resolveForm()).rejects.toMatchObject({ code: "PRECONDITION" });
+      } finally {
+        await db.delete(artifactInstances).where(eq(artifactInstances.id, artifactId));
+        await db.update(nodeAttempts).set({ status: "Running" }).where(eq(nodeAttempts.id, namedAttemptId));
+      }
+    } finally {
+      await writeFile(selectedFile, "original source\n");
+    }
     if (process.env.MAISTER_R3_RECORDING_PRODUCER === "1") {
       const browser = await chromium.launch();
-      const paths = ["demo", "failed", "incomplete"].map((name) => join(checkedOut.path, `${name}.webm`));
+      const outputDirectory = join(checkedOut.path, "test-results");
+      await mkdir(outputDirectory);
+      const paths = ["demo", "failed", "incomplete"].map((name) => join(outputDirectory, `${name}.webm`));
       try {
         expect((await named("incomplete")).status).toBe(404);
         for (const name of ["demo", "failed"] as const) {
@@ -1354,7 +1441,19 @@ async function assertAddressedRequirement({
           else await expect(page.getByRole("button", { name: "Missing state" }).click({ timeout: 300 })).rejects.toThrow();
           await context.close();
           const bytes = await readFile(await clip.path());
-          await writeFile(join(checkedOut.path, `${name}.webm`), bytes);
+          await writeFile(join(outputDirectory, `${name}.webm`), bytes);
+          if (name === "demo") {
+            const inventory = await scopedSources(new Request(`${scopedUrl}/sources`, { headers }), { params: Promise.resolve({ runId }) });
+            expect(inventory.status, await inventory.clone().text()).toBe(200);
+            const selected = await inventory.json();
+            const arbitrary = await scopedPublish(new Request(scopedUrl, {
+              method: "POST", headers, body: JSON.stringify({ intentKey: "ordinary-ignored-capture", name: "demo.webm", source: {
+                kind: "workspace_capture", workspaceId: selected.workspaceId, witness: selected.sourceWitness,
+                path: "test-results/demo.webm", side: "worktree",
+              } }),
+            }), { params: Promise.resolve({ runId }) });
+            expect(arbitrary.status, await arbitrary.text()).toBe(404);
+          }
           if (name === "failed") await writeFile(paths[2], bytes.subarray(0, -1));
           const admitted = await named(name);
           expect(admitted.status, await admitted.clone().text()).toBe(202);
@@ -1439,7 +1538,7 @@ async function assertAddressedRequirement({
     [host.id],
   );
   const recordingEvents = probeExit === 0 && process.env.MAISTER_R3_RECORDING_PRODUCER === "1" ? 3 : 0;
-  expect(confirmed.rows).toEqual([{ confirmed: String((probeExit === 0 ? 11 : 9) + recordingEvents) }]);
+  expect(confirmed.rows).toEqual([{ confirmed: String((probeExit === 0 ? 12 : 9) + recordingEvents) }]);
   await projectExecutionEvents({
     db,
     projector: canonicalLifecycleProjector,

@@ -3,6 +3,7 @@
 import type { FormEvent, ReactElement } from "react";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import type {
+  PackageAnswerDelivery,
   StructuredAskQuestion,
   VersionedStructuredAsk,
   VersionedStructuredAskQuestion,
@@ -68,6 +69,7 @@ type Props = Readonly<{
   questionMediaBase?: string;
   answer?: StructuredAskAnswer | null;
   awaitingDelivery?: boolean;
+  packageAnswerDelivery?: PackageAnswerDelivery;
   uploadRefresh?: number;
   closed?: boolean;
   submit?: (payload: StructuredAnswerPayload) => Promise<void>;
@@ -296,11 +298,21 @@ function FieldContext({ field, requestKey, runId, questionMediaBase }: {
   );
 }
 
+const packageDeliveryLabel: Record<
+  PackageAnswerDelivery,
+  "pendingDelivery" | "deliveryConfirmed" | "deliveryRefused"
+> = {
+  pending: "pendingDelivery",
+  delivered: "deliveryConfirmed",
+  refused: "deliveryRefused",
+};
+
 export function AnsweredAsk({
   title,
   schema,
   answer,
   awaitingDelivery,
+  packageAnswerDelivery,
   runId,
   questionMediaBase,
   requestKey,
@@ -308,6 +320,7 @@ export function AnsweredAsk({
   title: string;
   schema: VersionedStructuredAsk;
   awaitingDelivery?: boolean;
+  packageAnswerDelivery?: PackageAnswerDelivery;
   answer: Omit<StructuredAskAnswer, "attribution"> & {
     attribution?: (
       Pick<HumanAnswerAttribution, "answeredVia" | "ownerUserId"> & {
@@ -351,7 +364,9 @@ export function AnsweredAsk({
     >
       <summary className="cursor-pointer font-medium text-ink">
         {title}
-        <span className="ml-2 text-sm text-mute">{t(awaitingDelivery ? "pendingDelivery" : "answered")}</span>
+        <span className="ml-2 text-sm text-mute">
+          {t(packageAnswerDelivery ? packageDeliveryLabel[packageAnswerDelivery] : awaitingDelivery ? "pendingDelivery" : "answered")}
+        </span>
         {answer.attribution?.answeredVia === "personal_token" ? (
           <span
             className="ml-2 inline-block rounded border border-line px-2 text-sm text-ink-2"
@@ -436,6 +451,7 @@ export function StructuredAskCard({
   questionMediaBase,
   answer,
   awaitingDelivery,
+  packageAnswerDelivery,
   uploadRefresh,
   closed,
   submit,
@@ -590,6 +606,7 @@ export function StructuredAskCard({
       <AnsweredAsk
         answer={accepted}
         awaitingDelivery={awaitingDelivery}
+        packageAnswerDelivery={packageAnswerDelivery}
         questionMediaBase={questionMediaBase}
         requestKey={requestKey}
         runId={runId}

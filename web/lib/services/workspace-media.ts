@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { MediaPublication } from "@/lib/execution-host/media-publication-evidence";
 
 import { and, eq, sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import {
@@ -17,12 +18,22 @@ import {
   hitlRequests,
   mediaPublications,
   runs,
+  scratchRuns,
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { settleWorkspaceMedia } from "@/lib/execution-host/workspace-media-publication";
 import { captureAddressedWorkspaceMedia } from "@/lib/execution-host/workspace-review";
 import { lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
+import {
+  assertScratchRunVisibleForActor,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
+
+const log = pino({
+  name: "workspace-media",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export const mediaIntentKey = z
   .string()
@@ -83,20 +94,39 @@ export function authorizeRunMediaReader(
       .select({
         kind: runs.runKind,
         projectId: runs.projectId,
-        creator: runs.createdByUserId,
       })
       .from(runs)
       .where(eq(runs.id, runId));
-    if (
-      !run?.projectId ||
-      (run.kind === "scratch" && run.creator !== userId) ||
-      !(await lockProjectRepositoryReadGrant(db, run.projectId, userId))
-    )
+
+    if (!run?.projectId) throw unavailable();
+    if (run.kind === "scratch") {
+      try {
+        await assertScratchRunVisibleForActor(db, runId, userId);
+      } catch (error) {
+        if (isRunUnavailableError(error)) throw unavailable();
+        throw error;
+      }
+    }
+    if (!(await lockProjectRepositoryReadGrant(db, run.projectId, userId))) {
+      log.debug(
+        { runId, reason: "repository_read_required" },
+        "run-media-read-refused",
+      );
       throw unavailable();
+    }
     await authorizeRunsKnowledgeDisclosure(db, { kind: "user", userId }, [
       runId,
     ]);
   };
+}
+
+/** Browser publication on Scratch belongs to its author, independently of shared reads. */
+export async function authorizeRunMediaPublisher(db: Db, runId: string, userId: string): Promise<void> {
+  await authorizeRunMediaReader(runId, userId)(db);
+  const [scratch] = await db.select({ author: scratchRuns.createdByUserId })
+    .from(scratchRuns)
+    .where(eq(scratchRuns.runId, runId));
+  if (scratch && scratch.author !== userId) throw unavailable();
 }
 
 export async function publishUserWorkspaceMedia(
@@ -109,7 +139,7 @@ export async function publishUserWorkspaceMedia(
   }>,
 ) {
   const { runId, userId, declaration, signal } = input;
-  const authorize = authorizeRunMediaReader(runId, userId);
+  const authorize = (tx: Db) => authorizeRunMediaPublisher(tx, runId, userId);
   const existing = await db.transaction(async (tx) => {
     await authorize(tx);
 

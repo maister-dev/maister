@@ -187,6 +187,14 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     method: "post",
     path: "/api/v1/ext/runs/{runId}/attachments",
   },
+  run_attachment_sources: {
+    method: "get",
+    path: "/api/v1/ext/runs/{runId}/attachments/sources",
+  },
+  run_attachment_status: {
+    method: "get",
+    path: "/api/v1/ext/runs/{runId}/attachments/intents/{intentKey}",
+  },
   assignment_question_ask: {
     method: "post",
     path: "/api/v1/ext/specialist-assignments/{assignmentId}/questions",
@@ -823,6 +831,7 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     if (toolName === "run_changed_file") {
       delete queryFields.cursor;
       delete queryFields.limit;
+      delete queryFields.includeIndexWitness;
     }
     if (toolName === "hitl_media_upload_status") {
       const selectedPath = `${path}/{uploadId}`;

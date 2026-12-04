@@ -52,6 +52,7 @@ export type WorkspaceAttachmentCapture = Readonly<{
     witness: string;
     path: string;
     side: "base" | "index" | "worktree";
+    declaredOutput?: true;
   }>;
 }>;
 
@@ -241,7 +242,7 @@ async function readRegularTreeBlob(
   return git(["cat-file", "blob", header[1]], maximum);
 }
 
-function workspaceSourceWitness(source: WorkspaceChangeSource): string {
+export function workspaceSourceWitness(source: WorkspaceChangeSource): string {
   const { workspaceId, identity, base, tree } = source;
 
   return createHash("sha256")

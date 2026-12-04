@@ -283,9 +283,11 @@ carries no decision. See [`system-analytics/hitl.md`](system-analytics/hitl.md).
 
 For a Structured Ask v2 form, `settings.form_attachment_bindings` maps the
 form's attachment placeholders to `{ node, output }` pairs. `node` names an
-upstream producer and `output` names its declared output. At intake the form
-binds the latest successful producer attempt's sealed publication. A missing
-or ambiguous publication prevents the question from opening.
+upstream producer and `output` names its declared output. The latest producer
+attempt must have succeeded. At intake the form binds the publication for its
+finalized execution-object artifact. A historical output without such an
+artifact must have exactly one available publication from that attempt.
+A missing or ambiguous publication prevents the question from opening.
 
 Node-specific settings are intentionally first-class product configuration:
 AI-coding nodes constrain ACP runner targets, agent definitions, MCP servers, tools,

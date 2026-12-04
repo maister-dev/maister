@@ -46,6 +46,7 @@ const selection = z.strictObject({
   path: z.string().refine(isLiteralRepositoryPath).optional(),
   cursor: z.string().min(1).max(2048).optional(),
   limit: z.coerce.number().int().min(1).max(50).optional(),
+  includeIndexWitness: z.enum(["false", "true"]).transform((value) => value === "true").optional(),
 });
 
 function fromQuery(params: URLSearchParams, resource: "changes" | "diff" | "literal") {
@@ -62,7 +63,7 @@ function fromQuery(params: URLSearchParams, resource: "changes" | "diff" | "lite
   if (
     ((mode === "file" || mode === "literal") && (!values.path || !values.sourceWitness)) ||
     (mode !== "changes" &&
-      (values.cursor !== undefined || values.limit !== undefined))
+      (values.cursor !== undefined || values.limit !== undefined || values.includeIndexWitness))
   )
     throw new MaisterError("CONFIG", "Invalid file or page selector", {
       details: { reason: "invalid_request" },

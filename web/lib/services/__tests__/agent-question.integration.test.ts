@@ -1213,12 +1213,14 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       await db.insert(schema.projectMembers).values({
         id: randomUUID(), projectId: seeded.projectId, userId, role: "member",
       });
-      const data = Buffer.from('{"correction":"Use the reviewed layout"}');
+      const data = Buffer.from(mode === "triage"
+        ? "<!doctype html><p>" + "Use the reviewed layout. ".repeat(4_000) + "</p>"
+        : '{"correction":"Use the reviewed layout"}');
       const sha256 = createHash("sha256").update(data).digest("hex");
       const owner = { runId: seeded.runId, requestId: question.hitlRequestId, fieldId: "correction", userId };
       const declaration = {
-        intentKey: "sample", expectedDraftVersion: 0, name: "correction.json",
-        byteSize: data.length, sha256, declaredMediaType: "application/json",
+        intentKey: "sample", expectedDraftVersion: 0, name: mode === "triage" ? "correction.html" : "correction.json",
+        byteSize: data.length, sha256, declaredMediaType: mode === "triage" ? "text/html" : "application/json",
       };
       const uploadOptions = {
           method: "PUT", body: new Uint8Array(data),
@@ -1320,7 +1322,12 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         const sealed = await uploadStructuredAskMedia(db, owner, draft.receipt.uploadId,
           new Request("https://fixture.local/upload", uploadOptions), hosts);
         expect(sealed.state).toBe("sealed");
-        if (!("attachmentId" in sealed)) throw new Error("No publication receipt");
+        if (!sealed.attachmentId) throw new Error("No publication receipt");
+        if (mode === "triage") {
+          const [publication] = await db.select().from(schema.mediaPublications)
+            .where(eq(schema.mediaPublications.id, sealed.attachmentId));
+          expect(publication).toMatchObject({ sha256, verifiedMediaType: "application/octet-stream" });
+        }
         await respondToHitl({
           runId: seeded.runId, hitlRequestId: question.hitlRequestId,
           body: { response: { answers: { correction: { attachmentId: sealed.attachmentId } } } },

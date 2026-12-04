@@ -16,6 +16,8 @@ A Structured Ask v2 declaration can point to a source, display immutable author 
 
 A question opens after admission and any native checkpoint. First acceptance commits the canonical answer, provenance, use and delivery intent. The winning answer remains accepted while dispatch is pending. A receipt for the intended attempt, prompt or declared downstream consumer settles delivery. A native terminal refusal retains the accepted decision.
 
+A package form closes when the manager writes its input document. In Run history, its visible file answers remain pending until each has a successful prompt or workload receipt from a declared consumer. The receipt retains the original command assignment across later placement changes. A settled Flow without a qualifying receipt preserves the answer and reports that delivery could not be confirmed.
+
 ### Additional owners
 
 Each owner advertises v2 only after it can retain the answer and materialize
@@ -27,7 +29,7 @@ publication ID as the answer value.
 | Task clarification | The active clarification binds its source Run, task, first answer and next input event. The native triage dispatch or the named agent's unique successor may bind that event to a recipient Run and assignment. An operational clarification continues through the existing checkpointed Run and binds its next prompt ordinal. | The answered clarification and the original publication both remain visible to the authorized task execution. The claimant needs current answer authority in the source project. |
 | Specialist assignment | The native answer transaction binds the retained input revision and answer digest. The exact admitted assignment and attempt can claim the resource for that revision. A different revision or a later replacement cannot reuse its binding. | Current rights to the assignment input and original captured sources. Company authority is checked at the native owner. |
 | Private Librarian card | The answered card and receipt bind the personalized queue, card identity, claim generation and requeued attempt. | The private conversation owner and the current source grants of any project or company reference. |
-| Space discussion | The accepted answer and next turn bind the originating message, human recipient, selected project, scope generation and context epoch. A switch invalidates pending stages and dispatch. | Current access to the discussion and each underlying source. A project-specific file requires an explicit source Run. |
+| Space discussion | The accepted answer and next turn bind the originating message, human recipient, selected project, scope generation and context epoch. A retry in the same scope follows the native predecessor and reuses the exact accepted seal. A switch invalidates pending stages and dispatch. | Current access to the discussion and each underlying source. A project-specific file requires an explicit source Run. |
 
 Adopt a file for a different execution only after the native owner has
 bound that recipient. Copy a verified seal into a destination-local runtime
@@ -154,7 +156,7 @@ Before projecting history, recheck source and owner access. Withhold restricted 
 
 - **MQ-01:** The advertised grammar round-trips each supported v1/v2 envelope; an incompatible package/owner/host refuses before opening a v2 request.
 - **MQ-02:** A field resolves its task, Brain revision, exact file or new-side hunk through the source owner. An unchanged tracked file opens its witnessed contents. An obsolete witness cannot open a different revision.
-- **MQ-03:** Reload recovers only the current stage for the same responder, request and field. Competing tabs use a versioned replacement so stale writes leave the current stage intact. Capacity is reserved before reading; over-budget streams, including bodies without a declared length, cannot create a seal.
+- **MQ-03:** Reload recovers only the current stage for the same responder, request and field. Competing tabs use a versioned replacement so stale writes leave the current stage intact. A content transfer holds the stage's database lease before Web reads the body. Another transfer for that stage receives `409 upload_in_progress`. An over-budget stream cannot create a seal.
 - **MQ-04:** First acceptance atomically binds the submitted seals and answer; optional omission succeeds. Concurrent answers and lost responses yield one accepted payload with the original responder.
 - **MQ-05:** Replaying the winning Scratch answer reaches the same continuation with the pinned file. A real runner returns a fact present only in those bytes. Native image capability separately requires a visual-only fact on that adapter/model.
 - **MQ-06:** A direct Flow ask resumes its exact attempt and prompt ordinal once, with a verified resource that the recipient can read after restart.
@@ -230,8 +232,10 @@ A v2 form node can supply `settings.form_attachment_bindings`. Each key is a
 placeholder used as a `run_attachment.attachmentId` in its package form document.
 Its value has `node` and `output` strings. Before saving the form or opening the
 question, the runner selects the latest attempt for the named node in the same
-Run and requires it to have succeeded. The named output must have one available
-publication from that attempt. The saved declaration contains its immutable
+Run and requires it to have succeeded. A finalized execution-object artifact
+selects the available publication with the same object, digest and size.
+Existing single-publication outputs can bind directly when there is no
+finalized execution-object artifact. The saved declaration contains its immutable
 attachment ID. Missing, ambiguous, or stale output refuses the form. An unused
 placeholder binding is invalid. Scoped questions supply the immutable ID directly.
 
@@ -256,11 +260,13 @@ with the accepted answer in the native answer transaction.
 `ai_coding`, `judge`, `orchestrator`, addressed `cli` or addressed `check`
 node. Each binding supplies `form` (a predecessor form node ID), `field`
 (a v2 file or image field ID), and `as` (a unique uppercase identifier of up
-to 32 characters). The package loader requires the 3.17.0 engine floor and
-rejects unsupported recipients, unknown or non-predecessor forms and duplicate
-aliases. Runtime resolution validates the exact retained form attempt and field
-against its saved declaration. An omitted optional answer resolves to no
-resource. Missing evidence for a supplied answer stops the consumer.
+to 32 characters). The package loader requires the 3.17.0 engine floor. Every
+file or image field in the form document requires a downstream binding. The
+loader rejects unsupported recipients, unknown or non-predecessor forms,
+unknown or non-file fields and duplicate aliases. Runtime resolution validates
+the exact retained form attempt and field against its saved declaration. An
+omitted optional answer resolves to no resource. Missing evidence for a supplied
+answer stops the consumer.
 
 The form output retains the native `{attachmentId}` value. When a declared
 consumer starts, the manager verifies current source authority and stages a
