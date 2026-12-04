@@ -762,6 +762,35 @@ export async function recoverExecutionCommands(
       return;
     }
 
+    if (row.kind === "runtime_object.upload") {
+      // The manager ledger does not carry the immutable bytes. Only the
+      // original publisher can resume the upload; the sweep can fold a receipt.
+      const receipt = await transport.getCommandReceipt(row.id);
+      if (receipt && receipt.phase !== "accepted") {
+        if (row.state !== "queued") {
+          summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
+          return;
+        }
+        const claimed = await casTransition(db, row.id, ["queued"], row.attempts, {
+          state: "delivering", deliveringSince: at, nextAttemptAt: null,
+        }, { logger, now: at });
+        if (claimed.changed && claimed.row)
+          summary[await foldReceipt(db, claimed.row, receipt, at, logger)] += 1;
+        else summary.skippedInFlight += 1;
+        return;
+      }
+      if (row.state === "delivering" && !receipt?.inflight &&
+        (!row.nextAttemptAt || row.nextAttemptAt <= at)) {
+        await casTransition(db, row.id, ["delivering"], row.attempts, {
+          state: "queued", deliveringSince: null, nextAttemptAt: null,
+          maxAttempts: Math.max(row.maxAttempts, row.attempts + 1),
+          transportState: "reconciliation_required",
+        }, { logger, now: at });
+      }
+      summary.skippedInFlight += 1;
+      return;
+    }
+
     if (row.state === "queued" && !isAttemptedSteer(row) &&
         (host.kind !== "outbound" || wasProvenUnsent(row))) {
       await redeliver(row);

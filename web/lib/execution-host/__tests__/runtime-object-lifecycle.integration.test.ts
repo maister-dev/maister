@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { mintAssignment, releaseAssignmentForRun } from "../assignments";
 import { createExecutionHosts } from "../client";
-import { claimDelivering, getCommand, insertCommand } from "../commands";
+import { claimDelivering, getCommand, insertCommand, requeueDelivering } from "../commands";
 import { defaultTransport } from "../default-transport";
 import { ingestRuntimeEvent } from "../events/ingest";
 import {
@@ -422,59 +422,66 @@ describe("runtime object intent and seal reconciliation through a real host", ()
     expect(await catalogue(objectId)).toBeUndefined();
   });
 
-  it("folds a real upload receipt into seal evidence without inventing availability", async () => {
-    const { runId, assignment, input } = await fixture();
-    const payload = {
-      generation: input.generation,
-      sizeBytes: input.bytes.byteLength,
-      sha256: input.sha256,
-    };
-    const command = await insertCommand(db, {
-      runId,
-      assignmentId: assignment.id,
-      hostId: host.id,
-      assignmentEpoch: assignment.epoch,
-      kind: "runtime_object.upload",
-      targetSessionId: input.objectId,
-      payload,
-      maxAttempts: 3,
-      driverless: false,
-    });
-
-    await claimDelivering(db, command.id, 0);
-    const metadata = await transport.uploadRuntimeObject({
-      objectId: input.objectId,
-      bytes: input.bytes,
-      envelope: buildEnvelope({
-        commandId: command.id,
-        kind: "runtime_object.upload",
+  it.each(["receipt", "missing"] as const)(
+    "keeps one upload across Web recovery with a %s native receipt",
+    async (witness) => {
+      const { client, runId, assignment, input } = await fixture();
+      const payload = {
+        generation: input.generation,
+        sizeBytes: input.bytes.byteLength,
+        sha256: input.sha256,
+      };
+      const command = await insertCommand(db, {
         runId,
-        hostKey: host.hostKey,
         assignmentId: assignment.id,
+        hostId: host.id,
         assignmentEpoch: assignment.epoch,
+        kind: "runtime_object.upload",
+        targetSessionId: input.objectId,
         payload,
-      }),
-    });
-    const summary = await recoverExecutionCommands({
-      db,
-      transport,
-      graceMs: 0,
-    });
+        maxAttempts: 3,
+        driverless: false,
+      });
 
-    expect(summary.errors).toEqual([]);
-    expect(await getCommand(db, command.id)).toMatchObject({
-      state: "succeeded",
-    });
-    expect(await catalogue(input.objectId)).toMatchObject({
-      state: "pending",
-      sourceEventId: null,
-      sizeBytes: BigInt(input.bytes.byteLength),
-      sha256: input.sha256,
-      sealedAt: new Date(metadata.sealedAt!),
-    });
-    await deliverAvailable(input.objectId);
-    expect((await catalogue(input.objectId)).state).toBe("available");
-  });
+      await claimDelivering(db, command.id, 0);
+      const beforeRecovery = witness === "receipt" ? await transport.uploadRuntimeObject({
+        objectId: input.objectId,
+        bytes: input.bytes,
+        envelope: buildEnvelope({
+          commandId: command.id,
+          kind: "runtime_object.upload",
+          runId,
+          hostKey: host.hostKey,
+          assignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          payload,
+        }),
+      }) : null;
+      if (beforeRecovery) await requeueDelivering(db, command.id);
+      const summary = await recoverExecutionCommands({
+        db,
+        transport,
+        graceMs: 0,
+      });
+
+      expect(summary.errors).toEqual([]);
+      if (!beforeRecovery)
+        expect(await getCommand(db, command.id)).toMatchObject({ state: "queued" });
+      const metadata = beforeRecovery ?? await client.uploadRuntimeObject(input);
+      expect(await getCommand(db, command.id)).toMatchObject({
+        state: "succeeded",
+      });
+      expect(await catalogue(input.objectId)).toMatchObject({
+        state: "pending",
+        sourceEventId: null,
+        sizeBytes: BigInt(input.bytes.byteLength),
+        sha256: input.sha256,
+        sealedAt: new Date(metadata.sealedAt!),
+      });
+      await deliverAvailable(input.objectId);
+      expect((await catalogue(input.objectId)).state).toBe("available");
+    },
+  );
 
   it.each(["released", "superseded"] as const)(
     "accepts exact old intent after assignment is %s without changing its successor",
