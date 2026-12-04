@@ -361,6 +361,8 @@ async function openCatalogueObject(
   }
   const range = clampRangeToCatalogue(input.range, loaded.object.sizeBytes);
   const { sha256, generation, sizeBytes } = loaded.object;
+  const { executionHost } = loaded;
+  const outbound = executionHost.kind === "outbound";
   if (sizeBytes === null)
     throw integrityError(
       input.runId,
@@ -372,22 +374,22 @@ async function openCatalogueObject(
       async function openHostContent(): Promise<RuntimeObjectContentStream> {
         const options = { range, signal: input.signal };
         if (input.transportForHost) {
-          const transport = await input.transportForHost(loaded.executionHost);
+          const transport = await input.transportForHost(executionHost);
           return transport.openRuntimeObjectContent(input.objectId, options);
         }
-        if (loaded.executionHost.kind === "outbound") {
+        if (executionHost.kind === "outbound") {
           const open = applicationLifecycle()?.openExecutionHostObject;
           if (!open)
             throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
               details: { reason: "host_channel_unavailable" },
             });
-          return open(loaded.executionHost.id, input.objectId, options);
+          return open(executionHost.id, input.objectId, options);
         }
-        return transportForExecutionHost(loaded.executionHost).openRuntimeObjectContent(input.objectId, options);
+        return transportForExecutionHost(executionHost).openRuntimeObjectContent(input.objectId, options);
       }
       const content = loaded.sharedPrimary
         ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-        : !input.transportForHost && loaded.executionHost.kind === "outbound"
+        : !input.transportForHost && outbound
           ? await retryBusyRuntimeObjectRead(openHostContent, { objectId: input.objectId, runId: input.runId }, input.signal)
           : await openHostContent();
       try {

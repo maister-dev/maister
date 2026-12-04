@@ -53,7 +53,7 @@ async function start(): Promise<void> {
     throw new RangeError("PORT must be an integer between 1 and 65535");
   // Next fetches Server Action redirect results from this server's private origin.
   const privateHostname =
-    hostname === "0.0.0.0" || hostname === "::" ? "127.0.0.1" : hostname;
+    host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   const privateAddress = privateHostname.includes(":")
     ? `[${privateHostname}]`
     : privateHostname;

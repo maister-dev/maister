@@ -496,7 +496,10 @@ async function runEntryPoint(): Promise<void> {
     return;
   }
   if (process.env.VITEST) return;
-  if (process.argv.length !== 2)
+  if (
+    process.argv.length !== 2 &&
+    !(process.argv.length === 3 && process.argv[2] === "--loopback")
+  )
     throw new Error("Unknown supervisor startup arguments");
   await start();
 }

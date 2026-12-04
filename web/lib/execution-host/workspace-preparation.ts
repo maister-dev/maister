@@ -203,10 +203,13 @@ export async function lockWorkspaceCaptureSource(
 type RetainedWorkspaceTransport = Pick<
   ExecutionHostTransport,
   | "getWorkspaceStatus"
+  | "getWorkspaceChangeSummary"
   | "getWorkspaceDiff"
   | "getWorkspaceReviewFingerprint"
   | "getWorkspaceRepositoryFiles"
   | "getWorkspaceChangePreview"
+  | "getWorkspaceFileMedia"
+  | "captureWorkspaceAttachment"
   | "getWorkspacePublicationTarget"
   | "getWorkspacePullRequest"
   | "getWorkspaceLog"
