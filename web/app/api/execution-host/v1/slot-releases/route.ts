@@ -10,7 +10,7 @@ import { executionAssignments } from "@/lib/db/schema";
 import { authorizeDeliveryRequest } from "@/lib/execution-host/enrollment/delivery-proof";
 import { enrollmentError, enrollmentJson } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
-import { occupiesExecutionHostSlot } from "@/lib/execution-host/host-capacity";
+import { occupiesExecutionHostSlot } from "@/lib/execution-host/host-capacity-evidence";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 
 export async function POST(request: Request): Promise<Response> {

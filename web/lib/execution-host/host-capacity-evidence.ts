@@ -30,7 +30,7 @@ export function retainedExecutionRisk(assignmentId: typeof executionAssignments.
   )`;
 }
 
-function occupiesExecutionHostSlot() {
+export function occupiesExecutionHostSlot() {
   return sql`(${executionAssignments.state} = 'active' OR ${retainedExecutionRisk(executionAssignments.id)})`;
 }
 

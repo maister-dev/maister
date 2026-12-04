@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { Client } from "pg";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
@@ -46,6 +47,7 @@ import {
   executionHostProjectReadiness,
   executionRuntimeObjects,
   platformAcpRunners,
+  platformRuntimeSettings,
   projects,
   workspaces,
 } from "@/lib/db/schema";
@@ -1448,6 +1450,43 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     } finally {
       for (const [name, value] of priorDirectSettings) vi.stubEnv(name, value);
     }
+    // IT-EDGE-HPL-08 exercises named interactive demand with no task or default using that runner.
+    const scratchRunnerId = `stage-d-scratch-${randomUUID()}`;
+    await database.db.insert(platformRuntimeSettings).values({ id: "singleton", defaultRunnerId: runnerId }).onConflictDoNothing();
+    await database.db.insert(platformAcpRunners).values({
+      id: scratchRunnerId, adapter: "opencode", capabilityAgent: "opencode",
+      model: "scratch-fixture-model", provider: { kind: "agent_native" },
+    });
+    namedProfiles.push({ checkedAt, profileDigest: runnerSmokeProfileDigest({
+      version: 1, runnerId: scratchRunnerId, adapter: "opencode", capabilityAgent: "opencode",
+      model: "scratch-fixture-model", provider: { kind: "agent_native" },
+    }) });
+    await database.db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, project.id));
+    const { POST: launchScratch } = await import("@/app/api/scratch-runs/route");
+    const scratchLaunchKey = randomUUID();
+    const startScratch = () => launchScratch(new NextRequest(`${origin}/api/scratch-runs`, {
+      method: "POST", headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ projectId: project.id, runnerId: scratchRunnerId, baseBranch: "main",
+        launchKey: scratchLaunchKey, visibility: "project", prompt: "Verify the named runner on this project." }),
+    }));
+    const scratchReadMark = repositoryReads.length;
+    const initiallyUnready = await startScratch();
+    expect(initiallyUnready.status, await initiallyUnready.text()).toBe(503);
+    await expect.poll(async () => (await database.db.select().from(executionHostProjectReadiness)
+      .where(eq(executionHostProjectReadiness.runnerId, scratchRunnerId)))[0],
+    { timeout: 12_000, interval: 200 }).toMatchObject({ hostId: receipt.hostId, reason: null });
+    const scratchResponse = await startScratch();
+    expect(scratchResponse.status).toBe(200);
+    expect(await scratchResponse.text()).toContain('"runStatus":"Pending"');
+    const { rows: scratchPlacement } = await database.pool.query(`
+      SELECT assignment.execution_host_id, scratch.launch_key
+      FROM scratch_runs scratch JOIN execution_assignments assignment ON assignment.run_id=scratch.run_id
+      JOIN execution_host_slot_reservations slot ON slot.assignment_id=assignment.id
+      WHERE scratch.launch_key=$1
+    `, [scratchLaunchKey]);
+    expect(scratchPlacement).toEqual([{ execution_host_id: receipt.hostId, launch_key: scratchLaunchKey }]);
+    repositoryReads.splice(scratchReadMark);
+    await database.db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, project.id));
     await database.db.update(projects).set({ defaultRunnerId: null }).where(eq(projects.id, project.id));
     readinessDiagnostics = null;
     const runId = await seedRun(database.db, { projectId: project.id });

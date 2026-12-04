@@ -61,6 +61,11 @@ export async function loadRunnerCatalog(db: Db): Promise<RunnerCatalogEntry[]> {
   return (runnerRows as Record<string, any>[]).map(runnerCatalogEntry);
 }
 
+/** Resolve identities before a supervisor is chosen. Admission separately requires its readiness evidence. */
+export async function loadAddressedRunnerCatalog(db: Db): Promise<RunnerCatalogEntry[]> {
+  return (await loadRunnerCatalog(db)).filter(({ enabled }) => enabled).map((runner) => ({ ...runner, ready: true }));
+}
+
 // M42 (ADR-114): the per-slot bindings for a (project, flow revision). Keyed by
 // `slot_key`; `Mapped` rows carry a concrete host runner, `Pending` rows are
 // awaiting a connect-time binding.

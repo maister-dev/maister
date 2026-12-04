@@ -245,9 +245,11 @@ import {
 import {
   defaultRunSessionValues,
   resolveAgentRunner,
+  type RunnerCatalogEntry,
   type RunnerResolution,
   type RunnerSnapshot,
 } from "@/lib/acp-runners/resolve";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   type AdapterId,
   getAdapterSupportById,
@@ -421,8 +423,15 @@ import {
 } from "@/lib/execution-host/workspace-preparation";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
 import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
-import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import {
+  assertInteractiveProjectPlacement,
+  effectiveTaskLaunchHostId,
+  interactiveProjectPlacementPolicy,
+  prepareInteractiveProjectPlacement,
+} from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -616,7 +625,7 @@ export type LoadedAgentContext = {
   // through THIS project's pinned package revision, behind enablement+trust.
   effective: EffectiveAgentDefinition;
   link: Record<string, any>;
-  project: Record<string, any>;
+  project: typeof projects.$inferSelect;
 };
 
 export type AgentLaunchRuntime = LoadedAgentContext & {
@@ -784,6 +793,7 @@ export async function resolveRunnerForAgent(
   ctx: LoadedAgentContext,
   launchOverrideRunnerId: string | null | undefined,
   workspace: "none" | "repo_read" | "worktree",
+  catalog?: readonly RunnerCatalogEntry[],
 ): Promise<RunnerResolution> {
   const runtimeRows = await _db
     .select()
@@ -798,7 +808,7 @@ export async function resolveRunnerForAgent(
     );
   }
 
-  const runnerRows = await _db.select().from(platformAcpRunners);
+  const runners = catalog ?? (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
 
   return resolveAgentRunner({
     launchOverrideRunnerId,
@@ -810,7 +820,7 @@ export async function resolveRunnerForAgent(
     },
     project: { defaultRunnerId: ctx.project.defaultRunnerId },
     platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
-    runners: runnerRows.map(runnerCatalogEntry),
+    runners,
   });
 }
 
@@ -1117,6 +1127,17 @@ async function launchAgentDrivenFlowRun(
     );
 
   if (!taskId) {
+    if (input.trigger.source === "manual" && !input.parentRunId) {
+      const hostDb = _db as unknown as ExecutionDb;
+      const placement = await interactiveProjectPlacementPolicy(hostDb, ctx.project);
+      if (placement?.kind === "pinned") {
+        await readLaunchSourceHost(hostDb, ctx.project.id, placement.executionHostId);
+      } else if (placement && (await launchSourceHostIds(hostDb, ctx.project.id, placement)).length === 0) {
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "No supervisor has the current approved project source", {
+          details: { reason: "launch_source_host_unavailable" },
+        });
+      }
+    }
     const created = await createTasklessAgentFlowCarrier(
       _db,
       ctx,
@@ -1708,6 +1729,11 @@ async function launchAgentRunWithAdmission(
     return launchAgentDrivenFlowRun(_db, ctx, launchInput);
   }
 
+  const hostDb = _db as unknown as ExecutionDb;
+  const placementPolicy = input.trigger.source === "manual" && !acceptedExecution &&
+    !input.taskId && !input.parentRunId && input.workspaceMode !== "shared" &&
+    !input.retryClaim && !input.consensusAdmission && ctx.effective.parsed.kind === "code_delivery"
+    ? await interactiveProjectPlacementPolicy(hostDb, ctx.project) : null;
   const currentResolution =
     acceptedExecution?.runtime.resolution ??
     (await resolveRunnerForAgent(
@@ -1715,6 +1741,7 @@ async function launchAgentRunWithAdmission(
       ctx,
       input.launchOverrideRunnerId,
       input.workspace ?? ctx.effective.parsed.workspace,
+      placementPolicy ? await loadAddressedRunnerCatalog(hostDb) : undefined,
     ));
 
   const resolution: RunnerResolution = retryIntent
@@ -1890,17 +1917,19 @@ async function launchAgentRunWithAdmission(
     }
   }
 
-  const hostDb = _db as unknown as ExecutionDb;
   const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
   const sharedRoot =
     isShared && input.rootRunId
       ? await readAddressedSharedRoot(hostDb, input.rootRunId)
       : null;
+  const runnerIds = [resolution.runnerId];
+  const interactivePlacement = placementPolicy
+    ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy) : null;
   const selectedHostId =
     sharedRoot?.executionHostId ??
     (acceptedExecution
       ? effectiveTaskLaunchHostId(acceptedExecution.intent)
-      : ctx.project.defaultExecutionHostId);
+      : interactivePlacement?.hostId ?? ctx.project.defaultExecutionHostId);
   const selectedHost = selectedHostId
     ? await hostForSelection(hostDb, selectedHostId)
     : configuredSelectedExecutionEndpoint() &&
@@ -2525,6 +2554,10 @@ async function launchAgentRunWithAdmission(
     try {
       const inserted = await _db.transaction(async (tx: Db) => {
         if (acceptedExecution) await acceptedExecution.beginBinding(tx);
+        if (interactivePlacement && placementPolicy) {
+          await takeSchedulerLock(tx);
+          await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy);
+        }
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))
               .work
@@ -2719,6 +2752,12 @@ async function launchAgentRunWithAdmission(
           reason: "launch",
           host: placementHost,
         });
+        if (interactivePlacement) {
+          const reason = await reserveRunHostCapacity(tx, runId);
+          if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this Agent Run", {
+            details: { reason },
+          });
+        }
 
         initialAssignmentId = placement.id;
 

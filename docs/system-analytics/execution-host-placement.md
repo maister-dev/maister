@@ -38,6 +38,8 @@ Interactive Flow recovery, parked Agent answers and Scratch continuation resolve
 
 Placement, recovery and inventory count occupied assignment debits and provisional reservations. An untouched predecessor Pending assignment without a debit consumes zero physical slots. An unresolved accepted effect retains its debit until there is positive retirement evidence. The scheduler filters blocked owners before taking its bounded Pending and answered-idle candidate windows. It rechecks the available slot inside the claim. A conversion also checks retained execution evidence from predecessors that predate slot recording.
 
+An authorized interactive project launch records demand for its resolved runner identities even when current readiness is missing. Demand is keyed by project and runner, expires two minutes after the last request, and can only produce evidence through a current applied grant. The existing readiness worker takes one eligible scope per host per pass. A Scratch Auto launch may reselect under contention before the Run exists. A different owner must prove the same source commit outside the scheduler transaction. The final claim checks its current evidence and reserves the slot before it enqueues preparation.
+
 Permanent-loss recording requires an active administrator, the last authenticated boot of the enrolled store, an expired or closed delivery generation and an operator isolation reference. It fences renewed delivery before adjudicating the Runs and pre-Run reservations whose recorded owner was lost. The loss record, native receipts, retained workspaces and unresolved occupancy remain available for reconciliation.
 
 Both pools compare priority and admission class for the last free slot. A

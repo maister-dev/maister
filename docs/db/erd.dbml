@@ -2015,6 +2015,17 @@ table execution_host_instances {
   origin text [not null]
 }
 
+table execution_host_interactive_runner_demand {
+  project_id text [not null]
+  runner_id text [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (project_id, runner_id) [pk]
+    runner_id [name: 'execution_host_interactive_runner_demand_runner_idx']
+  }
+}
+
 table execution_host_inventory_revision {
   id text [pk, not null]
   revision bigint [not null, default: `0`]
@@ -7380,6 +7391,10 @@ ref execution_host_delivery_credential_fk: execution_host_delivery.(host_id, cre
 ref execution_host_enrollments_host_id_execution_hosts_id_fk: execution_host_enrollments.host_id > execution_hosts.id [delete: restrict, update: no action]
 
 ref execution_host_enrollments_owner_user_id_users_id_fk: execution_host_enrollments.owner_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_interactive_runner_demand_project_id_projects_id_fk: execution_host_interactive_runner_demand.project_id > projects.id [delete: cascade, update: no action]
+
+ref execution_host_interactive_runner_demand_runner_id_platform_acp_runners_id_fk: execution_host_interactive_runner_demand.runner_id > platform_acp_runners.id [delete: cascade, update: no action]
 
 ref execution_host_invitations_issued_by_user_id_users_id_fk: execution_host_invitations.issued_by_user_id > users.id [delete: restrict, update: no action]
 

@@ -3650,6 +3650,19 @@ export const executionHostProjectReadiness = pgTable(
   }),
 );
 
+export const executionHostInteractiveRunnerDemand = pgTable(
+  "execution_host_interactive_runner_demand",
+  {
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id").notNull().references(() => platformAcpRunners.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.projectId, t.runnerId] }),
+    runner: index("execution_host_interactive_runner_demand_runner_idx").on(t.runnerId),
+  }),
+);
+
 export const executionHostLosses = pgTable(
   "execution_host_losses",
   {

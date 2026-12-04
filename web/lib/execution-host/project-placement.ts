@@ -2,10 +2,12 @@ import "server-only";
 
 import type { Db } from "./db";
 import type { ExecutionAssignment, ExecutionHost, taskLaunchRequests } from "@/lib/db/schema";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
   executionHostProjectGrants, executionHostProjectReadiness, executionHosts, flowRevisions, platformAcpRunners, projects, taskLaunchHostReservations,
@@ -21,7 +23,7 @@ import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
-import { executionProfileDigest } from "./project-run-readiness";
+import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
@@ -44,6 +46,12 @@ type Candidate = Readonly<{
   witness: Record<string, unknown>;
 }>;
 type Selection = { candidate: Candidate; reason?: never } | { candidate?: never; reason: string };
+
+export type InteractiveProjectPlacement = Candidate;
+
+type InteractiveProject = Pick<typeof projects.$inferSelect,
+  "id" | "defaultExecutionHostId" | "executionHostAutoPlacement" |
+  "executionHostPreferenceRevision" | "executionHostSourceRevision">;
 
 export function effectiveTaskLaunchHostId(intent: Pick<Intent, "preparationIdentity" | "effectiveExecutionHostId">): string | null {
   const identity = intent.preparationIdentity;
@@ -202,16 +210,60 @@ async function selectPlacement(
   return choices[0] ? { candidate: choices[0] } : { reason };
 }
 
+export async function interactiveProjectPlacementPolicy(db: Db, project: InteractiveProject): Promise<TaskLaunchPlacementPolicy | null> {
+  if (project.executionHostAutoPlacement) return { kind: "anyEligible" };
+  if (project.defaultExecutionHostId) {
+    const [host] = await db.select({ kind: executionHosts.kind }).from(executionHosts)
+      .where(eq(executionHosts.id, project.defaultExecutionHostId));
+    if (host?.kind === "outbound") return { kind: "pinned", executionHostId: project.defaultExecutionHostId };
+  }
+  return null;
+}
+
 export async function selectInteractiveProjectHost(
-  db: Db, projectId: string, runnerId: string, policy: { kind: "anyEligible" } | { kind: "pinned"; executionHostId: string },
+  db: Db, projectId: string, runner: string | readonly string[], policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
 ): Promise<Candidate> {
   const ids = await launchSourceHostIds(db, projectId, policy);
-  const selection = await selectPlacement(db, { projectId, runnerIds: [runnerId], policyKind: policy.kind }, ids);
+  const runnerIds = typeof runner === "string" ? [runner] : runner;
+  const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, flowRevisionId }, ids);
   if (!selection.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "No eligible supervisor can start this project Run", {
       details: { reason: selection.reason },
     });
   return selection.candidate;
+}
+
+export async function prepareInteractiveProjectPlacement(
+  db: Db, project: InteractiveProject, runnerIds: readonly string[], policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+): Promise<InteractiveProjectPlacement> {
+  await noteInteractiveRunnerDemand(db, project.id, runnerIds);
+  return selectInteractiveProjectHost(db, project.id, runnerIds, policy, flowRevisionId);
+}
+
+/** Recheck without host I/O under the scheduler lock before persisting the debit. */
+export async function assertInteractiveProjectPlacement(
+  db: Db, project: InteractiveProject, runnerIds: readonly string[], candidate: InteractiveProjectPlacement,
+  policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+): Promise<void> {
+  const [current] = await db.select().from(projects).where(eq(projects.id, project.id)).for("share");
+  if (!current || current.archivedAt || current.executionHostPreferenceRevision !== project.executionHostPreferenceRevision ||
+    current.executionHostSourceRevision !== project.executionHostSourceRevision)
+    throw new MaisterError("CONFLICT", "Project placement or source changed before admission", {
+      details: { reason: "launch_settings_changed" },
+    });
+  const retained = await candidateFor(db, {
+    projectId: project.id, runnerIds, policyKind: policy.kind, flowRevisionId,
+  }, candidate.hostId);
+  if (!retained.candidate)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {
+      details: { reason: retained.reason },
+    });
+  if (retained.candidate.witness.kind !== candidate.witness.kind ||
+    retained.candidate.witness.kind === "outbound" &&
+    workspaceEvidenceDigest(retained.candidate.witness) !== workspaceEvidenceDigest(candidate.witness))
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor evidence changed before admission", {
+      details: { reason: "launch_execution_host_unavailable" },
+    });
 }
 
 /** The scheduler lock serializes candidates with slot, grant, pressure and lease changes. */
