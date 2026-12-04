@@ -1909,7 +1909,7 @@ async function launchAgentRunWithAdmission(
       : null;
 
   if (
-    selectedHost &&
+    selectedHost?.kind === "local_direct" &&
     !selectedEndpointAllowsProject(input.projectId, selectedHost.hostKey)
   )
     throw new MaisterError(

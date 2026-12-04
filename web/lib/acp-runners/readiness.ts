@@ -1,6 +1,7 @@
 import "server-only";
 
-import type { PlatformRunnerProvider } from "@/lib/db/schema";
+import type { PlatformRunnerProvider, platformAcpRunners } from "@/lib/db/schema";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import {
   getAdapterSupport,
@@ -16,6 +17,11 @@ type RunnerReadinessInput = {
   readonly permissionPolicy: PermissionPolicy;
   readonly provider: PlatformRunnerProvider;
 };
+
+export function projectRunnerRevision(runner: typeof platformAcpRunners.$inferSelect): string {
+  const { adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider } = runner;
+  return workspaceEvidenceDigest({ adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider });
+}
 
 type DiagnosticsInput = {
   readonly adapters?: readonly {

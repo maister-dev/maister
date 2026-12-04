@@ -228,6 +228,7 @@ export async function runHttpsControlChannel(
           input.hostKey,
           origin,
           input.admitLocalSlot,
+          { scope, connector: { origin, privateKey }, serverClock: () => serverEpoch + performance.now() - started },
         );
     } catch (error) {
       if (

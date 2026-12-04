@@ -27,6 +27,7 @@ export function enrollmentError(
     | "receive"
     | "transfer"
     | "slotReleases"
+    | "facadeProbe"
     | "send",
 ): Response {
   if (error instanceof EnrollmentProblem) {

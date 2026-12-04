@@ -66,6 +66,7 @@ export type HostCapabilities = {
   workspaceSyncResolver?: 1;
   structuredAskMediaVersion?: 2;
   structuredAskFileRunners?: string[];
+  directProjectRunners?: Readonly<{ checkedAt: string; revisions: Readonly<Record<string, string>> }>;
   dataPlane?: {
     version: "execution-host-data-plane.v1";
     eventStream: boolean;

@@ -3,6 +3,8 @@ import { isWorkspaceSourceRef } from "./workspace-prepare";
 
 export function approvedGitLocator(value: string | null): string | null {
   if (!value || value.length > 4096 || /[\s\\]/u.test(value)) return null;
+  if (/^[a-z_][a-z0-9_-]{0,63}@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?:[a-z0-9_~./][a-z0-9_~./-]+$/iu.test(value))
+    return value;
   const url = URL.parse(value);
   if (
     !url ||
@@ -44,7 +46,7 @@ export const PROJECT_DEFAULT_RUNNER_READINESS = [
   "probe_pending", "host_transport_operations_unavailable", "runner_disabled",
   "runner_diagnostics_unavailable", "runner_adapter_unavailable",
   "runner_configuration_unavailable", "runner_smoke_required", "git_source_unavailable",
-  "facade_toolset_unavailable", "host_readiness_probe_unavailable",
+  "facade_toolset_unavailable", "facade_https_proof_required", "facade_web_unreachable", "host_readiness_probe_unavailable",
 ] as const;
 export type ProjectDefaultRunnerReadiness = typeof PROJECT_DEFAULT_RUNNER_READINESS[number];
 

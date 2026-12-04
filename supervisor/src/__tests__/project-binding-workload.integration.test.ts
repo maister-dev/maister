@@ -33,7 +33,7 @@ it("resolves the approved repository with workload-local Git config and stops af
       (_, index) => `create refs/heads/fixture-${index} ${expectedCommit}\n`,
     ).join(""),
   });
-  const locator = "https://git.example.test/example/project.git";
+  const locator = "git@git.example.test:example/project.git";
   await writeFile(join(root, ".gitconfig"), `[url "file://${repository}"]\n    insteadOf = ${locator}\n`);
   vi.stubEnv("HOME", root);
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ stale: repository }));
@@ -119,7 +119,7 @@ it("resolves the approved repository with workload-local Git config and stops af
       headers: { ...headers, [WORKLOAD_WEB_ORIGIN_HEADER]: "https://maister.test" },
     });
     expect(facade.statusCode).toBe(200);
-    expect(facade.json()).toEqual({ state: "ready", toolset: "project-run" });
+    expect(facade.json()).toEqual({ state: "unready", reason: "facade_https_proof_required" });
     const refs = `/v1/repositories/${scope.repositoryId}/refs`;
     const firstPage = await host.app.inject({ method: "GET", url: refs, headers });
     const { nextCursor } = firstPage.json<{ nextCursor: string | null }>();

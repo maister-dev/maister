@@ -5,6 +5,7 @@ import type {
   ObjectTransferOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import type { ObjectDataConnector } from "./object-data";
+import type { ExecutionDeliveryScope } from "../../../runtime/execution-host-http-proof";
 import type {
   ExecutionHostControl,
   ExecutionHostControlReply,
@@ -35,6 +36,7 @@ import {
   readWssCommand,
 } from "../../../runtime/execution-host-control";
 import { readObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
+import { deliveryAuthorization } from "../../../runtime/execution-host-http-proof";
 
 import { prepareObjectSend, receiveObjectUpload } from "./object-data";
 
@@ -112,17 +114,27 @@ export async function executeWorkloadControl(
   hostKey?: string,
   webOrigin?: string,
   admitLocalSlot?: SlotAdmission,
+  delivery?: Readonly<{ scope: ExecutionDeliveryScope; connector: ObjectDataConnector; serverClock: () => number }>,
 ): Promise<ExecutionHostReadResult> {
   await admitLocalSlot?.(request, connection);
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
+  const probe = request.operation === "probeProjectFacade" ? request.arguments[1] : undefined;
+  const dispatch = probe && delivery ? (() => {
+    const proof = { sessionId: delivery.scope.sessionId, generation: delivery.scope.generation,
+      ...probe, repositoryId: request.arguments[0] };
+    const authorization = deliveryAuthorization(delivery.scope, "facadeProbe", delivery.serverClock(),
+      proof, delivery.connector.privateKey, probe.challenge);
+    return { path: workloadReadPath({ operation: "probeProjectFacade", arguments: [String(request.arguments[0])] }),
+      body: JSON.stringify({ proof, authorization }), receiptLocation: undefined, method: "POST" };
+  })() : workloadRequest(request);
   const {
     path,
     body,
     receiptLocation,
     method = body === undefined ? "GET" : "POST",
-  } = workloadRequest(request);
+  } = dispatch;
   const responseLimit =
     request.operation === "streamRuntimeEvents"
       ? HOST_CONTROL_MAX_BYTES + 1024
@@ -357,6 +369,7 @@ export function bindWorkloadControl(
       sessionId: string;
       generation: string;
       effectiveOperations: readonly string[];
+      serverTime?: string;
     }>
   >,
   hostKey: string,
@@ -366,6 +379,11 @@ export function bindWorkloadControl(
   const inFlight = new Map<string, string>();
   const offers = new Map<string, ObjectTransferOffer>();
   const disconnected = new AbortController();
+  const clock = ready.then(({ serverTime }) => {
+    const offset = serverTime === undefined ? 0 : Date.parse(serverTime) - Date.now();
+    return () => Date.now() + offset;
+  });
+  void clock.catch(() => undefined);
   socket.once("close", () => disconnected.abort());
   socket.on("message", (data, binary) => {
     void (async () => {
@@ -459,6 +477,7 @@ export function bindWorkloadControl(
               hostKey,
               objectData?.origin,
               admitLocalSlot,
+              objectData ? { scope: lease, connector: objectData, serverClock: await clock } : undefined,
             );
         } catch (error) {
           if (

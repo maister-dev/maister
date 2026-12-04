@@ -14,7 +14,7 @@ import {
 } from "./selected-endpoint";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
-import { executionHosts, projects } from "@/lib/db/schema";
+import { executionHostProjectGrants, executionHosts, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
@@ -199,11 +199,16 @@ export async function assertAcceptedTaskLaunchHost(
   projectId: string,
   executionHostId: string | null,
 ): Promise<void> {
-  if (
-    executionHostId !== null &&
-    !(await eligibleDirectHostIds(db, projectId)).includes(executionHostId)
-  )
-    throw ineligibleHost();
+  if (executionHostId === null) return;
+  const [host] = await db.select({ kind: executionHosts.kind, retiredAt: executionHosts.retiredAt }).from(executionHosts)
+    .where(eq(executionHosts.id, executionHostId));
+  if (host?.kind === "outbound" && !host.retiredAt) {
+    const [grant] = await db.select({ hostId: executionHostProjectGrants.hostId }).from(executionHostProjectGrants)
+      .where(and(eq(executionHostProjectGrants.hostId, executionHostId),
+        eq(executionHostProjectGrants.projectId, projectId), isNull(executionHostProjectGrants.revokedAt)));
+    if (grant) return;
+  } else if ((await eligibleDirectHostIds(db, projectId)).includes(executionHostId)) return;
+  throw ineligibleHost();
 }
 
 export function assertBoundTaskLaunchHost(

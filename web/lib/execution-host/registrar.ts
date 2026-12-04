@@ -5,7 +5,7 @@ import type { HostCapabilities } from "./hosts";
 import type { AdditionalExecutionEndpoint, SelectedExecutionEndpoint } from "./selected-endpoint";
 
 import pino, { type Logger } from "pino";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import {
   countLiveAssignmentsForHost,
@@ -25,7 +25,8 @@ import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { EXECUTION_HOST_PERMANENTLY_LOST, HOST_IDENTITY_MISMATCH_REASON } from "./types";
 
 import { getDb } from "@/lib/db/client";
-import { executionHosts } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners, projects } from "@/lib/db/schema";
+import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 
@@ -122,6 +123,27 @@ globalThis.__maisterRegistrarState = state;
 
 export function resetRegistrarStateForTests(): void {
   state.unavailableMarkedAt.clear();
+}
+
+async function observeDirectProjectRunners(
+  db: Db,
+  transport: ExecutionHostTransport,
+  now: Date,
+  timeoutMs?: number,
+): Promise<HostCapabilities["directProjectRunners"]> {
+  const [auto] = await db.select({ id: projects.id }).from(projects)
+    .where(and(eq(projects.executionHostAutoPlacement, true), isNull(projects.archivedAt))).limit(1);
+  if (!auto) return;
+
+  const diagnostic = await transport.diagnostics({ timeoutMs });
+  if (diagnostic.kind !== "ready") return;
+  const runners = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.enabled, true));
+  return {
+    checkedAt: now.toISOString(),
+    revisions: Object.fromEntries(runners.filter((runner) =>
+      evaluateRunnerReadiness({ runner, diagnostics: diagnostic.diagnostics }).status === "Ready",
+    ).map((runner) => [runner.id, projectRunnerRevision(runner)])),
+  };
 }
 
 export type EnsureLocalHostOptions = {
@@ -252,6 +274,8 @@ async function registerExecutionHost(
     );
   }
 
+  const directProjectRunners = selected
+    ? await observeDirectProjectRunners(db, transport, now(), opts.healthTimeoutMs) : undefined;
   const observed: ObservedHost = {
     hostKey: health.identity.hostKey,
     bootId: health.identity.bootId,
@@ -259,6 +283,7 @@ async function registerExecutionHost(
       protocolVersion: health.identity.protocolVersion,
       supervisorVersion: health.version,
       adapters: [],
+      ...(directProjectRunners ? { directProjectRunners } : {}),
       ...(dataPlane?.structuredAskMediaVersion === 2 && dataPlane.structuredAskFileRunners?.length
         ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: dataPlane.structuredAskFileRunners }
         : {}),

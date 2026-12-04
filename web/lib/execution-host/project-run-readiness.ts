@@ -7,16 +7,19 @@ import type {
   ExecutionHostReadResult,
 } from "../../../runtime/execution-host-reads";
 
-import { eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { evaluateRunnerReadiness } from "@/lib/acp-runners/readiness";
+import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
   executionHostObservations,
+  executionHostDeliveryNonces,
   executionHostProjectReadiness,
   platformAcpRunners,
 } from "@/lib/db/schema";
@@ -35,15 +38,11 @@ const smokeLifetimeMs = 24 * 60 * 60_000;
 const facadeEvidence = z.strictObject({
   state: z.literal("ready"),
   toolset: z.literal("project-run"),
+  challenge: z.uuid(),
 });
 type Runner = typeof platformAcpRunners.$inferSelect;
 type Candidate = Readonly<{ project_id: string; runner_id: string }>;
 type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
-
-export function projectRunnerRevision(runner: Runner): string {
-  const { adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider } = runner;
-  return workspaceEvidenceDigest({ adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider });
-}
 
 export function executionProfileDigest(lease: ActiveDeliveryLease): string {
   return workspaceEvidenceDigest({
@@ -97,6 +96,7 @@ export async function pendingProjectRunnerReadiness(
 }
 
 async function observeCandidate(
+  db: Db,
   runner: Runner,
   binding: Awaited<ReturnType<typeof requireAppliedProjectBinding>>,
   lease: ActiveDeliveryLease,
@@ -104,6 +104,8 @@ async function observeCandidate(
 ): Promise<string | null> {
   if (missingProjectRunOperations(lease.effectiveOperations).length)
     return "host_transport_operations_unavailable";
+  if (!lease.effectiveOperations.includes(facadeHttpsProbeCapability))
+    return "facade_https_proof_required";
   if (!runner.enabled) return "runner_disabled";
   const diagnosticResult = await read({ operation: "diagnostics", arguments: [true] });
   const diagnostic = SupervisorDiagnosticsSchema.safeParse(diagnosticResult.body);
@@ -120,17 +122,24 @@ async function observeCandidate(
   const checked = Date.parse(observation?.checkedAt ?? "");
   if (!Number.isFinite(checked) || Math.abs(Date.now() - checked) > smokeLifetimeMs)
     return "runner_smoke_required";
+  const challenge = randomUUID();
   const [git, facade] = await Promise.all([
     read({
       operation: "resolveWorkspaceRevision",
       arguments: [binding.repositoryId, binding.ref],
     }),
-    read({ operation: "probeProjectFacade", arguments: [binding.repositoryId] }),
+    read({ operation: "probeProjectFacade", arguments: [binding.repositoryId,
+      { challenge, revision: binding.revision, digest: binding.digest }] }),
   ]);
   if (git.status !== 200 || !WorkspaceRevisionObservationSchema.safeParse(git.body).success)
     return "git_source_unavailable";
-  if (facade.status !== 200 || !facadeEvidence.safeParse(facade.body).success)
-    return "facade_toolset_unavailable";
+  const witness = facadeEvidence.safeParse(facade.body);
+  if (facade.status !== 200 || !witness.success || witness.data.challenge !== challenge)
+    return "facade_web_unreachable";
+  const [verified] = await db.select({ nonce: executionHostDeliveryNonces.nonce }).from(executionHostDeliveryNonces)
+    .where(and(eq(executionHostDeliveryNonces.sessionId, lease.sessionId), eq(executionHostDeliveryNonces.nonce, challenge),
+      sql`${executionHostDeliveryNonces.expiresAt} > statement_timestamp()`));
+  if (!verified) return "facade_web_unreachable";
   return null;
 }
 
@@ -152,7 +161,7 @@ export async function refreshProjectRunnerReadiness(
   const checkedAt = await databaseNowFromRead(db);
   let reason: string | null;
   try {
-    reason = await observeCandidate(runner, binding, lease, read);
+    reason = await observeCandidate(db, runner, binding, lease, read);
   } catch (error) {
     if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
     reason = "host_readiness_probe_unavailable";

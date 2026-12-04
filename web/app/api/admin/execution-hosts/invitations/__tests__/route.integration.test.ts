@@ -21,7 +21,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
 import { runnerSmokeProfileDigest } from "../../../../../../../runtime/runner-smoke-profile";
@@ -33,6 +33,7 @@ import {
 } from "../../../../../../../runtime/execution-host-http-proof";
 import { OBJECT_DATA_PROTOCOL } from "../../../../../../../runtime/execution-host-object-transfer";
 import { executionHostWssOperations } from "../../../../../../../runtime/execution-host-control";
+import { facadeHttpsProbeCapability, facadeProbeHeader } from "../../../../../../../runtime/execution-host-facade-probe";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../../../../../runtime/execution-host-slot-claims";
 import {
   objectDigest,
@@ -52,6 +53,7 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { storePromptRequest } from "@/lib/execution-host/command-request";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
+import { selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import { redactPayload } from "@/lib/execution-host/redact";
 import {
   asAssignmentId,
@@ -222,6 +224,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     await import("@/app/api/execution-host/v1/receive/route");
   const { POST: sendFrames } =
     await import("@/app/api/execution-host/v1/send/route");
+  const { POST: attestFacade } = await import("@/app/api/execution-host/v1/facade-probe/route");
   const { PUT: transferRange, GET: inputRange } =
     await import("@/app/api/execution-host/v1/transfers/[id]/route");
   const { createExecutionHostWssGateway } =
@@ -626,6 +629,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     const bindingFrames: Array<{ kind: string; projectId: string; locator?: string }> = [];
     const repositoryReads: unknown[] = [];
     let readinessDiagnostics: unknown = null;
+    let facadeReplayStatus: number | undefined;
     const privateHead = "a".repeat(40);
     let promptReplyId = randomUUID();
     let receiptReads = 0;
@@ -655,7 +659,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
           backend: workloadBackend,
           supervisor: { release: "0.0.1-fixture-workload", buildId: fixtureBootId, revision: "b".repeat(40) },
           supportedWireVersions: [1],
-          operations: [...executionHostWssOperations, "future-provider-only"],
+          operations: [...executionHostWssOperations, facadeHttpsProbeCapability, "future-provider-only"],
         }));
         return;
       }
@@ -697,8 +701,24 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
         response.end(JSON.stringify(readinessDiagnostics ?? { host: hostKey, probe: "fresh" }));
         return;
       }
-      if (request.url?.startsWith("/_workload/project-facade/")) {
-        response.end(JSON.stringify({ state: "ready", toolset: "project-run" }));
+      if (request.method === "POST" && request.url?.startsWith("/_workload/project-facade/")) {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          void (async () => {
+            const { authorization, proof } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            const signedProbe = () => new Request(`${origin}/api/execution-host/v1/facade-probe`, {
+              method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify(proof),
+            });
+            const attested = await attestFacade(signedProbe());
+            if (attested.status !== 204) {
+              response.writeHead(attested.status).end(await attested.text());
+              return;
+            }
+            facadeReplayStatus ??= (await attestFacade(signedProbe())).status;
+            response.end(JSON.stringify({ state: "ready", toolset: "project-run", challenge: attested.headers.get(facadeProbeHeader) }));
+          })().catch((error: Error) => response.destroy(error));
+        });
         return;
       }
       if (request.url?.startsWith("/sessions?runId=") && request.url === `/sessions?runId=${runId}`) {
@@ -1324,7 +1344,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
           .where(and(
             eq(executionHostProjectGrants.hostId, receipt.hostId),
             eq(executionHostProjectGrants.projectId, project.id),
-          ));
+          )).orderBy(desc(executionHostProjectGrants.revision)).limit(1);
         return generation === undefined || current?.bindingAckGeneration === generation
           ? current?.bindingAckAction
           : null;
@@ -1397,9 +1417,37 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     namedProfiles.push({ profileDigest: runnerProfile, checkedAt });
     await rerunReadiness();
     await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({ reason: null });
+    expect(facadeReplayStatus).toBe(409);
     expect(await (await readBindings(new Request(projectUrl), projectParams)).json()).toMatchObject({
       bindings: expect.arrayContaining([expect.objectContaining({ hostId: receipt.hostId, defaultRunnerReadiness: "ready" })]),
     });
+    const directId = randomUUID();
+    const directKey = `eh_${directId}`;
+    await database.db.transaction(async (tx) => {
+      await declareExecutionHostRegistryWriter(tx);
+      await tx.execute(sql`INSERT INTO execution_hosts (id, host_key, display_name, kind, transport, readiness, capabilities)
+        VALUES (${directId}, ${directKey}, 'Selected direct test host', 'local_direct', '{"kind":"local_direct"}',
+          'ready', '{"workspaceProtocol":[1]}')`);
+    });
+    const directSettings = {
+      MAISTER_SELECTED_EXECUTION_HOST_KEY: directKey,
+      MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS: "100",
+      MAISTER_SUPERVISOR_URL: "http://127.0.0.1:12345",
+      MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([project.id]),
+    };
+    const priorDirectSettings = Object.keys(directSettings).map((name) => [name, process.env[name]] as const);
+    for (const [name, value] of Object.entries(directSettings)) vi.stubEnv(name, value);
+    try {
+      await expect(selectInteractiveProjectHost(database.db, project.id, runnerId,
+        { kind: "pinned", executionHostId: directId })).resolves.toMatchObject({ hostId: directId });
+      await expect(selectInteractiveProjectHost(database.db, project.id, runnerId,
+        { kind: "anyEligible" })).resolves.toMatchObject({ hostId: receipt.hostId });
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS", JSON.stringify([randomUUID()]));
+      await expect(selectInteractiveProjectHost(database.db, project.id, runnerId,
+        { kind: "pinned", executionHostId: receipt.hostId })).resolves.toMatchObject({ hostId: receipt.hostId });
+    } finally {
+      for (const [name, value] of priorDirectSettings) vi.stubEnv(name, value);
+    }
     await database.db.update(projects).set({ defaultRunnerId: null }).where(eq(projects.id, project.id));
     readinessDiagnostics = null;
     const runId = await seedRun(database.db, { projectId: project.id });
@@ -2367,6 +2415,22 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     expect(bindingFrames).toContainEqual(expect.objectContaining({
       kind: "remove", projectId: project.id,
     }));
+    const { assertAcceptedTaskLaunchHost } = await import("@/lib/execution-host/project-preference");
+    await expect(assertAcceptedTaskLaunchHost(database.db, project.id, receipt.hostId)).rejects.toMatchObject({
+      details: { reason: "host_ineligible" },
+    });
+    await changeTestBinding({
+      kind: "approveBinding",
+      binding: { hostId: receipt.hostId, repositoryId: project.id, sourceRevision: "1" },
+    });
+    await expectBindingAck("install", 4n);
+    const [newGrant] = await database.db.select().from(executionHostProjectGrants)
+      .where(and(eq(executionHostProjectGrants.projectId, project.id), eq(executionHostProjectGrants.hostId, receipt.hostId),
+        isNull(executionHostProjectGrants.revokedAt)));
+    expect(newGrant.revision).toBeGreaterThan(1n);
+    await expect(assertAcceptedTaskLaunchHost(database.db, project.id, receipt.hostId)).resolves.toBeUndefined();
+    await changeTestBinding({ kind: "removeBinding", hostId: receipt.hostId, grantRevision: newGrant.revision.toString() });
+    await expectBindingAck("remove", 4n);
     const fallbackEventId = randomUUID();
     runtimeEvent = {
       ...runtimeEvent,

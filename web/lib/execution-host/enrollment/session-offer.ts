@@ -19,6 +19,7 @@ import {
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../../runtime/execution-host-hello";
 import { executionHostPollReadOperations, isRuntimeEventWatermark } from "../../../../runtime/execution-host-reads";
+import { facadeHttpsProbeCapability } from "../../../../runtime/execution-host-facade-probe";
 import {
   executionHostPollControlOperations,
   executionHostWssOperations,
@@ -269,7 +270,8 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY]
+      effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY,
+        ...(modeOperations.some((operation) => operation === "probeProjectFacade") ? [facadeHttpsProbeCapability] : [])]
         .filter((operation) => hello.capabilities.includes(operation)),
       attachmentId: null,
       gatewayId: null,

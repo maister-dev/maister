@@ -6,6 +6,8 @@
 
 An instance administrator invites a machine to this MAIster instance. Host authority and project access have separate lifetimes. Git credentials and adapter subscriptions stay with the host workload identity.
 
+The workload keeps an approved SCP-style SSH repository locator in its original Git form. A relative path remains relative to the remote account. The current grant and applied source revision authorize the selected repository. A named runner is ready only after its installed MCP façade completes a bounded, authenticated HTTPS check against the enrolled Web origin. The probe carries a purpose-limited proof for the current binding and lease. The connector key and workload credentials stay local.
+
 An expired or cancelled invitation is replaceable only after the instance proves it was never consumed. The connector clears that pending exchange and retains the local store and any pending conversion. An ambiguous reply retains its key and attempt. A replay of a consumed invitation can recover the original credential after the invitation deadline. The handoff identifies the intended signed systemd build and the independently trusted verification key.
 
 ## Domain entities

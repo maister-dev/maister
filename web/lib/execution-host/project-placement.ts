@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionAssignment, ExecutionHost, taskLaunchRequests } from "@/lib/db/schema";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
 import {
@@ -21,7 +21,9 @@ import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { occupiesExecutionHostSlot } from "./host-capacity";
-import { executionProfileDigest, projectRunnerRevision } from "./project-run-readiness";
+import { executionProfileDigest } from "./project-run-readiness";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { z } from "zod";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -32,6 +34,7 @@ type PlacementDemand = Readonly<{
   runnerIds: readonly string[];
   intentId?: string;
   flowRevisionId?: string;
+  policyKind?: "anyEligible" | "pinned";
 }>;
 type Candidate = Readonly<{
   hostId: string;
@@ -127,11 +130,24 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
   } as const;
 }
 
-function taskDemand(intent: Intent): PlacementDemand {
+const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });
+
+async function directRunnersAreReady(db: Db, host: ExecutionHost, runnerIds: readonly string[]): Promise<boolean> {
+  if (runnerIds.length === 0) return true;
+  const evidence = directRunnerEvidence.safeParse(host.capabilities.directProjectRunners);
+  if (!evidence.success || Date.now() - Date.parse(evidence.data.checkedAt) > 60_000) return false;
+  const runners = await db.select().from(platformAcpRunners)
+    .where(and(inArray(platformAcpRunners.id, [...runnerIds]), eq(platformAcpRunners.enabled, true)));
+  return runners.length === new Set(runnerIds).size && runners.every((runner) =>
+    evidence.data.revisions[runner.id] === projectRunnerRevision(runner));
+}
+
+function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]): PlacementDemand {
   return {
     projectId: intent.projectId, intentId: intent.id,
     runnerIds: intent.settingsSnapshot.sessions.map(({ runnerId }) => runnerId),
     flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
+    policyKind,
   };
 }
 
@@ -158,8 +174,10 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
       if (!usesHostWorkspacePreparation(host)) return { reason: "host_transport_operations_unavailable" };
       if (direct.draining) return { reason: "launch_execution_host_draining" };
       if (direct.maxConcurrentRuns === undefined) return { reason: "launch_execution_host_limit_required" };
+      if (demand.policyKind === "anyEligible" && !await directRunnersAreReady(db, host, demand.runnerIds))
+        return { reason: "launch_runner_readiness_required" };
       await readLaunchSourceHost(db, demand.projectId, hostId);
-      offered = { total: direct.maxConcurrentRuns, witness: { kind: "local_direct" } };
+      offered = { total: direct.maxConcurrentRuns, witness: { kind: "local_direct", policyKind: demand.policyKind } };
     }
     const slots = await occupancy(db, hostId, demand.intentId, firstEffect);
     return slots.occupied >= offered.total
@@ -190,7 +208,7 @@ export async function selectInteractiveProjectHost(
   db: Db, projectId: string, runnerId: string, policy: { kind: "anyEligible" } | { kind: "pinned"; executionHostId: string },
 ): Promise<Candidate> {
   const ids = await launchSourceHostIds(db, projectId, policy);
-  const selection = await selectPlacement(db, { projectId, runnerIds: [runnerId] }, ids);
+  const selection = await selectPlacement(db, { projectId, runnerIds: [runnerId], policyKind: policy.kind }, ids);
   if (!selection.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "No eligible supervisor can start this project Run", {
       details: { reason: selection.reason },
@@ -208,17 +226,18 @@ export async function selectTaskLaunchHost(db: Db, intent: Intent, request: Requ
     });
   if (request.policyKind === "pinned" && request.policyHostId)
     await assertEnrolledPlacementGrant(db, intent.projectId, request.policyHostId);
-  return selectPlacement(db, taskDemand(intent), await placementTargets(db, intent, request));
+  return selectPlacement(db, taskDemand(intent, request.policyKind ?? undefined), await placementTargets(db, intent, request));
 }
 
 async function assertEnrolledPlacementGrant(db: Db, projectId: string, hostId: string): Promise<void> {
-  const [scoped] = await db.select({ kind: executionHosts.kind, grant: executionHostProjectGrants.hostId, revoked: executionHostProjectGrants.revokedAt })
+  const [scoped] = await db.select({ kind: executionHosts.kind, grant: executionHostProjectGrants.hostId })
     .from(executionHosts)
     .leftJoin(executionHostProjectGrants, and(
       eq(executionHostProjectGrants.hostId, hostId), eq(executionHostProjectGrants.projectId, projectId),
+      isNull(executionHostProjectGrants.revokedAt),
     ))
     .where(eq(executionHosts.id, hostId));
-  if (scoped?.kind === "outbound" && (!scoped.grant || scoped.revoked))
+  if (scoped?.kind === "outbound" && !scoped.grant)
     throw new MaisterError("PRECONDITION", "The project's grant for this supervisor has been withdrawn", {
       details: { reason: "host_ineligible" },
     });
@@ -243,7 +262,7 @@ export async function previewFreshTaskLaunchHost(db: Db, intent: Intent, request
   const [project] = await db.select({ revision: projects.executionHostSourceRevision })
     .from(projects).where(eq(projects.id, intent.projectId));
   if (!project || project.revision.toString() !== request.requestWitness?.sourceRevision) return undefined;
-  const selection = await selectPlacement(db, taskDemand(intent), await placementTargets(db, intent, request),
+  const selection = await selectPlacement(db, taskDemand(intent, request.policyKind), await placementTargets(db, intent, request),
     async (tx, demand, id) => {
       const [host] = await tx.select().from(executionHosts).where(eq(executionHosts.id, id));
       return eligibleCandidate(tx, demand, host);
@@ -260,7 +279,8 @@ export async function assertProjectLaunchPlacementCurrent(db: Db, intent: Intent
       details: { reason: "workspace_preparation_changed" },
     });
   await assertEnrolledPlacementGrant(db, intent.projectId, reservation.hostId);
-  const current = await candidateFor(db, taskDemand(intent), reservation.hostId, reservation);
+  const policyKind = reservation.witness.policyKind === "anyEligible" ? "anyEligible" : undefined;
+  const current = await candidateFor(db, taskDemand(intent, policyKind), reservation.hostId, reservation);
   if (!current.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The reserved execution host cannot currently start this Run", {
       details: { reason: current.reason, hostId: reservation.hostId },
@@ -278,7 +298,8 @@ export async function assertProjectLaunchFirstEffect(db: Db, runId: string, host
     throw new MaisterError("CONFLICT", "The first effect does not match its reserved supervisor", {
       details: { reason: "workspace_preparation_changed", runId, hostId },
     });
-  const available = await candidateFor(db, taskDemand(intent), hostId, reservation);
+  const policyKind = reservation.witness.policyKind === "anyEligible" ? "anyEligible" : undefined;
+  const available = await candidateFor(db, taskDemand(intent, policyKind), hostId, reservation);
   if (!available.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The reserved supervisor is waiting to start this Run", {
       details: { reason: available.reason, runId, hostId },

@@ -15,6 +15,8 @@ import {
 import pino from "pino";
 
 import { isSpaceRepositoryTool } from "../../runtime/space-repository-tools";
+import { deliveryRequestPaths } from "../../runtime/execution-host-http-proof";
+import { facadeProbeHeader } from "../../runtime/execution-host-facade-probe";
 
 import { isKnowledgeTool } from "./knowledge-tools";
 import { httpAuthContext, type AuthContext } from "./auth";
@@ -72,6 +74,29 @@ function buildServer(transportType: "stdio" | "http"): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
     const toolName = params.name;
+
+    if (transportType === "stdio" && process.env.MAISTER_MCP_FACADE_PROBE === "1" &&
+      toolName === "maister_internal_facade_probe") {
+      const args = params.arguments;
+      const refusal = { isError: true, content: [{ type: "text" as const, text: "Project façade verification failed" }] };
+      if (!BASE_URL.startsWith("https://") || typeof args?.authorization !== "string" ||
+          !args.proof || typeof args.proof !== "object" || JSON.stringify(args.proof).length > 4096)
+        return refusal;
+      try {
+        const reply = await fetch(new URL(deliveryRequestPaths.facadeProbe, BASE_URL), {
+          method: "POST", headers: { authorization: args.authorization, "content-type": "application/json" },
+          body: JSON.stringify(args.proof), redirect: "error",
+          signal: AbortSignal.any([extra.signal, AbortSignal.timeout(2500)]),
+        });
+        if (reply.status !== 204) {
+          await reply.body?.cancel();
+          return refusal;
+        }
+        return { content: [], structuredContent: { challenge: reply.headers.get(facadeProbeHeader) } };
+      } catch {
+        return refusal;
+      }
+    }
 
     if (
       !isToolInToolset(toolName, TOOLSET, INSTALLATION_SCOPES, ASK_HUMAN_ORIGIN, MEDIA_PUBLISHER)

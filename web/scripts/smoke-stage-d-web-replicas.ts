@@ -50,6 +50,7 @@ const { values } = parseArgs({ options: {
   "control-mode": { type: "string" },
   "blackhole-wss": { type: "boolean" },
   "restore-workload-store": { type: "boolean" },
+  "facade-probe-transition": { type: "boolean" },
 } });
 const samplesPerMode = values["control-samples"] ? Number(values["control-samples"]) : 0;
 const controlMode = values["control-mode"];
@@ -75,6 +76,8 @@ assert(!values["blackhole-wss"] || values["release-dir"] && !values["third-host"
   "The half-open WSS topology needs one installed supervisor");
 assert(!values["restore-workload-store"] || values["release-dir"] && !values["third-host"],
   "The SQLite rewind scenario needs one installed supervisor");
+assert(!values["facade-probe-transition"] || values["release-dir"] && !values["third-host"],
+  "The façade egress scenario needs one installed supervisor");
 
 async function readFaultProxyBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -228,6 +231,7 @@ try {
   let upgradePort = firstPort;
   let apiPort = secondPort;
   let denyUpgrade = false;
+  let denyFacadeProbe = Boolean(values["facade-probe-transition"]);
   let firstUpgradeRefusalAt: number | undefined;
   const controlTunnels = new Set<() => void>();
   let blackholeUpgradeAttempts = 0;
@@ -259,6 +263,11 @@ try {
     response.once("close", () => upstream.destroy());
   };
   const tls = httpsServer({ cert: await readFile(cert), key: await readFile(key) }, (incoming, response) => {
+    if (denyFacadeProbe && incoming.url === deliveryRequestPaths.facadeProbe) {
+      incoming.resume();
+      response.writeHead(502).end();
+      return;
+    }
     if (samplesPerMode && incoming.method === "HEAD" && incoming.url === "/__stage_d_rtt") {
       response.writeHead(204).end();
       return;
@@ -411,7 +420,9 @@ try {
         ...(questionBarrier ? { MAISTER_FIXTURE_STAGE_D_QUESTION_BARRIER: questionBarrier } : {}),
       }), { mode: 0o600 });
     }
-    const child = launch(args, artifact.env, "python3");
+    const child = launch(args, {
+      ...artifact.env, NODE_EXTRA_CA_CERTS: cert, HTTPS_PROXY: proxyUrl, NO_PROXY: "",
+    }, "python3");
     children.push(child);
     const ready = Promise.withResolvers<void>();
     child.stdout.on("data", (chunk: Buffer) => {
@@ -629,7 +640,7 @@ try {
   let runnerAccessRestored: boolean | undefined;
   if (installed && values["runner-access-transition"]) await refuseInstalledRunnerAccess(installed);
   if (projectId) await approveInstalledHost(page, projectId, lease.host_id, origin);
-  if (installed && projectId && pending && values["runner-access-transition"]) {
+  if (installed && projectId && pending && (values["runner-access-transition"] || values["facade-probe-transition"])) {
     const queuedRequestId = pending;
     const currentRunnerReadiness = async () => {
       const settings = await page.request.get(`/api/projects/${projectId}/settings/execution-host/v2`);
@@ -637,14 +648,20 @@ try {
       const body: { bindings: { hostId: string; defaultRunnerReadiness: string }[] } = await settings.json();
       return body.bindings.find(({ hostId }) => hostId === lease.host_id)?.defaultRunnerReadiness;
     };
-    await expect.poll(currentRunnerReadiness, { timeout: 20_000 }).toMatch(/^runner_(configuration_unavailable|smoke_required)$/u);
+    if (values["runner-access-transition"]) {
+      await expect.poll(currentRunnerReadiness, { timeout: 20_000 }).toMatch(/^runner_(configuration_unavailable|smoke_required)$/u);
+      await restoreInstalledRunnerAccess(installed);
+      runnerAccessRestored = true;
+    }
+    if (values["facade-probe-transition"])
+      await expect.poll(currentRunnerReadiness, { timeout: 80_000 }).toBe("facade_web_unreachable");
     await expect.poll(() => launchStatus(page, queuedRequestId), { timeout: 20_000 }).toMatchObject({
       kind: "accepted", actualExecutionHostId: null, runId: null,
     });
-    await restoreInstalledRunnerAccess(installed);
+    assert.equal((await diagnostics(lease.host_id)).status(), 200);
+    denyFacadeProbe = false;
     await expect.poll(currentRunnerReadiness, { timeout: 80_000 }).toBe("ready");
     assert.deepEqual(await readLease(), lease, "The same supervisor and lease must regain readiness without restart");
-    runnerAccessRestored = true;
   }
   const runId = pending ? await verifyInstalledRun(page, database, pending, lease.host_id) : null;
   const runDiff = runId ? await verifyInstalledRunDiff(page, runId) : null;

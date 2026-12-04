@@ -26,6 +26,11 @@ export const executionHostReadOperations = [
 ] as const;
 export type ExecutionHostReadOperation =
   (typeof executionHostReadOperations)[number];
+export type ProjectFacadeProbe = Readonly<{
+  challenge: string;
+  revision: string;
+  digest: string;
+}>;
 
 export type ExecutionHostRead =
   | { operation: "health"; arguments: [] }
@@ -41,7 +46,7 @@ export type ExecutionHostRead =
       operation: "listWorkspaceSourceRefs";
       arguments: [repositoryId: string, cursor?: string];
     }
-  | { operation: "probeProjectFacade"; arguments: [repositoryId: string] }
+  | { operation: "probeProjectFacade"; arguments: [repositoryId: string, probe?: ProjectFacadeProbe] }
   | {
       operation: "getWorkspaceCommandReceipt";
       arguments: [commandId: string, eventId?: string];
@@ -93,6 +98,15 @@ const identifier = /^[A-Za-z0-9_-]{1,128}$/u;
 const generation = /^[1-9][0-9]{0,18}$/u;
 export const executionHostCommandIdPattern =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
+
+function readProjectFacadeProbe(value: unknown): ProjectFacadeProbe {
+  const probe = exactRecord(value, ["challenge", "revision", "digest"]);
+  if (typeof probe?.challenge !== "string" || !executionHostCommandIdPattern.test(probe.challenge) ||
+      !isRuntimeEventWatermark(probe.revision) || probe.revision === "0" ||
+      typeof probe.digest !== "string" || !/^[a-f0-9]{64}$/u.test(probe.digest))
+    throw new Error("Invalid project façade probe");
+  return { challenge: probe.challenge, revision: probe.revision, digest: probe.digest };
+}
 
 export function isRuntimeEventWatermark(value: unknown): value is string {
   return (
@@ -304,11 +318,14 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
   }
   if (
     operation === "probeProjectFacade" &&
-    args.length === 1 &&
     typeof args[0] === "string" &&
     /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(args[0])
-  )
-    return { ...context, kind: "command", payload: { operation, arguments: [args[0]] } };
+  ) {
+    if (args.length === 1)
+      return { ...context, kind: "command", payload: { operation, arguments: [args[0]] } };
+    if (args.length === 2)
+      return { ...context, kind: "command", payload: { operation, arguments: [args[0], readProjectFacadeProbe(args[1])] } };
+  }
   if (
     operation === "getWorkspaceCommandReceipt" &&
     typeof args[0] === "string" &&

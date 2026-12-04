@@ -139,7 +139,8 @@ export async function authorizeDeliveryRequest(
     BigInt(generation) > 9_223_372_036_854_775_807n
   )
     throw unauthorized();
-  const { lease, now } = await (request === "slotReleases" ? lockDeliveryLease(tx, body) : lockPollLease(tx, body));
+  const { lease, now } = await (request === "receive" || request === "send"
+    ? lockPollLease(tx, body) : lockDeliveryLease(tx, body));
   if (Math.abs(Number(timestamp) - now.getTime()) > POLL_PROOF_TTL_MS)
     throw unauthorized();
   const key = decodeMachinePublicKey(lease.successorPublicKey);

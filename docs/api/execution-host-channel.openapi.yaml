@@ -796,6 +796,35 @@ paths:
           description: Delivery proof quota reached
         "503":
           description: Web unavailable
+  /api/execution-host/v1/facade-probe:
+    post:
+      operationId: stageDHostFacadeProbe
+      summary: Verify workload HTTPS access for the active project binding
+      description: The installed stdio MCP façade POSTs a single-use delivery proof. Its signed nonce equals the challenge, and the body binds the live delivery generation to the current applied repository revision and digest. This proof grants no project data or write authority.
+      security:
+        - DeliveryProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FacadeProbeRequest"
+      responses:
+        "204":
+          description: Web verified the active binding and committed the challenge.
+          headers:
+            X-Maister-Facade-Probe:
+              schema: { type: string, format: uuid }
+        "400":
+          description: Invalid probe scope
+        "401":
+          description: Missing or invalid delivery proof
+        "403":
+          description: The exact repository revision is no longer authorized
+        "409":
+          description: Stale delivery, duplicate proof, or missing negotiated capability
+        "429":
+          description: Delivery proof concurrency limit
   /api/execution-host/v1/transfers/{id}:
     parameters:
       - name: id
@@ -1325,6 +1354,17 @@ components:
         - $ref: "#/components/schemas/HostTransferOffer"
     ToWebFrame:
       $ref: "#/components/schemas/HostReply"
+    FacadeProbeRequest:
+      type: object
+      additionalProperties: false
+      required: [sessionId, generation, repositoryId, revision, digest, challenge]
+      properties:
+        sessionId: { type: string, format: uuid }
+        generation: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+        repositoryId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        revision: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+        digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        challenge: { type: string, format: uuid }
     Problem:
       type: object
       additionalProperties: false

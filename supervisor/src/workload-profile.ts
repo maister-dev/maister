@@ -3,6 +3,7 @@ import { z } from "zod";
 import { executionHostWssOperations } from "../../runtime/execution-host-control";
 import { SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS } from "../../runtime/execution-host-hello";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
+import { facadeHttpsProbeCapability } from "../../runtime/execution-host-facade-probe";
 import type { SupervisorRelease } from "./release-manifest";
 import type { ExecutionHostOutboxContinuity } from "../../runtime/execution-host-hello";
 
@@ -22,7 +23,7 @@ export const workloadProfileShape = z.strictObject({
     revision: z.string().regex(/^[a-f0-9]{40}$/u),
   }).optional(),
   supportedWireVersions: z.array(z.number().int().positive()).min(1).max(16),
-  operations: z.array(identifier).max(128),
+  operations: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u)).max(128),
   outboxContinuity: z.strictObject({
     streamId: z.uuid(),
     nextSequence: z.string().refine(isRuntimeEventWatermark),
@@ -48,7 +49,7 @@ export function describeHostProcessWorkload(
       revision: release.revision,
     } } : {}),
     supportedWireVersions: [...SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS],
-    operations: [...executionHostWssOperations],
+    operations: [...executionHostWssOperations, facadeHttpsProbeCapability],
     outboxContinuity,
   };
 }

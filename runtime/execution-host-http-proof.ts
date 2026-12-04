@@ -46,6 +46,7 @@ export const deliveryRequestPaths = {
   receive: "/api/execution-host/v1/receive",
   send: "/api/execution-host/v1/send",
   slotReleases: "/api/execution-host/v1/slot-releases",
+  facadeProbe: "/api/execution-host/v1/facade-probe",
 } as const;
 export type DeliveryRequest = keyof typeof deliveryRequestPaths;
 
@@ -146,8 +147,8 @@ export function deliveryAuthorization(
   clockMs: number,
   body: unknown,
   privateKey: KeyObject,
+  nonce = randomUUID(),
 ): string {
-  const nonce = randomUUID();
   const timestamp = String(Math.trunc(clockMs));
   const signature = sign(
     null,
