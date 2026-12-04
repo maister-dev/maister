@@ -80,7 +80,7 @@ import { createWssObjectDataGateway } from "./wss-object-data";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { executionHosts } from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";

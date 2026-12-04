@@ -31,7 +31,7 @@ import {
 } from "../../../../runtime/execution-host-object-transfer";
 
 import { proveMachineCredential } from "./proof";
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 
 import {
   executionHostDelivery,

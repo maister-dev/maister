@@ -3,7 +3,7 @@ import {
   enrollmentError,
   enrollmentJson,
 } from "@/lib/execution-host/enrollment/http";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import {
   receiveHttpsFrames,
   receiveInput,

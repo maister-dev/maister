@@ -17,6 +17,7 @@ import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { projects, taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequests, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
+import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { eligibleDirectHostIds, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
@@ -445,6 +446,7 @@ async function acceptVersionedTaskLaunch(
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     const [race] = await existing(tx);
     if (race) return replay(tx, race);
+    assertUpgradeMaintenanceAllows("run_admission");
     await assertNoPendingSourceReservation(tx, request.taskId, replacement?.requestId);
     const [legacy] = await tx.select({ id: taskLaunchIntents.id }).from(taskLaunchIntents)
       .where(and(

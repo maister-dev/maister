@@ -88,6 +88,7 @@ import {
 import { promoteNextPending } from "@/lib/scheduler";
 import { canRedriveConditionWait } from "@/lib/waits/lifecycle";
 import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
+import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { listWorktrees } from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -957,7 +958,20 @@ async function checkWorkspaceHandles(args: {
 
     await runWithConcurrency(rows, PER_PASS_CONCURRENCY, async (row) => {
       try {
-        const { admin } = await args.hosts.executionFor(row.runId, { assignmentId: row.id });
+        const { admin, client } = await args.hosts.executionFor(row.runId, { assignmentId: row.id });
+        if (client.host.kind === "outbound") {
+          const [workspace] = await args.db.select().from(workspaces).where(and(
+            eq(workspaces.executionHostId, client.host.id),
+            eq(workspaces.executionWorkspaceId, row.executionWorkspaceId),
+            isNull(workspaces.removedAt),
+          )).limit(1);
+          if (!workspace)
+            throw new MaisterError("PRECONDITION", "The bound workspace has no retained address", {
+              details: { reason: "workspace_preparation_pending" },
+            });
+          await readAddressedWorkspaceStatus(args.db as unknown as ExecutionDb, workspace);
+          return;
+        }
         const record = await admin.getWorkspace(row.executionWorkspaceId);
 
         if (record !== null) return;
@@ -967,6 +981,12 @@ async function checkWorkspaceHandles(args: {
           "workspace-handle-lost",
         );
       } catch (error) {
+        if (isMaisterError(error) && error.details?.httpStatus === 404 &&
+          error.details.reason === "resource_not_found") {
+          lost += 1;
+          log.warn({ runId: row.runId, assignmentId: row.id, executionWorkspaceId: row.executionWorkspaceId }, "workspace-handle-lost");
+          return;
+        }
         log.warn(
           { runId: row.runId, assignmentId: row.id, errorType: error instanceof Error ? error.name : typeof error },
           "reconcile: owning host workspace inventory unavailable",

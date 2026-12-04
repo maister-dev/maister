@@ -94,6 +94,9 @@ import {
 } from "@/lib/tasks/queue-settings";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { admitConditionWaitResume } from "@/lib/waits/lifecycle";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
+
+export { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const pendingWaitColumn = (column: "id" | "queued_at") =>
   sql`(SELECT w.${sql.identifier(column)} FROM run_waits w WHERE w.run_id=runs.id AND w.resume_state='queued' ORDER BY w.queued_at DESC LIMIT 1)`;
@@ -167,17 +170,6 @@ const POOL_BY_RUN_KIND = {
 
 export function poolForRunKind(runKind: string): SchedulerPool {
   return POOL_BY_RUN_KIND[runKind as RunKind] ?? "flow";
-}
-
-// Fixed pg_advisory_xact_lock key for the global scheduler. Both
-// tryStartRun and promoteNextPending take this lock at the start of
-// their transactions so the count-then-update pattern is serialized
-// across concurrent launches. Postgres releases it automatically when
-// the transaction ends (commit or rollback).
-const SCHEDULER_LOCK_KEY = 0x6d61_6973;
-
-export async function takeSchedulerLock(tx: Db): Promise<void> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(${SCHEDULER_LOCK_KEY})`);
 }
 
 function parseCapEnv(raw: string | undefined, fallback: number): number {

@@ -9,7 +9,7 @@ import { getDb } from "@/lib/db/client";
 import { executionAssignments } from "@/lib/db/schema";
 import { authorizeDeliveryRequest } from "@/lib/execution-host/enrollment/delivery-proof";
 import { enrollmentError, enrollmentJson } from "@/lib/execution-host/enrollment/http";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { occupiesExecutionHostSlot } from "@/lib/execution-host/host-capacity";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 

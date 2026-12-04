@@ -25,7 +25,7 @@ import {
 } from "@/lib/db/schema";
 
 import { configuredOrigin, databaseNow } from "./invitations";
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export const MAX_CREDENTIAL_GENERATION = 9_223_372_036_854_775_807n;

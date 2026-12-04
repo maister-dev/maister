@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 
 import { z } from "zod";
 
+import { readDirectHostConversion, type DirectHostConversion } from "../../../runtime/execution-host-conversion";
 import { LOCAL_SLOT_PROOF_MAX_BYTES, MAX_LOCAL_SLOT_CLAIMS } from "../../../runtime/execution-host-slot-claims";
 
 export const slotCount = z.number().int().min(1).max(1024);
@@ -26,6 +27,11 @@ const stateShape = z.strictObject({
   version: z.literal(1),
   slots: slotCount,
   paused: z.boolean(),
+  pendingConversion: z.strictObject({
+    origin: z.url(),
+    witness: z.custom<DirectHostConversion>((value) => readDirectHostConversion(value) !== null),
+    privateKey: z.string().regex(/^[A-Za-z0-9_-]{64}$/u),
+  }).optional(),
   unpaired: z
     .strictObject({
       origin: z.string().url(),

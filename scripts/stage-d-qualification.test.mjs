@@ -36,6 +36,7 @@ test("combines complete production mode transcripts only for the same Web and su
   const report = (mode, artifactBuild, webBuildId = "web-current") => JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", artifactBuild, webBuildId, controlledWorkloadSocket: false,
     tls: true, proxyRejectedUpgrade: true, crossReplicaDiagnostics: true,
+    controlLoad: { fallbackAvailabilityMs: 1000, heldTransfers: 100, maxBufferedBytes: 65536 },
     controlSamples: samples.filter((sample) => sample.mode === mode),
   });
   try {

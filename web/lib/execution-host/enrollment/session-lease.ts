@@ -29,7 +29,7 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 
 import { databaseNow } from "./invitations";
 import { machineChallengeProofFields, proveMachineCredential } from "./proof";
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 
 export const HOST_CHANNEL_LEASE_MS = 15_000;
 export const EXECUTION_HOST_READ_WAKE_CHANNEL =

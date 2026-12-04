@@ -420,6 +420,24 @@ Expose `/api/execution-host/v1` on the same public HTTPS origin as Web. WebSocke
 
 Keep the existing trusted-direct settings for retained direct supervisors. Drain and reconcile assignments before changing a host's configured transport. Back up PostgreSQL, enrolled connector identity, supervisor SQLite/WAL and workspace/runtime objects together. Retained Runs continue to reference their original execution host. See the [service and enrollment commands](supervisor.md#enroll-and-prepare-the-first-project-run).
 
+For a same-store conversion, drain the direct descriptor on all Web replicas.
+Wait for the execution slot, command receipts and event acknowledgements to
+settle. Stop the direct listener and start the installed private workload
+service on the same runtime store. Its account and worktree paths must retain
+access to that store and its Git configuration.
+
+```sh
+maister-supervisor prepare-conversion --instance https://maister.example.org
+```
+
+The command prints a public proof and keeps its key in the connector state.
+An instance administrator submits that proof as `directConversion` when
+[issuing an instance-owned invitation](api/web.openapi.yaml). Redeem it through
+the normal enrollment command on the same machine. The row retains its ID,
+workspace addresses and event stream. Remove the old direct descriptor after
+verification. Approve each required project in its settings, then resume the
+converted host from the admin inventory.
+
 #### Qualify the outbound path
 
 1. Record the Web revision and process start time. Bring up the candidate supervisors from verified artifacts and record each reported build, backend, environment and service account. Keep the supervisor listener private and confirm that incoming connections from outside the machine are blocked.
@@ -438,7 +456,13 @@ with the expected candidate and attempt before recording the release result.
 node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT"
 ```
 
-For rollback, retain the database and workspace snapshot and follow the writer-fence result for the exact candidate. An older Web binary may continue in its compatible mode before Stage D-owned writes are activated. After activation, keep the compatible writer or restore the matched database, supervisor state and workspace snapshot together. Use the [mixed-version and acceptance matrix](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix) to record the executed paths.
+For rollback, run Web with `MAISTER_UPGRADE_MAINTENANCE=1` to pause new enrollment
+and Run admission while retaining host reconciliation and authorized reads.
+The compatible build must recognize the applied journal and retain the current
+writer capability. Returning to a pre-migration binary requires a quiesced
+restore of the corresponding PostgreSQL, supervisor state and workspace
+snapshot together. Record the exact candidate and topology in the
+[acceptance matrix](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
 
 ## 9. Firewall
 

@@ -12,6 +12,17 @@ An invitation records the issuer, instance, owner, secret digest, expiry and red
 
 Migration [0435](../../web/lib/db/migrations/0435_stage_d_host_registry.sql) introduces the host enrollment, invitation and credential records. The migration leaves the historical registrar's row shape intact. Migration [0438](../../web/lib/db/migrations/0438_stage_d_invitation_authority.sql) adds the instance record and invitation revision. Migration [0439](../../web/lib/db/migrations/0439_stage_d_enrollment_challenges.sql) adds the one-use, bounded-lifetime challenge store. Applications declare the Stage D registry writer capability within the owning transaction. The host’s v24 SQLite store records a separate store identity. Key bytes are outside the store.
 
+Migration [0458](../../web/lib/db/migrations/0458_stage_d_direct_host_conversion.sql)
+allows an instance-owned invitation to carry a public same-store conversion
+proof. The private workload socket reports its quiescent, acknowledged frontier.
+The connector generates and protects the matching key on that machine. During
+issuance and redemption, Web requires a drained direct descriptor, zero
+outstanding slot debits and the same canonical outbox stream and acknowledgement.
+Redemption verifies the prepared key and store, sets the existing registry row
+to outbound and clears the old event consumer claim in the same transaction.
+It preserves assignments, retained workspaces and event history. The converted
+host remains drained and needs explicit project grants.
+
 SQLite v25 adds `host_project_bindings`. The private workload service applies
 each project and repository revision atomically. The same revision, action and
 digest return a replay acknowledgement. Removal replaces its locator with a tombstone that

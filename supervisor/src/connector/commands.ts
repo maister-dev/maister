@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 
 import { withSqliteFileLock } from "../sqlite-file-lock";
 
-import { enrollConnector } from "./enrollment";
+import { enrollConnector, prepareConnectorConversion } from "./enrollment";
 import { rotateConnectorCredential } from "./rotation";
 import { unpairConnector } from "./unpair";
 import {
@@ -96,6 +96,14 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     output(credential);
     return;
   }
+  if (command === "prepare-conversion") {
+    const { values } = parseArgs({ args: options, options: { instance: { type: "string" } } });
+    if (!values.instance)
+      throw new Error("Usage: maister-supervisor prepare-conversion --instance HTTPS_ORIGIN");
+    const origin = canonicalEnrollmentOrigin(values.instance);
+    output(await withSqliteFileLock(join(directory, "connector"), () => prepareConnectorConversion(directory, origin)));
+    return;
+  }
   if (command === "rotate" && options.length === 0) {
     const credential = await withSqliteFileLock(
       join(directory, "connector"),
@@ -133,6 +141,6 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     return;
   }
   throw new Error(
-    "Usage: maister-supervisor enroll|rotate|unpair|status|pause|resume|set-slots",
+    "Usage: maister-supervisor enroll|prepare-conversion|rotate|unpair|status|pause|resume|set-slots",
   );
 }

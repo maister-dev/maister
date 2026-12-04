@@ -6,7 +6,7 @@ import {
   enrollmentJson,
 } from "@/lib/execution-host/enrollment/http";
 import { credentialScope } from "@/lib/execution-host/enrollment/proof";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import {
   activateDeliverySession,
   sessionActivateInput,

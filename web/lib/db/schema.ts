@@ -33,6 +33,7 @@ import type {
   AgentMemoryRestriction,
   AgentMemoryTreeDescriptor,
 } from "@/lib/agent-memory-vault/types";
+import type { DirectHostConversion } from "../../../runtime/execution-host-conversion";
 import type { StandInspectionAppointment } from "@/lib/stand-operations/scheduled-inspection-types";
 import type {
   AssignmentWorkDefinition,
@@ -3383,11 +3384,18 @@ export const executionHostInvitations = pgTable(
     redeemedHostId: text("redeemed_host_id").unique().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
     redeemedCredentialId: text("redeemed_credential_id").unique().references(() => executionHostCredentials.id, { onDelete: "restrict" }),
     attemptId: text("attempt_id"),
+    directConversion: jsonb("direct_conversion").$type<DirectHostConversion>(),
   },
   (t) => ({
     expire: index("execution_host_invitations_expiry_idx").on(t.expiresAt)
       .where(sql`${t.consumedAt} IS NULL AND ${t.revokedAt} IS NULL`),
     revisionBounds: check("execution_host_invitations_revision_ck", sql`${t.revision} > 0`),
+    conversionShape: check("execution_host_invitations_direct_conversion_ck", sql`
+      ${t.directConversion} IS NULL OR (${t.ownerUserId} IS NULL
+        AND jsonb_typeof(${t.directConversion}) = 'object'
+        AND octet_length(${t.directConversion}::text) <= 2048
+        AND ${t.directConversion} ?& ARRAY['hostKey','storeId','streamId','acknowledgedThrough','publicKey'])
+    `),
     shape: check("execution_host_invitations_shape_ck", sql`(
       ${t.secretDigest} ~ '^[a-f0-9]{64}$' AND char_length(${t.label}) BETWEEN 1 AND 128
       AND ${t.expiresAt} > ${t.issuedAt}

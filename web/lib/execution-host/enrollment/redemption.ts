@@ -8,6 +8,7 @@ import { and, count, eq, lte } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { readDirectHostConversion } from "../../../../runtime/execution-host-conversion";
 import {
   decodeMachinePublicKey,
   enrollmentProofBytes,
@@ -22,14 +23,19 @@ import {
   executionHostInstances,
   executionHostInvitations,
   executionHosts,
+  executionEventStreams,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { isMaisterError } from "@/lib/errors";
+import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 
 import {
   configuredOrigin,
   databaseNow,
   lockInvitationPrincipals,
 } from "./invitations";
+import { lockConvertibleDirectHost } from "./direct-conversion";
+import { EnrollmentProblem } from "./problem";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const log = pino({ name: "execution-host-redemption" });
@@ -55,16 +61,6 @@ export const enrollmentProofInput = z.strictObject({
 });
 
 type Proof = z.infer<typeof enrollmentProofInput>;
-
-export class EnrollmentProblem extends Error {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 416 | 429 | 503,
-    readonly reason: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 async function lockInstance(
   tx: Transaction,
@@ -321,22 +317,34 @@ export async function redeemInvitation(db: Db, input: Proof) {
         };
       }
 
+      if (upgradeMaintenanceEngaged())
+        throw new EnrollmentProblem(503, "upgrade_maintenance_fence", "Enrollment is paused during the Web upgrade");
+      const conversion = readDirectHostConversion(invite.directConversion);
+      if (invite.directConversion && (!conversion || conversion.publicKey !== input.publicKey ||
+        conversion.hostKey !== input.hostKey || conversion.storeId !== input.storeId))
+        throw identityConflict();
+      const previous = conversion ? await lockConvertibleDirectHost(tx, conversion).catch((error: unknown) => {
+        if (isMaisterError(error) && error.code === "PRECONDITION" && typeof error.details?.reason === "string")
+          throw new EnrollmentProblem(409, error.details.reason, error.message);
+        throw error;
+      }) : null;
       await declareStageDHostRegistryWriter(tx);
-      const hostId = randomUUID();
+      const hostId = previous?.host.id ?? randomUUID();
       const credentialId = randomUUID();
-      await tx.insert(executionHosts).values({
-        id: hostId,
-        hostKey: input.hostKey,
-        kind: "outbound",
-        displayName: invite.label,
-        transport: { kind: "outbound" },
-        readiness: "unknown",
-      });
+      const outbound = { kind: "outbound", displayName: invite.label,
+        transport: { kind: "outbound" }, readiness: "unknown" } as const;
+      if (previous) {
+        await tx.update(executionHosts).set({ ...outbound, capabilities: {}, updatedAt: now })
+          .where(eq(executionHosts.id, hostId));
+        await tx.update(executionEventStreams).set({ claimOwner: null, claimExpiresAt: null })
+          .where(eq(executionEventStreams.id, previous.stream.id));
+      } else await tx.insert(executionHosts).values({ ...outbound, id: hostId, hostKey: input.hostKey });
       await tx.insert(executionHostEnrollments).values({
         hostId,
         instanceId: input.instanceId,
         ownerUserId: invite.ownerUserId,
         storeId: input.storeId,
+        ...(previous ? { drainRequestedAt: now, slotCeiling: previous.slotCeiling } : {}),
       });
       await tx.insert(executionHostCredentials).values({
         id: credentialId,

@@ -33,6 +33,8 @@ type BulkHold = Readonly<{ started: Promise<void>; release: () => void }>;
 /** Holds one real data-lane transfer while its independent control lane stays live. */
 export function createQualificationBulkGate() {
   let pending: { take: (source: Readable) => void } | undefined;
+  let maxBufferedBytes = 0;
+  let heldTransfers = 0;
   return {
     hold(): BulkHold {
       assert(!pending, "A bulk qualification sample is already armed");
@@ -43,6 +45,8 @@ export function createQualificationBulkGate() {
         if (released) return;
         held = source;
         source.pause();
+        heldTransfers++;
+        maxBufferedBytes = Math.max(maxBufferedBytes, source.readableLength);
         started.resolve();
       } };
       return {
@@ -60,6 +64,9 @@ export function createQualificationBulkGate() {
       if (!claim) return;
       pending = undefined;
       source.prependOnceListener("data", () => claim.take(source));
+    },
+    observation(): Readonly<{ heldTransfers: number; maxBufferedBytes: number }> {
+      return { heldTransfers, maxBufferedBytes };
     },
   };
 }
@@ -166,7 +173,8 @@ export async function measureInstalledControl(options: Readonly<{
         "SELECT id FROM hitl_requests WHERE run_id=$1 AND kind='permission' AND responded_at IS NULL", [runId],
       )).rows[0];
       try {
-        await expect.poll(permission, { timeout: 20_000 }).toBeDefined();
+        // Fixture setup includes workspace materialization and input relay retries before timing HITL.
+        await expect.poll(permission, { timeout: 45_000 }).toBeDefined();
       } catch (error) {
         const { rows: commands } = await database.pool.query(
           `SELECT c.kind,c.state,c.attempts,c.transport_state,c.application_state,

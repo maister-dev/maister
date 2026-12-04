@@ -24,7 +24,7 @@ import {
 } from "../../../../runtime/object-integrity";
 import { executionHostReadRelays } from "@/lib/db/schema";
 import { lockPollLease } from "@/lib/execution-host/enrollment/delivery-proof";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 import { findAvailableRuntimeObjectSeal } from "../runtime-object-metadata";
 import { isMaisterError } from "@/lib/errors";

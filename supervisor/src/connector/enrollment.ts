@@ -1,4 +1,5 @@
 import type { Enrollment } from "./state";
+import type { DirectHostConversion } from "../../../runtime/execution-host-conversion";
 
 import {
   createPrivateKey,
@@ -12,6 +13,7 @@ import { setTimeout } from "node:timers/promises";
 import pino from "pino";
 import { z } from "zod";
 
+import { readDirectHostConversion } from "../../../runtime/execution-host-conversion";
 import {
   enrollmentProofBytes,
   parseEnrollmentInvitation,
@@ -80,9 +82,14 @@ export class ConnectorRequestError extends Error {
   }
 }
 
-export function workloadIdentity(): Promise<
-  z.infer<typeof workloadIdentityShape>
-> {
+export function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape>> {
+  return readPrivateWorkloadProof("/_workload/identity", (value) => workloadIdentityShape.parse(value));
+}
+
+function readPrivateWorkloadProof<Value>(
+  path: "/_workload/identity" | "/_workload/conversion",
+  parse: (value: unknown) => Value,
+): Promise<Value> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error(
@@ -90,7 +97,7 @@ export function workloadIdentity(): Promise<
     );
   return new Promise((resolve, reject) => {
     const request = get(
-      { socketPath, path: "/_workload/identity", agent: false, timeout: 4000 },
+      { socketPath, path, agent: false, timeout: 4000 },
       (response) => {
         const chunks: Buffer[] = [];
         let bytes = 0;
@@ -109,16 +116,14 @@ export function workloadIdentity(): Promise<
           if (response.statusCode !== 200) {
             reject(
               new Error(
-                `The installed workload service refused identity lookup (${response.statusCode})`,
+                `The installed workload service refused ${path} (HTTP ${response.statusCode})`,
               ),
             );
             return;
           }
           try {
             resolve(
-              workloadIdentityShape.parse(
-                JSON.parse(Buffer.concat(chunks).toString("utf8")),
-              ),
+              parse(JSON.parse(Buffer.concat(chunks).toString("utf8"))),
             );
           } catch {
             reject(
@@ -314,6 +319,38 @@ async function exchangeKey(enrollment: Enrollment, invitation: string) {
   return receipt.data;
 }
 
+function generateEnrollmentKey(): Readonly<{ publicKey: string; privateKey: string }> {
+  const keys = generateKeyPairSync("ed25519");
+  return {
+    publicKey: keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+    privateKey: keys.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"),
+  };
+}
+
+function readConversionProof(publicKey: string): Promise<DirectHostConversion> {
+  return readPrivateWorkloadProof("/_workload/conversion", (value): DirectHostConversion => {
+    const proof = value !== null && typeof value === "object"
+      ? readDirectHostConversion({ ...value, publicKey })
+      : null;
+    if (!proof) throw new Error("The installed workload returned an invalid conversion frontier");
+    return proof;
+  });
+}
+
+/** Seed a protected invitation key on the existing store after the direct listener stops. */
+export async function prepareConnectorConversion(directory: string, origin: string): Promise<DirectHostConversion> {
+  const state = await readConnectorState(directory);
+  if (state.unpaired || state.enrollment)
+    throw new Error("This connector already has an enrollment identity");
+  const existing = state.pendingConversion;
+  if (existing && existing.origin !== origin)
+    throw new Error("The conversion key already belongs to a different MAIster origin");
+  const key = existing ? { publicKey: existing.witness.publicKey, privateKey: existing.privateKey } : generateEnrollmentKey();
+  const witness = await readConversionProof(key.publicKey);
+  await saveConnectorState(directory, { ...state, pendingConversion: { origin, witness, privateKey: key.privateKey } });
+  return witness;
+}
+
 export async function enrollConnector(
   directory: string,
   origin: string,
@@ -343,7 +380,16 @@ export async function enrollConnector(
       );
     if (enrollment.credential) return enrollment.credential;
   } else {
-    const keys = generateKeyPairSync("ed25519");
+    const conversion = state.pendingConversion;
+    if (conversion) {
+      const current = await readConversionProof(conversion.witness.publicKey);
+      if (conversion.origin !== origin || Object.entries(conversion.witness)
+        .some(([field, expected]) => current[field as keyof DirectHostConversion] !== expected))
+        throw new Error("The workload store or event frontier changed. Prepare a new conversion and invitation.");
+    }
+    const key = conversion
+      ? { publicKey: conversion.witness.publicKey, privateKey: conversion.privateKey }
+      : generateEnrollmentKey();
     enrollment = {
       origin,
       instanceId: token.instanceId,
@@ -351,12 +397,7 @@ export async function enrollConnector(
       attemptId: randomUUID(),
       hostKey,
       storeId,
-      publicKey: keys.publicKey
-        .export({ format: "der", type: "spki" })
-        .toString("base64url"),
-      privateKey: keys.privateKey
-        .export({ format: "der", type: "pkcs8" })
-        .toString("base64url"),
+      ...key,
     };
     await saveConnectorState(directory, { ...state, slots, enrollment });
   }
@@ -367,6 +408,7 @@ export async function enrollConnector(
   );
   await saveConnectorState(directory, {
     ...state,
+    pendingConversion: undefined,
     slots,
     enrollment: { ...pending, credential },
   });

@@ -39,7 +39,7 @@ import {
   authorizeDeliveryRequest,
   lockPollLease,
 } from "@/lib/execution-host/enrollment/delivery-proof";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import {
   EXECUTION_HOST_READ_WAKE_CHANNEL,
   readActiveDeliveryLease,

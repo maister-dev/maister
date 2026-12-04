@@ -410,10 +410,10 @@ async function main() {
     await connectorCommand(["status"]);
     return;
   }
-  if (command === "enroll") {
+  if (command === "enroll" || command === "prepare-conversion") {
     requireLinuxAdministrator();
     systemctl("start", workloadSocket, workloadService);
-    await connectorCommand(["enroll", ...args]);
+    await connectorCommand([command, ...args]);
     return;
   }
   if (
@@ -427,7 +427,7 @@ async function main() {
     return;
   }
   throw new Error(
-    "Usage: maister-supervisor install-service|enroll|rotate|unpair|service|status|pause|resume|set-slots",
+    "Usage: maister-supervisor install-service|enroll|prepare-conversion|rotate|unpair|service|status|pause|resume|set-slots",
   );
 }
 

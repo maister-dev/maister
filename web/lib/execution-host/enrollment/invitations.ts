@@ -8,6 +8,7 @@ import { asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { readDirectHostConversion } from "../../../../runtime/execution-host-conversion";
 import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
 import { hasActiveGlobalRole } from "@/lib/authz";
 import {
@@ -16,6 +17,8 @@ import {
   users,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
+import { lockConvertibleDirectHost } from "./direct-conversion";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -36,7 +39,11 @@ export const inviteInput = z.strictObject({
     }),
   ]),
   ttlSeconds: z.number().int().min(60).max(900).default(300),
-});
+  directConversion: z.unknown().optional(),
+}).refine(
+  (input) => input.directConversion === undefined ||
+    (input.owner.kind === "instance" && readDirectHostConversion(input.directConversion) !== null),
+);
 
 export function configuredOrigin(): string {
   const origin = parseConfiguredAuthOrigin();
@@ -107,6 +114,7 @@ export async function issueInvitation(
   actorId: string,
   input: z.infer<typeof inviteInput>,
 ) {
+  assertUpgradeMaintenanceAllows("host_enrollment");
   const instanceOrigin = configuredOrigin();
   const ownerUserId =
     input.owner.kind === "personal" ? input.owner.userId : null;
@@ -131,6 +139,8 @@ export async function issueInvitation(
         "AUTH_URL differs from the execution host enrollment origin",
       );
 
+    const conversion = readDirectHostConversion(input.directConversion);
+    if (conversion) await lockConvertibleDirectHost(tx, conversion);
     const inviteId = randomUUID();
     const invitation = `eh1.${instance.instanceId}.${inviteId}.${randomBytes(32).toString("base64url")}`;
     const issuedAt = await databaseNow(tx);
@@ -146,6 +156,7 @@ export async function issueInvitation(
         secretDigest: createHash("sha256").update(invitation).digest("hex"),
         issuedAt,
         expiresAt,
+        directConversion: conversion,
       })
       .returning({ revision: executionHostInvitations.revision });
     if (!stored)

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
+import type { SupervisorRelease } from "../../supervisor/src/release-manifest";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema, type TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 import { seedTaskLaunchFixture, type TaskLaunchFixture } from "../test-support/task-launch-admission";
 import { git } from "../test-support/git-fixture";
@@ -62,8 +63,9 @@ export async function prepareInstalledRun(
 export async function readInstalledHostArtifact(releaseDir: string) {
   const main = join(releaseDir, "supervisor/dist/main.js");
   const { stdout } = await exec(process.execPath, [main, "--release-info"]);
-  const manifest: { release: string; buildId: string } = JSON.parse(stdout);
-  assert(manifest.release && manifest.buildId, "Expected an identified supervisor artifact");
+  const manifest: SupervisorRelease = JSON.parse(stdout);
+  assert(manifest.release && manifest.buildId && /^[a-f0-9]{40}$/u.test(manifest.revision),
+    "Expected an identified supervisor artifact");
   return { main, manifest };
 }
 

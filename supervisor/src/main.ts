@@ -272,6 +272,20 @@ export async function start(
         executionEnvironment,
       });
     });
+    app.get("/_workload/conversion", async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      const outbox = hostState.runtimeEventOutboxStats();
+      const next = hostState.nextRuntimeEventPosition();
+      if (registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
+        outbox.unacknowledgedCount !== 0 || outbox.acknowledgedThrough === null ||
+        next.streamId !== outbox.streamId ||
+        BigInt(next.sequence) !== BigInt(outbox.acknowledgedThrough) + 1n)
+        return reply.code(409).send();
+      return reply.send({
+        hostKey: hostState.hostKey, storeId: hostState.storeId,
+        streamId: outbox.streamId, acknowledgedThrough: outbox.acknowledgedThrough,
+      });
+    });
   }
 
   logger.info(

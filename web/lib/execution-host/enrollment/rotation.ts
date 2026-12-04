@@ -21,7 +21,7 @@ import {
   MAX_CREDENTIAL_GENERATION,
   proveMachineCredential,
 } from "./proof";
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 import { fenceHostDelivery } from "./revoke";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];

@@ -18,7 +18,7 @@ import {
 } from "@/lib/db/schema";
 
 import { databaseNow } from "./invitations";
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 import { HOST_CHANNEL_LEASE_MS } from "./session-lease";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];

@@ -551,7 +551,7 @@ jobs:
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -664,23 +664,16 @@ jobs:
           -t 'recovers headless enrollment and rotation'
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
-      - name: Verify queued board work and Flow answers on the signed supervisor
+      - name: Qualify Stage D through the production TLS proxy
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
-        run: |
-          set -o pipefail
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
-            --release-dir /opt/maister-supervisor/current --lose-https-acceptance \
-            --runner-access-transition --workload-question 2>&1 | tee stage-d-installed-run.log
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
-            --release-dir /opt/maister-supervisor/current --third-host \
-            --direct-coexistence-release "$MAISTER_STAGE_D_PREVIOUS_RELEASE" 2>&1 | tee -a stage-d-installed-run.log
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts \
-            --release-dir /opt/maister-supervisor/current --third-host \
-            --previous-release-dir "$MAISTER_STAGE_D_PREVIOUS_RELEASE" 2>&1 | tee -a stage-d-installed-run.log
+          MAISTER_STAGE_D_CURRENT_RELEASE: /opt/maister-supervisor/current
+        run: >-
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts
+          --fixture production-proxy --evidence-dir stage-d-production-proxy
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: stage-d-installed-run-evidence
-          path: web/stage-d-installed-run.log
+          path: web/stage-d-production-proxy

@@ -11,7 +11,7 @@ import {
   proveMachineCredential,
   VerifiedHostRevocation,
 } from "./proof";
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 import { recordHostRevocation } from "./revoke";
 
 export const unpairInput = z.strictObject(machineChallengeProofFields);

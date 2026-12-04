@@ -2035,9 +2035,11 @@ table execution_host_invitations {
   redeemed_host_id text [unique]
   redeemed_credential_id text [unique]
   attempt_id text
+  direct_conversion jsonb
 
   indexes {
     expires_at [name: 'execution_host_invitations_expiry_idx']
+
 
 
   }

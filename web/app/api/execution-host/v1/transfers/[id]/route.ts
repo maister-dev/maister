@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
-import { EnrollmentProblem } from "@/lib/execution-host/enrollment/redemption";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import {
   downloadHttpsInputRange,
   uploadHttpsObjectRange,

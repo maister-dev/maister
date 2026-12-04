@@ -3,8 +3,8 @@ import {
   enrollmentError,
   enrollmentJson,
 } from "@/lib/execution-host/enrollment/http";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import {
-  EnrollmentProblem,
   enrollmentProofInput,
   redeemInvitation,
 } from "@/lib/execution-host/enrollment/redemption";

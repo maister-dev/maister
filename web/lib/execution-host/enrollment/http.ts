@@ -5,7 +5,7 @@ import pino from "pino";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
 
-import { EnrollmentProblem } from "./redemption";
+import { EnrollmentProblem } from "./problem";
 
 const log = pino({ name: "execution-host-enrollment-http" });
 

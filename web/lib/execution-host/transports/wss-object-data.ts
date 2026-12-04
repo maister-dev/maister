@@ -26,7 +26,7 @@ import {
   readObjectDataAuthorization,
   verifyObjectDataAuthorization,
 } from "../../../../runtime/execution-host-object-transfer";
-import { EnrollmentProblem } from "../enrollment/redemption";
+import { EnrollmentProblem } from "../enrollment/problem";
 import { readActiveDeliveryLease } from "../enrollment/session-lease";
 import { runtimeObjectResponseIntegrityError } from "../runtime-object-response";
 import { MaisterError } from "@/lib/errors";

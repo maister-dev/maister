@@ -69,11 +69,19 @@ export async function qualifyControlTranscripts(files) {
     requireNonEmpty(report.artifactBuild, "The controls must identify the installed build");
     requireNonEmpty(report.webBuildId, "The controls must identify the production Web build");
     assert(Array.isArray(report.controlSamples), "The production fixture has no control samples");
+    const load = report.controlLoad;
+    assert(load && Number.isFinite(load.fallbackAvailabilityMs) && load.fallbackAvailabilityMs >= 0 && load.fallbackAvailabilityMs <= 20_000,
+      "The TLS proxy must record HTTPS availability within 20 seconds of the first Upgrade refusal");
+    assert.equal(load.heldTransfers, report.controlSamples.filter(({ operation }) => operation !== "dispatch").length,
+      "Range holds must match the control samples collected during transfer");
+    assert(Number.isSafeInteger(load.maxBufferedBytes) && load.maxBufferedBytes >= 0 && load.maxBufferedBytes <= 8 * 1024 ** 2,
+      "Record the maximum proxy stream buffering within the range budget");
     return report;
   }));
   assert.equal(new Set(runs.map((run) => run.artifactBuild)).size, 1, "Control transcripts must use the same signed build");
   assert.equal(new Set(runs.map((run) => run.webBuildId)).size, 1, "Control transcripts must use the same Web build");
-  return { buildId: runs[0].artifactBuild, webBuildId: runs[0].webBuildId, control: qualifyControlSamples(runs.flatMap((run) => run.controlSamples)) };
+  return { buildId: runs[0].artifactBuild, webBuildId: runs[0].webBuildId,
+    control: qualifyControlSamples(runs.flatMap((run) => run.controlSamples)), load: runs.map((run) => run.controlLoad) };
 }
 
 export async function validateStageDQualification(file, expectedRevision, expectedAttempt) {

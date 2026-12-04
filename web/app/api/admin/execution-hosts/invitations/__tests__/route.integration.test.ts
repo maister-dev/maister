@@ -133,6 +133,21 @@ it("pages a scoped execution host inventory and closes its live projection on ad
   actorId = originalActor;
   await database.pool.query(`INSERT INTO users (id,email,role,account_status,must_change_password)
     VALUES ($1,$1||'@test.local','admin','active',false),($2,$2||'@test.local','admin','active',false)`, [originalActor, otherAdmin]);
+  const { POST: issue } = await import("../route");
+  const priorMaintenance = process.env.MAISTER_UPGRADE_MAINTENANCE;
+  vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", "1");
+  try {
+    const paused = await issue(new Request(origin + "/api/admin/execution-hosts/invitations", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ label: "Upgrade intake check", owner: { kind: "instance" } }),
+    }));
+    expect(paused.status).toBe(409);
+    expect(await paused.json()).toMatchObject({ details: { reason: "upgrade_maintenance_fence" } });
+    expect((await database.pool.query("SELECT id FROM execution_host_invitations WHERE issued_by_user_id=$1", [originalActor])).rows).toEqual([]);
+  } finally {
+    vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", priorMaintenance);
+  }
   const ids = Array.from({ length: 23 }, () => randomUUID());
   await database.db.transaction(async (tx) => {
     await declareStageDHostRegistryWriter(tx);
