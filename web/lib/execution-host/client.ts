@@ -55,7 +55,7 @@ import type {
   WaitHeadObservationRequest,
 } from "../../../runtime/wait-head";
 
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -78,7 +78,7 @@ import {
   createOwnedSession,
   type OwnedSessionOptions,
 } from "./owned-session-create";
-import { requeueDelivering } from "./commands";
+import { getCommand, isTerminalCommandState, requeueDelivering } from "./commands";
 import {
   COMMAND_POLICY,
   deliverCommand,
@@ -1129,21 +1129,74 @@ export function createExecutionHosts(
           { targetSessionId: sessionId },
         );
       },
-      deleteSession(sessionId, options) {
-        return immediate<
-          Record<string, never>,
-          { outcome: DeleteSessionOutcome }
-        >(
-          "session.delete",
-          {},
-          (env) =>
-            transport.deleteSession(
-              sessionId,
-              env,
-              timeoutFor("session.delete"),
-            ),
-          { targetSessionId: sessionId, assertCommit: options?.assertCommit },
-        );
+      async deleteSession(sessionId, options) {
+        const kind = "session.delete";
+        const original = await db.transaction(async (tx) => {
+          await options?.assertCommit?.(tx);
+          await tx
+            .select({ id: executionAssignments.id })
+            .from(executionAssignments)
+            .where(eq(executionAssignments.id, current.id))
+            .for("no key update");
+          const [existing] = await tx
+            .select()
+            .from(executionCommands)
+            .where(and(
+              eq(executionCommands.executionAssignmentId, current.id),
+              eq(executionCommands.executionHostId, host.id),
+              eq(executionCommands.assignmentEpoch, current.epoch),
+              eq(executionCommands.kind, kind),
+              eq(executionCommands.targetSessionId, sessionId),
+              inArray(executionCommands.state, ["queued", "delivering", "accepted", "succeeded"]),
+            ))
+            .orderBy(
+              sql`${executionCommands.state} = 'succeeded' DESC`,
+              asc(executionCommands.createdAt),
+              asc(executionCommands.id),
+            )
+            .limit(1);
+          return existing ?? (await issue(tx, kind, {}, sessionId)).row;
+        });
+        const timeout = { timeoutMs: COMMAND_POLICY[kind].timeoutMs };
+        const until = performance.now() + timeout.timeoutMs;
+        let row: typeof original | null = original;
+        while (row) {
+          if (row.state === "succeeded") {
+            const outcome = row.result?.outcome;
+            if (outcome !== "gone" && outcome !== "terminated")
+              throw new MaisterError("ACP_PROTOCOL", "The retained session deletion has no verified result", {
+                details: { commandId: row.id },
+              });
+            return { outcome };
+          }
+          if (isTerminalCommandState(row.state) || performance.now() >= until) break;
+          if (row.state === "queued" && (!row.nextAttemptAt || row.nextAttemptAt.getTime() <= Date.now())) {
+            const envelope = buildEnvelope({
+              commandId: row.id,
+              kind,
+              issuedAt: row.createdAt,
+              hostKey: host.hostKey,
+              assignmentId: current.id,
+              assignmentEpoch: current.epoch,
+              runId: current.runId,
+              payload: {},
+            });
+            try {
+              return await deliver(
+                { row, envelope },
+                (request) => transport.deleteSession(sessionId, request, timeout),
+                {},
+              );
+            } catch (error) {
+              if (!isMaisterError(error) || error.details?.reason !== "command_not_claimable") throw error;
+            }
+          }
+          await runEventWakeBus.wait(current.runId, Math.max(0, Math.min(250, until - performance.now())));
+          row = await getCommand(db, original.id);
+        }
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The retained session deletion has not proved teardown", {
+          details: { reason: "agent_execution_quiescence_unproven", commandId: original.id },
+        });
       },
       async reserveRuntimeObject(payload) {
         const expiresAt = payload.expiresAt

@@ -379,9 +379,12 @@ describe("bound client over the real wire", () => {
       sessionName: "second",
     });
 
-    expect(await client.deleteSession(second.hostSessionId)).toEqual({
-      outcome: "terminated",
-    });
+    const peer = await hosts.forAssignment({ id: client.assignment.id });
+    const results = await Promise.all([
+      client.deleteSession(second.hostSessionId),
+      peer.deleteSession(second.hostSessionId),
+    ]);
+    expect(results).toEqual([{ outcome: "terminated" }, { outcome: "terminated" }]);
 
     const rows = await listCommandsForRun(db, runId);
     const byKind = Object.fromEntries(

@@ -1238,6 +1238,9 @@ the workload's retained result before publishing the cancellation receipt.
 The original uncertain receipt remains readable by its event ID. Web accepts
 the terminal event after assignment release only when the immutable manager
 command, retained owner, host receipt, and verified target agree.
+Concurrent Stop, cleanup and recovery callers reuse the retained
+`session.delete` for the same assignment and session. Completion still
+requires the canonical session exit evidence.
 The normal Web promotion route uses this flow for manual branch delivery.
 It requires current project authority, a Review-ready Run and a clean
 addressed checkout. The Review panel reads the host's sealed diff. Its

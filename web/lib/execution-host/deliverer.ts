@@ -68,7 +68,7 @@ export type KindPolicy = {
   timeoutMs: number | null;
 };
 
-export const COMMAND_POLICY: Readonly<Record<CommandKind, KindPolicy>> = {
+export const COMMAND_POLICY = {
   "workspace.prepare": {
     maxAttempts: 3,
     backoffBaseMs: 500,
@@ -222,7 +222,7 @@ export const COMMAND_POLICY: Readonly<Record<CommandKind, KindPolicy>> = {
     driverless: false,
     timeoutMs: 55_000,
   },
-};
+} as const satisfies Readonly<Record<CommandKind, KindPolicy>>;
 
 export function isUnknownOutcome(err: unknown): boolean {
   return (
