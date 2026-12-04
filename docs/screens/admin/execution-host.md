@@ -144,14 +144,10 @@ that exceeds its SQL budget — the condition an operator most often opens this
 page to diagnose — renders one unavailable panel while the host rows, the
 stored sweep evidence, worker health and the clock summary stay visible.
 
-Authorization is enforced in two places, and the pair is NOT redundant —
-measured, not assumed. `proxy.ts` re-reads the current user before React starts
-streaming and rewrites to `/access-denied/execution-host` with a literal HTTP
-403; that rewrite is what actually sets the status. Removing it and relying on
-the page's `forbidden()` alone was tried and answers **200** on a production
-build (`clock-boot.integration.test.ts` E1 catches it; both Playwright 403 specs
-run under `next dev` and do not), so `experimental.authInterrupts` renders the
-boundary without the status this contract requires.
+`proxy.ts` checks the current account before React starts streaming and rewrites
+denied requests to `/access-denied/execution-host`. That route sits outside the
+authenticated app's loading boundary and calls `forbidden()` before the response
+starts. Next.js sends HTTP 403 with the localized denial page.
 
 The page's own check is the second half and closes the role-change race: its
 read calls `requireGlobalRole("admin")` BEFORE it parses the poison cursor or
@@ -179,10 +175,9 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   this page, and the rail omits the admin nav entry entirely.
 - Playwright owns the admin, member, live-demotion, EN/RU and three rail-mode
   cases in `admin-execution-host.spec.ts`; the explicit `AUTHED_SPEC` entry
-  keeps the file out of the unauthenticated project. The literal 403 is
-  additionally qualified against a PRODUCTION build in
-  `clock-boot.integration.test.ts`, since `authInterrupts` behaves differently
-  under `next dev`.
+  keeps the file out of the unauthenticated project. The production integration
+  case in `clock-boot.integration.test.ts` also verifies HTTP 403 and checks that
+  the denied response omits diagnostics.
 - *(Implemented — ADR-233)* Active Slots renders anonymized `Private scratch`
   rows (`title: null`, `href: null`, `canOpen: false`, zero prompt/title/diff
   leakage) and operational **Stop** (`ConfirmDialog` →

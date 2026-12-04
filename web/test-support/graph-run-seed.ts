@@ -6,6 +6,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { seedProjectRow } from "./execution-host-seed";
 import { fakeExecutionHosts } from "./fake-execution-host";
 
 import * as fullSchema from "@/lib/db/schema";
@@ -97,13 +98,12 @@ export async function seedGraphRun(
     options.flowRevision === true ? {} : options.flowRevision || undefined;
   const flowRevisionId = flowRevision === undefined ? undefined : randomUUID();
 
-  await db.insert(schema.projects).values({
+  await seedProjectRow(db, {
     taskKey: `T${randomUUID().slice(0, 8)}`.toUpperCase(),
     id: projectId,
     slug,
     name: "Test",
     repoPath,
-    maisterYamlPath: "/tmp/m.yaml",
   });
   await db
     .insert(schema.platformAcpRunners)

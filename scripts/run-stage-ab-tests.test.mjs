@@ -60,16 +60,19 @@ test("CLI accepts only valid web shards and preserves unsharded slices", () => {
 });
 
 test("isolation CI parts retain the complete disjoint whole-suite inventory", () => {
-  const parts = [1, 2, 3].map((part) => parseLaneInvocation(["isolation", "--part", `${part}/3`], "darwin"));
+  const parts = [1, 2, 3, 4].map((part) => parseLaneInvocation(["isolation", "--part", `${part}/4`], "darwin"));
 
   assert.deepEqual(parts[1].files, [
     "test-support/__tests__/execution-ab-process-death.integration.test.ts",
   ], "the measured long-running process death suite needs its own budget");
+  assert.deepEqual(parts[3].files, [
+    "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts",
+  ], "scratch dispatch and its cold build need their own budget");
   assert.deepEqual(parts.flatMap(({ files }) => files).sort(), [...laneSuites.isolation].sort());
-  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [25, 7, 24]);
+  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [25, 7, 14, 10]);
   assert.deepEqual(parseLaneInvocation(["isolation"], "darwin"), { slice: "isolation", files: laneSuites.isolation });
-  for (const args of [["isolation", "--part", "0/3"], ["isolation", "--part", "4/3"],
-    ["isolation", "--part", "1/2"], ["web", "--part", "1/3"], ["supervisor", "--part", "1/3"]])
+  for (const args of [["isolation", "--part", "0/4"], ["isolation", "--part", "5/4"],
+    ["isolation", "--part", "1/3"], ["web", "--part", "1/4"], ["supervisor", "--part", "1/4"]])
     assert.throws(() => parseLaneInvocation(args), /part|usage/u);
 });
 
@@ -248,7 +251,7 @@ test("the native retiring-helper case is required on macOS only", () => {
 });
 
 test("Linux isolation refuses parts and unknown platforms refuse selection", () => {
-  for (const part of ["1/3", "2/3", "3/3"])
+  for (const part of ["1/4", "2/4", "3/4", "4/4"])
     assert.throws(() => parseLaneInvocation(["isolation", "--part", part], "linux"), /part/u);
   for (const platform of ["freebsd", "win32", "unknown"])
     assert.throws(() => parseLaneInvocation(["isolation"], platform), /platform/u);
