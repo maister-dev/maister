@@ -3340,6 +3340,13 @@
       "when": 1796372860375,
       "tag": "0480_stage_d_direct_host_conversion",
       "breakpoints": true
+    },
+    {
+      "idx": 481,
+      "version": "7",
+      "when": 1796372860376,
+      "tag": "0481_stage_d_idle_resume_pool",
+      "breakpoints": true
     }
   ]
 }

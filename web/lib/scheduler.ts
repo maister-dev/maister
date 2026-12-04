@@ -154,7 +154,7 @@ export type SchedulerPool = "flow" | "agent" | "librarian";
 // ADR-185: librarian turns hold their own budget
 // (`MAISTER_MAX_CONCURRENT_LIBRARIAN_TURNS`), so a chatty user never starves
 // delivery and a full delivery pool never silences the librarian.
-const POOL_RUN_KINDS: Record<SchedulerPool, string[]> = {
+export const POOL_RUN_KINDS: Readonly<Record<SchedulerPool, readonly RunKind[]>> = {
   flow: ["flow", "scratch"],
   agent: ["agent"],
   librarian: ["librarian", "space_librarian"],

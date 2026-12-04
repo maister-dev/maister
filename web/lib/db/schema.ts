@@ -3087,6 +3087,9 @@ export const runs = pgTable(
     idxFlowDriverLease: index("runs_flow_driver_lease_idx")
       .on(t.flowDriverLeaseExpiresAt, t.id)
       .where(sql`${t.flowDriverToken} IS NOT NULL`),
+    idxIdleResumePool: index("runs_idle_resume_pool_idx")
+      .on(t.runKind, t.resumeRequestedAt)
+      .where(sql`${t.status}='NeedsInputIdle' AND ${t.resumeRequestedAt} IS NOT NULL`),
     idxProjectStatusKind: index("runs_project_status_kind_idx").on(
       t.projectId,
       t.status,

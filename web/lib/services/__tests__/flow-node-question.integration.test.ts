@@ -52,9 +52,11 @@ import {
 } from "@/lib/runs/state-transitions";
 import { issueFlowQuestionNodeToken } from "@/lib/agents/tokens";
 import { captureFlowQuestionSource } from "@/lib/execution-host/flow-question-source";
+import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { markHostReadiness, retireHost } from "@/lib/execution-host/hosts";
 import { executionHosts as registeredHosts } from "@/lib/db/schema";
 import { runPass2 } from "@/lib/runs/keepalive-sweeper";
+import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import {
   seedProject,
   seedRun,
@@ -891,12 +893,20 @@ it("IT-ASK-03 / IT-ASK-04 / IT-EDGE-ASK-04 recovers both sibling answers from th
       ).rejects.toBe(rollbackWitness);
     }
     fake.restart();
-    const claimed = await markResumed(runId, {
-      db,
-      placement: { host: installed.host, transport: fake.transport },
-    });
-
-    expect(claimed.ok).toBe(true);
+    // The answer was recorded while no launch worker was running. Its durable
+    // queue entry must be enough to recover the claim after the worker starts.
+    const recover = await import("@/lib/runs/recover");
+    const drive = vi.spyOn(recover, "driveResume").mockResolvedValue({ state: "resumed" });
+    const worker = startTaskLaunchWorker({ db });
+    try {
+      await vi.waitFor(() => expect(drive).toHaveBeenCalledWith(runId), { timeout: 6_000 });
+      expect(drive.mock.calls.filter(([id]) => id === runId)).toHaveLength(1);
+    } finally {
+      await worker.stop();
+      drive.mockRestore();
+    }
+    const claimed = { ok: true, assignment: await getLatestAssignment(db, runId) };
+    expect(claimed.assignment).toMatchObject({ state: "active", epoch: 2, executionHostId: installed.host.id });
     expect(
       (
         await db.transaction((tx) =>

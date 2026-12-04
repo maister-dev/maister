@@ -4408,6 +4408,7 @@ table runs {
 
     librarian_operation_id [name: 'runs_librarian_operation_uq', unique]
     (flow_driver_lease_expires_at, id) [name: 'runs_flow_driver_lease_idx']
+    (run_kind, resume_requested_at) [name: 'runs_idle_resume_pool_idx']
     (project_id, status, run_kind) [name: 'runs_project_status_kind_idx']
     task_id [name: 'runs_task_idx']
     (run_kind, task_id) [name: 'runs_kind_task_idx']
