@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type {
   Invocation,
   InvocationReclaimers,
@@ -55,13 +55,20 @@ const mocks = vi.hoisted(() => ({
     },
   ),
   spawn: vi.fn(),
+  spawnBuild: vi.fn(),
   startBarePostgresTestDb: vi.fn(),
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
 
-  return { ...actual, spawn: mocks.spawn };
+  return {
+    ...actual,
+    spawn: (program: string, args: readonly string[], options: SpawnOptions) =>
+      args.includes("e2e/build-web.ts")
+        ? mocks.spawnBuild(program, args, options)
+        : mocks.spawn(program, args, options),
+  };
 });
 
 vi.mock("@/test-support/pg-container", () => ({
@@ -128,6 +135,13 @@ function configureTestDatabase(): ReturnType<typeof vi.fn> {
     stop,
   });
   mocks.prepareE2eDatabase.mockResolvedValue(undefined);
+  mocks.spawnBuild.mockImplementation(() => {
+    const child = createChildProcess();
+
+    queueMicrotask(() => emitChildExit(child, 0, null));
+
+    return child;
+  });
 
   return stop;
 }
@@ -182,13 +196,24 @@ describe("E2E wrapper environment", () => {
     );
   });
 
-  it("cleans the invocation root after a successful Playwright completion", async () => {
+  it("builds Web before Playwright and cleans the invocation root after completion", async () => {
     configureTestDatabase();
+    const build = createChildProcess();
     const child = createChildProcess();
 
+    mocks.spawnBuild.mockReturnValueOnce(build);
     mocks.spawn.mockReturnValue(child);
 
     const invocation = runE2eInvocation([]);
+
+    await vi.waitFor(() => expect(mocks.spawnBuild).toHaveBeenCalledOnce());
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.registerSpawnedProcess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "minted-invocation" }),
+      expect.objectContaining({ role: "build" }),
+      build,
+    );
+    emitChildExit(build, 0, null);
 
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
     emitChildExit(child, 0, null);
@@ -304,6 +329,7 @@ describe("E2E wrapper environment", () => {
     const child = createChildProcess();
 
     mocks.spawn.mockReturnValue(child);
+    mocks.registerSpawnedProcess.mockResolvedValueOnce(undefined);
     mocks.registerSpawnedProcess.mockRejectedValueOnce(
       new Error("spawned process 12345 never exposed its invocation identity"),
     );
@@ -523,6 +549,7 @@ describe("E2E wrapper environment", () => {
     await expect(invocation).rejects.toThrow("interrupted by SIGTERM");
     expect(mocks.prepareE2eDatabase).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.spawnBuild).not.toHaveBeenCalled();
     expect(stop).toHaveBeenCalledOnce();
   });
 
@@ -534,6 +561,7 @@ describe("E2E wrapper environment", () => {
     await expect(runE2eInvocation([])).rejects.toThrow("migration failed");
 
     expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.spawnBuild).not.toHaveBeenCalled();
     expect(stop).toHaveBeenCalledOnce();
     expect(mocks.cleanupTestWorktrees).toHaveBeenCalledWith(
       "/tmp/maister-test-worktrees/e2e/invocation",

@@ -243,6 +243,8 @@ test.beforeAll(async ({ browser }) => {
     "payload",
     JSON.stringify({
       projectId: fx.projectId,
+      // The non-member checks exercise project RBAC on the shared Run.
+      visibility: "project",
       baseBranch: "main",
       name: scratchLaunchName,
       // The lane's real supervisor spawns the mock claude adapter.

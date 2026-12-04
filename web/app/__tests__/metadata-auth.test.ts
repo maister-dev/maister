@@ -74,7 +74,7 @@ import * as companyGrantsRoute from "@/app/(app)/settings/company-grants/page";
 import * as companyGrantsNewRoute from "@/app/(app)/settings/company-grants/new/page";
 import * as specialistsSettingsRoute from "@/app/(app)/settings/specialists/page";
 import * as scratchNewRoute from "@/app/(app)/scratch-runs/new/page";
-import * as executionHostDeniedRoute from "@/app/(app)/access-denied/execution-host/page";
+import * as executionHostDeniedRoute from "@/app/access-denied/execution-host/page";
 import * as runDetailRoute from "@/app/(app)/runs/[runId]/page";
 import * as scratchDetailRoute from "@/app/(app)/scratch-runs/[runId]/page";
 import * as taskDetailRoute from "@/app/(app)/projects/[slug]/tasks/[number]/page";

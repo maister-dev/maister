@@ -5,15 +5,17 @@ import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { validateAndApplyFlowAssistantAction } from "./apply";
 import {
   createMalformedActionResult,
   encodeFlowActionResultPayload,
+  parseFlowActionResultPayload,
   parseAssistantActionBlocks,
   type FlowActionResultPayload,
+  type ParsedAssistantActionBlocks,
 } from "./protocol";
 
 import * as schema from "@/lib/db/schema";
@@ -33,6 +35,99 @@ const { flowAssistantActions, scratchMessages } = schema as unknown as Record<
   any
 >;
 
+type FlowAssistantTurnIdentity = Readonly<{
+  runId: string;
+  localPackageId: string;
+  lockGeneration: string;
+  actionId: string;
+}>;
+
+export async function journalFlowAssistantTurnAction(
+  tx: ExecutionDb,
+  identity: FlowAssistantTurnIdentity & { assistantEventId: string },
+): Promise<void> {
+  const [message] = await tx
+    .select({ id: schema.runMessages.id, content: schema.runMessages.content })
+    .from(schema.runMessages)
+    .where(
+      and(
+        eq(schema.runMessages.runId, identity.runId),
+        isNull(schema.runMessages.nodeAttemptId),
+        eq(schema.runMessages.role, "assistant"),
+        eq(schema.runMessages.supervisorEventId, identity.assistantEventId),
+      ),
+    );
+
+  if (!message) return;
+  const parsed = parseAssistantActionBlocks(message.content);
+
+  if (parsed.kind === "parsed")
+    await journalParsedAction(tx, identity, message.id, parsed);
+}
+
+async function journalParsedAction(
+  tx: ExecutionDb,
+  identity: FlowAssistantTurnIdentity,
+  messageId: string,
+  parsed: Extract<ParsedAssistantActionBlocks, { kind: "parsed" }>,
+): Promise<void> {
+  await updateAssistantMessage({
+    db: tx,
+    messageId,
+    content: visibleAssistantText(parsed.sanitizedText, parsed.kind),
+  });
+  await tx
+    .insert(schema.flowAssistantActions)
+    .values({
+      id: identity.actionId,
+      runId: identity.runId,
+      localPackageId: identity.localPackageId,
+      lockGeneration: identity.lockGeneration,
+      messageId,
+      action: parsed.action,
+    })
+    .onConflictDoNothing({ target: schema.flowAssistantActions.messageId });
+}
+
+async function loadJournalledAction(
+  db: ExecutionDb,
+  identity: FlowAssistantTurnIdentity,
+): Promise<schema.FlowAssistantActionRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(schema.flowAssistantActions)
+    .where(
+      and(
+        eq(schema.flowAssistantActions.id, identity.actionId),
+        eq(schema.flowAssistantActions.runId, identity.runId),
+        eq(schema.flowAssistantActions.localPackageId, identity.localPackageId),
+        eq(schema.flowAssistantActions.lockGeneration, identity.lockGeneration),
+      ),
+    );
+
+  return row;
+}
+
+export async function applyJournalledFlowAssistantTurnAction(args: {
+  db: ExecutionDb;
+  localPackage: LocalPackage;
+  runId: string;
+  actionId: string;
+  lockGeneration: string;
+  assertCanApply: () => Promise<void>;
+}): Promise<FlowActionResultPayload | null> {
+  const action = await loadJournalledAction(args.db, {
+    ...args,
+    localPackageId: args.localPackage.id,
+  });
+
+  if (!action) return null;
+  if (action.result !== null)
+    return parseFlowActionResultPayload(action.result);
+
+  return applyJournalledAction({ ...args, intent: action });
+}
+
 export async function postProcessFlowAssistantTurn(args: {
   db: Db;
   localPackage: LocalPackage;
@@ -46,6 +141,16 @@ export async function postProcessFlowAssistantTurn(args: {
   // turn's own message is read: extraction sanitizes the message, so without
   // durable intent that action would be lost rather than replayed.
   const recovered = await settlePendingFlowAssistantActions(args);
+
+  if (args.actionId) {
+    const recorded = await loadJournalledAction(args.db, {
+      ...args,
+      localPackageId: args.localPackage.id,
+      actionId: args.actionId,
+    });
+
+    if (recorded) return parseFlowActionResultPayload(recorded.result);
+  }
   const latest = await loadLatestAssistantMessage(args.db, args.runId);
 
   if (!latest) return recovered;
@@ -66,27 +171,12 @@ export async function postProcessFlowAssistantTurn(args: {
 
   // Sanitizing the message consumes the action. Retain it in the same
   // transaction so a crash before the package apply keeps a recoverable intent.
-  await args.db.transaction(async (tx: Db) => {
+  if (parsed.kind === "malformed") {
     await updateAssistantMessage({
-      db: tx,
+      db: args.db,
       messageId: latest.id,
       content: visibleAssistantText(parsed.sanitizedText, parsed.kind),
     });
-    if (parsed.kind === "parsed")
-      await tx
-        .insert(flowAssistantActions)
-        .values({
-          id: args.actionId ?? randomUUID(),
-          runId: args.runId,
-          localPackageId: args.localPackage.id,
-          lockGeneration: args.lockGeneration,
-          messageId: latest.id,
-          action: parsed.action,
-        })
-        .onConflictDoNothing({ target: flowAssistantActions.messageId });
-  });
-
-  if (parsed.kind === "malformed") {
     const result = createMalformedActionResult({
       issues: parsed.issueSummary,
     });
@@ -107,6 +197,19 @@ export async function postProcessFlowAssistantTurn(args: {
 
     return result;
   }
+
+  await args.db.transaction((tx: ExecutionDb) =>
+    journalParsedAction(
+      tx,
+      {
+        ...args,
+        localPackageId: args.localPackage.id,
+        actionId: args.actionId ?? randomUUID(),
+      },
+      latest.id,
+      parsed,
+    ),
+  );
 
   log.info(
     {
