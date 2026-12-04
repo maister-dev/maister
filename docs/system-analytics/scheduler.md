@@ -727,7 +727,13 @@ Temporary unavailability keeps Run capacity and workspace ownership on the
 same supervisor. A queued first dispatch that already has an outbound owner
 requires that owner's active delivery lease. The scheduler can advance later
 eligible requests while the earlier dispatch waits, including installations
-with no configured direct-host capacity. An active global administrator may
+with no configured direct-host capacity. A bound request whose Run has settled
+leaves the first-dispatch queue, including a Run stopped during preparation.
+An addressed cancellation with canonical quiescence evidence frees the original
+slot when it matches the workload, host, assignment, epoch and workspace
+generation. The original receipt remains available for reconciliation.
+
+An active global administrator may
 record permanent isolation against the stable host key and last observed boot ID. The
 transaction retires the host, holds unbound launch intents pinned to it and
 abandons its affected Runs. Their platform slots become available for fresh

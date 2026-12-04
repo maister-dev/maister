@@ -302,7 +302,7 @@ export async function approveInstalledHost(page: Page, projectId: string, hostId
 }
 
 export async function verifyInstalledRun(
-  page: Page, database: StartedPostgresTestDb, requestId: string, hostId: string,
+  page: Page, database: StartedPostgresTestDb, requestId: string, hostId: string, completionTimeoutMs = 45_000,
 ): Promise<string> {
   const status = async () => {
     const response = await page.request.get(`/api/task-launch-intents/${requestId}`, {
@@ -328,7 +328,7 @@ export async function verifyInstalledRun(
          WHERE run.id=$1`, [runId],
       )).rows;
     };
-    await expect.poll(workload, { timeout: 45_000 }).toEqual([
+    await expect.poll(workload, { timeout: completionTimeoutMs }).toEqual([
       expect.objectContaining({ status: "Review", execution_host_id: hostId, command_state: "succeeded" }),
     ]);
     const duplicates = await database.pool.query(

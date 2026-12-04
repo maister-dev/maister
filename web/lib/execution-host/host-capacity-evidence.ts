@@ -12,7 +12,14 @@ export function retainedExecutionRisk(assignmentId: typeof executionAssignments.
       AND c.kind IN ('workspace.prepare','workspace.materialize','workspace.run','session.create','session.prompt')
       AND NOT (c.kind='workspace.run' AND (
         (c.state='succeeded' AND coalesce(c.result->>'quiescence' = 'proved' AND c.result ? 'eventId', false)) OR
-        (c.state='failed' AND coalesce(c.last_error ? 'eventId', false))
+        (c.state='failed' AND coalesce(c.last_error ? 'eventId', false)) OR
+        EXISTS (SELECT 1 FROM execution_commands stop
+          WHERE stop.kind='workspace.cancel' AND stop.state='succeeded'
+            AND stop.run_id=c.run_id AND stop.execution_host_id=c.execution_host_id
+            AND stop.execution_assignment_id=c.execution_assignment_id AND stop.assignment_epoch=c.assignment_epoch
+            AND stop.target_session_id=c.target_session_id AND stop.payload->>'generation'=c.payload->>'generation'
+            AND stop.result->>'targetCommandId'=c.id AND stop.result->>'quiescence'='proved'
+            AND nullif(stop.result->>'eventId', '') IS NOT NULL)
       ))
       AND (c.state IN ('queued','delivering','accepted','fenced')
         OR c.transport_state IN ('unknown','reconciliation_required')

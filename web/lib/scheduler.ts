@@ -62,7 +62,7 @@ import {
   localHostPressuredSince,
 } from "@/lib/execution-host/host-pressure";
 import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
-import { SLOT_HOLDING_RUN_STATUSES } from "@/lib/runs/run-status-sets";
+import { SETTLED_RUN_STATUSES, SLOT_HOLDING_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { assignmentBudgetAllowsDispatchSql } from "@/lib/specialist-assignments/delegated-budget";
 import {
   automaticProjectFootprintSql,
@@ -1202,6 +1202,7 @@ export async function promoteNextPending(
     const selfPreparation = sql`CASE WHEN ${taskLaunchIntents.state} IN ('preparing','run_bound') AND ${taskLaunchIntents.preparationIdentity} IS NOT NULL THEN 1 ELSE 0 END`;
     const pinnedHost = sql`coalesce(${taskLaunchIntents.effectiveExecutionHostId},
       (SELECT request.policy_host_id FROM task_launch_requests request WHERE request.id=${taskLaunchIntents.id}))`;
+    const settledStatuses = sql.join(SETTLED_RUN_STATUSES.map((status) => sql`${status}`), sql`, `);
     const fullPinOrder = sql`CASE WHEN ${taskLaunchIntents.preparationIdentity} IS NULL
       AND ${taskLaunchIntents.runId} IS NULL
       AND ${pinnedHost}=ANY(${sql.param(fullHosts)}::text[]) THEN 1 ELSE 0 END`;
@@ -1223,6 +1224,8 @@ export async function promoteNextPending(
       OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()
       OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
     ) AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${budget.pool}
+      AND NOT (${taskLaunchIntents.state}='run_bound' AND EXISTS (
+        SELECT 1 FROM runs settled WHERE settled.id=${taskLaunchIntents.runId} AND settled.status IN (${settledStatuses})))
       AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
         AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
           SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}

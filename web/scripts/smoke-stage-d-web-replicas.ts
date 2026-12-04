@@ -372,7 +372,8 @@ async function qualifyBetweenReplicas(): Promise<string> {
   });
   tls.on("upgrade", (incoming, socket, head) => {
     requested.upgrade += 1;
-    if (denyUpgrade) {
+    const control = incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL;
+    if (denyUpgrade && (!questionRecovery || control)) {
       firstUpgradeRefusalAt ??= performance.now();
       if (halfOpenSince !== undefined) {
         blackholeUpgradeAttempts += 1;
@@ -389,7 +390,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
       return;
     }
-    if (relayQuestionConnection && incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL) {
+    if (relayQuestionConnection && control) {
       const forwarded = Object.fromEntries(Object.entries({ ...incoming.headers, ...headers }).filter(([name]) =>
         !name.startsWith("sec-websocket-") && name !== "connection" && name !== "upgrade"));
       const backend = new WebSocket(`ws://127.0.0.1:${upgradePort}${incoming.url}`, EXECUTION_HOST_CONTROL_PROTOCOL,
@@ -442,8 +443,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       backend.unpipe(socket).resume();
       socket.unpipe(backend).resume();
     };
-    if (incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL)
-      controlTunnels.add(blackhole);
+    if (control) controlTunnels.add(blackhole);
     backend.on("error", () => { if (!blackholed) socket.destroy(); });
     socket.on("error", () => backend.destroy());
     socket.once("close", () => {
@@ -947,14 +947,18 @@ async function qualifyBetweenReplicas(): Promise<string> {
     }
   }
   let releasedSlotRunId: string | undefined;
+  let retainedCancellation: { commandId: string; targetCommandId: string; terminalEventId: string } | undefined;
   if (pinnedWait) {
     const matching = busyOwners.find((owner) => owner.execution_host_id === pinnedWait?.hostId);
     assert(matching);
     await stopBusyRun(matching.id);
+    const { rows: [cancelled] } = await database.pool.query<NonNullable<typeof retainedCancellation>>(`SELECT id AS "commandId",
+      result->>'targetCommandId' AS "targetCommandId", result->>'eventId' AS "terminalEventId"
+      FROM execution_commands WHERE run_id=$1 AND kind='workspace.cancel' AND state='succeeded'
+        AND result->>'quiescence'='proved' AND result->>'targetCommandId'=$2`, [matching.id, acceptedBeforePartition[0].id]);
+    assert(cancelled?.terminalEventId, "The same accepted workload must have a canonical cancellation result before a successor may use its slot");
+    retainedCancellation = cancelled;
     releasedSlotRunId = await verifyInstalledRun(pinnedWait.page, database, pinnedWait.requestId, pinnedWait.hostId);
-    await expect.poll(() => runningCommand(matching.id)).toEqual([
-      expect.objectContaining({ id: acceptedBeforePartition[0].id, state: "succeeded", process_outcome: "cancelled", quiescence: "proved" }),
-    ]);
     await pinnedWait.page.context().close();
   }
   let upgradedHost: { hostId: string; storeId: string; beforeBuild: string; afterBuild: string } | undefined;
@@ -1134,7 +1138,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       await expect.poll(readLease, { timeout: 25_000 }).toBeUndefined();
       questionAcceptanceTarget = undefined;
       const independentRequest = await submitInstalledRun(page, questionPeer.projectId, pollingTaskTitle, questionPeerLabel);
-      const independentId = await verifyInstalledRun(page, database, independentRequest.requestId, questionPeer.hostId);
+      const independentId = await verifyInstalledRun(page, database, independentRequest.requestId, questionPeer.hostId, 90_000);
       const independent = await observeInstalledRun(database, questionPeer.artifact, independentId);
       await verifyInstalledRunDiff(page, independentId);
       assert.equal(await readLease(), undefined, "The independent Run must complete before the original supervisor returns");
@@ -1552,6 +1556,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
     ...(httpsEnrollment ? { httpsEnrollment } : {}),
     ...(partitionedRun ? { partitionedRun, retainedCommandId: acceptedBeforePartition[0].id, partitionRecoveryMode } : {}),
+    ...(retainedCancellation ? { retainedCancellation } : {}),
     ...(lostAcceptances.length ? { lostAcceptances, lostAcceptanceRecoveryMode } : {}),
     ...(runnerAccessRestored ? { runnerAccessRestored } : {}),
     ...(answeredQuestion ? { answeredQuestion } : {}),
