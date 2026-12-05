@@ -100,8 +100,9 @@ export function webShardFiles(files, shardIndex, shardCount) {
 }
 
 // Cleanup controls, process death and scratch dispatch each need their own
-// cold-build budget. Keep the scratch diagnostics attached to part 4.
-const isolationPartRanges = [[0, 1], [3, 4], [4, 7], [7, 8], [1, 3]];
+// cold-build budget. Partitions can exhaust the time left after compilation,
+// so AT-16 uses a separate runner. Keep scratch diagnostics attached to part 4.
+const isolationPartRanges = [[0, 1], [3, 4], [4, 7], [7, 8], [1, 2], [2, 3]];
 export const isolationPartCount = isolationPartRanges.length;
 
 export function isolationPartFiles(part) {

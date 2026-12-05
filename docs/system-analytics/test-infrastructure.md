@@ -227,7 +227,7 @@ An empty Vitest selection fails in all three packages.
 
 ### S5.2 close-out protocol (as built; hosted CI qualification pending)
 
-The real `sandbox-exec` driver runs in four independent GitHub `macos-15-intel`
+The real `sandbox-exec` driver runs in six independent GitHub `macos-15-intel`
 jobs with Node 24.22.3 and a pinned Colima/Lima Docker runtime. Each job runs
 serially. The local owner Mac is ARM64 and keeps its existing driver;
 no Rosetta requirement is imposed locally. The Intel pin is for the hosted
@@ -623,16 +623,18 @@ local results do not constitute hosted or image qualification.
 The runner passes exactly its selected file list to Vitest and
 `validateLaneReport`. The validator rejects absent, duplicate, unexpected,
 empty, skipped and failed suites or cases. The `--shard` selector applies to
-the Web lane. macOS isolation runs `--part 1/5` through `--part 5/5` serially
+the Web lane. macOS isolation runs `--part 1/6` through `--part 6/6` serially
 on separate VMs. A full macOS `isolation` run selects all eight suites.
 The hosted Intel profile sets `MAISTER_PROJECTION_CONCURRENCY=1` to reduce
 background use of the shared database pool during foreground calls.
 
-The macOS split keeps each owning suite whole. Process cleanup, process death
-and scratch dispatch each have a dedicated part. Fixture servers in parts 1,
-2 and 5 load built routes on demand and finish production startup and answer
-`/login` before reporting readiness. Each nested cleanup control starts its own
-real PostgreSQL container, supervisor and Web process.
+The macOS split keeps each owning suite whole. Partition fault injection and
+AT-16 kernel isolation run independently on parts 5 and 6. These parts use
+the `cold-no-maps` profile to compile the checked-out production Web source
+with Turbopack while omitting source maps. Fixture servers in parts 1, 2, 5
+and 6 load built routes on demand and finish production startup and answer
+`/login` before reporting readiness. Each nested cleanup control starts its
+own real PostgreSQL container, supervisor and Web process.
 
 | Part | Owning suites | Required cases |
 | --- | --- | --- |
@@ -640,7 +642,8 @@ real PostgreSQL container, supervisor and Web process.
 | 2 | Process death | 8 |
 | 3 | Durable-worker boot, durable-worker concurrency, capability finalization | 10 + 3 + 1 = 14 |
 | 4 | Scratch dispatch | 10 |
-| 5 | Partitions, isolation | 6 + 4 = 10 |
+| 5 | Partitions | 6 |
+| 6 | AT-16 kernel isolation | 4 |
 
 All matrix jobs run independently. `run-isolation-ci-stage.mjs`
 executes the selected stage through `runStageAbLane`, validates its exact case
@@ -654,15 +657,15 @@ prevent upload collisions. A separate `raw-reports` artifact
 uploads existing direct outer reporters before runtime teardown, including
 failed reports that cannot receive a success receipt. It never feeds the gate.
 
-`execution-isolation-complete` requires all five macOS jobs to succeed,
-including runtime cleanup and all uploads. It downloads the five validated
+`execution-isolation-complete` requires all six macOS jobs to succeed,
+including runtime cleanup and all uploads. It downloads the six validated
 report artifacts and rejects missing or duplicate stages, altered hashes, wrong source/run,
 non-Intel or wrong-Node evidence, failures/skips, cleanup failure, or incomplete
-case-name sets. Its `execution-isolation-combined` artifact records five separate
+case-name sets. Its `execution-isolation-combined` artifact records six separate
 preflights and the exact disjoint eight-suite/57-case union. Failed aggregation
 retains a failed receipt; a green part cannot substitute for a missing part.
 The actual hosted duration and remaining headroom still require inspection of
-all four jobs and their timing diagnostics after owner push.
+all six jobs and their timing diagnostics after owner push.
 
 The current inventory contains the 44 R9 web files plus two harness owners,
 partitioned into 23/23. The proxy cancellation/refusal owner and reaper lifetime
@@ -727,7 +730,7 @@ still fails the job. A syntax
 check or local ARM run is not hosted proof.
 
 S5.2 acceptance requires four complete web shard reports, both runtime and
-supervisor legs, and all four green macOS isolation parts plus their combined gate on the same
+supervisor legs, and all six green macOS isolation parts plus their combined gate on the same
 pushed commit. Each part must supply its separate preflight and outer suite
 report; together they must contain exactly all eight suites and 57 required
 cases, including the original six suites/40 cases, ten dispatch controls,

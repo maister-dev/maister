@@ -55,7 +55,7 @@ test("CLI accepts only valid web shards and preserves unsharded slices", () => {
 });
 
 test("isolation CI parts retain the complete disjoint whole-suite inventory", () => {
-  const parts = [1, 2, 3, 4, 5].map((part) => parseLaneInvocation(["isolation", "--part", `${part}/5`], "darwin"));
+  const parts = [1, 2, 3, 4, 5, 6].map((part) => parseLaneInvocation(["isolation", "--part", `${part}/6`], "darwin"));
 
   assert.deepEqual(parts[0].files, [
     "test-support/__tests__/execution-ab-process-cleanup.integration.test.ts",
@@ -66,11 +66,17 @@ test("isolation CI parts retain the complete disjoint whole-suite inventory", ()
   assert.deepEqual(parts[3].files, [
     "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts",
   ], "scratch dispatch and its cold build need their own budget");
+  assert.deepEqual(parts[4].files, [
+    "test-support/__tests__/execution-ab-partitions.integration.test.ts",
+  ], "partition controls need their own budget");
+  assert.deepEqual(parts[5].files, [
+    "test-support/__tests__/execution-ab-isolation.integration.test.ts",
+  ], "AT-16 must reach its own preflight and production cases independently");
   assert.deepEqual(parts.flatMap(({ files }) => files).sort(), [...laneSuites.isolation].sort());
-  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [15, 8, 14, 10, 10]);
+  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [15, 8, 14, 10, 6, 4]);
   assert.deepEqual(parseLaneInvocation(["isolation"], "darwin"), { slice: "isolation", files: laneSuites.isolation });
-  for (const args of [["isolation", "--part", "0/5"], ["isolation", "--part", "6/5"],
-    ["isolation", "--part", "1/4"], ["web", "--part", "1/5"], ["supervisor", "--part", "1/5"]])
+  for (const args of [["isolation", "--part", "0/6"], ["isolation", "--part", "7/6"],
+    ["isolation", "--part", "1/5"], ["web", "--part", "1/6"], ["supervisor", "--part", "1/6"]])
     assert.throws(() => parseLaneInvocation(args), /part|usage/u);
 });
 
@@ -249,7 +255,7 @@ test("the native retiring-helper case is required on macOS only", () => {
 });
 
 test("Linux isolation refuses parts and unknown platforms refuse selection", () => {
-  for (const part of ["1/5", "2/5", "3/5", "4/5", "5/5"])
+  for (const part of ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"])
     assert.throws(() => parseLaneInvocation(["isolation", "--part", part], "linux"), /part/u);
   for (const platform of ["freebsd", "win32", "unknown"])
     assert.throws(() => parseLaneInvocation(["isolation"], platform), /platform/u);

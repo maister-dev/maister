@@ -34,7 +34,7 @@ const cleanup = workflow.jobs["execution-isolation"].steps.find(
 
 assert(cleanup, "isolation workflow must retain its cleanup step");
 
-test("isolation CI uses five independent serial VM parts and a failure-closed combined gate", () => {
+test("isolation CI uses six independent serial VM parts and a failure-closed combined gate", () => {
   const job = workflow.jobs["execution-isolation"];
   const gate = workflow.jobs["execution-isolation-complete"];
 
@@ -45,15 +45,17 @@ test("isolation CI uses five independent serial VM parts and a failure-closed co
   assert.equal(job["runs-on"], "macos-15-intel");
   assert.equal(job["timeout-minutes"], 60);
   assert.equal(job.env.MAISTER_PROJECTION_CONCURRENCY, "1");
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { part: [1, 2, 3, 4, 5] } });
-  assert.match(job.name, /matrix\.part\s*\}\}\/5/u);
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { part: [1, 2, 3, 4, 5, 6] } });
+  assert.match(job.name, /matrix\.part\s*\}\}\/6/u);
   assert(job.steps.some((step) => step.run?.includes("run-isolation-ci-stage.mjs preflight ${{ matrix.part }}")));
   assert(job.steps.some((step) => step.run?.includes("run-isolation-ci-stage.mjs part ${{ matrix.part }}")));
   const production = job.steps.find((step) => step.run?.includes("run-isolation-ci-stage.mjs part"));
 
   assert.equal(production["timeout-minutes"], 40);
+  assert.equal(production.env.MAISTER_BUILD_PROFILE,
+    "${{ (matrix.part == 5 || matrix.part == 6) && 'cold-no-maps' || 'cold' }}");
   assert.equal(production.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES,
-    "${{ (matrix.part == 1 || matrix.part == 2 || matrix.part == 5) && '1' || '0' }}");
+    "${{ (matrix.part == 1 || matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && '1' || '0' }}");
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
 
@@ -70,7 +72,7 @@ test("isolation CI uses five independent serial VM parts and a failure-closed co
   assert.equal(job.steps.find((step) => step.name === "Provision pinned isolated container runtime")["timeout-minutes"], 15);
   const reports = job.steps.find((step) => step.id === "isolation_reports");
 
-  assert.equal(reports.with.name, "execution-isolation-part-${{ matrix.part }}-of-5-reports");
+  assert.equal(reports.with.name, "execution-isolation-part-${{ matrix.part }}-of-6-reports");
   assert.equal(reports.with.path, "${{ runner.temp }}/maister-isolation-evidence/ci-reports/");
   assert.equal(reports.with["if-no-files-found"], "error");
   assert.equal(reports.if, "always()");
@@ -79,14 +81,14 @@ test("isolation CI uses five independent serial VM parts and a failure-closed co
 
   assert(rawReports, "failed outer reporters must survive runtime teardown");
   assert.equal(rawReports.if, "always()");
-  assert.equal(rawReports.with.name, "execution-isolation-part-${{ matrix.part }}-of-5-raw-reports");
+  assert.equal(rawReports.with.name, "execution-isolation-part-${{ matrix.part }}-of-6-raw-reports");
   assert.equal(rawReports.with.path, "${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json");
   assert.equal(rawReports.with["if-no-files-found"], "error");
   assert(job.steps.indexOf(rawReports) < job.steps.indexOf(cleanup));
   const diagnostics = job.steps.find((step) => step.name === "Preserve isolation diagnostics");
 
   assert.equal(diagnostics.if, "always()");
-  assert.equal(diagnostics.with.name, "execution-isolation-part-${{ matrix.part }}-of-5-diagnostics");
+  assert.equal(diagnostics.with.name, "execution-isolation-part-${{ matrix.part }}-of-6-diagnostics");
   assert(job.steps.indexOf(cleanup) < job.steps.indexOf(diagnostics));
   assert.deepEqual(gate.needs, ["execution-isolation"]);
   assert.equal(gate.if, "${{ !cancelled() }}");
@@ -94,8 +96,8 @@ test("isolation CI uses five independent serial VM parts and a failure-closed co
   const downloads = gate.steps.filter((step) => step.uses?.startsWith("actions/download-artifact@"));
 
   assert.deepEqual(downloads.map((step) => [step.with.name, step.with.path]),
-    [1, 2, 3, 4, 5].map((part) => [
-      `execution-isolation-part-${part}-of-5-reports`,
+    [1, 2, 3, 4, 5, 6].map((part) => [
+      `execution-isolation-part-${part}-of-6-reports`,
       `\${{ runner.temp }}/maister-isolation-combined/part-${part}`,
     ]));
   assert(gate.steps.some((step) => step.run?.includes("isolation-ci-evidence.mjs")));

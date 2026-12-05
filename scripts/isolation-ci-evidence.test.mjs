@@ -58,9 +58,9 @@ test("combined isolation validates all independent preflights and the exact case
   assert.equal(combined.outcome, "passed");
   assert.deepEqual(combined.files, laneSuites.isolation);
   assert.equal(combined.cases, 57);
-  assert.equal(combined.preflights, 5);
-  assert.equal(combined.stages.length, 10);
-  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [15, 8, 14, 10, 10]);
+  assert.equal(combined.preflights, 6);
+  assert.equal(combined.stages.length, 12);
+  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [15, 8, 14, 10, 6, 4]);
   assert.deepEqual(JSON.parse(await readFile(join(directory, "combined.json"), "utf8")), combined);
 });
 
@@ -83,7 +83,7 @@ test("combined isolation rejects a duplicated part receipt", async (context) => 
 test("combined isolation records failure when any independent preflight is missing", async (context) => {
   const directory = await completeEvidence(context);
 
-  await rm(join(directory, "part-5", "preflight", "receipt.json"));
+  await rm(join(directory, "part-6", "preflight", "receipt.json"));
   await assert.rejects(finishIsolationEvidence(directory, identity, "success"), /ENOENT/u);
   assert.equal(JSON.parse(await readFile(join(directory, "combined.json"), "utf8")).outcome, "failed");
 });

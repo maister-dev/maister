@@ -242,7 +242,8 @@ async function qualifyBetweenReplicas(): Promise<string> {
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
     MAISTER_SUPERVISOR_URL: directOrigin,
-    ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken, MAISTER_SCHEDULER_TIMER_ENABLED: "true" } : {}),
+    // Compatibility drives recovery through the authenticated scheduler route.
+    ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken, MAISTER_SCHEDULER_TIMER_ENABLED: "false" } : {}),
     ...(directProject ? {
       MAISTER_SELECTED_EXECUTION_HOST_KEY: directProject.hostKey,
       MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([directProject.id]),
@@ -1185,8 +1186,12 @@ async function qualifyBetweenReplicas(): Promise<string> {
       commandId: row.id, runId: row.run_id, hostId: row.host_id, assignmentId: row.assignment_id,
       epoch: row.epoch, state: row.state, reason: row.reason,
     });
-    if (narrowRelease && questionBarrier) {
+    const requestQuestionRecovery = async (): Promise<void> => {
       assert(cronToken);
+      const sweep = await page.request.post("/api/cron/gc", { headers: { "X-Maister-Cron-Token": cronToken } });
+      assert([200, 202].includes(sweep.status()), await sweep.text());
+    };
+    if (narrowRelease && questionBarrier) {
       const readPrompt = async () => (await database.pool.query<{ assignment_id: string; state: string }>(
         `SELECT execution_assignment_id AS assignment_id,state FROM execution_commands
          WHERE run_id=$1 AND kind='session.prompt'`, [questionRunId],
@@ -1241,8 +1246,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       await expect.poll(async () => {
         const checkpoint = await readCheckpoint();
         if (checkpoint?.state !== "queued") return checkpoint;
-        const sweep = await page.request.post("/api/cron/gc", { headers: { "X-Maister-Cron-Token": cronToken } });
-        assert([200, 202].includes(sweep.status()), await sweep.text());
+        await requestQuestionRecovery();
         return readCheckpoint();
       }, { timeout: 25_000, intervals: [5_000], message: `Reconcile the original checkpoint on generation ${generation}` }).toMatchObject({
         id: waiting.id, assignment_id: original.assignment_id, state: "succeeded",
@@ -1254,22 +1258,38 @@ async function qualifyBetweenReplicas(): Promise<string> {
         waiting: checkpointObservation(waiting),
         recovered: { ...observedRecovery, receipt: await observeInstalledCheckpoint(database, installed, observedRecovery) } };
     }
-    const readQuestion = async () => (await database.pool.query<{ id: string; prompt: string }>(
+    type ActiveQuestion = { id: string; prompt: string };
+    const readQuestion = async (): Promise<ActiveQuestion | undefined> => (await database.pool.query<ActiveQuestion>(
       `SELECT id,prompt FROM hitl_requests WHERE run_id=$1 AND kind='agent_question'
         AND activation_state='active' AND responded_at IS NULL AND superseded_at IS NULL`, [questionRunId],
     )).rows[0];
+    const recoverQuestion = async (): Promise<ActiveQuestion | undefined> => {
+      const active = await readQuestion();
+      if (active) return active;
+      // Terminal prompt evidence and the closed incarnation can project after
+      // the checkpoint receipt. Drive recovery until Web can see them.
+      await requestQuestionRecovery();
+      return readQuestion();
+    };
     try {
-      await expect.poll(readQuestion, { timeout: 75_000 }).toMatchObject({
+      await expect.poll(retainedCheckpoint ? recoverQuestion : readQuestion, {
+        timeout: 75_000, ...(retainedCheckpoint ? { intervals: [5_000] } : {}),
+      }).toMatchObject({
         id: expect.any(String), prompt: "What marker should the enrolled supervisor append?",
       });
     } catch (error) {
       const { rows } = await database.pool.query(
-        `SELECT run.status, command.kind, command.state, command.last_error->>'code' AS error_code,
+        `SELECT run.status, command.kind, command.state, command.terminal_event_id,
+           command.last_error->>'code' AS error_code,
            coalesce(command.last_error->'details'->>'reason', command.last_error->>'reason') AS error_reason
          FROM runs run LEFT JOIN execution_commands command ON command.run_id=run.id WHERE run.id=$1`, [questionRunId],
       );
       const { rows: pendingQuestions } = await database.pool.query(
-        "SELECT id,activation_state,superseded_at FROM hitl_requests WHERE run_id=$1", [questionRunId],
+        `SELECT question.id,question.activation_state,question.superseded_at,question.flow_reconciled_at,
+           incarnation.state AS incarnation_state
+         FROM hitl_requests question LEFT JOIN run_session_incarnations incarnation
+           ON incarnation.id::text=question.schema->'flowQuestion'->>'incarnationId'
+         WHERE question.run_id=$1`, [questionRunId],
       );
       console.log(JSON.stringify({ questionRunId, questionRunState: rows, pendingQuestions }));
       throw error;
