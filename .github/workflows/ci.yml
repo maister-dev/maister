@@ -548,6 +548,9 @@ jobs:
             lib/services/__tests__/flow-node-question.integration.test.ts
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
+        env:
+          # The runtime smoke consumes the build once, so there is no cache to reuse.
+          MAISTER_BUILD_PROFILE: cold
       - name: Verify cross-replica routing, rolling recovery and HTTPS fallback
         working-directory: web
         env:
@@ -723,6 +726,7 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
         env:
+          MAISTER_BUILD_PROFILE: cold
           MAISTER_STAGE_D_BUILD: "1"
       - name: Qualify Stage D through the production TLS proxy
         working-directory: web
