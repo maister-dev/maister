@@ -268,6 +268,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   let questionAcceptanceTarget: { host_id: string; session_id: string; generation: string; gateway_id: string;
     mode: string; boot_id: string; store_id: string } | undefined;
   const questionAcceptanceDropped = Promise.withResolvers<string>();
+  let droppedQuestionCommandId: string | undefined;
   const sessionRefusals: number[] = [];
   let relayQuestionConnection = false;
   const relay = new WebSocketServer({ noServer: true, maxPayload: HOST_CONTROL_MAX_BYTES, autoPong: false });
@@ -282,11 +283,18 @@ async function qualifyBetweenReplicas(): Promise<string> {
       value.payload === null || typeof value.payload !== "object" || !("operation" in value.payload) ||
       value.payload.operation !== "sendWorkspacePreparation") return undefined;
     const reply = readWssReply(value);
-    if (reply.sessionId !== questionAcceptanceTarget.session_id || reply.generation !== questionAcceptanceTarget.generation ||
-      reply.payload.result.status !== 202) return undefined;
+    if (reply.payload.result.status !== 202) return undefined;
+    const originalLease = reply.sessionId === questionAcceptanceTarget.session_id &&
+      reply.generation === questionAcceptanceTarget.generation;
+    if (!originalLease && !droppedQuestionCommandId) return undefined;
     const body = reply.payload.result.body;
     assert(body && typeof body === "object" && "commandId" in body && typeof body.commandId === "string");
-    return body.commandId;
+    // The connector may renew its lease before teardown. Hold the same reply until the transport switch.
+    return !droppedQuestionCommandId || body.commandId === droppedQuestionCommandId ? body.commandId : undefined;
+  };
+  const dropQuestionAcceptance = (commandId: string): void => {
+    droppedQuestionCommandId = commandId;
+    questionAcceptanceDropped.resolve(commandId);
   };
   const requested = { otherReplica: 0, upgrade: 0 };
   const headers = { host: hostname, "x-forwarded-host": hostname, "x-forwarded-proto": "https" };
@@ -341,7 +349,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const questionCommand = questionRecovery === "httpsToWss" ? frames.map(questionAcceptance).find(Boolean) : undefined;
       if (questionCommand) {
         response.destroy();
-        questionAcceptanceDropped.resolve(questionCommand);
+        dropQuestionAcceptance(questionCommand);
         return;
       }
       if (!target) {
@@ -417,7 +425,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
             denyUpgrade = true;
             device.terminate();
             backend.terminate();
-            questionAcceptanceDropped.resolve(commandId);
+            dropQuestionAcceptance(commandId);
             return;
           }
           if (backend.readyState === WebSocket.OPEN) backend.send(bytes, { binary });
@@ -1152,10 +1160,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
       denyUpgrade = questionRecovery === "wssToHttps";
       connector = startConnector(connectorArgs, connectorEnvironment);
       await expect.poll(readLease, { timeout: 25_000 }).toMatchObject({ host_id: hostId, store_id: original.store_id,
-        boot_id: original.boot_id, mode: questionRecovery === "wssToHttps" ? "httpsPoll" : "wss",
-        generation: String(BigInt(original.generation) + 1n) });
+        boot_id: original.boot_id, mode: questionRecovery === "wssToHttps" ? "httpsPoll" : "wss" });
       const after = await readLease();
-      assert(after);
+      assert(after && BigInt(after.generation) > BigInt(original.generation), "Recovery must advance the delivery generation");
       recovery = { before: original, after, commandId, independent };
     }
     type CheckpointObservation = { commandId: string; runId: string; assignmentId: string; epoch: number;

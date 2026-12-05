@@ -62,6 +62,7 @@ COPY runtime/ ./runtime/
 COPY scripts/ ./scripts/
 ARG MAISTER_BUILD_MAX_WORKERS
 ARG MAISTER_BUILD_PROFILE=default
+ARG TURBO_TASKS_AVAILABLE_PARALLELISM
 RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter maister-web build \
  && test -r /app/mcp/dist/main.js
 

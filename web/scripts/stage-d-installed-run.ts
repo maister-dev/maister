@@ -160,7 +160,8 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
   const titles = ["Keep supervisor A occupied", "Keep supervisor B occupied"] as const;
   const flowId = await seedInstalledFixtureFlow(database, fixture, {
     schemaVersion: 1, name: "Slot pressure fixture",
-    nodes: [{ id: "work", type: "cli", action: { command: "sleep 90" }, transitions: { success: "done" } }],
+    // The occupied slot must stay held until the scenario explicitly stops the Run.
+    nodes: [{ id: "work", type: "cli", action: { command: "while :; do sleep 1; done" }, transitions: { success: "done" } }],
   });
   await database.pool.query(
     `INSERT INTO tasks (id,project_id,number,title,prompt,flow_id)

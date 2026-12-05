@@ -485,7 +485,10 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: docker build --target production --build-arg MAISTER_BUILD_MAX_WORKERS="$MAISTER_BUILD_MAX_WORKERS" --tag maister-ab:ci .
+      - run: >-
+          docker build --target production --build-arg MAISTER_BUILD_MAX_WORKERS="$MAISTER_BUILD_MAX_WORKERS"
+          --build-arg MAISTER_BUILD_PROFILE=cold --build-arg TURBO_TASKS_AVAILABLE_PARALLELISM=2
+          --tag maister-ab:ci .
       - name: Verify the packaged internal MCP tool schemas
         run: docker run --rm --workdir /app/mcp --entrypoint node maister-ab:ci --import tsx scripts/verify-stdio-contract.ts
       - name: Binary HTTP against the real supervisor in the image
