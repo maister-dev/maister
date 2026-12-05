@@ -616,6 +616,12 @@ jobs:
           done
           candidate="${candidates[0]}"
           archives=("$candidate"/*.tar.gz)
+          # The hosted Ubuntu image grants write access to /opt during provisioning.
+          if [[ ! -d /opt || -L /opt || "$(stat -c '%u' /opt)" != 0 ]]; then
+            echo 'Expected /opt to be a root-owned directory on the disposable runner' >&2
+            exit 1
+          fi
+          sudo chmod go-w /opt
           # Use the job's supported Node binary on the disposable systemd runner.
           sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
           if sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \

@@ -86,7 +86,9 @@ pnpm --filter @maister/supervisor package:release-oci \
 
 The [release Dockerfile](../deploy/maister-supervisor.release.Dockerfile) verifies the archive signature, digest and platform before installing it. The command produces an OCI tar and a signed `oci-release.json` with its image digest, tar checksum, originating archive checksum and embedded build. Verify the receipt with the trusted release key and compare the tar checksum before importing. Confirm the registry digest against the receipt before offering it for installation. The supervisor runtime root is `/var/lib/maister`.
 
-On a systemd host, configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in `/etc/maister-supervisor/connector.env` as `NAME=value` lines. The connector unit and enrollment launcher use that configuration under the connector account. Use file mode `0600` for a proxy URL containing credentials. The CA bundle must be readable by the connector account.
+On a systemd host, `/opt` and any existing Supervisor release directories must be root-owned, with write access restricted to root. The installer applies restricted modes when creating the release tree, including on filesystems with default ACLs.
+
+Configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in `/etc/maister-supervisor/connector.env` as `NAME=value` lines. The connector unit and enrollment launcher use that configuration under the connector account. Use file mode `0600` for a proxy URL containing credentials. The CA bundle must be readable by the connector account.
 
 To upgrade a systemd installation, pause admission and confirm that the workload has finished or been safely parked. Stop the services with `maister-supervisor service stop`, then run the existing install command with `--upgrade` and the new signed candidate. The installer refuses to replace a build while any of its units are active and switches the `current` link atomically. Start the services, verify the observed build and resume admission. The workload store and connector state directories stay in place.
 

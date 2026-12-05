@@ -211,17 +211,23 @@ function requireStoppedSupervisor() {
   }
 }
 
+async function assertProtectedReleaseDirectory(directory) {
+  const info = await lstat(directory);
+  if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022) !== 0) {
+    throw new Error(
+      `Supervisor release directory must be root-owned and immutable to service users: ${directory} (uid=${info.uid}, mode=${(info.mode & 0o7777).toString(8)})`,
+    );
+  }
+}
+
 async function installService(releaseDir, verificationKey, upgrade, expectedBuild) {
   requireLinuxAdministrator();
   process.umask(0o022);
-  await mkdir(releases, { recursive: true });
-  for (const dir of [installation, releases]) {
-    const info = await lstat(dir);
-    if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022) !== 0) {
-      throw new Error(
-        `Supervisor release directory must be root-owned and immutable to service users: ${dir}`,
-      );
-    }
+  await assertProtectedReleaseDirectory(dirname(installation));
+  for (const directory of [installation, releases]) {
+    // Explicit modes also cap access inherited from a Linux default ACL.
+    await mkdir(directory, { recursive: true, mode: 0o755 });
+    await assertProtectedReleaseDirectory(directory);
   }
   const archives = (await readdir(releaseDir)).filter((name) =>
     supervisorArchiveName.test(name),
@@ -243,7 +249,7 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
     }
     const digest = await verifySupervisorArchive(candidate, verificationKey);
     const contents = join(stage, "contents");
-    await mkdir(contents);
+    await mkdir(contents, { mode: 0o755 });
     run("/usr/bin/tar", [
       "--extract",
       "--gzip",
@@ -313,6 +319,7 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
     } else {
       await writeFile(join(contents, "archive.sha256"), digest + "\n", {
         flag: "wx",
+        mode: 0o644,
       });
       await chmod(join(contents, "deploy/maister-supervisor.mjs"), 0o755);
       await rename(contents, version);
