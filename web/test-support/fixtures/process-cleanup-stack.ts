@@ -26,16 +26,30 @@ export async function startReadyRealFixtureStack(): Promise<{
 
   if (!build)
     throw new Error("cleanup control requires the outer verified build");
-  const database = await startMainAndBrainPostgresTestDb({
-    databaseName: "s52_cleanup",
-  });
   const base = await mkdtempReal("s52-cleanup-stack-");
   const webRoot = path.join(base, "web");
   const worktreesRoot = path.join(base, "worktrees");
 
-  await mkdir(webRoot);
-  await mkdir(worktreesRoot);
-  const supervisor = await startRealSupervisor();
+  await Promise.all([mkdir(webRoot), mkdir(worktreesRoot)]);
+  // Both acquisitions belong to the nested runner. Join both before it can
+  // sweep their ledger, even when one of the services fails to start.
+  const [databaseStarted, supervisorStarted] = await Promise.allSettled([
+    startMainAndBrainPostgresTestDb({ databaseName: "s52_cleanup" }),
+    startRealSupervisor(),
+  ]);
+
+  if (
+    databaseStarted.status === "rejected" &&
+    supervisorStarted.status === "rejected"
+  )
+    throw new AggregateError(
+      [databaseStarted.reason, supervisorStarted.reason],
+      "cleanup control dependencies failed to start",
+    );
+  if (databaseStarted.status === "rejected") throw databaseStarted.reason;
+  if (supervisorStarted.status === "rejected") throw supervisorStarted.reason;
+  const database = databaseStarted.value;
+  const supervisor = supervisorStarted.value;
   const web = await startRealWeb({
     build,
     databaseUrl: database.databaseUrl,

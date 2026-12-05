@@ -12,6 +12,7 @@ import {
 } from "vitest";
 
 import { flowYamlV1Schema } from "@/lib/config.schema";
+import { promoteNextPending } from "@/lib/scheduler";
 import { generateToken } from "@/lib/tokens/secret";
 import { buildProductionWeb } from "@/test-support/real-web";
 import { poll } from "@/test-support/durable-workers-ledger";
@@ -285,8 +286,6 @@ describe("condition wait recovery", () => {
       assignment_state: "released",
       epoch: parked.epoch,
     });
-    const { promoteNextPending } = await import("@/lib/scheduler");
-
     expect(
       (
         await promoteNextPending({

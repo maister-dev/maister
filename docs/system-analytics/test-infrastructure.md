@@ -623,23 +623,24 @@ local results do not constitute hosted or image qualification.
 The runner passes exactly its selected file list to Vitest and
 `validateLaneReport`. The validator rejects absent, duplicate, unexpected,
 empty, skipped and failed suites or cases. The `--shard` selector applies to
-the Web lane. macOS isolation runs `--part 1/4` through `--part 4/4` serially
+the Web lane. macOS isolation runs `--part 1/5` through `--part 5/5` serially
 on separate VMs. A full macOS `isolation` run selects all eight suites.
 The hosted Intel profile sets `MAISTER_PROJECTION_CONCURRENCY=1` to reduce
 background use of the shared database pool during foreground calls.
 
-The macOS split selects whole owning suites in manifest order. The
-process-death suite has a dedicated part after its cold build and case
-execution took 1,781 seconds against the 1,901 seconds available on an
-Intel runner in CI run 45222613398. Scratch dispatch and the cold build took
-about 2,089 seconds in run 47197061871, so scratch dispatch also has its own VM.
+The macOS split keeps each owning suite whole. Process cleanup, process death
+and scratch dispatch each have a dedicated part. Fixture servers in parts 1,
+2 and 5 load built routes on demand and finish production startup and answer
+`/login` before reporting readiness. Each nested cleanup control starts its own
+real PostgreSQL container, supervisor and Web process.
 
 | Part | Owning suites | Required cases |
 | --- | --- | --- |
-| 1 | Process cleanup, partitions, isolation | 15 + 6 + 4 = 25 |
-| 2 | Process death | 7 |
+| 1 | Process cleanup | 15 |
+| 2 | Process death | 8 |
 | 3 | Durable-worker boot, durable-worker concurrency, capability finalization | 10 + 3 + 1 = 14 |
 | 4 | Scratch dispatch | 10 |
+| 5 | Partitions, isolation | 6 + 4 = 10 |
 
 All matrix jobs run independently. `run-isolation-ci-stage.mjs`
 executes the selected stage through `runStageAbLane`, validates its exact case
@@ -653,12 +654,12 @@ prevent upload collisions. A separate `raw-reports` artifact
 uploads existing direct outer reporters before runtime teardown, including
 failed reports that cannot receive a success receipt. It never feeds the gate.
 
-`execution-isolation-complete` requires all four macOS jobs to succeed,
-including runtime cleanup and all uploads. It downloads the four validated
+`execution-isolation-complete` requires all five macOS jobs to succeed,
+including runtime cleanup and all uploads. It downloads the five validated
 report artifacts and rejects missing or duplicate stages, altered hashes, wrong source/run,
 non-Intel or wrong-Node evidence, failures/skips, cleanup failure, or incomplete
-case-name sets. Its `execution-isolation-combined` artifact records four separate
-preflights and the exact disjoint eight-suite/56-case union. Failed aggregation
+case-name sets. Its `execution-isolation-combined` artifact records five separate
+preflights and the exact disjoint eight-suite/57-case union. Failed aggregation
 retains a failed receipt; a green part cannot substitute for a missing part.
 The actual hosted duration and remaining headroom still require inspection of
 all four jobs and their timing diagnostics after owner push.
@@ -1472,7 +1473,7 @@ AT-17. Browser half stays open under S5.3.
 - [Colima provisioning script](../../scripts/setup-isolation-ci-runtime.sh)
 - [feature specification](../../.ai-factory/specs/feature-unified-test-database-testcontainers.md)
 
-The mandatory workflow runs once per pull-request update and on master pushes, using the runtime matrix and disjoint A/B partitions specified above. Superseded runs are cancelled. Missing files, empty discovery, failed or skipped cases fail each leg. The same runner owns the serial `isolation` slice (AT-16 core, above) and the AT-12 browser lane is `pnpm --filter maister-web test:e2e:execution-ab` (`playwright.execution-ab.config.ts`: a REAL supervisor started by `e2e/execution-ab-global-setup.ts` behind the production server from `e2e/web-server.ts`; `e2e/execution-ab-content.spec.ts`). The real-supervisor fixture refuses to start without a process invocation, so the lane's wrapper `web/e2e/run.ts` mints one the way the A/B runner does and replaces any caller-supplied `MAISTER_TEST_WORKTREE_INVOCATION_ID`; the Playwright process, the web server, the supervisor and its adapters all carry the tag and are released through the same `releaseInvocation` as the A/B lanes when the lane ends. Browser and production-fixture lanes run sequentially on a host, with fixed sources for the duration of each run, because they share build artifacts and the configured resource budget. The isolation slice is wired to the mandatory four-part `execution-isolation` macOS Intel matrix (25/8/14/10 cases) and combined gate; each part retains the 39-minute production budget and independent preflight. Hosted qualification requires all four reports from the same source SHA. The browser lane stays with S5.3. A separate mandatory image job builds the pinned Dockerfile, exercises real binary HTTP and runs `web/scripts/smoke-production-image.ts` through the default image ENTRYPOINT/CMD with a migrated PostgreSQL container. It verifies HTTP readiness, SIGTERM completion and no remaining web PostgreSQL sessions. The browser runtime/image matrix remains part of S5.3.
+The mandatory workflow runs once per pull-request update and on master pushes, using the runtime matrix and disjoint A/B partitions specified above. Superseded runs are cancelled. Missing files, empty discovery, failed or skipped cases fail each leg. The same runner owns the serial `isolation` slice (AT-16 core, above) and the AT-12 browser lane is `pnpm --filter maister-web test:e2e:execution-ab` (`playwright.execution-ab.config.ts`: a REAL supervisor started by `e2e/execution-ab-global-setup.ts` behind the production server from `e2e/web-server.ts`; `e2e/execution-ab-content.spec.ts`). The real-supervisor fixture refuses to start without a process invocation, so the lane's wrapper `web/e2e/run.ts` mints one the way the A/B runner does and replaces any caller-supplied `MAISTER_TEST_WORKTREE_INVOCATION_ID`; the Playwright process, the web server, the supervisor and its adapters all carry the tag and are released through the same `releaseInvocation` as the A/B lanes when the lane ends. Browser and production-fixture lanes run sequentially on a host, with fixed sources for the duration of each run, because they share build artifacts and the configured resource budget. The [hosted isolation matrix](#s52-hosted-ci-repair-contract-implemented-hosted-qualification-pending) requires all reports from the same source SHA. The browser lane stays with S5.3. A separate mandatory image job builds the pinned Dockerfile, exercises real binary HTTP and runs `web/scripts/smoke-production-image.ts` through the default image ENTRYPOINT/CMD with a migrated PostgreSQL container. It verifies HTTP readiness, SIGTERM completion and no remaining web PostgreSQL sessions. The browser runtime/image matrix remains part of S5.3.
 
 Intel part 4 enables bounded PostgreSQL core dumps inside its disposable Colima
 guest. For a reported backend `SIGSEGV`, the fault fixture preserves the matching

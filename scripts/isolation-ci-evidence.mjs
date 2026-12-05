@@ -107,12 +107,12 @@ export async function aggregateIsolationEvidence(directory, identity, jobResult)
   const files = parts.flatMap((row) => row.files);
   const cases = laneSuites.isolation.flatMap((file) => isolationCaseTitles(file, "darwin")).length;
 
-  assert.deepEqual(files, laneSuites.isolation, "combined isolation inventory is incomplete or duplicated");
+  assert.deepEqual(files.toSorted(), laneSuites.isolation.toSorted(), "combined isolation inventory is incomplete or duplicated");
   assert.equal(parts.reduce((total, row) => total + row.cases, 0), cases, "combined isolation must retain the exact required case manifest");
 
   return {
     schema: "maister.isolation-ci-combined.v1", identity, outcome: "passed", platform: "darwin/x64", node: "24.22.3",
-    files, cases, preflights: isolationPartCount, jobResult,
+    files: [...laneSuites.isolation], cases, preflights: isolationPartCount, jobResult,
     stages: stages.map(({ receipt, receiptSha256 }) => ({ ...receipt, receiptSha256 })),
   };
 }

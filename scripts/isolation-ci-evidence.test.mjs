@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { aggregateIsolationEvidence, evidenceSha256, finishIsolationEvidence, isolationCiIdentity, isolationReceiptSchema, isolationStageFiles, validateIsolationReceipt } from "./isolation-ci-evidence.mjs";
-import { isolationCaseTitles } from "./run-stage-ab-tests.mjs";
+import { isolationCaseTitles, isolationPartCount, laneSuites } from "./run-stage-ab-tests.mjs";
 
 const identity = { sourceSha: "a".repeat(40), repository: "maister-dev/maister", runId: "123", runAttempt: "1" };
 
@@ -18,10 +18,10 @@ function stageEvidence(stage, part) {
   };
   const bytes = Buffer.from(JSON.stringify(report));
   const receipt = {
-    schema: isolationReceiptSchema, identity, stage, part, parts: 4,
+    schema: isolationReceiptSchema, identity, stage, part, parts: isolationPartCount,
     platform: "darwin", arch: "x64", node: "24.22.3", concurrency: 1,
     runnerImage: { os: "macos15", version: "20261019.14" },
-    invocationId: `00000000-0000-4000-8000-00000000000${part * 2 + (stage === "part" ? 1 : 0)}`,
+    invocationId: `00000000-0000-4000-8000-${String(part * 2 + (stage === "part" ? 1 : 0)).padStart(12, "0")}`,
     files, cases, reportSha256: evidenceSha256(bytes), outcome: { code: 0, signal: null },
     cleanup: { outcome: "clean", errors: 0 }, durationSeconds: 1, budgetSeconds: stage === "part" ? 2340 : 600,
   };
@@ -33,7 +33,7 @@ async function completeEvidence(context) {
   const directory = await mkdtemp(join(tmpdir(), "maister-isolation-receipts-"));
 
   context.after(() => rm(directory, { recursive: true, force: true }));
-  for (const part of [1, 2, 3, 4]) {
+  for (let part = 1; part <= isolationPartCount; part++) {
     for (const stage of ["preflight", "part"]) {
       const root = join(directory, `part-${part}`, stage);
       const { receipt, bytes } = stageEvidence(stage, part);
@@ -47,7 +47,7 @@ async function completeEvidence(context) {
   return directory;
 }
 
-test("combined isolation validates four independent preflights and the exact case inventory", async (context) => {
+test("combined isolation validates all independent preflights and the exact case inventory", async (context) => {
   const directory = await completeEvidence(context);
   const nested = join(directory, "part-1", "maister-ab-isolation-negative");
 
@@ -56,11 +56,11 @@ test("combined isolation validates four independent preflights and the exact cas
   const combined = await finishIsolationEvidence(directory, identity, "success");
 
   assert.equal(combined.outcome, "passed");
-  assert.equal(combined.files.length, 8);
+  assert.deepEqual(combined.files, laneSuites.isolation);
   assert.equal(combined.cases, 57);
-  assert.equal(combined.preflights, 4);
-  assert.equal(combined.stages.length, 8);
-  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [25, 8, 14, 10]);
+  assert.equal(combined.preflights, 5);
+  assert.equal(combined.stages.length, 10);
+  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [15, 8, 14, 10, 10]);
   assert.deepEqual(JSON.parse(await readFile(join(directory, "combined.json"), "utf8")), combined);
 });
 
@@ -83,7 +83,7 @@ test("combined isolation rejects a duplicated part receipt", async (context) => 
 test("combined isolation records failure when any independent preflight is missing", async (context) => {
   const directory = await completeEvidence(context);
 
-  await rm(join(directory, "part-4", "preflight", "receipt.json"));
+  await rm(join(directory, "part-5", "preflight", "receipt.json"));
   await assert.rejects(finishIsolationEvidence(directory, identity, "success"), /ENOENT/u);
   assert.equal(JSON.parse(await readFile(join(directory, "combined.json"), "utf8")).outcome, "failed");
 });

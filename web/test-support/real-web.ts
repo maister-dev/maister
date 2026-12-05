@@ -5,7 +5,7 @@ import type { LinuxApplicationOutcome } from "./linux-isolation-protocol";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -379,6 +379,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
       )
     : { file: command[0], args: command.slice(1) };
   const logFd = openSync(logFile, "a");
+  const startedAt = performance.now();
   const child: ChildProcess = spawn(wrapped.file, wrapped.args, {
     cwd: WEB_DIR,
     env:
@@ -424,6 +425,14 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
     },
   });
   const { pid, exited, kill } = owned;
+
+  logInvocation(invocation, "fixture-web-ready", {
+    role: "web",
+    caseName: process.env.MAISTER_TEST_CASE_NAME ?? "fixture",
+    pid,
+    buildId,
+    durationMs: Math.round(performance.now() - startedAt),
+  });
   const handle: RealWeb = {
     url,
     port,

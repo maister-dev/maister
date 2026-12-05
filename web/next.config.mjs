@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PHASE_PRODUCTION_BUILD } from "next/constants.js";
+import { PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER } from "next/constants.js";
 import createNextIntlPlugin from "next-intl/plugin";
 
 import { buildMaxWorkers } from "../scripts/validation-resources.mjs";
@@ -56,6 +56,16 @@ const nextConfig = {
 };
 
 export default function configForPhase(phase) {
+  if (
+    phase === PHASE_PRODUCTION_SERVER &&
+    process.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES === "1"
+  ) {
+    // Short-lived isolation fixtures only request a few production routes.
+    return withNextIntl({
+      ...nextConfig,
+      experimental: { ...nextConfig.experimental, preloadEntriesOnStart: false },
+    });
+  }
   const profile = process.env.MAISTER_BUILD_PROFILE ?? "default";
   if (phase !== PHASE_PRODUCTION_BUILD) {
     return withNextIntl(nextConfig);

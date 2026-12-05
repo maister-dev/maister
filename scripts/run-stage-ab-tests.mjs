@@ -99,15 +99,18 @@ export function webShardFiles(files, shardIndex, shardCount) {
   return files.filter((_, index) => index % shardCount === shardIndex - 1);
 }
 
-// Process death and scratch dispatch each need their own VM budget with a cold build.
-const isolationPartEnds = [3, 4, 7, 8];
-export const isolationPartCount = isolationPartEnds.length;
+// Cleanup controls, process death and scratch dispatch each need their own
+// cold-build budget. Keep the scratch diagnostics attached to part 4.
+const isolationPartRanges = [[0, 1], [3, 4], [4, 7], [7, 8], [1, 3]];
+export const isolationPartCount = isolationPartRanges.length;
 
 export function isolationPartFiles(part) {
   assert(Number.isSafeInteger(part) && part > 0 && part <= isolationPartCount,
     "invalid isolation part index");
 
-  return laneSuites.isolation.slice(isolationPartEnds[part - 2] ?? 0, isolationPartEnds[part - 1]);
+  const [start, end] = isolationPartRanges[part - 1];
+
+  return laneSuites.isolation.slice(start, end);
 }
 
 export function isolationFiles(platform = process.platform) {
