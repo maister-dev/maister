@@ -141,6 +141,8 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web test:e2e:librarian
         env:
+          MAISTER_BUILD_PROFILE: cold
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           # Runtime client initialization includes Docker, Compose discovery and DNS.
           # Keep container/exec output namespaces disabled; diagnose the unchanged probe deadline.
           DEBUG: testcontainers
@@ -162,11 +164,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web test:e2e --project=authed e2e/company-brain.spec.ts e2e/specialist-assignments.spec.ts
+        env:
+          MAISTER_BUILD_PROFILE: cold
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
 
   studio-catalog-acceptance:
     name: Studio catalog and Flow question browser acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      MAISTER_BUILD_PROFILE: cold
+      TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -188,6 +196,26 @@ jobs:
           --grep 'E2E-CAT-02|E2E-CAP-05|E2E-ASK-02-KEYBOARD'
       - name: Scoped package delivery and Inbox continuation
         run: pnpm --filter maister-web test:e2e:studio-catalog
+
+  structured-ask-artifact-acceptance:
+    name: Structured Ask and static artifact browser acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MAISTER_BUILD_PROFILE: cold
+      TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium firefox
       - name: Structured Ask Run and Inbox compatibility
         id: structured_ask
         run: pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
@@ -264,8 +292,8 @@ jobs:
           path: /tmp/maister-ab-*/vitest.json
           if-no-files-found: error
 
-  node26-compatibility:
-    name: Node 26 web compatibility
+  node26-web-unit:
+    name: Node 26 Web unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -284,6 +312,28 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web test:unit
+
+  node26-compatibility:
+    name: Node 26 web compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MAISTER_TEST_MAX_WORKERS: "1"
+      MAISTER_BUILD_MAX_WORKERS: "1"
+      MAISTER_BUILD_PROFILE: cold
+      NODE_OPTIONS: --max-old-space-size=4096
+      TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.1
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
       - id: runtime_compatibility
         run: pnpm test:runtime:compatibility
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
@@ -362,6 +412,9 @@ jobs:
       - name: Run the selected serial production isolation part
         timeout-minutes: 40
         shell: bash
+        env:
+          # Every part reuses its built Web artifact within the job, on a fresh runner.
+          MAISTER_BUILD_PROFILE: cold
         run: |
           set -o pipefail
           trap 'status=$?; printf "isolation_exit_code=%s\nisolation_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT
@@ -570,7 +623,8 @@ jobs:
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Reserve time after the functional cases for both serial control sample sets.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0

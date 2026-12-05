@@ -66,7 +66,7 @@ import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { mintPlacement } from "../placement";
 import { ensureLocalExecutionHost } from "../registrar";
 import { getCommand, insertCommand } from "../commands";
-import { getLatestAssignment, releaseAssignmentForRun } from "../assignments";
+import { getLatestAssignment, mintAssignment, releaseAssignmentForRun } from "../assignments";
 import { createExecutionHosts } from "../client";
 import { canonicalLifecycleProjector } from "../events/lifecycle-projector";
 import {
@@ -237,11 +237,10 @@ async function prepareWorkspaceFixture(options?: { usePullRequestProvider?: true
     throw new Error("fixture supervisor did not register");
   const { host } = registration;
   const initial = await db.transaction(async (tx) => {
-    const assignment = await mintPlacement(tx, {
-      host,
-      runId,
-      reason: "launch",
-    });
+    // The historical schema predates the Stage D launch reservation tables.
+    const assignment = cutoff
+      ? await mintAssignment(tx, { hostId: host.id, runId, reason: "launch" })
+      : await mintPlacement(tx, { host, runId, reason: "launch" });
     const reserveWorkspace = cutoff
       ? reserveHistoricalHostWorkspace
       : reserveHostWorkspace;
@@ -951,16 +950,19 @@ it.each(["current", "diverged publication"] as const)(
   const head = await git(checkout, "rev-parse", "HEAD");
   expect(await git(checkout, "rev-list", "--parents", "-n", "1", "HEAD")).toBe(`${head} ${source} ${target}`);
   expect(await git(repository, "rev-parse", `refs/heads/${branch}`)).toBe(source);
-  const [wait] = await db.select().from(runWaits).where(eq(runWaits.id, waitId));
-  expect(wait).toMatchObject({ resumeState: "queued", result: { sourceId: factId } });
-  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-  expect(run).toMatchObject({ status: "Pending", currentStepId: "validate" });
   expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "session.prompt"))
     .toEqual([expect.objectContaining({ executionHostId: host.id, state: "succeeded" })]);
   const { promoteNextPending } = await import("@/lib/scheduler");
-  expect((await promoteNextPending({ db, runFlow: () => undefined })).promotedRunId).toBe(runId);
-  expect(await getLatestAssignment(db, runId)).toMatchObject({
-    epoch: initial.epoch + 2, executionHostId: host.id, executionWorkspaceId: handle,
+  // The resolver's own scheduler call can win this claim before the fixture does.
+  await promoteNextPending({ db });
+  await expect.poll(async () => {
+    const [wait] = await db.select().from(runWaits).where(eq(runWaits.id, waitId));
+    const assignment = await getLatestAssignment(db, runId);
+    return { wait, assignment, sameAssignment: assignment?.id === wait?.resumeAssignmentId };
+  }, { timeout: 10_000 }).toMatchObject({
+    wait: { resumeState: "applied", result: { sourceId: factId } },
+    assignment: { epoch: initial.epoch + 2, placementReason: "wait_resume", executionHostId: host.id, executionWorkspaceId: handle },
+    sameAssignment: true,
   });
 }, 60_000);
 

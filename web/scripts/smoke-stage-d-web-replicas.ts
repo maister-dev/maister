@@ -191,6 +191,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   const controlBulk = createQualificationBulkGate();
   const controlSamples: ControlSample[] = [];
   const version = installed?.manifest.release ?? "stage-d-replica-fixture";
+  const cronToken = values["narrow-profile-release-dir"] ? randomBytes(32).toString("base64url") : undefined;
   const cert = join(root, "certificate.pem");
   const key = join(root, "key.pem");
   await exec("openssl", [
@@ -241,6 +242,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
     MAISTER_SUPERVISOR_URL: directOrigin,
+    ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken, MAISTER_SCHEDULER_TIMER_ENABLED: "true" } : {}),
     ...(directProject ? {
       MAISTER_SELECTED_EXECUTION_HOST_KEY: directProject.hostKey,
       MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([directProject.id]),
@@ -969,6 +971,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
     releasedSlotRunId = await verifyInstalledRun(pinnedWait.page, database, pinnedWait.requestId, pinnedWait.hostId);
     await pinnedWait.page.context().close();
   }
+  // Slot pressure has been proven. Stop the remaining CLI before rolling its Web driver.
+  for (const busyRun of busyOwners.filter((owner) => owner.execution_host_id !== pinnedWait?.hostId))
+    await stopBusyRun(busyRun.id);
   let upgradedHost: { hostId: string; storeId: string; beforeBuild: string; afterBuild: string } | undefined;
   let checkpointRunRefused = false;
   let preUpgradeRun: StageDRunProof | undefined;
@@ -1181,6 +1186,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       epoch: row.epoch, state: row.state, reason: row.reason,
     });
     if (narrowRelease && questionBarrier) {
+      assert(cronToken);
       const readPrompt = async () => (await database.pool.query<{ assignment_id: string; state: string }>(
         `SELECT execution_assignment_id AS assignment_id,state FROM execution_commands
          WHERE run_id=$1 AND kind='session.prompt'`, [questionRunId],
@@ -1208,9 +1214,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
         host_id: fullLease.host_id, mode: "httpsPoll", store_id: fullLease.store_id, boot_id: fullLease.boot_id,
         generation: String(BigInt(fullLease.generation) + 1n),
       });
-      const { rows: [capability] } = await database.pool.query<{ operations: string[] }>(
+      const readCapability = async () => (await database.pool.query<{ operations: string[] }>(
         "SELECT effective_operations AS operations FROM execution_host_delivery WHERE host_id=$1 AND closed_at IS NULL", [fullLease.host_id],
-      );
+      )).rows[0];
+      const capability = await readCapability();
       assert(capability && !capability.operations.includes("checkpointSession"), "The signed older connector must negotiate without checkpoints");
       await writeFile(questionBarrier, "release");
       await expect.poll(readCheckpoint, { timeout: 20_000, message: `Retain the checkpoint for ${questionRunId} on the narrow profile` }).toMatchObject({
@@ -1229,7 +1236,15 @@ async function qualifyBetweenReplicas(): Promise<string> {
       await expect.poll(readLease, { timeout: 25_000 }).toMatchObject({
         host_id: fullLease.host_id, mode: "httpsPoll", store_id: fullLease.store_id, generation,
       });
-      await expect.poll(readCheckpoint, { timeout: 25_000 }).toMatchObject({
+      assert((await readCapability())?.operations.includes("checkpointSession"), "The restored lease must support checkpoints");
+      // Use the production scheduler entry point instead of depending on the phase of its periodic sweep.
+      await expect.poll(async () => {
+        const checkpoint = await readCheckpoint();
+        if (checkpoint?.state !== "queued") return checkpoint;
+        const sweep = await page.request.post("/api/cron/gc", { headers: { "X-Maister-Cron-Token": cronToken } });
+        assert([200, 202].includes(sweep.status()), await sweep.text());
+        return readCheckpoint();
+      }, { timeout: 25_000, intervals: [5_000], message: `Reconcile the original checkpoint on generation ${generation}` }).toMatchObject({
         id: waiting.id, assignment_id: original.assignment_id, state: "succeeded",
       });
       const recovered = await readCheckpoint();
@@ -1413,8 +1428,6 @@ async function qualifyBetweenReplicas(): Promise<string> {
   await row.getByRole("button", { name: "Confirm revocation" }).click();
   await expect(row.getByText("Host credential revoked.")).toBeVisible({ timeout: 15_000 });
   await expect.poll(readLease, { timeout: 5_000 }).toBeUndefined();
-  for (const busyRun of busyOwners.filter((owner) => owner.execution_host_id !== pinnedWait?.hostId))
-    await stopBusyRun(busyRun.id);
   if (values["incompatible-release-dir"]) {
     assert(installed && upgradedHost && retainedCheckpoint && answeredQuestion && preUpgradeRun && checkpointRunRefused);
     const revokedBefore = sessionRefusals.filter((status) => status === 403).length;
