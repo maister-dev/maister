@@ -14,11 +14,13 @@ import { formatAttachmentBytes } from "@/lib/attachments/clipboard-images";
 export type DialogueAttachmentSummary = Readonly<{
   id: string;
   fileName: string;
-  mimeType: string;
+  mediaType?: string;
+  mimeType?: string;
   byteSize: number;
   width?: number | null;
   height?: number | null;
   previewUrl: string;
+  downloadUrl?: string;
 }>;
 
 function originalHref(previewUrl: string): string {
@@ -73,7 +75,7 @@ function ImagePreviewLightbox({
             <a
               className="inline-flex items-center gap-1.5 rounded-md border border-line bg-ivory px-2.5 py-1.5 text-xs font-medium text-ink transition hover:border-amber-line"
               download={attachment.fileName}
-              href={originalHref(attachment.previewUrl)}
+              href={attachment.downloadUrl ?? originalHref(attachment.previewUrl)}
             >
               <ArrowDownTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
               {t("downloadOriginal")}

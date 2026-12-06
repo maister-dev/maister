@@ -2,6 +2,10 @@ import "server-only";
 
 import type { NextRequest, NextResponse } from "next/server";
 
+import {
+  parseDialogueMultipartRequest,
+  validateDialogueImages,
+} from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
@@ -18,6 +22,7 @@ import {
 import {
   listSpaceDiscussionMessagesQuerySchema,
   spaceDiscussionMessageCreateBodySchema,
+  spaceDiscussionMessageCreateBodyWithAttachmentsSchema,
 } from "@/lib/spaces/schemas";
 import { dispatchSpaceDiscussionTurn } from "@/lib/spaces/scoped-turns";
 
@@ -70,24 +75,48 @@ export async function POST(
     const actor = await requireActiveSession();
     const { discussionId } = await params;
     const idempotencyKey = requireSpaceIdempotencyKey(req);
-    const raw = await parseSpaceJson(req);
-    const parsed = spaceDiscussionMessageCreateBodySchema.safeParse(raw);
+    const contentType = (req.headers.get("content-type") ?? "").toLowerCase();
+    let bodyData;
+    let files: File[] = [];
 
-    if (!parsed.success) {
-      throw new MaisterError("CONFIG", "Invalid discussion message payload");
+    if (contentType.includes("multipart/form-data")) {
+      const parsedMultipart = await parseDialogueMultipartRequest(req, (raw) => {
+        const check =
+          spaceDiscussionMessageCreateBodyWithAttachmentsSchema.safeParse(raw);
+        if (!check.success) {
+          throw new MaisterError("CONFIG", "Invalid discussion message payload");
+        }
+        return check.data;
+      });
+      files = parsedMultipart.files;
+      if (parsedMultipart.payload.body.trim().length === 0 && files.length === 0) {
+        throw new MaisterError("CONFIG", "Invalid discussion message payload");
+      }
+      bodyData = parsedMultipart.payload;
+    } else {
+      const raw = await parseSpaceJson(req);
+      const parsed = spaceDiscussionMessageCreateBodySchema.safeParse(raw);
+
+      if (!parsed.success) {
+        throw new MaisterError("CONFIG", "Invalid discussion message payload");
+      }
+      bodyData = parsed.data;
     }
 
+    const validated = await validateDialogueImages(files);
     const db = getDb();
     const result = await appendSpaceDiscussionMessage(
       db,
       actor,
       discussionId,
       idempotencyKey,
-      parsed.data,
+      bodyData,
       {
         onTurnQueued: (turnId) => {
           void dispatchSpaceDiscussionTurn(db, turnId);
         },
+        attachments: validated.images,
+        attachmentDigest: validated.attachmentDigest,
       },
     );
 

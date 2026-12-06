@@ -805,8 +805,12 @@ export function TranscriptView({
       return <LegacyRow key={message.id} labels={labels} text={parsed.text} />;
     }
 
-    if (parsed.kind !== "text") return null;
+    const hasText = parsed.kind === "text";
 
+    if (!hasText && !attachments) return null;
+
+    const bodyText = hasText ? parsed.text : "";
+    const useMarkdown = hasText && parsed.markdown;
     const isUser = message.role === "user";
 
     if (isUser && (message.preview || isLongUserText(message.content))) {
@@ -859,7 +863,9 @@ export function TranscriptView({
                 {deliveryBadge}
               </span>
             ) : null}
-            {!isUser ? <CopyButton labels={labels} text={parsed.text} /> : null}
+            {!isUser && bodyText ? (
+              <CopyButton labels={labels} text={bodyText} />
+            ) : null}
             {message.createdAt ? (
               <span suppressHydrationWarning>
                 {new Date(message.createdAt).toLocaleString()}
@@ -867,13 +873,15 @@ export function TranscriptView({
             ) : null}
           </div>
         </div>
-        {parsed.markdown ? (
-          <Markdown text={parsed.text} />
-        ) : (
-          <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.55]">
-            {parsed.text}
-          </p>
-        )}
+        {bodyText ? (
+          useMarkdown ? (
+            <Markdown text={bodyText} />
+          ) : (
+            <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.55]">
+              {bodyText}
+            </p>
+          )
+        ) : null}
         {attachments}
       </article>
     );

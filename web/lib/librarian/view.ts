@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { DialogueAttachmentSummary } from "@/lib/attachments/dialogue-attachments";
 import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { Db } from "@/lib/execution-host/db";
 import type { LibrarianMessageRow, LibrarianTurnRow } from "@/lib/db/schema";
@@ -31,6 +32,10 @@ import {
   type LibrarianOperationView,
   type LibrarianRelatedTaskView,
 } from "./read-models";
+import {
+  listDialogueAttachmentsByOwners,
+  toDialogueAttachmentSummaries,
+} from "@/lib/attachments/dialogue-attachments";
 import { visibleLibrarianTurnSources } from "./disclosed-context";
 
 import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
@@ -77,6 +82,7 @@ export type LibrarianMessageDto = {
   card: ReturnType<typeof privateQuestionView> | null;
   update: LibrarianUpdateDto | null;
   taskChips: never[];
+  attachments: DialogueAttachmentSummary[];
   usedMemoryItemIds: string[];
   injectedMemory: InjectedMemoryBlock | null;
   createdAt: string;
@@ -123,6 +129,7 @@ export function librarianMessageDto(
     usedMemoryItemIds?: string[];
     injectedMemory?: InjectedMemoryBlock | null;
     turnVariant?: LibrarianTurnRow["variant"];
+    attachments?: DialogueAttachmentSummary[];
   } = {},
 ): LibrarianMessageDto {
   return {
@@ -145,6 +152,7 @@ export function librarianMessageDto(
     card: options.masked ? null : (options.card ?? null),
     update: options.masked ? null : (options.update ?? null),
     taskChips: [],
+    attachments: options.masked ? [] : (options.attachments ?? []),
     usedMemoryItemIds: options.masked ? [] : (options.usedMemoryItemIds ?? []),
     injectedMemory:
       options.masked || row.authorKind !== "librarian"
@@ -403,6 +411,17 @@ export async function librarianMessageDtos(
     }
   }
 
+  const ownerMessageIds = rows
+    .filter((row) => row.authorKind === "owner")
+    .map((row) => row.id);
+  const attachmentsByMessageId =
+    ownerMessageIds.length > 0
+      ? await listDialogueAttachmentsByOwners(db, {
+          ownerKind: "librarian_message",
+          librarianMessageIds: ownerMessageIds,
+        })
+      : new Map();
+
   return Promise.all(rows.map(async (row) => {
     const masked = rowMasked.get(row.id) ?? false;
     const update = row.updateId ? updateById.get(row.updateId) : null;
@@ -445,6 +464,16 @@ export async function librarianMessageDtos(
       turnVariant: row.turnId
         ? ownerTurnVariantById.get(row.turnId)
         : undefined,
+      attachments:
+        row.authorKind === "owner" && !masked
+          ? toDialogueAttachmentSummaries(
+              attachmentsByMessageId.get(row.id),
+              (id) => ({
+                previewUrl: `/api/librarian/attachments/${id}`,
+                downloadUrl: `/api/librarian/attachments/${id}?view=original`,
+              }),
+            )
+          : [],
       usedMemoryItemIds: row.turnId
         ? Object.keys(
             snapshotByTurnId.get(row.turnId)?.memoryItemRevisions ?? {},
@@ -741,6 +770,14 @@ async function librarianConversationCommon(
     .limit(1);
   const activeRef = active ? await librarianTurnRef(db, active) : null;
 
+  const queuedAttachmentMap =
+    queued.length > 0
+      ? await listDialogueAttachmentsByOwners(db, {
+          ownerKind: "librarian_message",
+          librarianMessageIds: queued.map((row) => row.id),
+        })
+      : new Map();
+
   return {
     conversation: {
       id: conversation.id,
@@ -763,7 +800,17 @@ async function librarianConversationCommon(
         : await librarianActivityIndicator(db, conversation),
     },
     availability: { state: settings.availability },
-    queuedMessages: queued.map((row) => librarianMessageDto(row)),
+    queuedMessages: queued.map((row) =>
+      librarianMessageDto(row, {
+        attachments: toDialogueAttachmentSummaries(
+          queuedAttachmentMap.get(row.id),
+          (id) => ({
+            previewUrl: `/api/librarian/attachments/${id}`,
+            downloadUrl: `/api/librarian/attachments/${id}?view=original`,
+          }),
+        ),
+      }),
+    ),
     activeTurn: active
       ? librarianTurnDto(active, activeRef?.queuePosition ?? null)
       : null,

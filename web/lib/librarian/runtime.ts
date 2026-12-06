@@ -38,6 +38,8 @@ import {
 } from "./instructions";
 import { applyLibrarianPark } from "./park";
 import { privateAnswerContext, privateQuestionFilesForTurn } from "./questions";
+import { materializeDialogueAttachmentsToHost } from "@/lib/attachments/dialogue-attachments";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { assertConversationQuestionMedia, prepareConversationQuestionMedia } from "@/lib/services/conversation-question-media";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { admitLibrarianPrompt, librarianPromptOwners } from "./prompt-owner";
@@ -113,6 +115,7 @@ export type LibrarianRuntimeDeps = {
 
 type PreparedStart = {
   turnId: string;
+  messageId: string | null;
   runId: string;
   assignmentId: string;
   conversationId: string;
@@ -628,6 +631,7 @@ async function prepareStart(
 
     return {
       turnId,
+      messageId: turn.messageId ?? null,
       runId,
       assignmentId: run.assignmentId,
       conversationId: locked.conversation.id,
@@ -950,15 +954,42 @@ export async function startLibrarianTurn(
       ),
     };
     const resources = await prepareConversationQuestionMedia(db, mediaRecipient);
+    const messageMedia = prepared.messageId
+      ? await materializeDialogueAttachmentsToHost(db, {
+          client: bound,
+          owner: {
+            ownerKind: "librarian_message",
+            librarianMessageId: prepared.messageId,
+          },
+          scopeKey: `librarian:${turnId}:${prepared.assignmentId}`,
+          existingBlockCount: 1 + resources.length,
+        })
+      : { contentBlocks: [], objectIds: [] };
+    if (messageMedia.contentBlocks.length > 0) {
+      log.info(
+        {
+          turnId,
+          runId: prepared.runId,
+          assignmentId: prepared.assignmentId,
+          messageAttachmentCount: messageMedia.contentBlocks.length,
+          questionAttachmentCount: resources.length,
+        },
+        "librarian turn message attachments materialized",
+      );
+    }
+    const allMediaBlocks = [...resources, ...messageMedia.contentBlocks];
     const handle = await bound.prompt(
       hostSessionId,
       {
         stepId: LIBRARIAN_STEP_ID, prompt,
-        ...(resources.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...resources] }),
+        ...(allMediaBlocks.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...allMediaBlocks] }),
       },
       {
         admitOwner: async (tx) => {
           if (prepared.mediaCardIds.length) await assertConversationQuestionMedia(tx, mediaRecipient, resources);
+          if (messageMedia.objectIds.length > 0) {
+            await assertRuntimeObjectsReferenceable(tx, messageMedia.objectIds);
+          }
           return admitLibrarianPrompt(tx, bound, hostSessionId, {
             turnId,
             variant: prepared.variant,

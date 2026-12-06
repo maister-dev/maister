@@ -16,6 +16,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { reconnectDelayMs } from "@/lib/run-stream-controller";
+import { filesFingerprint } from "@/lib/attachments/clipboard-images";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 import {
   isDocumentHidden,
@@ -140,6 +141,7 @@ export interface UseSpaceDiscussionResult {
     body?: string;
     selectedProjectIds?: string[];
     invokeLibrarian?: boolean;
+    files?: readonly File[];
   }) => Promise<boolean>;
   cancelTurn: (turn: SpaceDiscussionTurnDTO) => Promise<boolean>;
   retryTurn: (turn: SpaceDiscussionTurnDTO) => Promise<boolean>;
@@ -754,6 +756,7 @@ export function useSpaceDiscussion({
       body?: string;
       selectedProjectIds?: string[];
       invokeLibrarian?: boolean;
+      files?: readonly File[];
     }): Promise<boolean> => {
       const scope = detailRef.current?.discussion;
 
@@ -761,8 +764,9 @@ export function useSpaceDiscussion({
       const draftKey = activeKeyRef.current;
       const originalDraft = draft;
       const trimmed = (opts?.body ?? draft).trim();
+      const stagedFiles = opts?.files ?? [];
 
-      if (!trimmed) return false;
+      if (!trimmed && stagedFiles.length === 0) return false;
 
       const effectiveProjectIds = [
         ...(opts?.selectedProjectIds ?? selectedProjectIds),
@@ -773,6 +777,7 @@ export function useSpaceDiscussion({
         body: trimmed,
         selectedProjectIds: effectiveProjectIds,
         invokeLibrarian,
+        filesFingerprint: filesFingerprint(stagedFiles),
       });
 
       const idempotencyKey =
@@ -785,23 +790,38 @@ export function useSpaceDiscussion({
       setErrorKey(null);
 
       try {
-        const res = await fetch(
-          `/api/space-discussions/${encodeURIComponent(discussionId)}/messages`,
-          {
+        const payload = {
+          expectedScopeGeneration: scope.scopeGeneration,
+          body: trimmed,
+          clientMessageId: idempotencyKey,
+          selectedProjectIds: effectiveProjectIds,
+          invokeLibrarian,
+        };
+        const url = `/api/space-discussions/${encodeURIComponent(discussionId)}/messages`;
+        let res: Response;
+        if (stagedFiles.length > 0) {
+          const formData = new FormData();
+          formData.set("payload", JSON.stringify(payload));
+          for (const file of stagedFiles) {
+            formData.append("files", file);
+          }
+          res = await fetch(url, {
+            method: "POST",
+            headers: {
+              "idempotency-key": idempotencyKey,
+            },
+            body: formData,
+          });
+        } else {
+          res = await fetch(url, {
             method: "POST",
             headers: {
               "content-type": "application/json",
               "idempotency-key": idempotencyKey,
             },
-            body: JSON.stringify({
-              expectedScopeGeneration: scope.scopeGeneration,
-              body: trimmed,
-              clientMessageId: idempotencyKey,
-              selectedProjectIds: effectiveProjectIds,
-              invokeLibrarian,
-            }),
-          },
-        );
+            body: JSON.stringify(payload),
+          });
+        }
 
         if (!res.ok) {
           const parsed = await readSpaceApiErrorKey(res);

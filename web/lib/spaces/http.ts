@@ -72,6 +72,10 @@ export function spaceStatusForCode(
   if (code === "PRECONDITION") {
     const reason = details?.reason;
 
+    if (reason === "invalid_media") {
+      return 422;
+    }
+
     if (typeof reason === "string" && REFUSAL_REASON_SET.has(reason)) {
       return 409;
     }

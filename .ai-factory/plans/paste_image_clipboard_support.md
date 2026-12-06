@@ -290,7 +290,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 4: Personal Librarian Dialogue Start & Follow-up (TDD)
 
-- [ ] **T09 — Wire backend attachment persistence, withdrawal/reset hygiene, owner-only preview, and ACP materialization for Personal Librarian** (depends on T08)
+- [x] **T09 — Wire backend attachment persistence, withdrawal/reset hygiene, owner-only preview, and ACP materialization for Personal Librarian** (depends on T08)
   - **Requirements:** `CLIP-10`.
   - **RED (failing tests first):** Write `web/lib/librarian/__tests__/message-attachments.integration.test.ts` asserting:
     1. First-ever message with pasted PNG (including pool-full `Pending` → later promoted turn) persists `dialogue_attachments`, projects `attachments` in `librarianMessageDtos` and `queuedMessages`, and materializes `runtime_object` `contentBlocks` in `startLibrarianTurn` (verified in `admitOwner`).
@@ -306,7 +306,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - `pino` `DEBUG` in `librarian.admission` (`{ conversationId, messageId, attachmentCount, deduped }`), `INFO` in `librarian.runtime` on materialization (`{ turnId, runId, assignmentId, messageAttachmentCount, questionAttachmentCount }`), `WARN` on `clientMessageId` digest conflict, reset/withdraw byte clear, and unauthorized preview (`{ attachmentId, actorUserId }`).
 
-- [ ] **T10 — Enable Ctrl/Cmd+V image paste, attach button, and inline message previews in `LibrarianPanelBody`** (depends on T02, T09)
+- [x] **T10 — Enable Ctrl/Cmd+V image paste, attach button, and inline message previews in `LibrarianPanelBody`** (depends on T02, T09)
   - **Requirements:** `CLIP-10`.
   - **RED (failing tests first):** Write `web/components/librarian/__tests__/panel-image-paste.dom.test.ts` (`// @vitest-environment jsdom`) asserting:
     1. Pasting a PNG into the Librarian `<textarea>` shows thumbnail preview and enables Send even when text is empty.
@@ -322,7 +322,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 5: Space Discussions — New Discussion & Follow-up (TDD)
 
-- [ ] **T11 — Wire backend attachment persistence, dual-restriction preview route, ACP materialization, and UI paste across Space Discussions** (depends on T02, T08)
+- [x] **T11 — Wire backend attachment persistence, dual-restriction preview route, ACP materialization, and UI paste across Space Discussions** (depends on T02, T08)
   - **Requirements:** `CLIP-11`.
   - **RED (failing tests first):**
     - `web/lib/spaces/__tests__/discussion-attachments.integration.test.ts`:

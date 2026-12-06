@@ -5,6 +5,12 @@ import type { Db } from "@/lib/execution-host/db";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 
+import {
+  listDialogueAttachmentsByOwners,
+  parseDialogueMultipartRequest,
+  toDialogueAttachmentSummaries,
+  validateDialogueImages,
+} from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { submitOwnerMessage } from "@/lib/librarian/admission";
@@ -93,7 +99,7 @@ const subjectSchema = z
 const postSchema = z
   .object({
     clientMessageId: z.string().guid(),
-    body: z.string().min(1).max(20_000),
+    body: z.string().max(20_000).default(""),
     subject: subjectSchema.optional(),
   })
   .strict();
@@ -101,31 +107,62 @@ const postSchema = z
 export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const parsed = postSchema.safeParse(await request.json().catch(() => null));
+    const { payload, files } = await parseDialogueMultipartRequest(
+      request,
+      (raw) => {
+        const parsed = postSchema.safeParse(raw);
+        if (!parsed.success) {
+          throw new Error(
+            `INVALID_BODY:${parsed.error.issues[0]?.message ?? "invalid message body"}`,
+          );
+        }
+        return parsed.data;
+      },
+    );
 
-    if (!parsed.success)
-      return invalidBody(
-        parsed.error.issues[0]?.message ?? "invalid message body",
-      );
+    if (payload.body.trim().length === 0 && files.length === 0) {
+      return invalidBody("body or image attachments required");
+    }
+
+    const validated = await validateDialogueImages(files);
     const db = getDb() as unknown as Db;
-    const subject = parsed.data.subject ?? null;
+    const subject = payload.subject ?? null;
 
     await assertSubjectVisible(user.id, subject, db);
     const result = await submitOwnerMessage(
       user.id,
       {
-        clientMessageId: parsed.data.clientMessageId,
-        body: parsed.data.body,
+        clientMessageId: payload.clientMessageId,
+        body: payload.body,
         subject,
+        attachments: validated.images,
+        attachmentDigest: validated.attachmentDigest,
       },
       { db },
     );
+    const attachmentMap = await listDialogueAttachmentsByOwners(db, {
+      ownerKind: "librarian_message",
+      librarianMessageIds: [result.message.id],
+    });
+    const attachments = toDialogueAttachmentSummaries(
+      attachmentMap.get(result.message.id),
+      (id) => ({
+        previewUrl: `/api/librarian/attachments/${id}`,
+        downloadUrl: `/api/librarian/attachments/${id}?view=original`,
+      }),
+    );
 
     return NextResponse.json(
-      { message: librarianMessageDto(result.message), turn: result.turn },
+      {
+        message: librarianMessageDto(result.message, { attachments }),
+        turn: result.turn,
+      },
       { status: result.deduped ? 200 : 202 },
     );
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith("INVALID_BODY:")) {
+      return invalidBody(err.message.slice("INVALID_BODY:".length));
+    }
     return librarianErrorResponse(err, "POST /api/librarian/messages");
   }
 }

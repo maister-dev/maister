@@ -48,6 +48,12 @@ import {
   useConversationMemoryDisclosure,
   type PersonalMemoryForgetTarget,
 } from "@/components/brain/injected-memory-disclosure";
+import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -68,6 +74,7 @@ import {
   writeStoredSpaceDraft,
 } from "@/components/spaces/use-space-discussion";
 import { useModalA11y } from "@/components/use-modal-a11y";
+import { logPasteDebug } from "@/lib/attachments/clipboard-images";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 import { useIsClient } from "@/lib/use-is-client";
 
@@ -148,13 +155,14 @@ function sendBlockOf(
   view: LibrarianWorkView | null,
   draft: string,
   sending: boolean,
+  hasFiles = false,
 ): SendBlock | null {
   if (view && view.conversation.resetState !== "none") return "resetting";
   if (view?.activeTurn?.status === "awaiting_answer") return "question";
   if (view?.availability.state === "disabled") return "disabled";
   if (view && view.availability.state !== "ready") return "no_runner";
   if (sending) return "sending";
-  if (!draft.trim()) return "empty";
+  if (!draft.trim() && !hasFiles) return "empty";
 
   return null;
 }
@@ -369,10 +377,13 @@ function SpaceDiscussionLibrarianPanel({
       ? detail.activeTurn
       : null;
   const retryableTurn = thread.retryableTurn;
+  const pasteDisabled = !detail?.canSend || thread.accessLost || thread.sending;
+  const imagePaste = useImagePaste({ disabled: pasteDisabled });
 
   async function handleSend(): Promise<void> {
-    if (!detail?.canSend || thread.accessLost || thread.sending) return;
-    await thread.sendMessage();
+    if (pasteDisabled) return;
+    const ok = await thread.sendMessage({ files: imagePaste.files });
+    if (ok) imagePaste.clearFiles();
   }
 
   return (
@@ -524,11 +535,21 @@ function SpaceDiscussionLibrarianPanel({
                       {tSpaces("discussions.messageRestricted")}
                     </p>
                   ) : (
-                    <p className="m-0 whitespace-pre-wrap break-words text-ink">
-                      {message.askResponseToId
-                        ? tSpaces("discussions.structuredAnswerSent")
-                        : message.body}
-                    </p>
+                    <>
+                      {message.askResponseToId || message.body ? (
+                        <p className="m-0 whitespace-pre-wrap break-words text-ink">
+                          {message.askResponseToId
+                            ? tSpaces("discussions.structuredAnswerSent")
+                            : message.body}
+                        </p>
+                      ) : null}
+                      {message.attachments && message.attachments.length > 0 ? (
+                        <MessageImageAttachments
+                          attachments={message.attachments}
+                          className={message.body ? "mt-2" : undefined}
+                        />
+                      ) : null}
+                    </>
                   )}
                   <SpaceStructuredAsk
                     canSend={Boolean(detail?.canSend) && !thread.accessLost}
@@ -597,12 +618,26 @@ function SpaceDiscussionLibrarianPanel({
         </div>
 
         <form
-          className="sticky bottom-0 border-t border-line bg-paper px-4 py-3"
+          className={clsx(
+            "sticky bottom-0 border-t border-line bg-paper px-4 py-3",
+            imagePaste.isDragging && "ring-2 ring-inset ring-amber-line",
+          )}
+          onDragLeave={imagePaste.handleDragLeave}
+          onDragOver={imagePaste.handleDragOver}
+          onDrop={imagePaste.handleDrop}
           onSubmit={(event) => {
             event.preventDefault();
             void handleSend();
           }}
         >
+          <PastedImageStrip
+            className="mb-2"
+            disabled={pasteDisabled}
+            errorReason={imagePaste.errorReason}
+            files={imagePaste.files}
+            previews={imagePaste.previews}
+            onRemove={imagePaste.removeFile}
+          />
           <textarea
             ref={composerRef}
             aria-label={t("composerLabel")}
@@ -628,15 +663,21 @@ function SpaceDiscussionLibrarianPanel({
                 void handleSend();
               }
             }}
+            onPaste={imagePaste.handlePaste}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            <ImageAttachButton
+              disabled={pasteDisabled}
+              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+            />
             <Button
               data-testid="librarian-send"
               disabled={
                 !detail?.canSend ||
                 thread.accessLost ||
                 thread.sending ||
-                thread.draft.trim().length === 0
+                (thread.draft.trim().length === 0 &&
+                  imagePaste.files.length === 0)
               }
               size="sm"
               type="submit"
@@ -692,7 +733,8 @@ function SpaceNewLibrarianPanel({
   const [draft, setDraftState] = useState("");
   const [sending, setSending] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
-  const pendingKeyRef = useRef<{ body: string; key: string } | null>(null);
+  const pendingKeyRef = useRef<{ signature: string; key: string } | null>(null);
+  const imagePaste = useImagePaste({ disabled: sending });
   const {
     mode,
     modal,
@@ -742,30 +784,52 @@ function SpaceNewLibrarianPanel({
 
   async function handleStartDiscussion(): Promise<void> {
     const trimmed = draft.trim();
+    const stagedFiles = imagePaste.files;
 
-    if (!trimmed || sending) return;
+    if ((!trimmed && stagedFiles.length === 0) || sending) return;
     setSending(true);
     setErrorKey(null);
+    const signature = JSON.stringify({
+      body: trimmed,
+      filesFingerprint: imagePaste.fingerprint,
+    });
     const idempotencyKey =
-      pendingKeyRef.current?.body === trimmed
+      pendingKeyRef.current?.signature === signature
         ? pendingKeyRef.current.key
         : crypto.randomUUID();
 
-    pendingKeyRef.current = { body: trimmed, key: idempotencyKey };
+    pendingKeyRef.current = { signature, key: idempotencyKey };
 
     try {
-      const res = await fetch("/api/space-discussions", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": idempotencyKey,
-        },
-        body: JSON.stringify({
-          scopeKind: "space",
-          spaceId,
-          initialMessage: trimmed,
-        }),
-      });
+      const payload = {
+        scopeKind: "space" as const,
+        spaceId,
+        ...(trimmed ? { initialMessage: trimmed } : {}),
+      };
+      let res: Response;
+      if (stagedFiles.length > 0) {
+        const formData = new FormData();
+        formData.set("payload", JSON.stringify(payload));
+        for (const file of stagedFiles) {
+          formData.append("files", file);
+        }
+        res = await fetch("/api/space-discussions", {
+          method: "POST",
+          headers: {
+            "idempotency-key": idempotencyKey,
+          },
+          body: formData,
+        });
+      } else {
+        res = await fetch("/api/space-discussions", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": idempotencyKey,
+          },
+          body: JSON.stringify(payload),
+        });
+      }
 
       if (!res.ok) {
         const parsed = await readSpaceApiErrorKey(res);
@@ -782,6 +846,7 @@ function SpaceNewLibrarianPanel({
 
       pendingKeyRef.current = null;
       updateDraft("");
+      imagePaste.clearFiles();
       setCreatedDiscussionId(created.discussion.id);
       startTransition(() => {
         router.push(`/product/discussions/${created.discussion.id}`);
@@ -881,12 +946,26 @@ function SpaceNewLibrarianPanel({
         </div>
 
         <form
-          className="sticky bottom-0 border-t border-line bg-paper px-4 py-3"
+          className={clsx(
+            "sticky bottom-0 border-t border-line bg-paper px-4 py-3",
+            imagePaste.isDragging && "ring-2 ring-inset ring-amber-line",
+          )}
+          onDragLeave={imagePaste.handleDragLeave}
+          onDragOver={imagePaste.handleDragOver}
+          onDrop={imagePaste.handleDrop}
           onSubmit={(event) => {
             event.preventDefault();
             void handleStartDiscussion();
           }}
         >
+          <PastedImageStrip
+            className="mb-2"
+            disabled={sending}
+            errorReason={imagePaste.errorReason}
+            files={imagePaste.files}
+            previews={imagePaste.previews}
+            onRemove={imagePaste.removeFile}
+          />
           <textarea
             ref={composerRef}
             aria-label={t("composerLabel")}
@@ -911,11 +990,19 @@ function SpaceNewLibrarianPanel({
                 void handleStartDiscussion();
               }
             }}
+            onPaste={imagePaste.handlePaste}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            <ImageAttachButton
+              disabled={sending}
+              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+            />
             <Button
               data-testid="librarian-send"
-              disabled={sending || draft.trim().length === 0}
+              disabled={
+                sending ||
+                (draft.trim().length === 0 && imagePaste.files.length === 0)
+              }
               size="sm"
               type="submit"
               variant="primary"
@@ -1317,7 +1404,18 @@ function LibrarianPanelBody({
   const activeTurn = view?.activeTurn ?? null;
   const responding = open && activeTurn?.status === "running";
 
-  const sendBlock = sendBlockOf(view, draft, sending);
+  const pasteDisabled =
+    sending ||
+    (view !== null && view.conversation.resetState !== "none") ||
+    view?.activeTurn?.status === "awaiting_answer" ||
+    (view !== null && view.availability.state !== "ready");
+  const imagePaste = useImagePaste({ disabled: pasteDisabled });
+
+  useEffect(() => {
+    pendingClientIdRef.current = null;
+  }, [imagePaste.fingerprint]);
+
+  const sendBlock = sendBlockOf(view, draft, sending, imagePaste.files.length > 0);
   const attachable = attachableSubject(pathname);
 
   async function send(): Promise<void> {
@@ -1327,34 +1425,64 @@ function LibrarianPanelBody({
       subject,
       includeWorkspaceKnowledge,
     );
+    const stagedFiles = imagePaste.files;
 
     pendingClientIdRef.current ??= crypto.randomUUID();
     setSending(true);
     setErrorKey(null);
+    logPasteDebug("LibrarianPanelBody", "send", {
+      hasBody: body.length > 0,
+      fileCount: stagedFiles.length,
+      hasSubject: Boolean(outboundSubject),
+    });
     try {
-      const response = await fetch("/api/librarian/messages", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          clientMessageId: pendingClientIdRef.current,
-          body,
-          ...(outboundSubject ? { subject: outboundSubject } : {}),
-        }),
-      });
+      const payload = {
+        clientMessageId: pendingClientIdRef.current,
+        body,
+        ...(outboundSubject ? { subject: outboundSubject } : {}),
+      };
+      let response: Response;
+      if (stagedFiles.length > 0) {
+        const formData = new FormData();
+        formData.set("payload", JSON.stringify(payload));
+        for (const file of stagedFiles) {
+          formData.append("files", file);
+        }
+        response = await fetch("/api/librarian/messages", {
+          method: "POST",
+          body: formData,
+        });
+      } else {
+        response = await fetch("/api/librarian/messages", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      }
 
       if (!response.ok) {
-        setErrorKey(
-          refusalKey((await response.json().catch(() => null)) as RefusalBody),
+        const nextErrorKey = refusalKey(
+          (await response.json().catch(() => null)) as RefusalBody,
         );
+        setErrorKey(nextErrorKey);
+        logPasteDebug("LibrarianPanelBody", "sendFailed", {
+          errorKey: nextErrorKey,
+          preservedFiles: stagedFiles.length,
+        });
 
         return;
       }
       pendingClientIdRef.current = null;
       setDraft("");
+      imagePaste.clearFiles();
       stickRef.current = true;
       await refresh();
     } catch {
       setErrorKey("errorSend");
+      logPasteDebug("LibrarianPanelBody", "sendError", {
+        errorKey: "errorSend",
+        preservedFiles: stagedFiles.length,
+      });
     } finally {
       setSending(false);
     }
@@ -1660,18 +1788,30 @@ function LibrarianPanelBody({
                 }}
                 messages={transcript}
                 renderAttachments={(messageId) => {
-                  const usedIds =
-                    messages.find((message) => message.id === messageId)
-                      ?.usedMemoryItemIds ?? [];
+                  const msg = messages.find(
+                    (message) => message.id === messageId,
+                  );
+                  const usedIds = msg?.usedMemoryItemIds ?? [];
+                  const imageAttachments = msg?.attachments ?? [];
                   const receipts =
                     appliedAccess === accessTick
                       ? (attachments[messageId] ?? [])
                       : [];
 
-                  if (!usedIds.length && !receipts.length) return null;
+                  if (
+                    !usedIds.length &&
+                    !receipts.length &&
+                    !imageAttachments.length
+                  )
+                    return null;
 
                   return (
                     <>
+                      {imageAttachments.length > 0 ? (
+                        <MessageImageAttachments
+                          attachments={imageAttachments}
+                        />
+                      ) : null}
                       {receipts.length > 0 ? (
                         <ul
                           aria-label={t("history.receipts")}
@@ -1828,32 +1968,53 @@ function LibrarianPanelBody({
             {view.queuedMessages.map((message) => (
               <li
                 key={message.id}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[12px]"
+                className="inline-flex max-w-full flex-col gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[12px]"
               >
-                <span className="truncate">{message.body}</span>
-                <Button
-                  aria-label={t("withdraw")}
-                  className="shrink-0"
-                  size="sm"
-                  title={t("withdraw")}
-                  type="button"
-                  variant="ghost"
-                  onClick={() => void withdraw(message.id)}
-                >
-                  <XMarkIcon aria-hidden className="h-3.5 w-3.5" />
-                  <span className="text-[11px]">{t("withdraw")}</span>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {message.body ? (
+                    <span className="truncate">{message.body}</span>
+                  ) : null}
+                  <Button
+                    aria-label={t("withdraw")}
+                    className="shrink-0"
+                    size="sm"
+                    title={t("withdraw")}
+                    type="button"
+                    variant="ghost"
+                    onClick={() => void withdraw(message.id)}
+                  >
+                    <XMarkIcon aria-hidden className="h-3.5 w-3.5" />
+                    <span className="text-[11px]">{t("withdraw")}</span>
+                  </Button>
+                </div>
+                {message.attachments && message.attachments.length > 0 ? (
+                  <MessageImageAttachments attachments={message.attachments} />
+                ) : null}
               </li>
             ))}
           </ul>
         ) : null}
         <form
-          className="sticky bottom-0 border-t border-line bg-paper px-4 py-3"
+          className={clsx(
+            "sticky bottom-0 border-t border-line bg-paper px-4 py-3",
+            imagePaste.isDragging && "ring-2 ring-inset ring-amber-line",
+          )}
+          onDragLeave={imagePaste.handleDragLeave}
+          onDragOver={imagePaste.handleDragOver}
+          onDrop={imagePaste.handleDrop}
           onSubmit={(event) => {
             event.preventDefault();
             void send();
           }}
         >
+          <PastedImageStrip
+            className="mb-2"
+            disabled={pasteDisabled}
+            errorReason={imagePaste.errorReason}
+            files={imagePaste.files}
+            previews={imagePaste.previews}
+            onRemove={imagePaste.removeFile}
+          />
           <textarea
             ref={composerRef}
             aria-describedby={sendBlock ? "librarian-send-reason" : undefined}
@@ -1880,8 +2041,13 @@ function LibrarianPanelBody({
                 void send();
               }
             }}
+            onPaste={imagePaste.handlePaste}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            <ImageAttachButton
+              disabled={pasteDisabled}
+              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+            />
             <Button
               aria-describedby={sendBlock ? "librarian-send-reason" : undefined}
               data-testid="librarian-send"

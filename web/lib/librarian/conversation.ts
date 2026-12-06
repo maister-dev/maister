@@ -10,6 +10,7 @@ import type { LibrarianSubject } from "@/lib/librarian/types";
 import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { clearDialogueAttachmentBytes } from "@/lib/attachments/dialogue-attachments";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -147,6 +148,7 @@ export type AppendOwnerMessageInput = {
   body: string;
   subject: LibrarianSubject | null;
   deliveryState: "accepted" | "queued";
+  attachmentDigest?: string | null;
 };
 
 /** Stores the owner's message with the subject it was sent under. Caller holds
@@ -187,6 +189,7 @@ export async function appendOwnerMessage(
       body: input.body,
       subject: input.subject,
       deliveryState: input.deliveryState,
+      attachmentDigest: input.attachmentDigest ?? null,
     })
     .returning();
 
@@ -294,6 +297,10 @@ export async function withdrawMessage(
       .update(librarianMessages)
       .set({ deliveryState: "withdrawn" })
       .where(eq(librarianMessages.id, messageId));
+    await clearDialogueAttachmentBytes(tx, {
+      ownerKind: "librarian_message",
+      librarianMessageId: messageId,
+    });
     log.info(
       { conversationId: conversation.id, messageId, turnId: withdrawn[0].id },
       "librarian message withdrawn",

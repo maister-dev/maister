@@ -70,6 +70,8 @@ import {
 } from "./types";
 import { structuredAskUsesRepositoryFiles } from "@/lib/structured-ask";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import { materializeDialogueAttachmentsToHost } from "@/lib/attachments/dialogue-attachments";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { assertConversationQuestionMedia, pinConversationAuthorMaterial, prepareConversationQuestionMedia } from "@/lib/services/conversation-question-media";
 import { pinConversationWorktree } from "@/lib/services/structured-ask-references";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
@@ -1331,6 +1333,7 @@ export async function dispatchSpaceDiscussionTurn(
     return {
       kind: "ready",
       turnId: turn.id,
+      triggerMessageId: turn.triggerMessageId,
       discussionId: discussion.id,
       runId,
       assignmentId: placement.id,
@@ -1471,14 +1474,44 @@ export async function dispatchSpaceDiscussionTurn(
         ),
     };
     const resources = await prepareConversationQuestionMedia(db as unknown as ExecutionDb, mediaRecipient);
+    const messageMedia = await materializeDialogueAttachmentsToHost(
+      db as unknown as ExecutionDb,
+      {
+        client: boundClient,
+        owner: {
+          ownerKind: "space_message",
+          spaceDiscussionId: prepared.discussionId,
+          spaceMessageId: prepared.triggerMessageId,
+        },
+        scopeKey: `space:${prepared.turnId}:${prepared.assignmentId}`,
+        existingBlockCount: 1 + resources.length,
+      },
+    );
+    if (messageMedia.contentBlocks.length > 0) {
+      log.info(
+        {
+          discussionId: prepared.discussionId,
+          turnId: prepared.turnId,
+          runId: prepared.runId,
+          assignmentId: prepared.assignmentId,
+          messageAttachmentCount: messageMedia.contentBlocks.length,
+          questionAttachmentCount: resources.length,
+        },
+        "space discussion turn message attachments materialized",
+      );
+    }
+    const allMediaBlocks = [...resources, ...messageMedia.contentBlocks];
 
     const handle = await boundClient.prompt(
       hostSessionId,
       { stepId: SPACE_DISCUSSION_STEP_ID, prompt,
-        ...(resources.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...resources] }),
+        ...(allMediaBlocks.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...allMediaBlocks] }),
       },
       {
         admitOwner: async (tx) => {
+          if (messageMedia.objectIds.length > 0) {
+            await assertRuntimeObjectsReferenceable(tx, messageMedia.objectIds);
+          }
           const admission = await admitSpaceDiscussionPrompt(
             tx,
             boundClient,

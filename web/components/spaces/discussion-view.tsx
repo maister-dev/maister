@@ -31,6 +31,12 @@ import { useSpaceDiscussion } from "./use-space-discussion";
 
 import { useConversationMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
 import { TextareaField } from "@/components/ui/text-field";
+import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { SpaceStructuredAsk } from "@/components/spaces/space-structured-ask";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
@@ -166,9 +172,13 @@ export function DiscussionView({
     }
   }
 
+  const pasteDisabled = !detail.canSend || thread.accessLost || thread.sending;
+  const imagePaste = useImagePaste({ disabled: pasteDisabled });
+
   async function handleSend(): Promise<void> {
-    if (!detail.canSend || thread.accessLost || thread.sending) return;
-    await thread.sendMessage();
+    if (pasteDisabled) return;
+    const ok = await thread.sendMessage({ files: imagePaste.files });
+    if (ok) imagePaste.clearFiles();
   }
 
   return (
@@ -368,11 +378,21 @@ export function DiscussionView({
                     <span>{t("discussions.messageRestricted")}</span>
                   </p>
                 ) : (
-                  <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-ink">
-                    {message.askResponseToId
-                      ? t("discussions.structuredAnswerSent")
-                      : message.body}
-                  </p>
+                  <>
+                    {message.askResponseToId || message.body ? (
+                      <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-ink">
+                        {message.askResponseToId
+                          ? t("discussions.structuredAnswerSent")
+                          : message.body}
+                      </p>
+                    ) : null}
+                    {message.attachments && message.attachments.length > 0 ? (
+                      <MessageImageAttachments
+                        attachments={message.attachments}
+                        className={message.body ? "mt-2" : undefined}
+                      />
+                    ) : null}
+                  </>
                 )}
 
                 <SpaceStructuredAsk
@@ -507,7 +527,14 @@ export function DiscussionView({
       ) : null}
 
       <form
-        className="grid gap-3 rounded-xl border border-line bg-paper p-4"
+        className={clsx(
+          "grid gap-3 rounded-xl border border-line bg-paper p-4",
+          imagePaste.isDragging && "ring-2 ring-inset ring-amber-line",
+        )}
+        onDragLeave={imagePaste.handleDragLeave}
+        onDragOver={imagePaste.handleDragOver}
+        onDrop={imagePaste.handleDrop}
+        onPaste={imagePaste.handlePaste}
         onSubmit={(event) => {
           event.preventDefault();
           void handleSend();
@@ -546,6 +573,14 @@ export function DiscussionView({
           </div>
         ) : null}
 
+        <PastedImageStrip
+          disabled={pasteDisabled}
+          errorReason={imagePaste.errorReason}
+          files={imagePaste.files}
+          previews={imagePaste.previews}
+          onRemove={imagePaste.removeFile}
+        />
+
         <TextareaField
           aria-label={t("discussions.composerLabel")}
           disabled={!detail.canSend || thread.accessLost}
@@ -574,7 +609,11 @@ export function DiscussionView({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <ImageAttachButton
+              disabled={pasteDisabled}
+              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+            />
             {thread.errorKey ? (
               <p
                 className="m-0 text-xs font-medium text-amber"
@@ -591,7 +630,8 @@ export function DiscussionView({
               !detail.canSend ||
               thread.accessLost ||
               thread.sending ||
-              thread.draft.trim().length === 0
+              (thread.draft.trim().length === 0 &&
+                imagePaste.files.length === 0)
             }
             size="sm"
             type="submit"
