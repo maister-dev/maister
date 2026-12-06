@@ -316,17 +316,26 @@ describe("Specialist Assignments clipboard image attachments", () => {
       assertRuntimeObjectsReferenceable(tx, agentMat.objectIds),
     );
 
-    // Coordinator Flow node attempt 0 materializes deterministically with (runId, nodeAttemptId, attachmentId)
+    // Cross-site multipart request is refused with 403 CSRF
+    const csrfRes = await postSpecialistAssignment(
+      makeMultipartRequest({ ...basePayload, idempotencyKey: `csrf-${randomUUID()}` }, [pngA], {
+        origin: "https://evil.example",
+        "sec-fetch-site": "cross-site",
+      }),
+    );
+    expect(csrfRes.status).toBe(403);
+
+    // Coordinator Flow node attempts share per-run deterministic scopeKey so bytes are never duplicated across node attempts
     const flowMat1 = await materializeSpecialistInputAttachments(db, {
       client,
       runId: linkedRunId,
-      scopeKey: `flow-node:${linkedRunId}:attempt-1`,
+      scopeKey: `specialist-input:${linkedRunId}`,
       existingBlockCount: 1,
     });
     const flowMat2 = await materializeSpecialistInputAttachments(db, {
       client,
       runId: linkedRunId,
-      scopeKey: `flow-node:${linkedRunId}:attempt-1`,
+      scopeKey: `specialist-input:${linkedRunId}`,
       existingBlockCount: 1,
     });
     expect(flowMat1.objectIds).toEqual(flowMat2.objectIds);

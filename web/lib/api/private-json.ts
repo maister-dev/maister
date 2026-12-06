@@ -28,6 +28,7 @@ const notFoundReasons = new Set([
 const tooLargeReasons = new Set([
   "knowledge_body_too_large",
   "json_body_too_large",
+  "payload_too_large",
 ]);
 const maximumBodyBytes = 262144;
 
@@ -71,13 +72,15 @@ export function privateErrorResponse(
         ? 404
         : typeof reason === "string" && tooLargeReasons.has(reason)
           ? 413
-          : error.code === "CONFIG"
-            ? 400
-            : error.code === "CONFLICT" || error.code === "PRECONDITION"
-              ? 409
-              : error.code === "EXECUTOR_UNAVAILABLE"
-                ? 503
-                : 500);
+          : reason === "invalid_media"
+            ? 422
+            : error.code === "CONFIG"
+              ? 400
+              : error.code === "CONFLICT" || error.code === "PRECONDITION"
+                ? 409
+                : error.code === "EXECUTOR_UNAVAILABLE"
+                  ? 503
+                  : 500);
 
     return privateJson(
       {

@@ -180,4 +180,128 @@ describe("UT-CLIP-01 clipboard image extraction, normalization and bounds", () =
     expect(formatAttachmentBytes(1536)).toBe("1.5 KB");
     expect(formatAttachmentBytes(2 * 1024 * 1024)).toBe("2.0 MB");
   });
+
+  it("sanitizes Cyrillic/non-ASCII filenames without producing .png.png, handles multi-line Finder paste, dedups items/files across timestamps, and checks maxFiles before rasterizing", async () => {
+    const cyrillic = fakeFile("Снимок экрана.png", "image/png", 120);
+    const cyrillicWithNum = fakeFile("Снимок экрана 2026.png", "image/png", 120);
+    const emptyImg = fakeFile("empty.png", "image/png", 0);
+
+    const res = await normalizePastedImageFiles(
+      [cyrillic, cyrillicWithNum, emptyImg],
+      [],
+      DIALOGUE_IMAGE_LIMITS,
+    );
+    expect(res.accepted.map((f) => f.name)).toEqual([
+      "pasted-image-1.png",
+      "2026.png",
+    ]);
+    expect(res.rejected).toEqual([
+      { fileName: "empty.png", reason: "conversion_failed" },
+    ]);
+
+    // Multi-line Finder filenames in text/plain should still preventDefault
+    const a = fakeFile("a.png", "image/png", 50);
+    const b = fakeFile("b.png", "image/png", 60);
+    const multiFinder = fakeClipboard({
+      items: [
+        { kind: "file", type: "image/png", file: a },
+        { kind: "file", type: "image/png", file: b },
+      ],
+      text: "a.png\nb.png\n",
+      types: ["text/plain", "Files"],
+    });
+    expect(shouldPreventDefaultPaste(multiFinder, [a, b])).toBe(true);
+
+    // Dedup identical item + file even with different lastModified
+    const itemFile = new File([new Uint8Array(42)], "shot.png", {
+      type: "image/png",
+      lastModified: 1000,
+    });
+    const listFile = new File([new Uint8Array(42)], "shot.png", {
+      type: "image/png",
+      lastModified: 2000,
+    });
+    expect(
+      extractClipboardImageFiles(
+        fakeClipboard({
+          items: [{ kind: "file", type: "image/png", file: itemFile }],
+          files: [listFile],
+        }),
+      ),
+    ).toHaveLength(1);
+
+    // maxFiles checked BEFORE calling rasterizeToPng
+    const rasterizeToPng = vi.fn();
+    const webp = fakeFile("extra.webp", "image/webp", 120);
+    const capped = await normalizePastedImageFiles([webp], ["a.png", "b.png"], {
+      ...DIALOGUE_IMAGE_LIMITS,
+      maxFiles: 2,
+      existingCount: 2,
+      rasterizeToPng,
+    });
+    expect(rasterizeToPng).not.toHaveBeenCalled();
+    expect(capped.rejected).toEqual([
+      { fileName: "extra.webp", reason: "too_many_files" },
+    ]);
+  });
+
+  it("maps invalid_media, payload_too_large, and workspace_protocol_unsupported across shared UI error mappers", async () => {
+    const { apiErrorText } = await import("@/lib/api-error");
+    const { resolveSpaceErrorKey } = await import("@/lib/spaces/ui-helpers");
+    const { knowledgeClientErrorKey } = await import(
+      "@/components/brain/knowledge-client"
+    );
+    const { refusalKey } = await import(
+      "@/components/librarian/librarian-panel"
+    );
+    const { MaisterError } = await import("@/lib/errors-core");
+
+    const t = (key: string) => key;
+    expect(
+      apiErrorText(
+        { code: "PRECONDITION", details: { reason: "invalid_media" } },
+        t,
+      ),
+    ).toBe("invalid_media");
+    expect(
+      apiErrorText(
+        {
+          code: "PRECONDITION",
+          details: { reason: "workspace_protocol_unsupported" },
+        },
+        t,
+      ),
+    ).toBe("workspace_protocol_unsupported");
+    expect(
+      resolveSpaceErrorKey(422, {
+        code: "PRECONDITION",
+        details: { reason: "invalid_media" },
+      }),
+    ).toBe("errors.invalid_media");
+    expect(
+      resolveSpaceErrorKey(413, {
+        code: "CONFIG",
+        details: { reason: "payload_too_large" },
+      }),
+    ).toBe("errors.invalid_media");
+    expect(
+      knowledgeClientErrorKey(
+        new MaisterError("PRECONDITION", "bad media", {
+          details: { reason: "invalid_media" },
+        }),
+      ),
+    ).toBe("errorInvalidMedia");
+    expect(
+      refusalKey({
+        code: "PRECONDITION",
+        details: { reason: "invalid_media" },
+      }),
+    ).toBe("errorInvalidMedia");
+    expect(
+      refusalKey({
+        code: "CONFIG",
+        details: { reason: "payload_too_large" },
+      }),
+    ).toBe("errorInvalidMedia");
+  });
 });

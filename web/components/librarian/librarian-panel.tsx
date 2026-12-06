@@ -75,6 +75,7 @@ import {
 } from "@/components/spaces/use-space-discussion";
 import { useModalA11y } from "@/components/use-modal-a11y";
 import { logPasteDebug } from "@/lib/attachments/clipboard-images";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 import { useIsClient } from "@/lib/use-is-client";
 
@@ -131,6 +132,10 @@ export function attachableSubject(pathname: string): LibrarianSubject | null {
 
 export function refusalKey(body: RefusalBody): string {
   const reason = body?.details?.reason;
+
+  if (reason === "invalid_media" || reason === "payload_too_large") {
+    return "errorInvalidMedia";
+  }
 
   switch (body?.code) {
     case "CONFIG":
@@ -360,15 +365,6 @@ function SpaceDiscussionLibrarianPanel({
     list.scrollTop = list.scrollHeight;
   }, [lastMsgId]);
 
-  if (personalMode) {
-    return (
-      <LibrarianPanelBody
-        key={librarian.ownerId}
-        onReturnToSpace={() => setPersonalMode(false)}
-      />
-    );
-  }
-
   const detail = thread.detail;
   const activeTurn =
     detail?.activeTurn &&
@@ -379,6 +375,15 @@ function SpaceDiscussionLibrarianPanel({
   const retryableTurn = thread.retryableTurn;
   const pasteDisabled = !detail?.canSend || thread.accessLost || thread.sending;
   const imagePaste = useImagePaste({ disabled: pasteDisabled });
+
+  if (personalMode) {
+    return (
+      <LibrarianPanelBody
+        key={librarian.ownerId}
+        onReturnToSpace={() => setPersonalMode(false)}
+      />
+    );
+  }
 
   async function handleSend(): Promise<void> {
     if (pasteDisabled) return;
@@ -625,6 +630,7 @@ function SpaceDiscussionLibrarianPanel({
           onDragLeave={imagePaste.handleDragLeave}
           onDragOver={imagePaste.handleDragOver}
           onDrop={imagePaste.handleDrop}
+          onPaste={imagePaste.handlePaste}
           onSubmit={(event) => {
             event.preventDefault();
             void handleSend();
@@ -636,6 +642,7 @@ function SpaceDiscussionLibrarianPanel({
             errorReason={imagePaste.errorReason}
             files={imagePaste.files}
             previews={imagePaste.previews}
+            onDismissError={imagePaste.clearError}
             onRemove={imagePaste.removeFile}
           />
           <textarea
@@ -651,6 +658,7 @@ function SpaceDiscussionLibrarianPanel({
             value={thread.draft}
             onChange={(event) => {
               thread.clearError();
+              imagePaste.clearError();
               thread.setDraft(event.target.value);
             }}
             onKeyDown={(event) => {
@@ -663,7 +671,6 @@ function SpaceDiscussionLibrarianPanel({
                 void handleSend();
               }
             }}
-            onPaste={imagePaste.handlePaste}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ImageAttachButton
@@ -806,30 +813,12 @@ function SpaceNewLibrarianPanel({
         spaceId,
         ...(trimmed ? { initialMessage: trimmed } : {}),
       };
-      let res: Response;
-      if (stagedFiles.length > 0) {
-        const formData = new FormData();
-        formData.set("payload", JSON.stringify(payload));
-        for (const file of stagedFiles) {
-          formData.append("files", file);
-        }
-        res = await fetch("/api/space-discussions", {
-          method: "POST",
-          headers: {
-            "idempotency-key": idempotencyKey,
-          },
-          body: formData,
-        });
-      } else {
-        res = await fetch("/api/space-discussions", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "idempotency-key": idempotencyKey,
-          },
-          body: JSON.stringify(payload),
-        });
-      }
+      const res = await fetch(
+        "/api/space-discussions",
+        buildMultipartOrJsonInit(payload, stagedFiles, {
+          "idempotency-key": idempotencyKey,
+        }),
+      );
 
       if (!res.ok) {
         const parsed = await readSpaceApiErrorKey(res);
@@ -953,6 +942,7 @@ function SpaceNewLibrarianPanel({
           onDragLeave={imagePaste.handleDragLeave}
           onDragOver={imagePaste.handleDragOver}
           onDrop={imagePaste.handleDrop}
+          onPaste={imagePaste.handlePaste}
           onSubmit={(event) => {
             event.preventDefault();
             void handleStartDiscussion();
@@ -964,6 +954,7 @@ function SpaceNewLibrarianPanel({
             errorReason={imagePaste.errorReason}
             files={imagePaste.files}
             previews={imagePaste.previews}
+            onDismissError={imagePaste.clearError}
             onRemove={imagePaste.removeFile}
           />
           <textarea
@@ -978,6 +969,7 @@ function SpaceNewLibrarianPanel({
             value={draft}
             onChange={(event) => {
               setErrorKey(null);
+              imagePaste.clearError();
               updateDraft(event.target.value);
             }}
             onKeyDown={(event) => {
@@ -990,7 +982,6 @@ function SpaceNewLibrarianPanel({
                 void handleStartDiscussion();
               }
             }}
-            onPaste={imagePaste.handlePaste}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ImageAttachButton
@@ -1440,24 +1431,10 @@ function LibrarianPanelBody({
         body,
         ...(outboundSubject ? { subject: outboundSubject } : {}),
       };
-      let response: Response;
-      if (stagedFiles.length > 0) {
-        const formData = new FormData();
-        formData.set("payload", JSON.stringify(payload));
-        for (const file of stagedFiles) {
-          formData.append("files", file);
-        }
-        response = await fetch("/api/librarian/messages", {
-          method: "POST",
-          body: formData,
-        });
-      } else {
-        response = await fetch("/api/librarian/messages", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-      }
+      const response = await fetch(
+        "/api/librarian/messages",
+        buildMultipartOrJsonInit(payload, stagedFiles),
+      );
 
       if (!response.ok) {
         const nextErrorKey = refusalKey(
@@ -2001,6 +1978,7 @@ function LibrarianPanelBody({
           onDragLeave={imagePaste.handleDragLeave}
           onDragOver={imagePaste.handleDragOver}
           onDrop={imagePaste.handleDrop}
+          onPaste={imagePaste.handlePaste}
           onSubmit={(event) => {
             event.preventDefault();
             void send();
@@ -2012,6 +1990,7 @@ function LibrarianPanelBody({
             errorReason={imagePaste.errorReason}
             files={imagePaste.files}
             previews={imagePaste.previews}
+            onDismissError={imagePaste.clearError}
             onRemove={imagePaste.removeFile}
           />
           <textarea
@@ -2028,6 +2007,7 @@ function LibrarianPanelBody({
             value={draft}
             onChange={(event) => {
               pendingClientIdRef.current = null;
+              imagePaste.clearError();
               setDraft(event.target.value);
             }}
             onKeyDown={(event) => {
@@ -2040,7 +2020,6 @@ function LibrarianPanelBody({
                 void send();
               }
             }}
-            onPaste={imagePaste.handlePaste}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ImageAttachButton

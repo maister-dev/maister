@@ -17789,6 +17789,7 @@ export const dialogueAttachments = pgTable(
         AND char_length(${t.fileName}) BETWEEN 1 AND 160
         AND ${t.verifiedMediaType} IN ('image/png', 'image/jpeg')
         AND ${t.byteSize} BETWEEN 1 AND 8388608
+        AND (${t.contentBytes} IS NULL OR octet_length(${t.contentBytes}) = ${t.byteSize})
         AND ${t.sha256} ~ '^[a-f0-9]{64}$'
         AND ${t.width} BETWEEN 1 AND 4096
         AND ${t.height} BETWEEN 1 AND 4096
@@ -17806,19 +17807,8 @@ export const dialogueAttachments = pgTable(
     uniqGateChatOrd: uniqueIndex("dialogue_attachments_gate_chat_ord_uq")
       .on(t.gateChatMessageId, t.ordinal)
       .where(sql`${t.gateChatMessageId} IS NOT NULL`),
-    idxLibrarian: index("dialogue_attachments_librarian_idx").on(
-      t.librarianMessageId,
-    ),
-    idxSpace: index("dialogue_attachments_space_idx").on(
-      t.spaceDiscussionId,
-      t.spaceMessageId,
-    ),
-    idxSpecialist: index("dialogue_attachments_specialist_idx").on(
-      t.specialistAssignmentId,
-      t.specialistInputRevision,
-    ),
-    idxGateChat: index("dialogue_attachments_gate_chat_idx").on(
-      t.gateChatMessageId,
+    idxCreatedBy: index("dialogue_attachments_created_by_idx").on(
+      t.createdByUserId,
     ),
   }),
 );

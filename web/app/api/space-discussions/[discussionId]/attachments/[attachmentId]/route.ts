@@ -7,6 +7,7 @@ import pino from "pino";
 
 import {
   readDialogueAttachmentContent,
+  readDialogueAttachmentOwner,
   serveDialogueAttachmentResponse,
 } from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession } from "@/lib/authz";
@@ -32,15 +33,15 @@ export async function GET(
     const { discussionId, attachmentId } = await params;
     const db = getDb();
 
-    const attachment = await readDialogueAttachmentContent(
+    const ownerMeta = await readDialogueAttachmentOwner(
       db as unknown as Db,
       attachmentId,
     );
     if (
-      !attachment ||
-      attachment.owner.ownerKind !== "space_message" ||
-      attachment.owner.spaceDiscussionId !== discussionId ||
-      !attachment.contentBytes
+      !ownerMeta ||
+      ownerMeta.owner.ownerKind !== "space_message" ||
+      ownerMeta.owner.spaceDiscussionId !== discussionId ||
+      !ownerMeta.hasContent
     ) {
       log.warn(
         { discussionId, attachmentId, reason: "attachment_unavailable" },
@@ -53,13 +54,21 @@ export async function GET(
       db,
       actor,
       discussionId,
-      attachment.owner.spaceMessageId,
+      ownerMeta.owner.spaceMessageId,
     );
     if (!auth.allowed) {
       log.warn(
         { discussionId, attachmentId, reason: auth.reason ?? "access_denied" },
         "space discussion attachment preview refused",
       );
+      return spaceJson({ code: "PRECONDITION", message: "Attachment not found" }, 404);
+    }
+
+    const attachment = await readDialogueAttachmentContent(
+      db as unknown as Db,
+      attachmentId,
+    );
+    if (!attachment || !attachment.contentBytes) {
       return spaceJson({ code: "PRECONDITION", message: "Attachment not found" }, 404);
     }
 

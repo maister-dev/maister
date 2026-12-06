@@ -125,10 +125,14 @@ export function ScratchComposer({
     disabledReason === null &&
     (recoverEnabled || !canRecover(status, runStatus));
   const recovering = canRecover(status, runStatus);
+  // A busy-arm send answers at acceptance; the turn-long request of the
+  // message that started the running turn must not hold Send disabled.
+  const sendPending = pending && !sendsWhileBusy;
   const canAttachFiles =
     filesEnabled &&
     disabledReason === null &&
     !recovering &&
+    !sendPending &&
     (canSend(status) || sendsWhileBusy);
 
   const filePaste = useImagePaste({
@@ -195,9 +199,6 @@ export function ScratchComposer({
     : !!content.trim() || composerFiles.length > 0;
   const canSubmitMessage =
     hasMessagePayload && (canUseComposer || sendsWhileBusy);
-  // A busy-arm send answers at acceptance; the turn-long request of the
-  // message that started the running turn must not hold Send disabled.
-  const sendPending = pending && !sendsWhileBusy;
   const placeholder = disabledReason
     ? disabledReason
     : canSend(status)
@@ -490,7 +491,9 @@ export function ScratchComposer({
           disabled={!canAttachFiles}
           errorReason={filePaste.errorReason}
           files={composerFiles}
+          limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
           previews={filePaste.previews}
+          onDismissError={filePaste.clearError}
           onRemove={filePaste.removeFile}
         />
       ) : null}

@@ -88,7 +88,9 @@ export function pasteDebugEnabled(): boolean {
     // Ignore storage access errors.
   }
 
-  return process.env.NODE_ENV !== "production";
+  return (
+    process.env.NODE_ENV !== "production" && process.env.NODE_ENV !== "test"
+  );
 }
 
 export function logPasteDebug(
@@ -105,21 +107,22 @@ export function logPasteDebug(
 }
 
 function fileIdentityKey(file: File): string {
-  return `${file.name}\0${file.type}\0${file.size}\0${file.lastModified}`;
+  return `${file.name}\0${file.type.toLowerCase()}\0${file.size}`;
 }
 
 /**
  * Extracts image files from a clipboard paste event.
  * Checks `clipboardData.items` first (required by Safari/Chrome for screenshots
  * where `files` may be empty or partial) and falls back to `clipboardData.files`
- * with deduplication so the same screenshot is never extracted twice.
+ * with deduplication so the same screenshot is never extracted twice even when
+ * browsers assign distinct `lastModified` timestamps to `items` vs `files`.
  */
 export function extractClipboardImageFiles(
   clipboardData: ClipboardDataLike | null | undefined,
 ): File[] {
   if (!clipboardData) return [];
   const extracted: File[] = [];
-  const seen = new Set<string>();
+  const seenCounts = new Map<string, number>();
   const items = clipboardData.items;
 
   if (items && items.length > 0) {
@@ -133,8 +136,7 @@ export function extractClipboardImageFiles(
       if (!file) continue;
       const key = fileIdentityKey(file);
 
-      if (seen.has(key)) continue;
-      seen.add(key);
+      seenCounts.set(key, (seenCounts.get(key) ?? 0) + 1);
       extracted.push(file);
     }
   }
@@ -142,15 +144,18 @@ export function extractClipboardImageFiles(
   const files = clipboardData.files;
 
   if (files && files.length > 0) {
+    const fileListSeen = new Map<string, number>();
+
     for (let index = 0; index < files.length; index++) {
       const file = files[index];
 
       if (!file) continue;
       if (!file.type.toLowerCase().startsWith("image/")) continue;
       const key = fileIdentityKey(file);
+      const nth = (fileListSeen.get(key) ?? 0) + 1;
 
-      if (seen.has(key)) continue;
-      seen.add(key);
+      fileListSeen.set(key, nth);
+      if (nth <= (seenCounts.get(key) ?? 0)) continue;
       extracted.push(file);
     }
   }
@@ -168,8 +173,8 @@ export function extractClipboardImageFiles(
  * Determines whether a paste event should call `preventDefault()`.
  * Returns `false` when no images were extracted (plain-text paste stays untouched)
  * or when the clipboard carries substantial user prose alongside an image.
- * Returns `true` when images are pasted with empty text or only a copied filename
- * (e.g. Finder/Explorer/browser "Copy Image").
+ * Returns `true` when images are pasted with empty text or only copied filenames
+ * (single or multi-line, e.g. Finder/Explorer/browser "Copy Image").
  */
 export function shouldPreventDefaultPaste(
   clipboardData: ClipboardDataLike | null | undefined,
@@ -184,8 +189,12 @@ export function shouldPreventDefaultPaste(
       .map((file) => file.name.trim().toLowerCase())
       .filter((name) => name.length > 0),
   );
+  const lines = plain
+    .split(/\r?\n/u)
+    .map((line) => line.trim().toLowerCase())
+    .filter((line) => line.length > 0);
 
-  return extractedNames.has(plain.toLowerCase());
+  return lines.length > 0 && lines.every((line) => extractedNames.has(line));
 }
 
 function extensionForMime(mimeType: string): string {
@@ -219,11 +228,10 @@ function allocateUniqueFileName(
   usedNames: Set<string>,
 ): string {
   const ext = extensionForMime(mimeType);
-  const normalizedRaw = rawName.trim().toLowerCase();
+  const trimmedRaw = rawName.trim();
+  const normalizedRaw = trimmedRaw.toLowerCase();
 
-  if (GENERIC_CLIPBOARD_NAMES.has(normalizedRaw)) {
-    const suffix = ext || ".png";
-
+  const allocateFallback = (suffix: string): string => {
     for (let counter = 1; ; counter++) {
       const candidate = `pasted-image-${counter}${suffix}`;
 
@@ -233,14 +241,27 @@ function allocateUniqueFileName(
         return candidate;
       }
     }
+  };
+
+  if (GENERIC_CLIPBOARD_NAMES.has(normalizedRaw)) {
+    return allocateFallback(ext || ".png");
   }
 
-  const sanitized = sanitizeBaseName(rawName) || `pasted-image${ext || ".bin"}`;
-  const dotIndex = sanitized.lastIndexOf(".");
-  const hasExt = dotIndex > 0 && dotIndex < sanitized.length - 1;
-  const stem = hasExt ? sanitized.slice(0, dotIndex) : sanitized;
-  const finalExt = ext || (hasExt ? sanitized.slice(dotIndex) : "");
-  const initial = `${stem}${finalExt}`.slice(0, 160);
+  // Split extension BEFORE sanitizing so non-ASCII stems (e.g. Cyrillic
+  // "Снимок экрана.png") never collapse into ".png.png".
+  const rawDot = trimmedRaw.lastIndexOf(".");
+  const rawHasExt = rawDot > 0 && rawDot < trimmedRaw.length - 1;
+  const rawStem = rawHasExt ? trimmedRaw.slice(0, rawDot) : trimmedRaw;
+  const rawExt = rawHasExt ? trimmedRaw.slice(rawDot + 1) : "";
+  const sanitizedStem = sanitizeBaseName(rawStem).replace(/^\.+/u, "");
+  const sanitizedRawExt = sanitizeBaseName(rawExt).replace(/^\.+/u, "");
+  const finalExt = ext || (sanitizedRawExt ? `.${sanitizedRawExt}` : "");
+
+  if (!sanitizedStem) {
+    return allocateFallback(finalExt || ".png");
+  }
+
+  const initial = `${sanitizedStem}${finalExt}`.slice(0, 160);
 
   if (!usedNames.has(initial.toLowerCase())) {
     usedNames.add(initial.toLowerCase());
@@ -249,7 +270,7 @@ function allocateUniqueFileName(
   }
 
   for (let counter = 2; ; counter++) {
-    const candidate = `${stem.slice(0, 148)}-${counter}${finalExt}`.slice(
+    const candidate = `${sanitizedStem.slice(0, 148)}-${counter}${finalExt}`.slice(
       0,
       160,
     );
@@ -358,6 +379,24 @@ export async function normalizePastedImageFiles(
         allowedSet.has("image/png") &&
         CONVERTIBLE_IMAGE_MIMES.has(lowerMime)
       ) {
+        if (currentCount + 1 > options.maxFiles) {
+          logPasteDebug(
+            "clipboard-images",
+            "warn",
+            "file exceeds max file count",
+            {
+              reason: "too_many_files",
+              byteSize: candidate.size,
+              mimeType: lowerMime,
+            },
+          );
+          rejected.push({ fileName: displayName, reason: "too_many_files" });
+          continue;
+        }
+        if (candidate.size === 0) {
+          rejected.push({ fileName: displayName, reason: "conversion_failed" });
+          continue;
+        }
         try {
           candidate = await rasterize(candidate);
         } catch {
@@ -381,6 +420,11 @@ export async function normalizePastedImageFiles(
         rejected.push({ fileName: displayName, reason: "unsupported_type" });
         continue;
       }
+    }
+
+    if (candidate.size === 0 && (allowedSet !== null || lowerMime.startsWith("image/"))) {
+      rejected.push({ fileName: displayName, reason: "conversion_failed" });
+      continue;
     }
 
     if (candidate.size > options.maxFileBytes) {
@@ -441,14 +485,21 @@ export async function normalizePastedImageFiles(
   return { accepted, rejected };
 }
 
-export function formatAttachmentBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
+export type ByteUnits = Readonly<{ b: string; kb: string; mb: string }>;
+
+const DEFAULT_BYTE_UNITS: ByteUnits = { b: "B", kb: "KB", mb: "MB" };
+
+export function formatAttachmentBytes(
+  bytes: number,
+  units: ByteUnits = DEFAULT_BYTE_UNITS,
+): string {
+  if (bytes < 1024) return `${bytes} ${units.b}`;
   const kib = bytes / 1024;
 
-  if (kib < 1024) return `${kib.toFixed(kib >= 10 ? 0 : 1)} KB`;
+  if (kib < 1024) return `${kib.toFixed(kib >= 10 ? 0 : 1)} ${units.kb}`;
   const mib = kib / 1024;
 
-  return `${mib.toFixed(mib >= 10 ? 0 : 1)} MB`;
+  return `${mib.toFixed(mib >= 10 ? 0 : 1)} ${units.mb}`;
 }
 
 export function filesFingerprint(files: readonly File[]): string {

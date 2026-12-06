@@ -92,19 +92,23 @@ describe("UT-CLIP-04 ScratchLauncher clipboard image paste and additive file sel
       root.unmount();
     });
     container.remove();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it("appends pasted screenshots with unique names and removes individual items", async () => {
+  it("appends pasted screenshots with unique names, prevents double-drop duplication, and removes individual items", async () => {
     await act(async () => {
       root.render(createElement(ScratchLauncher));
-      await new Promise((resolve) => setTimeout(resolve, 40));
     });
 
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="capability-composer-input"]'),
+      ).not.toBeNull();
+    });
     const input = container.querySelector<HTMLElement>(
       '[data-testid="capability-composer-input"]',
     )!;
-    expect(input).not.toBeNull();
 
     const pastePng = async () => {
       const file = new File([new Uint8Array(64)], "image.png", {
@@ -147,5 +151,24 @@ describe("UT-CLIP-04 ScratchLauncher clipboard image paste and additive file sel
     expect(
       container.querySelectorAll('[data-testid="pasted-image-item"]'),
     ).toHaveLength(1);
+
+    // Dropping a file inside CapabilityComposer must NOT bubble and duplicate via the outer form onDrop
+    const dropped = new File([new Uint8Array(64)], "dropped.png", {
+      type: "image/png",
+    });
+    const dropEvent = new Event("drop", {
+      bubbles: true,
+      cancelable: true,
+    }) as DragEvent;
+    Object.defineProperty(dropEvent, "dataTransfer", {
+      value: { files: [dropped], types: ["Files"] },
+    });
+    await act(async () => {
+      input.dispatchEvent(dropEvent);
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(2);
   });
 });

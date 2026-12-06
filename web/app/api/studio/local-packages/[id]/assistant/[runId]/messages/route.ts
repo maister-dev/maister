@@ -9,6 +9,7 @@ import {
   notFoundResponse,
 } from "@/lib/api/project-route-helpers";
 import { requireGlobalRole } from "@/lib/authz";
+import { isMaisterError } from "@/lib/errors";
 import { assertHoldsLock } from "@/lib/local-packages/lock";
 import { getLocalPackage } from "@/lib/local-packages/service";
 import { parseScratchRequest } from "@/lib/scratch-runs/request";
@@ -48,16 +49,28 @@ export async function POST(
   try {
     await requireGlobalRole("member");
     const { id, runId } = await params;
-    const { body: data, uploadedFiles } = await parseScratchRequest(
-      req,
-      bodySchema,
-    );
 
     const pkg = await getLocalPackage(id);
 
     if (!pkg || pkg.status !== "active") {
       return notFoundResponse("local package not found");
     }
+
+    let parsedRequest;
+    try {
+      parsedRequest = await parseScratchRequest(req, bodySchema);
+    } catch (err) {
+      if (
+        isMaisterError(err) &&
+        err.code === "CONFIG" &&
+        err.details?.reason !== "payload_too_large" &&
+        err.details?.reason !== "json_body_too_large"
+      ) {
+        return badBody(err.message);
+      }
+      throw err;
+    }
+    const { body: data, uploadedFiles } = parsedRequest;
 
     await assertHoldsLock(id, data.sessionId);
 

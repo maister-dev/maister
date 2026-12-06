@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { reconnectDelayMs } from "@/lib/run-stream-controller";
 import { filesFingerprint } from "@/lib/attachments/clipboard-images";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 import {
   isDocumentHidden,
@@ -798,30 +799,12 @@ export function useSpaceDiscussion({
           invokeLibrarian,
         };
         const url = `/api/space-discussions/${encodeURIComponent(discussionId)}/messages`;
-        let res: Response;
-        if (stagedFiles.length > 0) {
-          const formData = new FormData();
-          formData.set("payload", JSON.stringify(payload));
-          for (const file of stagedFiles) {
-            formData.append("files", file);
-          }
-          res = await fetch(url, {
-            method: "POST",
-            headers: {
-              "idempotency-key": idempotencyKey,
-            },
-            body: formData,
-          });
-        } else {
-          res = await fetch(url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "idempotency-key": idempotencyKey,
-            },
-            body: JSON.stringify(payload),
-          });
-        }
+        const res = await fetch(
+          url,
+          buildMultipartOrJsonInit(payload, stagedFiles, {
+            "idempotency-key": idempotencyKey,
+          }),
+        );
 
         if (!res.ok) {
           const parsed = await readSpaceApiErrorKey(res);

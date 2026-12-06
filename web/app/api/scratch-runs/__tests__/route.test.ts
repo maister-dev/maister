@@ -551,6 +551,7 @@ function launchPayload(overrides: Record<string, unknown> = {}) {
 function launchRequest(overrides: Record<string, unknown> = {}): NextRequest {
   return new Request("http://x/api/scratch-runs", {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify(launchPayload(overrides)),
   }) as NextRequest;
 }
@@ -574,6 +575,7 @@ function multipartLaunchRequest(args: {
 function cancelableLaunchRequest(controller: AbortController): NextRequest {
   return new Request("http://x/api/scratch-runs", {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify(launchPayload()),
     signal: controller.signal,
   }) as NextRequest;

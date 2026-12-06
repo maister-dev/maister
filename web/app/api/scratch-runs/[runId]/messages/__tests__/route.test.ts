@@ -342,6 +342,7 @@ afterEach(async () => {
 function request(content = "Continue"): NextRequest {
   return new Request("http://x/api/scratch-runs/run/messages", {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ content, attachments: [] }),
   }) as NextRequest;
 }

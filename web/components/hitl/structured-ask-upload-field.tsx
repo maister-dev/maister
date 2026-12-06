@@ -327,17 +327,22 @@ export function StructuredAskUploadField({
     }
   }
 
+  const [isDragging, setIsDragging] = useState(false);
+
   function receive(
     event: ClipboardEvent<HTMLDivElement> | DragEvent<HTMLDivElement>,
     incoming: readonly File[] | FileList,
   ): void {
+    setIsDragging(false);
     const candidate = incoming[0];
     if (!candidate || disabled || busy) return;
     event.preventDefault();
     void (async () => {
       let prepared = candidate;
+      const shouldNormalize =
+        image || (!prepared.name.trim() && prepared.type.startsWith("image/"));
 
-      if (!prepared.name.trim() && prepared.type.startsWith("image/")) {
+      if (shouldNormalize) {
         const normalized = await normalizePastedImageFiles([prepared], [], {
           maxFiles: 1,
           maxFileBytes: 8 * 1024 * 1024,
@@ -345,7 +350,12 @@ export function StructuredAskUploadField({
           allowedMimeTypes: image ? ["image/png", "image/jpeg"] : null,
         });
 
-        prepared = normalized.accepted[0] ?? prepared;
+        if (normalized.accepted.length === 0) {
+          setError(true);
+
+          return;
+        }
+        prepared = normalized.accepted[0]!;
       }
       await start(prepared);
     })();
@@ -374,13 +384,22 @@ export function StructuredAskUploadField({
 
   return (
     <div
-      className="grid gap-2 rounded-lg border border-line bg-paper p-3"
+      className={`grid gap-2 rounded-lg border border-line bg-paper p-3${isDragging ? " ring-2 ring-inset ring-amber-line" : ""}`}
       tabIndex={disabled ? -1 : 0}
       role="group"
       aria-labelledby={`${inputId}-label`}
+      onDragLeave={(event) => {
+        const related = event.relatedTarget;
+        if (related instanceof Node && event.currentTarget.contains(related)) {
+          return;
+        }
+        setIsDragging(false);
+      }}
       onDragOver={(event) => {
-        if (!disabled && event.dataTransfer.types.includes("Files"))
+        if (!disabled && event.dataTransfer.types.includes("Files")) {
           event.preventDefault();
+          setIsDragging(true);
+        }
       }}
       onDrop={(event) => receive(event, event.dataTransfer.files)}
       onPaste={handlePaste}

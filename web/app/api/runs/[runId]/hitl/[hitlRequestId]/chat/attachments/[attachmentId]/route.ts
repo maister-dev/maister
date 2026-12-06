@@ -7,6 +7,7 @@ import pino from "pino";
 import { privateJson } from "@/lib/api/private-json";
 import {
   readDialogueAttachmentContent,
+  readDialogueAttachmentOwner,
   serveDialogueAttachmentResponse,
 } from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
@@ -82,11 +83,11 @@ export async function GET(
       runId,
     );
 
-    const record = await readDialogueAttachmentContent(db, attachmentId);
+    const ownerMeta = await readDialogueAttachmentOwner(db, attachmentId);
     if (
-      !record ||
-      record.owner.ownerKind !== "gate_chat_message" ||
-      !record.contentBytes
+      !ownerMeta ||
+      ownerMeta.owner.ownerKind !== "gate_chat_message" ||
+      !ownerMeta.hasContent
     ) {
       log.warn(
         { runId, hitlRequestId, attachmentId, reason: "attachment_missing" },
@@ -100,7 +101,7 @@ export async function GET(
       .from(gateChatMessages)
       .where(
         and(
-          eq(gateChatMessages.id, record.owner.gateChatMessageId),
+          eq(gateChatMessages.id, ownerMeta.owner.gateChatMessageId),
           eq(gateChatMessages.runId, runId),
           eq(gateChatMessages.hitlRequestId, hitlRequestId),
         ),
@@ -115,14 +116,25 @@ export async function GET(
       return privateJson({ message: "Not found" }, 404);
     }
 
+    const record = await readDialogueAttachmentContent(db, attachmentId);
+    if (!record || !record.contentBytes) {
+      return privateJson({ message: "Not found" }, 404);
+    }
+
     return serveDialogueAttachmentResponse(record, req);
   } catch (err) {
-    if (isMaisterError(err)) {
+    if (
+      isMaisterError(err) &&
+      (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
+    ) {
       log.warn(
         { runId, hitlRequestId, attachmentId, code: err.code, reason: "unauthorized" },
         "gate-chat attachment preview refused",
       );
       return privateJson({ message: "Not found" }, 404);
+    }
+    if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
+      return privateJson({ code: err.code, message: err.message }, 503);
     }
     log.error(
       {

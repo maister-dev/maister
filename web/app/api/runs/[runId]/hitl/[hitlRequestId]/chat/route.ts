@@ -63,12 +63,15 @@ function httpStatusForCode(code: string): number {
     case "CHECKPOINT":
     case "ACP_PROTOCOL":
       return 502;
+    case "EXECUTOR_UNAVAILABLE":
+      return 503;
     default:
       return 500;
   }
 }
 
 async function loadRunAndHitl(
+  // FIXME(any): dual drizzle-orm peer-dep variants.
   db: { select: any },
   runId: string,
   hitlRequestId: string,
@@ -92,6 +95,11 @@ function errorResponse(
 
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
+    const reason = err.details?.reason;
+    const status =
+      reason === "payload_too_large" || reason === "json_body_too_large"
+        ? 413
+        : httpStatusForCode(err.code);
     log.warn(
       { ...ctx, code: err.code, message: err.message },
       "[gate-chat] refused",
@@ -103,7 +111,7 @@ function errorResponse(
         message: err.message,
         ...(err.details ? { details: err.details } : {}),
       },
-      { status: httpStatusForCode(err.code) },
+      { status },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -244,7 +252,7 @@ export async function POST(
       );
     }
 
-    const { images } = await validateDialogueImages(files);
+    const { images } = await validateDialogueImages(files, req.signal);
 
     const result = await sendGateChatTurn({
       runId,

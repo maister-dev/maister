@@ -156,5 +156,48 @@ describe("IT-CLIP-06 Flow Studio AI Assistant multipart launch and follow-up upl
     );
 
     expect(evilRes.status).toBe(403);
+
+    // Invalid JSON body on follow-up maps to 422 CONFIG (matching launch route)
+    const badRes = await messagePost(
+      new Request(
+        "http://localhost:3000/api/studio/local-packages/pkg-1/assistant/run-studio-1/messages",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sessionId: "lock-1", content: "" }),
+        },
+      ) as NextRequest,
+      { params: Promise.resolve({ id: "pkg-1", runId: "run-studio-1" }) },
+    );
+    expect(badRes.status).toBe(422);
+
+    // Lost lock returns 409 CONFLICT
+    const { MaisterError } = await import("@/lib/errors");
+    assertLockMock.mockRejectedValueOnce(
+      new MaisterError("CONFLICT", "lock held by another session"),
+    );
+    const conflictForm = new FormData();
+    conflictForm.set(
+      "payload",
+      JSON.stringify({ sessionId: "stale-lock", content: "", intent: "auto" }),
+    );
+    conflictForm.append(
+      "files",
+      new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+        type: "image/png",
+      }),
+    );
+    const conflictRes = await messagePost(
+      new Request(
+        "http://localhost:3000/api/studio/local-packages/pkg-1/assistant/run-studio-1/messages",
+        {
+          method: "POST",
+          headers: { origin: "http://localhost:3000" },
+          body: conflictForm,
+        },
+      ) as NextRequest,
+      { params: Promise.resolve({ id: "pkg-1", runId: "run-studio-1" }) },
+    );
+    expect(conflictRes.status).toBe(409);
   });
 });

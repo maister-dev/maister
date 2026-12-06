@@ -60,6 +60,9 @@ export function useImagePaste(
   const previewsRef = useRef<Map<File, string>>(previews);
   const limitsRef = useRef(limits);
   const disabledRef = useRef(disabled);
+  const mountedRef = useRef(true);
+  const generationRef = useRef(0);
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
     filesRef.current = files;
@@ -77,15 +80,18 @@ export function useImagePaste(
     disabledRef.current = disabled;
   }, [disabled]);
 
-  // Revoke any remaining blob URLs on unmount.
-  useEffect(
-    () => () => {
+  // Track mount lifecycle and revoke any remaining blob URLs on unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
       for (const url of previewsRef.current.values()) {
         URL.revokeObjectURL(url);
       }
-    },
-    [],
-  );
+      previewsRef.current = new Map();
+    };
+  }, []);
 
   const syncPreviews = useCallback((nextFiles: readonly File[]): void => {
     const keep = new Set(nextFiles);
@@ -110,57 +116,74 @@ export function useImagePaste(
   }, []);
 
   const addFiles = useCallback(
-    async (
+    (
       incoming: readonly File[] | FileList,
       source: PasteSource,
     ): Promise<File[]> => {
-      if (disabledRef.current) return [];
+      if (disabledRef.current || !mountedRef.current) {
+        return Promise.resolve([]);
+      }
       const incomingList = Array.isArray(incoming)
         ? incoming
         : Array.from(incoming);
 
-      if (incomingList.length === 0) return [];
+      if (incomingList.length === 0) return Promise.resolve([]);
 
-      const current = filesRef.current;
-      const existingBytes = current.reduce((sum, file) => sum + file.size, 0);
-      const { accepted, rejected } = await normalizePastedImageFiles(
-        incomingList,
-        current.map((file) => file.name),
-        {
-          ...limitsRef.current,
-          existingCount: current.length,
-          existingTotalBytes: existingBytes,
-        },
-      );
+      const run = async (): Promise<File[]> => {
+        if (disabledRef.current || !mountedRef.current) return [];
+        const generation = generationRef.current;
+        const current = filesRef.current;
+        const existingBytes = current.reduce((sum, file) => sum + file.size, 0);
+        const { accepted, rejected } = await normalizePastedImageFiles(
+          incomingList,
+          current.map((file) => file.name),
+          {
+            ...limitsRef.current,
+            existingCount: current.length,
+            existingTotalBytes: existingBytes,
+          },
+        );
 
-      if (rejected.length > 0) {
-        const firstReason = rejected[0]?.reason ?? null;
+        // Discard results if unmounted or cleared/mutated while normalizing.
+        if (!mountedRef.current || generationRef.current !== generation) {
+          return [];
+        }
 
-        setErrorReason(firstReason);
-        logPasteDebug("useImagePaste", "warn", "file rejected on attach", {
-          source,
-          reason: firstReason,
-          rejectedCount: rejected.length,
-        });
-      } else if (accepted.length > 0) {
-        setErrorReason(null);
-      }
+        if (rejected.length > 0) {
+          const firstReason = rejected[0]?.reason ?? null;
 
-      if (accepted.length > 0) {
-        const nextFiles = [...filesRef.current, ...accepted];
+          setErrorReason(firstReason);
+          logPasteDebug("useImagePaste", "warn", "file rejected on attach", {
+            source,
+            reason: firstReason,
+            rejectedCount: rejected.length,
+          });
+        } else if (accepted.length > 0) {
+          setErrorReason(null);
+        }
 
-        filesRef.current = nextFiles;
-        setFiles(nextFiles);
-        syncPreviews(nextFiles);
-        logPasteDebug("useImagePaste", "debug", "files staged", {
-          source,
-          added: accepted.length,
-          totalCount: nextFiles.length,
-          totalBytes: nextFiles.reduce((sum, file) => sum + file.size, 0),
-        });
-      }
+        if (accepted.length > 0) {
+          const nextFiles = [...filesRef.current, ...accepted];
 
-      return accepted;
+          filesRef.current = nextFiles;
+          setFiles(nextFiles);
+          syncPreviews(nextFiles);
+          logPasteDebug("useImagePaste", "debug", "files staged", {
+            source,
+            added: accepted.length,
+            totalCount: nextFiles.length,
+            totalBytes: nextFiles.reduce((sum, file) => sum + file.size, 0),
+          });
+        }
+
+        return accepted;
+      };
+
+      const nextPromise = queueRef.current.then(run, run);
+
+      queueRef.current = nextPromise.catch(() => undefined);
+
+      return nextPromise;
     },
     [syncPreviews],
   );
@@ -170,6 +193,7 @@ export function useImagePaste(
       const current = filesRef.current;
 
       if (index < 0 || index >= current.length) return;
+      generationRef.current += 1;
       const nextFiles = current.filter((_, itemIndex) => itemIndex !== index);
 
       filesRef.current = nextFiles;
@@ -185,6 +209,7 @@ export function useImagePaste(
   );
 
   const clearFiles = useCallback((): File[] => {
+    generationRef.current += 1;
     const previous = filesRef.current;
 
     filesRef.current = [];
@@ -198,6 +223,7 @@ export function useImagePaste(
   const restoreFiles = useCallback(
     (previous: readonly File[]): void => {
       if (filesRef.current.length > 0 || previous.length === 0) return;
+      generationRef.current += 1;
       const nextFiles = [...previous];
 
       filesRef.current = nextFiles;
@@ -233,7 +259,12 @@ export function useImagePaste(
     }
   }, []);
 
-  const handleDragLeave = useCallback((): void => {
+  const handleDragLeave = useCallback((event: DragEvent<HTMLElement>): void => {
+    const related = event.relatedTarget;
+
+    if (related instanceof Node && event.currentTarget.contains(related)) {
+      return;
+    }
     setIsDragging(false);
   }, []);
 

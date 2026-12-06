@@ -29,6 +29,8 @@ const SCRATCH_VISIBILITY_ERROR_CODES: Readonly<
   linked_task_requires_project_visibility: "PRECONDITION",
   private_scratch_managed_branch: "PRECONDITION",
   project_git_source_unavailable: "PRECONDITION",
+  invalid_media: "PRECONDITION",
+  workspace_protocol_unsupported: "PRECONDITION",
 };
 
 type Translate = (

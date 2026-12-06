@@ -719,6 +719,7 @@ export function CapabilityComposer({
           );
 
           if (prevented) event.preventDefault();
+          event.stopPropagation();
           logPasteDebug("CapabilityComposer.paste", "debug", "pasted images", {
             fileCount: files.length,
             preventedDefault: prevented,
@@ -744,6 +745,7 @@ export function CapabilityComposer({
 
           if (!dropped || dropped.length === 0) return false;
           event.preventDefault();
+          event.stopPropagation();
           const list = Array.from(dropped);
 
           logPasteDebug("CapabilityComposer.drop", "debug", "dropped files", {

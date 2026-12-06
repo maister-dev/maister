@@ -21,8 +21,9 @@ import { PastedImageStrip } from "@/components/attachments/pasted-image-strip";
 import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { McpSelect } from "@/components/mcp/mcp-select";
 import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiError } from "@/lib/api-error";
 import { SCRATCH_FILE_LIMITS } from "@/lib/attachments/clipboard-images";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { readLaunchStream } from "@/lib/runs/launch-progress";
 import { errorText } from "@/lib/scratch-runs/dialog";
 import {
@@ -587,21 +588,7 @@ export function ScratchLauncher({
       const launchPayload = projectConversation
         ? { ...input, launchKey: launchIntent.current?.key }
         : input;
-      const requestInit: RequestInit =
-        files.length > 0
-          ? (() => {
-              const formData = new FormData();
-
-              formData.set("payload", JSON.stringify(launchPayload));
-              for (const file of files) formData.append("files", file);
-
-              return { method: "POST", body: formData };
-            })()
-          : {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(launchPayload),
-            };
+      const requestInit = buildMultipartOrJsonInit(launchPayload, files);
       const controller = new AbortController();
 
       launchAbortRef.current = controller;
@@ -651,7 +638,7 @@ export function ScratchLauncher({
       );
 
       if (streamed.error) {
-        setError(t(errorText(streamed.error)));
+        setError(apiErrorText(streamed.error, tApiErrors));
 
         return;
       }
@@ -796,7 +783,9 @@ export function ScratchLauncher({
                 disabled={pending}
                 errorReason={filePaste.errorReason}
                 files={files}
+                limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
                 previews={filePaste.previews}
+                onDismissError={filePaste.clearError}
                 onRemove={removeFile}
               />
 
@@ -889,6 +878,7 @@ export function ScratchLauncher({
             ariaLabel={t("prompt")}
             catalog={capabilityCatalog}
             className="min-h-[180px] flex-1 text-[16px] leading-[1.45] text-ink"
+            disabled={pending}
             labels={{
               placeholder: t("promptPlaceholder"),
               unsupportedBadge: t("composerUnsupported"),

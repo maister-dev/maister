@@ -6,7 +6,8 @@ import { objectDigest } from "../../../../../../../../runtime/object-integrity";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
-import { requireActiveSession } from "@/lib/authz";
+import { sniffRasterMediaType } from "@/lib/attachments/dialogue-attachments";
+import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs, scratchAttachments } from "@/lib/db/schema";
@@ -29,14 +30,6 @@ type Context = { params: Promise<{ runId: string; attachmentId: string }> };
 
 const unavailable = () =>
   privateJson({ message: "Attachment unavailable" }, 404);
-
-function previewRasterType(
-  mimeType: string | null | undefined,
-): "image/png" | "image/jpeg" | null {
-  if (mimeType === "image/png" || mimeType === "image/jpeg") return mimeType;
-
-  return null;
-}
 
 export async function GET(request: Request, { params }: Context) {
   let runId = "";
@@ -90,6 +83,7 @@ export async function GET(request: Request, { params }: Context) {
           runId,
         );
       } else if (run.localPackageId) {
+        if (!hasActiveGlobalRole(user, "member")) return null;
         await assertLocalPackageAssistantActor(
           run,
           user.id,
@@ -129,23 +123,6 @@ export async function GET(request: Request, { params }: Context) {
       return unavailable();
     }
 
-    const rasterMediaType = previewRasterType(attachment.mimeType);
-
-    if (view === "preview" && !rasterMediaType) {
-      log.warn(
-        { runId, attachmentId, reason: "unsupported_preview_type" },
-        "scratch attachment is not a previewable passive image",
-      );
-
-      return privateJson(
-        {
-          code: "PRECONDITION",
-          message: "Attachment cannot be previewed inline; use view=original",
-        },
-        415,
-      );
-    }
-
     const { object, content } = await readRuntimeObjectContent({
       db,
       runId,
@@ -180,9 +157,11 @@ export async function GET(request: Request, { params }: Context) {
       );
 
       if (attachment.sha256) {
-        headers.set("Content-Digest", objectDigest(attachment.sha256));
+        headers.set("Repr-Digest", objectDigest(attachment.sha256));
       }
       headers.set("Content-Length", String(content.bytes.byteLength));
+      headers.set("Vary", "Cookie, Authorization");
+      headers.set("Referrer-Policy", "no-referrer");
       log.info(
         {
           runId,
@@ -196,9 +175,27 @@ export async function GET(request: Request, { params }: Context) {
       return new Response(new Uint8Array(content.bytes), { headers });
     }
 
+    const rawBytes = Buffer.from(content.bytes);
+    const rasterMediaType = sniffRasterMediaType(rawBytes);
+
+    if (!rasterMediaType) {
+      log.warn(
+        { runId, attachmentId, reason: "unsupported_preview_type" },
+        "scratch attachment is not a previewable passive image",
+      );
+
+      return privateJson(
+        {
+          code: "PRECONDITION",
+          message: "Attachment cannot be previewed inline; use view=original",
+        },
+        415,
+      );
+    }
+
     const representation = await validatePassiveMediaQueued(
-      Buffer.from(content.bytes),
-      rasterMediaType!,
+      rawBytes,
+      rasterMediaType,
       request.signal,
     );
 

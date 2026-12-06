@@ -50,6 +50,11 @@ export function errorResponse(
   slug: string,
 ): NextResponse {
   if (isMaisterError(err)) {
+    const reason = err.details?.reason;
+    const status =
+      reason === "payload_too_large" || reason === "json_body_too_large"
+        ? 413
+        : httpStatusForCode(err.code);
     // `details` (ADR-093, additive) is forwarded only when the thrower set it —
     // e.g. the commit gate's `{ invalidArtifacts: [{ path, message }] }`. It is
     // client-facing context, NEVER a server-only handle (throwers redact).
@@ -57,7 +62,7 @@ export function errorResponse(
       err.details
         ? { code: err.code, message: err.message, details: err.details }
         : { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      { status },
     );
   }
   const message = err instanceof Error ? err.message : String(err);

@@ -2,6 +2,8 @@
 
 import type { ReactElement } from "react";
 
+import clsx from "clsx";
+import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -20,6 +22,8 @@ import {
   type TranscriptMessage,
 } from "@/components/scratch/scratch-transcript";
 import { useImagePaste } from "@/components/attachments/use-image-paste";
+import { readApiError } from "@/lib/api-error";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 
 // M30 (ADR-078): answer-only gate-chat at a human/form HITL pause. Chat never
 // resolves the gate; an unavailable state renders an explanatory empty state
@@ -141,6 +145,7 @@ export function GateChatPanel(props: {
   canAct: boolean;
   labels: GateChatLabels;
 }): ReactElement {
+  const tApiErrors = useTranslations("apiErrors");
   const [state, setState] = useState<ChatState>({
     availability: null,
     idleResumeCost: false,
@@ -196,39 +201,15 @@ export function GateChatPanel(props: {
     setError(null);
     paste.clearError();
     try {
-      let res: Response;
-
-      if (stagedFiles.length > 0) {
-        const form = new FormData();
-
-        form.set("payload", JSON.stringify({ message }));
-        for (const file of stagedFiles) {
-          form.append("files", file);
-        }
-        res = await fetch(
-          `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
-          {
-            method: "POST",
-            body: form,
-          },
-        );
-      } else {
-        res = await fetch(
-          `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message }),
-          },
-        );
-      }
+      const res = await fetch(
+        `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
+        buildMultipartOrJsonInit({ message }, stagedFiles),
+      );
 
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          message?: string;
-        } | null;
+        setError(await readApiError(res, tApiErrors));
 
-        throw new Error(body?.message ?? `HTTP ${res.status}`);
+        return;
       }
       const body = (await res.json()) as {
         userMessage: ChatMessage;
@@ -244,8 +225,8 @@ export function GateChatPanel(props: {
       }));
       setDraft("");
       paste.clearFiles();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError(tApiErrors("requestFailed"));
     } finally {
       setBusy(false);
     }
@@ -299,7 +280,10 @@ export function GateChatPanel(props: {
       ) : null}
       {props.canAct ? (
         <div
-          className="space-y-2"
+          className={clsx(
+            "space-y-2",
+            paste.isDragging && "rounded-lg ring-2 ring-inset ring-amber-line",
+          )}
           onDragLeave={paste.handleDragLeave}
           onDragOver={paste.handleDragOver}
           onDrop={paste.handleDrop}
@@ -310,6 +294,7 @@ export function GateChatPanel(props: {
             errorReason={paste.errorReason}
             files={paste.files}
             previews={paste.previews}
+            onDismissError={paste.clearError}
             onRemove={paste.removeFile}
           />
           <div className="flex gap-2">

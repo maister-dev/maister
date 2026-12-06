@@ -805,7 +805,7 @@ export function TranscriptView({
       return <LegacyRow key={message.id} labels={labels} text={parsed.text} />;
     }
 
-    const hasText = parsed.kind === "text";
+    const hasText = parsed.kind === "text" && parsed.text.trim().length > 0;
 
     if (!hasText && !attachments) return null;
 

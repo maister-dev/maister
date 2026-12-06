@@ -345,7 +345,7 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
     );
   });
 
-  await test.step("SpaceNewLibrarianPanel stages pasted PNG on space overview", async () => {
+  await test.step("SpaceNewLibrarianPanel pastes PNG and submits a new Space discussion with thumbnail", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/product/spaces/${spaceId}`);
     await page.getByTestId("librarian-trigger").click();
@@ -359,7 +359,28 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
     await composer.click();
     await dispatchPastePng(composer, bluePngBase64, "space-start.png");
     await expect(panel.getByTestId("pasted-image-item")).toHaveCount(1);
-    await expect(panel.getByTestId("librarian-send")).toBeEnabled();
+    const sendBtn = panel.getByTestId("librarian-send");
+
+    await expect(sendBtn).toBeEnabled();
+    const createPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/space-discussions" &&
+        res.request().method() === "POST",
+    );
+
+    await sendBtn.click();
+    const createRes = await createPromise;
+
+    expect(createRes.status()).toBe(201);
+    await page.waitForURL(/\/product\/discussions\/[0-9a-f-]+$/u, {
+      timeout: 20_000,
+    });
+    const createdThumb = page
+      .getByTestId("discussion-view")
+      .getByTestId("message-image-thumb")
+      .first();
+
+    await assertThumbnailLoaded(createdThumb);
     await page.getByTestId("librarian-close").click();
   });
 

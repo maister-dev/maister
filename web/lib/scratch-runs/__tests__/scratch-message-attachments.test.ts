@@ -95,5 +95,43 @@ describe("IT-CLIP-04 & IT-EDGE-CLIP-01 Scratch multipart message parsing, CSRF g
       code: "UNAUTHORIZED",
       details: { reason: "launch_interactive_origin_required" },
     });
+
+    // Rejects cross-site text/plain CSRF bypass outright
+    const textPlainCsrf = new Request(
+      "http://localhost:3000/api/scratch-runs/run/messages",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "text/plain;charset=UTF-8",
+          origin: "https://evil.example",
+        },
+        body: JSON.stringify({ content: "csrf", attachments: [] }),
+      },
+    ) as NextRequest;
+
+    await expect(
+      parseScratchRequest(textPlainCsrf, scratchMessageInputSchema),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    // Fails fast with 413 payload_too_large before buffering oversized multipart bodies
+    const oversizedMultipart = new Request(
+      "http://localhost:3000/api/scratch-runs/run/messages",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "multipart/form-data; boundary=----x",
+          "content-length": String(150 * 1024 * 1024),
+          origin: "http://localhost:3000",
+        },
+        body: "small",
+      },
+    ) as NextRequest;
+
+    await expect(
+      parseScratchRequest(oversizedMultipart, scratchMessageInputSchema),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "payload_too_large" },
+    });
   });
 });

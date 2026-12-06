@@ -5,6 +5,7 @@ import type { PasteRejectionReason } from "@/lib/attachments/clipboard-images";
 
 import {
   DocumentIcon,
+  PaperClipIcon,
   PhotoIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
@@ -13,6 +14,9 @@ import { useTranslations } from "next-intl";
 import { useRef } from "react";
 
 import { formatAttachmentBytes } from "@/lib/attachments/clipboard-images";
+
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber focus-visible:ring-offset-1 focus-visible:ring-offset-paper";
 
 const ERROR_KEY_BY_REASON: Record<PasteRejectionReason, string> = {
   unsupported_type: "unsupportedType",
@@ -27,6 +31,7 @@ export type ImageAttachButtonProps = Readonly<{
   disabled?: boolean;
   accept?: string;
   multiple?: boolean;
+  variant?: "image" | "file";
   className?: string;
   testId?: string;
 }>;
@@ -36,11 +41,16 @@ export function ImageAttachButton({
   disabled = false,
   accept = "image/png,image/jpeg,image/webp",
   multiple = true,
+  variant = "image",
   className,
   testId = "attach-image-button",
 }: ImageAttachButtonProps): ReactElement {
   const t = useTranslations("attachments");
   const inputRef = useRef<HTMLInputElement>(null);
+  const label = variant === "file" ? t("attachFile") : t("attachImage");
+  const tooltip =
+    variant === "file" ? t("attachFileTooltip") : t("attachImageTooltip");
+  const Icon = variant === "file" ? PaperClipIcon : PhotoIcon;
 
   return (
     <>
@@ -63,28 +73,37 @@ export function ImageAttachButton({
         }}
       />
       <button
-        aria-label={t("attachImage")}
+        aria-label={label}
         className={clsx(
           "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-paper text-ink-2 transition hover:border-amber-line hover:text-ink disabled:cursor-not-allowed disabled:opacity-45",
+          FOCUS_RING,
           className,
         )}
         data-testid={testId}
         disabled={disabled}
-        title={t("attachImageTooltip")}
+        title={tooltip}
         type="button"
         onClick={() => inputRef.current?.click()}
       >
-        <PhotoIcon aria-hidden="true" className="h-4 w-4" />
+        <Icon aria-hidden="true" className="h-4 w-4" />
       </button>
     </>
   );
 }
+
+export type PastedImageStripLimits = Readonly<{
+  maxFiles?: number;
+  maxFileMiB?: number;
+  maxTotalMiB?: number;
+}>;
 
 export type PastedImageStripProps = Readonly<{
   files: readonly File[];
   previews: ReadonlyMap<File, string>;
   errorReason: PasteRejectionReason | null;
   onRemove: (index: number) => void;
+  onDismissError?: () => void;
+  limits?: PastedImageStripLimits;
   disabled?: boolean;
   className?: string;
 }>;
@@ -94,26 +113,46 @@ export function PastedImageStrip({
   previews,
   errorReason,
   onRemove,
+  onDismissError,
+  limits,
   disabled = false,
   className,
 }: PastedImageStripProps): ReactElement | null {
   const t = useTranslations("attachments");
   const listRef = useRef<HTMLDivElement>(null);
+  const maxFiles = limits?.maxFiles ?? 6;
+  const maxFileMiB = limits?.maxFileMiB ?? 8;
+  const maxTotalMiB = limits?.maxTotalMiB ?? 24;
+  const byteUnits = {
+    b: t("unitBytes"),
+    kb: t("unitKilobytes"),
+    mb: t("unitMegabytes"),
+  };
 
   if (files.length === 0 && !errorReason) return null;
 
   function handleRemoveClick(index: number): void {
+    const form = listRef.current?.closest("form");
     onRemove(index);
-    // Keep keyboard focus within the strip on the adjacent remove control.
+    // Keep keyboard focus within the strip on the adjacent remove control, or
+    // return focus to the nearest composer control when the last item is removed.
     queueMicrotask(() => {
       const remaining = listRef.current?.querySelectorAll<HTMLButtonElement>(
         '[data-testid="pasted-image-remove"]',
       );
 
-      if (!remaining || remaining.length === 0) return;
-      const target = remaining[Math.min(index, remaining.length - 1)];
+      if (remaining && remaining.length > 0) {
+        const target = remaining[Math.min(index, remaining.length - 1)];
 
-      target?.focus();
+        target?.focus();
+
+        return;
+      }
+      const fallback = form?.querySelector<HTMLElement>(
+        'textarea:not([disabled]), [contenteditable="true"]',
+      );
+
+      fallback?.focus();
     });
   }
 
@@ -136,7 +175,7 @@ export function PastedImageStrip({
               >
                 {previewUrl ? (
                   <img
-                    alt={file.name}
+                    alt=""
                     className="h-10 w-10 shrink-0 rounded object-cover"
                     src={previewUrl}
                   />
@@ -153,12 +192,15 @@ export function PastedImageStrip({
                     {file.name}
                   </div>
                   <div className="font-mono text-[10.5px] text-mute">
-                    {formatAttachmentBytes(file.size)}
+                    {formatAttachmentBytes(file.size, byteUnits)}
                   </div>
                 </div>
                 <button
                   aria-label={t("removeAttachment", { name: file.name })}
-                  className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded text-mute transition hover:bg-ivory hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                  className={clsx(
+                    "absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded text-mute transition hover:bg-ivory hover:text-ink disabled:cursor-not-allowed disabled:opacity-45",
+                    FOCUS_RING,
+                  )}
                   data-testid="pasted-image-remove"
                   disabled={disabled}
                   type="button"
@@ -172,13 +214,33 @@ export function PastedImageStrip({
         </div>
       ) : null}
       {errorReason ? (
-        <p
-          className="text-xs text-danger"
+        <div
+          className="flex items-center justify-between gap-2 text-xs text-danger"
           data-testid="pasted-image-error"
           role="alert"
         >
-          {t(ERROR_KEY_BY_REASON[errorReason])}
-        </p>
+          <span>
+            {t(ERROR_KEY_BY_REASON[errorReason], {
+              maxFiles,
+              maxFileMiB,
+              maxTotalMiB,
+            })}
+          </span>
+          {onDismissError ? (
+            <button
+              aria-label={t("dismissError")}
+              className={clsx(
+                "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-danger/80 transition hover:bg-danger-soft hover:text-danger",
+                FOCUS_RING,
+              )}
+              data-testid="pasted-image-error-dismiss"
+              type="button"
+              onClick={onDismissError}
+            >
+              <XMarkIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

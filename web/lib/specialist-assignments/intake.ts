@@ -235,9 +235,14 @@ export async function intakeSpecialistAssignmentInTransaction(
   );
   if (
     attachmentOptions?.attachments &&
-    attachmentOptions.attachments.length > 0 &&
-    typeof principal === "string"
+    attachmentOptions.attachments.length > 0
   ) {
+    if (typeof principal !== "string") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Image attachments require an interactive user principal",
+      );
+    }
     await insertDialogueAttachments(tx as unknown as ExecutionDb, {
       owner: {
         ownerKind: "specialist_input",

@@ -944,9 +944,6 @@ export async function startLibrarianTurn(
       prepared.assignmentId,
     );
 
-    // Set BEFORE the call: a prompt call that fails may still have reached
-    // the host, and cancelling an idle session is harmless.
-    promptIssued = { sessionId: hostSessionId };
     const mediaRecipient = {
       client: bound, turnId,
       authorize: (tx: Db) => privateQuestionFilesForTurn(
@@ -954,17 +951,18 @@ export async function startLibrarianTurn(
       ),
     };
     const resources = await prepareConversationQuestionMedia(db, mediaRecipient);
-    const messageMedia = prepared.messageId
-      ? await materializeDialogueAttachmentsToHost(db, {
-          client: bound,
-          owner: {
-            ownerKind: "librarian_message",
-            librarianMessageId: prepared.messageId,
-          },
-          scopeKey: `librarian:${turnId}:${prepared.assignmentId}`,
-          existingBlockCount: 1 + resources.length,
-        })
-      : { contentBlocks: [], objectIds: [] };
+    const messageMedia =
+      prepared.variant !== "summary" && prepared.messageId
+        ? await materializeDialogueAttachmentsToHost(db, {
+            client: bound,
+            owner: {
+              ownerKind: "librarian_message",
+              librarianMessageId: prepared.messageId,
+            },
+            scopeKey: `librarian:${turnId}:${prepared.assignmentId}`,
+            existingBlockCount: 1 + resources.length,
+          })
+        : { contentBlocks: [], objectIds: [] };
     if (messageMedia.contentBlocks.length > 0) {
       log.info(
         {
@@ -978,6 +976,9 @@ export async function startLibrarianTurn(
       );
     }
     const allMediaBlocks = [...resources, ...messageMedia.contentBlocks];
+    // Set right BEFORE bound.prompt: attachment upload failures must not trip
+    // prompt-cancellation cleanup or skip deferPrivateAnswerStart recovery.
+    promptIssued = { sessionId: hostSessionId };
     const handle = await bound.prompt(
       hostSessionId,
       {

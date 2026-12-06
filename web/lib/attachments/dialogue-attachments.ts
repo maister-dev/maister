@@ -22,18 +22,26 @@ import { dialogueAttachments } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
-  validatePassiveMedia,
+  validatePassiveMediaQueued,
 } from "@/lib/execution-host/media-representation";
 import {
   deterministicRuntimeObjectId,
   publishRuntimeObject,
 } from "@/lib/execution-host/runtime-objects";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  parseMediaType,
+  readBoundedFormData,
+} from "@/lib/http/bounded-multipart";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 export const DIALOGUE_MAX_FILES = 6;
 export const DIALOGUE_MAX_FILE_BYTES = 8 * 1024 * 1024;
 export const DIALOGUE_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+export const DIALOGUE_MAX_JSON_BYTES = 262_144;
+export const DIALOGUE_MAX_MULTIPART_BYTES =
+  DIALOGUE_MAX_TOTAL_BYTES + 512 * 1024;
 export const ACP_CONTENT_BLOCK_LIMIT = 64;
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -99,11 +107,15 @@ export type DialogueAttachmentMetadata = Readonly<{
   hasContent: boolean;
 }>;
 
-export type DialogueAttachmentContentRecord = DialogueAttachmentMetadata &
+export type DialogueAttachmentOwnerRecord = DialogueAttachmentMetadata &
   Readonly<{
     owner: DialogueAttachmentOwner;
-    contentBytes: Buffer | null;
     createdByUserId: string;
+  }>;
+
+export type DialogueAttachmentContentRecord = DialogueAttachmentOwnerRecord &
+  Readonly<{
+    contentBytes: Buffer | null;
   }>;
 
 export type DialogueAttachmentSummary = Readonly<{
@@ -123,7 +135,9 @@ function invalidMediaError(message: string): MaisterError {
   });
 }
 
-function sniffRasterMediaType(bytes: Buffer): DialogueVerifiedMediaType | null {
+export function sniffRasterMediaType(
+  bytes: Buffer,
+): DialogueVerifiedMediaType | null {
   if (bytes.length >= PNG_SIGNATURE.length && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
     return "image/png";
   }
@@ -198,19 +212,29 @@ export async function parseDialogueMultipartRequest<T>(
   req: Request,
   parsePayload: (raw: unknown) => T,
 ): Promise<{ payload: T; files: File[]; isMultipart: boolean }> {
-  const contentType = req.headers.get("content-type") ?? "";
-  const isMultipart = contentType.toLowerCase().includes("multipart/form-data");
+  const mediaType = parseMediaType(req.headers.get("content-type"));
 
-  if (!isMultipart) {
-    let raw: unknown;
-    try {
-      raw = await req.json();
-    } catch {
-      throw new MaisterError("CONFIG", "Invalid JSON body");
-    }
+  if (mediaType === "application/json") {
+    const raw = await readBoundedJson(req, DIALOGUE_MAX_JSON_BYTES, {
+      contentType: "This request requires application/json or multipart/form-data",
+      missing: "Invalid JSON body",
+      tooLarge: "JSON request body exceeds its byte limit",
+      tooLargeReason: "json_body_too_large",
+      invalid: "Invalid JSON body",
+    });
     const payload = parsePayload(raw);
-    log.debug({ contentType: "application/json", fileCount: 0, totalBytes: 0 }, "parsed dialogue request");
+    log.debug(
+      { contentType: "application/json", fileCount: 0, totalBytes: 0 },
+      "parsed dialogue request",
+    );
     return { payload, files: [], isMultipart: false };
+  }
+
+  if (mediaType !== "multipart/form-data") {
+    throw new MaisterError(
+      "CONFIG",
+      "Unsupported Content-Type: expected application/json or multipart/form-data",
+    );
   }
 
   try {
@@ -220,12 +244,11 @@ export async function parseDialogueMultipartRequest<T>(
     throw err;
   }
 
-  let formData: FormData;
-  try {
-    formData = await req.formData();
-  } catch {
-    throw new MaisterError("CONFIG", "Invalid multipart/form-data body");
-  }
+  const formData = await readBoundedFormData(req, DIALOGUE_MAX_MULTIPART_BYTES, {
+    tooLargeReason: "payload_too_large",
+    tooLargeMessage: "Multipart request body exceeds the 24 MiB attachment limit",
+    invalidMessage: "Invalid multipart/form-data body",
+  });
 
   const rawPayloadField = formData.get("payload");
   let rawPayload: unknown = {};
@@ -254,39 +277,33 @@ export async function parseDialogueMultipartRequest<T>(
 
   if (files.length > DIALOGUE_MAX_FILES) {
     log.warn(
-      { reason: "too_many_files", fileCount: files.length, totalBytes },
+      { reason: "invalid_media", fileCount: files.length, totalBytes },
       "rejected multipart dialogue request exceeding file count",
     );
-    throw new MaisterError(
-      "CONFIG",
+    throw invalidMediaError(
       `Too many attachments: maximum ${DIALOGUE_MAX_FILES} images per message`,
-      { details: { reason: "too_many_files", maxFiles: DIALOGUE_MAX_FILES } },
     );
   }
 
   for (const file of files) {
     if (file.size > DIALOGUE_MAX_FILE_BYTES) {
       log.warn(
-        { reason: "file_too_large", byteSize: file.size, fileCount: files.length },
+        { reason: "invalid_media", byteSize: file.size, fileCount: files.length },
         "rejected multipart dialogue request exceeding per-file byte limit",
       );
-      throw new MaisterError(
-        "CONFIG",
+      throw invalidMediaError(
         `Attachment exceeds maximum size of ${DIALOGUE_MAX_FILE_BYTES} bytes`,
-        { details: { reason: "file_too_large", maxFileBytes: DIALOGUE_MAX_FILE_BYTES } },
       );
     }
   }
 
   if (totalBytes > DIALOGUE_MAX_TOTAL_BYTES) {
     log.warn(
-      { reason: "total_too_large", fileCount: files.length, totalBytes },
+      { reason: "invalid_media", fileCount: files.length, totalBytes },
       "rejected multipart dialogue request exceeding total byte limit",
     );
-    throw new MaisterError(
-      "CONFIG",
+    throw invalidMediaError(
       `Total attachments size exceeds ${DIALOGUE_MAX_TOTAL_BYTES} bytes`,
-      { details: { reason: "total_too_large", maxTotalBytes: DIALOGUE_MAX_TOTAL_BYTES } },
     );
   }
 
@@ -318,6 +335,7 @@ export function computeDialogueAttachmentDigest(
 
 export async function validateDialogueImages(
   files: readonly File[],
+  signal?: AbortSignal,
 ): Promise<{ images: ValidatedDialogueImage[]; attachmentDigest: string | null }> {
   if (files.length === 0) {
     return { images: [], attachmentDigest: null };
@@ -355,7 +373,7 @@ export async function validateDialogueImages(
 
     let decoded;
     try {
-      decoded = await validatePassiveMedia(rawBytes, detectedType);
+      decoded = await validatePassiveMediaQueued(rawBytes, detectedType, signal);
     } catch (error) {
       if (isMaisterError(error) && error.details?.reason === "invalid_media") {
         log.warn(
@@ -716,6 +734,56 @@ export function toDialogueAttachmentSummaries(
     });
 }
 
+/**
+ * Reads only owner and metadata columns (without TOASTed `content_bytes`) so
+ * preview routes can verify authorization before loading up to 8 MiB of bytes.
+ */
+export async function readDialogueAttachmentOwner(
+  db: Db,
+  attachmentId: string,
+): Promise<DialogueAttachmentOwnerRecord | null> {
+  const [row] = await db
+    .select({
+      id: dialogueAttachments.id,
+      ownerKind: dialogueAttachments.ownerKind,
+      librarianMessageId: dialogueAttachments.librarianMessageId,
+      spaceDiscussionId: dialogueAttachments.spaceDiscussionId,
+      spaceMessageId: dialogueAttachments.spaceMessageId,
+      specialistAssignmentId: dialogueAttachments.specialistAssignmentId,
+      specialistInputRevision: dialogueAttachments.specialistInputRevision,
+      gateChatMessageId: dialogueAttachments.gateChatMessageId,
+      ordinal: dialogueAttachments.ordinal,
+      fileName: dialogueAttachments.fileName,
+      verifiedMediaType: dialogueAttachments.verifiedMediaType,
+      byteSize: dialogueAttachments.byteSize,
+      sha256: dialogueAttachments.sha256,
+      width: dialogueAttachments.width,
+      height: dialogueAttachments.height,
+      hasContent: sql<boolean>`${dialogueAttachments.contentBytes} IS NOT NULL`,
+      createdByUserId: dialogueAttachments.createdByUserId,
+    })
+    .from(dialogueAttachments)
+    .where(eq(dialogueAttachments.id, attachmentId))
+    .limit(1);
+
+  if (!row) return null;
+
+  return {
+    id: row.id,
+    ownerKind: row.ownerKind,
+    owner: rowToOwner(row),
+    ordinal: row.ordinal,
+    fileName: row.fileName,
+    verifiedMediaType: row.verifiedMediaType as DialogueVerifiedMediaType,
+    byteSize: row.byteSize,
+    sha256: row.sha256,
+    width: row.width,
+    height: row.height,
+    hasContent: Boolean(row.hasContent),
+    createdByUserId: row.createdByUserId,
+  };
+}
+
 export async function readDialogueAttachmentContent(
   db: Db,
   attachmentId: string,
@@ -923,6 +991,8 @@ export function serveDialogueAttachmentResponse(
     );
     headers.set("Content-Length", String(attachment.contentBytes.byteLength));
     headers.set("Repr-Digest", objectDigest(attachment.sha256));
+    headers.set("Vary", "Cookie, Authorization");
+    headers.set("Referrer-Policy", "no-referrer");
     return new Response(new Uint8Array(attachment.contentBytes), {
       status: 200,
       headers,

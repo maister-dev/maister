@@ -1059,10 +1059,20 @@ export function startStubSupervisor(): Promise<Server> {
 
       void readRawBody(req).then((bytes) => {
         const existing = stubRuntimeObjects.get(objectId);
-        const sha256 =
-          (typeof req.headers["x-maister-sha256"] === "string"
+        const computedSha256 = createHash("sha256").update(bytes).digest("hex");
+        const headerSha =
+          typeof req.headers["x-maister-sha256"] === "string"
             ? req.headers["x-maister-sha256"]
-            : null) ?? createHash("sha256").update(bytes).digest("hex");
+            : null;
+        if (headerSha && headerSha !== computedSha256) {
+          sendJson(res, 409, {
+            code: "CONFLICT",
+            message: "runtime object sha256 mismatch",
+          });
+
+          return;
+        }
+        const sha256 = computedSha256;
         const now = new Date().toISOString();
         const meta: StubRuntimeObjectRecord["meta"] = {
           objectId,
@@ -1085,6 +1095,30 @@ export function startStubSupervisor(): Promise<Server> {
         stubRuntimeObjects.set(objectId, { meta, bytes });
         sendJson(res, 200, meta);
       });
+
+      return;
+    }
+
+    const runtimeObjDeleteMatch = req.url?.match(
+      /^\/runtime-objects\/([^/?]+)$/,
+    );
+
+    if (runtimeObjDeleteMatch && req.method === "DELETE") {
+      const objectId = decodeURIComponent(runtimeObjDeleteMatch[1]);
+      const existing = stubRuntimeObjects.get(objectId);
+      const now = new Date().toISOString();
+
+      if (existing) {
+        existing.meta.state = "deleted";
+        existing.meta.deletedAt = now;
+        existing.bytes = null;
+        sendJson(res, 200, existing.meta);
+      } else {
+        sendJson(res, 404, {
+          code: "PRECONDITION",
+          message: "runtime object not found",
+        });
+      }
 
       return;
     }

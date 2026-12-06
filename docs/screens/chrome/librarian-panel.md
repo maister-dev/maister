@@ -130,7 +130,7 @@ Regions, top to bottom:
    conversation. Errors use localized instructions.
 4. **Queued messages** — chips for messages waiting behind the running turn,
    each with **Withdraw** while still queued.
-5. **Composer** — text area, **Send**, and **Stop response** (stops the
+5. **Composer** — text area, clipboard image paste (`Ctrl+V` / `Cmd+V`), drag-and-drop, and **Attach image** picker (up to 6 PNG/JPEG images, 8 MiB each, 24 MiB combined; image-only messages allowed; staged thumbnails rendered in `PastedImageStrip` and message thumbnails opened in a `z-[200]` lightbox that closes on `Escape` without closing the Librarian drawer), **Send**, and **Stop response** (stops the
    librarian's turn only). Stopping a launched run is a separate, named
    **Stop run** action on that run's chip. Every disabled control states its
    reason. The draft is kept per user in browser storage and survives collapse,

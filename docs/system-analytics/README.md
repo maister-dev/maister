@@ -27,7 +27,7 @@ One row per file — this table is the **canonical index** of the folder
 | Visual file review | [`media-review.md`](media-review.md) | Designed. Reviewers open an authorized representation of an exact file generation in Run, Inbox, Changes, Artifacts or Product. Feedback and Flow evidence have separate native write paths. |
 | Preview environments | [`preview-environments.md`](preview-environments.md) | Designed. MAIster displays a static document, sealed application bundle or reviewed live application with isolation appropriate to its content and lifecycle. |
 | R3 traceability | [`r3-files-media-traceability.md`](r3-files-media-traceability.md) | Release requirements, implementation tasks and primary tests. |
-| Clipboard image paste | [`clipboard-image-paste.md`](clipboard-image-paste.md) | Designed. Ctrl+V / Cmd+V screenshot and image pasting across Scratch Runs, Flow Studio AI Assistant, Personal Librarian, Space Discussions, Specialist Assignments, HITL Gate Chat and Structured Ask fields. |
+| Clipboard image paste | [`clipboard-image-paste.md`](clipboard-image-paste.md) | Implemented. Ctrl+V / Cmd+V screenshot and image pasting across Scratch Runs, Flow Studio AI Assistant, Personal Librarian, Space Discussions, Specialist Assignments, HITL Gate Chat and Structured Ask fields. |
 | Clipboard image paste traceability | [`clipboard-image-paste-traceability.md`](clipboard-image-paste-traceability.md) | Requirement, edge-case, task and primary-test coverage matrix for clipboard image paste across dialogue surfaces. |
 
 | Product workspace | [`product-workspace.md`](product-workspace.md) | Implemented. Account mode, project conversations, work overview and reviewed material. |

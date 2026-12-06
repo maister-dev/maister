@@ -93,7 +93,10 @@ describe("dialogue-attachments unit service", () => {
     const tooManyReq = makeMultipartRequest({ body: "" }, sevenFiles);
     await expect(
       parseDialogueMultipartRequest(tooManyReq, (raw) => raw),
-    ).rejects.toMatchObject({ code: "CONFIG" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "invalid_media" },
+    });
 
     const oversized = new File([new Uint8Array(DIALOGUE_MAX_FILE_BYTES + 1)], "huge.png", {
       type: "image/png",
@@ -101,7 +104,40 @@ describe("dialogue-attachments unit service", () => {
     const oversizedReq = makeMultipartRequest({ body: "" }, [oversized]);
     await expect(
       parseDialogueMultipartRequest(oversizedReq, (raw) => raw),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "invalid_media" },
+    });
+
+    // Cross-site text/plain CSRF bypass must be rejected outright
+    const textPlainReq = new Request("http://localhost:3000/api/librarian/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain;charset=UTF-8",
+        origin: "https://evil.example",
+      },
+      body: JSON.stringify({ body: "csrf" }),
+    });
+    await expect(
+      parseDialogueMultipartRequest(textPlainReq, (raw) => raw),
     ).rejects.toMatchObject({ code: "CONFIG" });
+
+    // Oversized Content-Length fails fast with 413 payload_too_large before buffering
+    const hugeHeaderReq = new Request("http://localhost:3000/api/librarian/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "multipart/form-data; boundary=----x",
+        "content-length": String(50 * 1024 * 1024),
+        origin: "http://localhost:3000",
+      },
+      body: "small",
+    });
+    await expect(
+      parseDialogueMultipartRequest(hugeHeaderReq, (raw) => raw),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "payload_too_large" },
+    });
   });
 
   it("IT-EDGE-CLIP-02 validates 6 PNGs sequentially without decoder_busy, strips EXIF, dedups filenames, and rejects corrupt/0-byte media with invalid_media", async () => {

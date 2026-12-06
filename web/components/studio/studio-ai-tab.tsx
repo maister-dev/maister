@@ -7,6 +7,7 @@ import type { ScratchFlowActionResultPayload } from "@/lib/scratch-runs/transcri
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrashIcon } from "@heroicons/react/24/outline";
+import clsx from "clsx";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
@@ -26,10 +27,10 @@ import {
   FlowAssistantActionResult,
   type FlowAssistantActionResultLabels,
 } from "@/components/studio/flow-assistant-action-result";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiError } from "@/lib/api-error";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { buildPackageCapabilityCatalog } from "@/lib/capabilities/package-catalog";
 import { type LaunchStage, readLaunchStream } from "@/lib/runs/launch-progress";
-import { resolveUiErrorMessageKey } from "@/lib/ui-error-message";
 import { useRunStream } from "@/lib/use-run-stream";
 import { RunStreamValueProvider } from "@/components/runs/run-stream-provider";
 
@@ -268,23 +269,7 @@ export function StudioAiTab({
         intent: "auto" as const,
         focus,
       };
-      const init: RequestInit =
-        filePaste.files.length > 0
-          ? (() => {
-              const formData = new FormData();
-
-              formData.set("payload", JSON.stringify(payload));
-              for (const file of filePaste.files) {
-                formData.append("files", file);
-              }
-
-              return { method: "POST", body: formData };
-            })()
-          : {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(payload),
-            };
+      const init = buildMultipartOrJsonInit(payload, filePaste.files);
       const res = await fetch(
         `/api/studio/local-packages/${packageId}/assistant`,
         init,
@@ -300,8 +285,13 @@ export function StudioAiTab({
         return;
       }
 
+      // Clear optimistically once the stream is accepted, but snapshot the
+      // draft and files so a pre-session stream error restores them without loss.
+      const savedPrompt = trimmed;
+      const savedFiles = filePaste.clearFiles();
+      let sessionReady = false;
+
       setPrompt("");
-      filePaste.clearFiles();
 
       // `session_ready` surfaces `runId` BEFORE the first turn streams — set it
       // immediately so the conversation view (live SSE + working badge) mounts
@@ -311,6 +301,7 @@ export function StudioAiTab({
         (stage, event) => {
           setLaunchStage(stage);
           if (stage !== "session_ready" || !event.runId) return;
+          sessionReady = true;
           setRunId(event.runId);
           // The first turn is already running against the working dir at
           // session_ready; mark the editor read-only NOW so user edits cannot
@@ -321,7 +312,11 @@ export function StudioAiTab({
       );
 
       if (streamed.error) {
-        setError(t(resolveUiErrorMessageKey(streamed.error.code)));
+        if (!sessionReady) {
+          setPrompt((current) => (current.length > 0 ? current : savedPrompt));
+          filePaste.restoreFiles(savedFiles);
+        }
+        setError(apiErrorText(streamed.error, t));
 
         return;
       }
@@ -490,11 +485,16 @@ export function StudioAiTab({
         disabled={!canManage || launching}
         errorReason={filePaste.errorReason}
         files={filePaste.files}
+        limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
         previews={filePaste.previews}
+        onDismissError={filePaste.clearError}
         onRemove={filePaste.removeFile}
       />
       <div
-        className="relative min-h-0 flex-1"
+        className={clsx(
+          "relative flex min-h-0 flex-1 flex-col gap-2",
+          filePaste.isDragging && "rounded-lg ring-2 ring-inset ring-amber-line",
+        )}
         onDragLeave={filePaste.handleDragLeave}
         onDragOver={filePaste.handleDragOver}
         onDrop={filePaste.handleDrop}
@@ -503,7 +503,7 @@ export function StudioAiTab({
           agent={adapter}
           ariaLabel={labels.promptPlaceholder}
           catalog={promptCatalog}
-          className="h-full w-full overflow-y-auto rounded-lg border border-line bg-paper px-3.5 py-3 pb-14 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute disabled:opacity-50"
+          className="min-h-0 flex-1 w-full overflow-y-auto rounded-lg border border-line bg-paper px-3.5 py-3 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute disabled:opacity-50"
           disabled={!canManage || launching}
           labels={{
             placeholder: labels.promptPlaceholder,
@@ -518,10 +518,11 @@ export function StudioAiTab({
             if (!launchDisabled) void launch();
           }}
         />
-        <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="flex shrink-0 items-center justify-between gap-2">
           <ImageAttachButton
             accept="*/*"
             disabled={!canManage || launching}
+            variant="file"
             onFiles={(picked) => void filePaste.addFiles(picked, "picker")}
           />
           <Button

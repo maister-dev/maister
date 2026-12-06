@@ -19,6 +19,7 @@ import {
   readReceiptAttachments,
 } from "@/lib/librarian/action-history";
 import { listMessages } from "@/lib/librarian/conversation";
+import { MaisterError } from "@/lib/errors";
 import {
   invalidBody,
   librarianErrorResponse,
@@ -112,8 +113,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       (raw) => {
         const parsed = postSchema.safeParse(raw);
         if (!parsed.success) {
-          throw new Error(
-            `INVALID_BODY:${parsed.error.issues[0]?.message ?? "invalid message body"}`,
+          throw new MaisterError(
+            "CONFIG",
+            parsed.error.issues[0]?.message ?? "invalid message body",
           );
         }
         return parsed.data;
@@ -124,7 +126,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return invalidBody("body or image attachments required");
     }
 
-    const validated = await validateDialogueImages(files);
+    const validated = await validateDialogueImages(files, request.signal);
     const db = getDb() as unknown as Db;
     const subject = payload.subject ?? null;
 
@@ -160,9 +162,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       { status: result.deduped ? 200 : 202 },
     );
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith("INVALID_BODY:")) {
-      return invalidBody(err.message.slice("INVALID_BODY:".length));
-    }
     return librarianErrorResponse(err, "POST /api/librarian/messages");
   }
 }

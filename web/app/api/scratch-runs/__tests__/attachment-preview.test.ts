@@ -14,7 +14,14 @@ const {
   authorizeDisclosureRef,
 } = vi.hoisted(() => ({
   sessionUserRef: {
-    value: { id: "user-1", role: "member" as const, email: "u@example.com" },
+    value: {
+      id: "user-1",
+      role: "member" as "viewer" | "member" | "admin",
+      accountStatus: "active" as const,
+      mustChangePassword: false,
+      hasLocalPassword: true,
+      email: "u@example.com",
+    },
   },
   runRowRef: {
     value: {
@@ -44,9 +51,13 @@ const {
   authorizeDisclosureRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
 }));
 
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: async () => sessionUserRef.value,
-}));
+vi.mock("@/lib/authz", async (original) => {
+  const actual = await original<typeof import("@/lib/authz")>();
+  return {
+    ...actual,
+    requireActiveSession: async () => sessionUserRef.value,
+  };
+});
 
 vi.mock("@/lib/db/client", () => ({
   getDb: () => ({
@@ -126,6 +137,14 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     const png = await makePng();
     const sha = createHash("sha256").update(png).digest("hex");
 
+    sessionUserRef.value = {
+      id: "user-1",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+      hasLocalPassword: true,
+      email: "u@example.com",
+    };
     objectBytesRef.value = png;
     runRowRef.value = {
       id: runId,
@@ -236,5 +255,119 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     expect(downloadOpaque.headers.get("content-disposition")).toContain(
       "attachment",
     );
+    expect(downloadOpaque.headers.get("repr-digest")).toMatch(/^sha-256=:/);
+    expect(downloadOpaque.headers.get("vary")).toBe("Cookie, Authorization");
+    expect(downloadOpaque.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  it("enforces member+ role for Studio assistant previews, sniffs magic bytes regardless of untrusted mimeType, and enforces media/disclosure/SHA checks", async () => {
+    // 1. Studio local-package assistant: active member passes, demoted viewer receives 404
+    runRowRef.value = {
+      id: runId,
+      runKind: "scratch",
+      projectId: null as unknown as string,
+      localPackageId: "pkg-1",
+      createdByUserId: "user-1",
+    };
+    // Untrusted client mimeType = application/octet-stream with real PNG bytes still previews via magic-byte sniffing
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value,
+      mimeType: "application/octet-stream",
+    };
+
+    const memberRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(memberRes.status).toBe(200);
+    expect(memberRes.headers.get("content-type")).toBe("image/png");
+
+    // Demote to global viewer -> must receive 404 even though createdByUserId matches
+    sessionUserRef.value = { ...sessionUserRef.value, role: "viewer" };
+    const demotedRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(demotedRes.status).toBe(404);
+
+    // 2. Project scratch run: media reader refusal, disclosure refusal, and SHA mismatch all return 404
+    sessionUserRef.value = { ...sessionUserRef.value, role: "member" };
+    runRowRef.value = {
+      id: runId,
+      runKind: "scratch",
+      projectId: "proj-1",
+      localPackageId: null,
+      createdByUserId: "user-1",
+    };
+
+    authorizeMediaRef.value = vi.fn(async () => {
+      throw new MaisterError("UNAUTHORIZED", "no media read");
+    });
+    expect(
+      (
+        await GET(
+          new Request(
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+          ),
+          { params: Promise.resolve({ runId, attachmentId }) },
+        )
+      ).status,
+    ).toBe(404);
+
+    authorizeMediaRef.value = vi.fn(async () => {});
+    authorizeDisclosureRef.value = vi.fn(async () => {
+      throw new MaisterError("UNAUTHORIZED", "disclosure denied");
+    });
+    expect(
+      (
+        await GET(
+          new Request(
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+          ),
+          { params: Promise.resolve({ runId, attachmentId }) },
+        )
+      ).status,
+    ).toBe(404);
+
+    authorizeDisclosureRef.value = vi.fn(async () => {});
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value,
+      sha256: "0".repeat(64),
+    };
+    expect(
+      (
+        await GET(
+          new Request(
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+          ),
+          { params: Promise.resolve({ runId, attachmentId }) },
+        )
+      ).status,
+    ).toBe(404);
+  });
+
+  it("validatePassiveMediaQueued rejects aborted signals immediately without failing active decodes", async () => {
+    const { validatePassiveMediaQueued } = await import(
+      "@/lib/execution-host/media-representation"
+    );
+    const png = await makePng();
+    const ac = new AbortController();
+    ac.abort(new Error("client disconnected"));
+
+    await expect(
+      validatePassiveMediaQueued(png, "image/png", ac.signal),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "aborted" },
+    });
+
+    // Subsequent valid decode still succeeds cleanly (no slot leaked)
+    const ok = await validatePassiveMediaQueued(png, "image/png");
+    expect(ok.kind).toBe("image");
+    expect(ok.mediaType).toBe("image/png");
   });
 });

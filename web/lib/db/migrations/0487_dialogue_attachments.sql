@@ -53,6 +53,7 @@ CREATE TABLE "dialogue_attachments" (
         AND char_length("dialogue_attachments"."file_name") BETWEEN 1 AND 160
         AND "dialogue_attachments"."verified_media_type" IN ('image/png', 'image/jpeg')
         AND "dialogue_attachments"."byte_size" BETWEEN 1 AND 8388608
+        AND ("dialogue_attachments"."content_bytes" IS NULL OR octet_length("dialogue_attachments"."content_bytes") = "dialogue_attachments"."byte_size")
         AND "dialogue_attachments"."sha256" ~ '^[a-f0-9]{64}$'
         AND "dialogue_attachments"."width" BETWEEN 1 AND 4096
         AND "dialogue_attachments"."height" BETWEEN 1 AND 4096
@@ -72,8 +73,5 @@ CREATE UNIQUE INDEX "dialogue_attachments_librarian_ord_uq" ON "dialogue_attachm
 CREATE UNIQUE INDEX "dialogue_attachments_space_ord_uq" ON "dialogue_attachments" USING btree ("space_discussion_id","space_message_id","ordinal") WHERE "dialogue_attachments"."space_message_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "dialogue_attachments_specialist_ord_uq" ON "dialogue_attachments" USING btree ("specialist_assignment_id","specialist_input_revision","ordinal") WHERE "dialogue_attachments"."specialist_assignment_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "dialogue_attachments_gate_chat_ord_uq" ON "dialogue_attachments" USING btree ("gate_chat_message_id","ordinal") WHERE "dialogue_attachments"."gate_chat_message_id" IS NOT NULL;--> statement-breakpoint
-CREATE INDEX "dialogue_attachments_librarian_idx" ON "dialogue_attachments" USING btree ("librarian_message_id");--> statement-breakpoint
-CREATE INDEX "dialogue_attachments_space_idx" ON "dialogue_attachments" USING btree ("space_discussion_id","space_message_id");--> statement-breakpoint
-CREATE INDEX "dialogue_attachments_specialist_idx" ON "dialogue_attachments" USING btree ("specialist_assignment_id","specialist_input_revision");--> statement-breakpoint
-CREATE INDEX "dialogue_attachments_gate_chat_idx" ON "dialogue_attachments" USING btree ("gate_chat_message_id");--> statement-breakpoint
+CREATE INDEX "dialogue_attachments_created_by_idx" ON "dialogue_attachments" USING btree ("created_by_user_id");--> statement-breakpoint
 ALTER TABLE "space_discussion_messages" ADD CONSTRAINT "space_discussion_messages_shape_check" CHECK (("space_discussion_messages"."seq" >= 1 AND "space_discussion_messages"."scope_generation" >= 1 AND "space_discussion_messages"."context_epoch" >= 1 AND ((length("space_discussion_messages"."body") BETWEEN 1 AND 60000) OR ("space_discussion_messages"."has_attachments" = true AND length("space_discussion_messages"."body") = 0)) AND jsonb_typeof("space_discussion_messages"."visibility_refs") = 'array') IS TRUE);

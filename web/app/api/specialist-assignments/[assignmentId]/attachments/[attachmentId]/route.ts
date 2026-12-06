@@ -7,10 +7,12 @@ import pino from "pino";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import {
   readDialogueAttachmentContent,
+  readDialogueAttachmentOwner,
   serveDialogueAttachmentResponse,
 } from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
 import { getVisibleSpecialistAssignment } from "@/lib/specialist-assignments/store";
 
 const log = pino({
@@ -31,12 +33,12 @@ export async function GET(
     const { assignmentId, attachmentId } = await params;
     const db = getDb();
 
-    const attachment = await readDialogueAttachmentContent(db, attachmentId);
+    const ownerMeta = await readDialogueAttachmentOwner(db, attachmentId);
     if (
-      !attachment ||
-      attachment.owner.ownerKind !== "specialist_input" ||
-      attachment.owner.specialistAssignmentId !== assignmentId ||
-      !attachment.contentBytes
+      !ownerMeta ||
+      ownerMeta.owner.ownerKind !== "specialist_input" ||
+      ownerMeta.owner.specialistAssignmentId !== assignmentId ||
+      !ownerMeta.hasContent
     ) {
       log.warn(
         { assignmentId, attachmentId, reason: "attachment_unavailable" },
@@ -50,11 +52,26 @@ export async function GET(
 
     try {
       await getVisibleSpecialistAssignment(db, user.id, assignmentId);
-    } catch {
-      log.warn(
-        { assignmentId, attachmentId, reason: "unauthorized" },
-        "specialist assignment attachment preview refused",
-      );
+    } catch (authError) {
+      if (
+        isMaisterError(authError) &&
+        (authError.code === "UNAUTHORIZED" ||
+          authError.code === "PRECONDITION")
+      ) {
+        log.warn(
+          { assignmentId, attachmentId, reason: "unauthorized" },
+          "specialist assignment attachment preview refused",
+        );
+        return privateJson(
+          { code: "PRECONDITION", message: "Attachment not found" },
+          404,
+        );
+      }
+      throw authError;
+    }
+
+    const attachment = await readDialogueAttachmentContent(db, attachmentId);
+    if (!attachment || !attachment.contentBytes) {
       return privateJson(
         { code: "PRECONDITION", message: "Attachment not found" },
         404,

@@ -17,6 +17,9 @@ describe("UT-CLIP-02 StructuredAskUploadField clipboardData.items fallback and p
   let root: Root;
 
   beforeEach(() => {
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -29,6 +32,7 @@ describe("UT-CLIP-02 StructuredAskUploadField clipboardData.items fallback and p
       root.unmount();
     });
     container.remove();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -119,7 +123,10 @@ describe("UT-CLIP-02 StructuredAskUploadField clipboardData.items fallback and p
 
     await act(async () => {
       group.dispatchEvent(pasteEvent);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    await vi.waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith({ attachmentId: "att-1" });
     });
 
     expect(pasteEvent.defaultPrevented).toBe(true);
@@ -128,6 +135,54 @@ describe("UT-CLIP-02 StructuredAskUploadField clipboardData.items fallback and p
     expect(
       container.querySelector('img[src="blob:ask-preview-1"]'),
     ).not.toBeNull();
-    expect(onAnswer).toHaveBeenCalledWith({ attachmentId: "att-1" });
+  });
+
+  it("rejects named non-image drops on image upload fields instead of falling back to upload", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(
+        JSON.stringify({ uploadId: null, draftVersion: 0, state: "empty" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await act(async () => {
+      root.render(
+        createElement(StructuredAskUploadField, {
+          label: "Screenshot",
+          image: true,
+          required: false,
+          disabled: false,
+          url: "/api/runs/run-1/hitl/hitl-1/fields/f1/uploads",
+          onAnswer: vi.fn(),
+          onPending: vi.fn(),
+        }),
+      );
+    });
+
+    const group = container.querySelector<HTMLDivElement>('[role="group"]')!;
+    const pdf = new File([new Uint8Array(64)], "report.pdf", {
+      type: "application/pdf",
+    });
+    const dropEvent = new Event("drop", {
+      bubbles: true,
+      cancelable: true,
+    }) as DragEvent;
+    Object.defineProperty(dropEvent, "dataTransfer", {
+      value: { files: [pdf], types: ["Files"] },
+    });
+
+    await act(async () => {
+      group.dispatchEvent(dropEvent);
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    });
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toHaveLength(0);
   });
 });

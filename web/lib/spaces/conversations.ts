@@ -84,7 +84,7 @@ import {
 } from "@/lib/attachments/dialogue-attachments";
 import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   authorizeRunStructuredAskSelections,
   readStructuredAskOptionPage,
@@ -870,6 +870,31 @@ async function projectMessageForViewerInTx(
   };
 }
 
+async function isSpaceMessageRestrictedForViewerInTx(
+  tx: SpaceDb,
+  viewer: Pick<SessionUser, "id" | "role">,
+  discussion: Pick<DiscussionRow, "ownerUserId" | "createdByUserId">,
+  msg: Pick<MessageRow, "authorUserId" | "restrictedOnBind" | "visibilityRefs">,
+): Promise<boolean> {
+  const isBindRestrictedOwner =
+    msg.authorUserId !== null
+      ? msg.authorUserId === viewer.id
+      : discussion.ownerUserId === viewer.id ||
+        discussion.createdByUserId === viewer.id;
+
+  if (msg.restrictedOnBind && !isBindRestrictedOwner) {
+    return true;
+  }
+
+  const refs = Array.isArray(msg.visibilityRefs) ? msg.visibilityRefs : [];
+  for (const ref of refs) {
+    const available = await evaluateVisibilityRefForViewer(tx, viewer, ref);
+    if (!available) return true;
+  }
+
+  return false;
+}
+
 /** Authorizes a Space Discussion attachment preview against both discussion membership and message dual-restriction rules. */
 export async function authorizeSpaceDiscussionAttachment(
   db: SpaceDb,
@@ -884,31 +909,48 @@ export async function authorizeSpaceDiscussionAttachment(
     return { allowed: false, reason: "invalid_id" };
   }
   return runDiscussionTx(db, async (tx) => {
+    let discussion: DiscussionRow;
     try {
-      const { discussion } = await authorizeDiscussionAccessInTx(
+      ({ discussion } = await authorizeDiscussionAccessInTx(
         tx,
         viewer,
         discussionId,
-      );
-      const [msg] = await tx
-        .select()
-        .from(spaceDiscussionMessages)
-        .where(
-          and(
-            eq(spaceDiscussionMessages.discussionId, discussion.id),
-            eq(spaceDiscussionMessages.id, messageId),
-          ),
-        )
-        .limit(1);
-      if (!msg) return { allowed: false, reason: "message_missing" };
-      const view = await projectMessageForViewerInTx(tx, viewer, discussion, msg, []);
-      if (view.restricted) {
-        return { allowed: false, reason: "message_restricted" };
+      ));
+    } catch (err) {
+      if (
+        isMaisterError(err) &&
+        (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
+      ) {
+        return { allowed: false, reason: "access_denied" };
       }
-      return { allowed: true };
-    } catch {
-      return { allowed: false, reason: "access_denied" };
+      throw err;
     }
+
+    const [msg] = await tx
+      .select({
+        authorUserId: spaceDiscussionMessages.authorUserId,
+        restrictedOnBind: spaceDiscussionMessages.restrictedOnBind,
+        visibilityRefs: spaceDiscussionMessages.visibilityRefs,
+      })
+      .from(spaceDiscussionMessages)
+      .where(
+        and(
+          eq(spaceDiscussionMessages.discussionId, discussion.id),
+          eq(spaceDiscussionMessages.id, messageId),
+        ),
+      )
+      .limit(1);
+    if (!msg) return { allowed: false, reason: "message_missing" };
+    const restricted = await isSpaceMessageRestrictedForViewerInTx(
+      tx,
+      viewer,
+      discussion,
+      msg,
+    );
+    if (restricted) {
+      return { allowed: false, reason: "message_restricted" };
+    }
+    return { allowed: true };
   });
 }
 

@@ -7,6 +7,7 @@ import {
   parseDialogueMultipartRequest,
   validateDialogueImages,
 } from "@/lib/attachments/dialogue-attachments";
+import { isMultipartContentType } from "@/lib/http/bounded-multipart";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { requireActiveSession } from "@/lib/authz";
@@ -28,11 +29,10 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     assertInteractiveLaunchOrigin(request);
     const principal = await interactiveTaskLaunchPrincipal();
-    const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
     let payload: unknown;
     let files: File[] = [];
 
-    if (contentType.includes("multipart/form-data")) {
+    if (isMultipartContentType(request.headers.get("content-type"))) {
       const parsed = await parseDialogueMultipartRequest(request, (raw) => raw);
       payload = parsed.payload;
       files = parsed.files;
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       payload = await readPrivateJson(request);
     }
 
-    const validated = await validateDialogueImages(files);
+    const validated = await validateDialogueImages(files, request.signal);
     const receipt = await submitManualSpecialistAssignment(
       getDb(),
       user.id,

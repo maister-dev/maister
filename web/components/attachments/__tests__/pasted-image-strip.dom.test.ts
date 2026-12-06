@@ -2,7 +2,7 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement } from "react";
+import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,7 @@ import {
   PastedImageStrip,
 } from "@/components/attachments/pasted-image-strip";
 import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
+import { useModalA11y } from "@/components/use-modal-a11y";
 import { DIALOGUE_IMAGE_LIMITS } from "@/lib/attachments/clipboard-images";
 
 vi.mock("next-intl", () => ({
@@ -54,6 +55,9 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
   let revokedUrls: string[];
 
   beforeEach(() => {
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -199,5 +203,146 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
 
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("coordinates stacked modal Escape and ref-counted scroll lock, focuses Close first, handles Arrow navigation and image onError", async () => {
+    const outerClose = vi.fn();
+
+    function OuterModalHarness({ outerOpen }: { outerOpen: boolean }) {
+      const ref = useRef<HTMLDivElement>(null);
+
+      useModalA11y(ref, outerClose, outerOpen);
+
+      return createElement(
+        "div",
+        { ref, role: "dialog", "data-testid": "outer-drawer" },
+        createElement("button", { type: "button" }, "Outer Control"),
+        createElement(MessageImageAttachments, {
+          attachments: [
+            {
+              id: "att-1",
+              fileName: "first.png",
+              mediaType: "image/png",
+              byteSize: 1024,
+              width: 100,
+              height: 100,
+              previewUrl: "/api/librarian/attachments/att-1",
+            },
+            {
+              id: "att-2",
+              fileName: "second.png",
+              mediaType: "image/png",
+              byteSize: 2048,
+              width: 200,
+              height: 200,
+              previewUrl: "/api/librarian/attachments/att-2",
+            },
+          ],
+        }),
+      );
+    }
+
+    await act(async () => {
+      root.render(createElement(OuterModalHarness, { outerOpen: true }));
+    });
+    expect(document.body.style.overflow).toBe("hidden");
+
+    const thumbs = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="message-image-thumb"]',
+    );
+    await act(async () => {
+      thumbs[0]?.click();
+    });
+
+    const backdrop = document.body.querySelector(
+      '[data-testid="message-image-lightbox-backdrop"]',
+    );
+    expect(backdrop?.className).toContain("z-[200]");
+
+    const lightbox = document.body.querySelector(
+      '[data-testid="message-image-lightbox"]',
+    )!;
+    const closeBtn = lightbox.querySelector<HTMLButtonElement>(
+      'button[aria-label="closePreview"]',
+    );
+    expect(document.activeElement).toBe(closeBtn);
+
+    // ArrowRight advances to second attachment
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+    });
+    expect(lightbox.getAttribute("aria-label")).toBe("second.png");
+
+    // Broken image triggers onError fallback
+    const img = lightbox.querySelector("img")!;
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    expect(
+      lightbox.querySelector('[data-testid="message-image-lightbox-error"]'),
+    ).not.toBeNull();
+
+    // Pressing Escape closes ONLY the lightbox, NOT the outer drawer, and keeps body scroll locked
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(
+      document.body.querySelector('[data-testid="message-image-lightbox"]'),
+    ).toBeNull();
+    expect(outerClose).not.toHaveBeenCalled();
+    expect(document.body.style.overflow).toBe("hidden");
+
+    // Closing the outer drawer restores body scroll lock
+    await act(async () => {
+      root.render(createElement(OuterModalHarness, { outerOpen: false }));
+    });
+    expect(document.body.style.overflow).toBe("");
+  });
+
+  it("cancels stale in-flight async rasterization on unmount without leaking blob URLs", async () => {
+    let resolveRaster!: (file: File) => void;
+    const rasterizeToPng = vi.fn(
+      () =>
+        new Promise<File>((resolve) => {
+          resolveRaster = resolve;
+        }),
+    );
+    let capturedAdd!: (files: File[]) => Promise<File[]>;
+
+    function AsyncHarness() {
+      const paste = useImagePaste({
+        limits: { ...DIALOGUE_IMAGE_LIMITS, rasterizeToPng },
+      });
+
+      capturedAdd = (files) => paste.addFiles(files, "paste");
+
+      return createElement("div");
+    }
+
+    await act(async () => {
+      root.render(createElement(AsyncHarness));
+    });
+
+    const webp = new File([new Uint8Array(32)], "clip.webp", {
+      type: "image/webp",
+    });
+    const pending = capturedAdd([webp]);
+    await Promise.resolve();
+
+    // Unmount while rasterization is still pending
+    await act(async () => {
+      root.unmount();
+    });
+
+    resolveRaster(
+      new File([new Uint8Array(32)], "clip.png", { type: "image/png" }),
+    );
+    const result = await pending;
+    expect(result).toEqual([]);
+    expect(createdUrls).toEqual([]);
   });
 });

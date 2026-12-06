@@ -578,6 +578,7 @@ export function DiscussionView({
           errorReason={imagePaste.errorReason}
           files={imagePaste.files}
           previews={imagePaste.previews}
+          onDismissError={imagePaste.clearError}
           onRemove={imagePaste.removeFile}
         />
 

@@ -2238,7 +2238,7 @@ async function runNewSession(
           ? await materializeSpecialistInputAttachments(ctx.db ?? getDb(), {
               client,
               runId: ctx.runId,
-              scopeKey: `flow-node:${ctx.runId}:${ctx.nodeAttemptId ?? "node"}`,
+              scopeKey: `specialist-input:${ctx.runId}`,
               existingBlockCount: 1 + answerMedia.length + packageMedia.length,
               signal: ctx.signal,
             })

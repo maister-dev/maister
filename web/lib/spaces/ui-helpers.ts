@@ -39,6 +39,10 @@ export function resolveSpaceErrorKey(
 ): string {
   const reason = body?.details?.reason;
 
+  if (reason === "invalid_media" || reason === "payload_too_large") {
+    return "errors.invalid_media";
+  }
+
   if (typeof reason === "string" && REFUSAL_REASON_SET.has(reason)) {
     return `errors.${reason as SpaceRefusalReason}`;
   }

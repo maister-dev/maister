@@ -131,7 +131,7 @@ describe("IT-CLIP-12 — GateChatPanel clipboard image paste", () => {
                   previewUrl:
                     "/api/runs/run-1/hitl/hitl-1/chat/attachments/att-1",
                   downloadUrl:
-                    "/api/runs/run-1/hitl/hitl-1/chat/attachments/att-1?download=1",
+                    "/api/runs/run-1/hitl/hitl-1/chat/attachments/att-1?view=original",
                 },
               ],
             },
@@ -209,5 +209,56 @@ describe("IT-CLIP-12 — GateChatPanel clipboard image paste", () => {
     expect(
       transcript?.querySelector('[data-testid="gate-chat-revert-notice"]'),
     ).toBeTruthy();
+  });
+
+  it("renders localized apiErrors key on 422 invalid_media instead of raw English server message", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            availability: { available: true },
+            idleResumeCost: false,
+            messages: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: "PRECONDITION",
+            message: "Raw English server message that should not leak",
+            details: { reason: "invalid_media" },
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    await act(async () => {
+      root.render(
+        createElement(GateChatPanel, {
+          runId: "run-1",
+          hitlRequestId: "hitl-1",
+          canAct: true,
+          labels,
+        }),
+      );
+    });
+
+    const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
+    const sendBtn = container.querySelector(
+      '[data-testid="gate-chat-send"]',
+    ) as HTMLButtonElement;
+
+    await act(async () => {
+      dispatchImagePaste(textarea, makePngFile("corrupt.png"));
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("invalid_media");
+    expect(alert?.textContent).not.toContain("Raw English server message");
   });
 });

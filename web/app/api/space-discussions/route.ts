@@ -9,6 +9,7 @@ import {
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { isMultipartContentType } from "@/lib/http/bounded-multipart";
 import {
   createSpaceDiscussion,
   listSpaceDiscussions,
@@ -58,11 +59,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
     const actor = await requireActiveSession();
     const idempotencyKey = requireSpaceIdempotencyKey(req);
-    const contentType = (req.headers.get("content-type") ?? "").toLowerCase();
     let bodyData;
     let files: File[] = [];
 
-    if (contentType.includes("multipart/form-data")) {
+    if (isMultipartContentType(req.headers.get("content-type"))) {
       const parsedMultipart = await parseDialogueMultipartRequest(req, (raw) => {
         const check =
           spaceDiscussionCreateBodyWithAttachmentsSchema.safeParse(raw);
@@ -90,7 +90,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       bodyData = parsed.data;
     }
 
-    const validated = await validateDialogueImages(files);
+    const validated = await validateDialogueImages(files, req.signal);
     const db = getDb();
     const created = await createSpaceDiscussion(
       db,

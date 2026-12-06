@@ -90,47 +90,18 @@ export function SpecialistAssignmentForm({
         : request;
     const idempotencyKey = knowledgeDeliveryKey(delivery, deliveryPayload);
     try {
-      let assignment;
+      const assignment = await sendKnowledgeRequest(
+        "/api/specialist-assignments",
+        "POST",
+        {
+          ...request,
+          idempotencyKey,
+        },
+        specialistAssignmentSchema,
+        stagedFiles,
+      );
       if (stagedFiles.length > 0) {
-        const formData = new FormData();
-        formData.set(
-          "payload",
-          JSON.stringify({ ...request, idempotencyKey }),
-        );
-        for (const file of stagedFiles) {
-          formData.append("files", file);
-        }
-        const response = await fetch("/api/specialist-assignments", {
-          method: "POST",
-          body: formData,
-        });
-        const body = await response.json().catch(() => null);
-        if (!response.ok) {
-          const err = new Error(
-            typeof body?.message === "string"
-              ? body.message
-              : "Specialist assignment request failed",
-          ) as Error & { status?: number; code?: string; reason?: string };
-          err.status = response.status;
-          err.code = typeof body?.code === "string" ? body.code : undefined;
-          err.reason =
-            typeof body?.details?.reason === "string"
-              ? body.details.reason
-              : undefined;
-          throw err;
-        }
-        assignment = specialistAssignmentSchema.parse(body);
         imagePaste.clearFiles();
-      } else {
-        assignment = await sendKnowledgeRequest(
-          "/api/specialist-assignments",
-          "POST",
-          {
-            ...request,
-            idempotencyKey,
-          },
-          specialistAssignmentSchema,
-        );
       }
 
       router.push(
@@ -213,6 +184,7 @@ export function SpecialistAssignmentForm({
           errorReason={imagePaste.errorReason}
           files={imagePaste.files}
           previews={imagePaste.previews}
+          onDismissError={imagePaste.clearError}
           onRemove={imagePaste.removeFile}
         />
         <div className="flex flex-wrap items-center gap-2">

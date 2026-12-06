@@ -8475,8 +8475,15 @@ paths:
             invalid branch, `{ visibility: "private", linkedTaskId }`
             (`PRECONDITION { reason: "linked_task_requires_project_visibility" }`),
             mismatched `visibility` on `launchKey` replay (`CONFLICT`),
+            initial `uploadedFiles` on an addressed remote supervisor
+            (`PRECONDITION { reason: "workspace_protocol_unsupported" }`),
             invalid filename/path, too many files, oversized file, and
             oversized total multipart payload.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -8810,6 +8817,11 @@ paths:
             file, or oversized total multipart payload (`PRECONDITION` /
             `CONFLICT`). A message to a project scratch dialog whose turn is
             running is never refused — it is steered or queued (ADR-182).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -10946,6 +10958,21 @@ paths:
             Gate-chat unavailable for this pause (permission-kind,
             HumanWorking, or no session — `PRECONDITION`), or a concurrent
             resume won the idle `markResumed` claim (`CONFLICT`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: 'Invalid, corrupt, oversized, or unsupported image attachment (`PRECONDITION`, `reason: "invalid_media"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Image decoder queue saturated or execution host unavailable (`EXECUTOR_UNAVAILABLE`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -17442,7 +17469,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StudioAssistantLaunchBody"
           multipart/form-data:
-            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
+            schema: { $ref: "#/components/schemas/ScratchRunMultipartBody" }
       responses:
         "200":
           description: |
@@ -17465,6 +17492,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422": { $ref: "#/components/responses/Config" }
         "503":
           description: Supervisor readiness or executor unavailable (`EXECUTOR_UNAVAILABLE`).
@@ -17541,7 +17573,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StudioAssistantMessageBody"
           multipart/form-data:
-            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
+            schema: { $ref: "#/components/schemas/ScratchMessageMultipartBody" }
       responses:
         "200":
           description: Turn sent; returns dialog status, stop reason, and optional sanitized action result.
@@ -17554,6 +17586,11 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: Lock conflict before the turn starts, or run/package ownership mismatch. Structured action rejections are returned as 200 with `actionResult.status`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -21331,6 +21368,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422": { $ref: "#/components/responses/Config" }
         "429": { $ref: "#/components/responses/BudgetExceeded" }
         "503": { $ref: "#/components/responses/ExecutorUnavailable" }
@@ -24809,6 +24851,11 @@ paths:
           $ref: "#/components/responses/CBFailure"
         "413":
           $ref: "#/components/responses/CBFailure"
+        "422":
+          description: 'Invalid, corrupt, oversized, or unsupported image attachment (`PRECONDITION`, `reason: "invalid_media"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
           $ref: "#/components/responses/CBFailure"
       security:
@@ -28294,6 +28341,11 @@ paths:
         "403": { $ref: "#/components/responses/SpaceForbidden" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "409": { $ref: "#/components/responses/SpaceConflict" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
 
   /api/space-discussions/{discussionId}:
@@ -28441,6 +28493,11 @@ paths:
         "403": { $ref: "#/components/responses/SpaceForbidden" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "409": { $ref: "#/components/responses/SpaceConflict" }
+        "413":
+          description: 'Request body exceeds streaming byte cap (`CONFIG`, `reason: "payload_too_large"` or `"json_body_too_large"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
         "429": { $ref: "#/components/responses/SpaceBudgetExceeded" }
         "503": { $ref: "#/components/responses/SpaceExecutorUnavailable" }
@@ -32156,6 +32213,16 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/NotFound" }
         "415": { description: Attachment is not a previewable passive image (use `view=original`). }
+        "422":
+          description: 'Stored attachment failed passive image validation (`PRECONDITION`, `reason: "invalid_media"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: 'Image decoder queue saturated (`EXECUTOR_UNAVAILABLE`, `reason: "decoder_busy"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/librarian/attachments/{attachmentId}:
     parameters:
       - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -32199,6 +32266,7 @@ paths:
       - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
       - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
     get:
+      tags: [assignments]
       operationId: readSpecialistAssignmentAttachment
       summary: Read an authorized preview or download of a specialist assignment input image attachment
       security: [{ sessionCookie: [] }]
@@ -43484,7 +43552,11 @@ components:
         Implemented scratch message body. It excludes session ids, project slug,
         worktree path, step id, and sequence; the server derives those values.
       properties:
-        content: { type: string, minLength: 1, maxLength: 60000 }
+        content:
+          type: string
+          minLength: 0
+          maxLength: 60000
+          description: Message text; may be empty only when one or more binary `files` parts are uploaded via `multipart/form-data`.
         attachments:
           type: array
           maxItems: 20
@@ -43830,7 +43902,11 @@ components:
           type: string
           minLength: 1
           description: Body-controlled editor lock token, compared with server lock state.
-        content: { type: string, minLength: 1, maxLength: 60000 }
+        content:
+          type: string
+          minLength: 0
+          maxLength: 60000
+          description: Message text; may be empty only when one or more binary `files` parts are uploaded via `multipart/form-data`.
         intent: { $ref: "#/components/schemas/StudioAssistantIntent" }
         focus: { $ref: "#/components/schemas/StudioAssistantFocus" }
     StudioAssistantActionOperation:
@@ -46908,6 +46984,10 @@ components:
           description: |
             True when the L3 neutrality sensor reverted a workspace mutation
             during this turn (agent turns only; always false on user turns).
+        attachments:
+          type: array
+          maxItems: 6
+          items: { $ref: "#/components/schemas/DialogueAttachmentSummary" }
         createdAt: { type: string, format: date-time }
 
     ArtifactInstance:
@@ -50147,6 +50227,10 @@ components:
             - type: object
               nullable: true
               enum: [null]
+        attachments:
+          type: array
+          maxItems: 6
+          items: { $ref: "#/components/schemas/DialogueAttachmentSummary" }
         createdAt: { type: string, format: date-time }
 
     LibrarianMessagePage:
@@ -58597,6 +58681,10 @@ components:
             - type: object
               nullable: true
               enum: [null]
+        attachments:
+          type: array
+          maxItems: 6
+          items: { $ref: "#/components/schemas/DialogueAttachmentSummary" }
         createdAt: { type: string, format: date-time }
         askResponseToId: { type: string, format: uuid }
         structuredAsk:
@@ -59839,26 +59927,26 @@ components:
     DialogueAttachmentSummary:
       type: object
       additionalProperties: false
-      required: [id, fileName, mimeType, byteSize, width, height, previewUrl]
+      required: [id, fileName, mediaType, byteSize, width, height, previewUrl, downloadUrl]
       properties:
         id: { type: string, format: uuid }
         fileName: { type: string, minLength: 1, maxLength: 160 }
-        mimeType: { type: string, enum: [image/png, image/jpeg] }
+        mediaType: { type: string, enum: [image/png, image/jpeg] }
         byteSize: { type: integer, minimum: 1, maximum: 8388608 }
         width: { type: integer, minimum: 1, maximum: 4096 }
         height: { type: integer, minimum: 1, maximum: 4096 }
         previewUrl: { type: string, minLength: 1, maxLength: 512 }
+        downloadUrl: { type: string, minLength: 1, maxLength: 512 }
     DialogueMultipartBody:
       type: object
-      required: [payload]
       properties:
         payload:
           type: string
-          description: JSON-encoded payload matching the endpoint's JSON request schema.
+          description: Optional JSON-encoded payload matching the endpoint's JSON request schema (defaults to `{}` when omitted on image-only turns).
         files:
           type: array
-          maxItems: 10
+          maxItems: 6
           items:
             type: string
             format: binary
-          description: Binary image/file parts attached via clipboard paste, drop, or file picker.
+          description: Up to 6 PNG/JPEG binary image parts (max 8 MiB each, 24 MiB combined) attached via clipboard paste, drag-and-drop, or file picker.

@@ -87,6 +87,12 @@ export function spaceStatusForCode(
     case "CONFLICT":
       return 409;
     case "CONFIG":
+      if (
+        details?.reason === "json_body_too_large" ||
+        details?.reason === "payload_too_large"
+      ) {
+        return 413;
+      }
       return 422;
     case "BUDGET_EXCEEDED":
       return 429;

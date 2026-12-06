@@ -8,6 +8,7 @@ import pino from "pino";
 
 import {
   readDialogueAttachmentContent,
+  readDialogueAttachmentOwner,
   serveDialogueAttachmentResponse,
 } from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession } from "@/lib/authz";
@@ -42,11 +43,11 @@ export async function GET(
     const { attachmentId } = await context.params;
     const db = getDb() as unknown as Db;
 
-    const attachment = await readDialogueAttachmentContent(db, attachmentId);
+    const ownerMeta = await readDialogueAttachmentOwner(db, attachmentId);
     if (
-      !attachment ||
-      attachment.owner.ownerKind !== "librarian_message" ||
-      !attachment.contentBytes
+      !ownerMeta ||
+      ownerMeta.owner.ownerKind !== "librarian_message" ||
+      !ownerMeta.hasContent
     ) {
       log.warn(
         { attachmentId, actorUserId: user.id, reason: "attachment_unavailable" },
@@ -65,7 +66,7 @@ export async function GET(
         librarianConversations,
         eq(librarianConversations.id, librarianMessages.conversationId),
       )
-      .where(eq(librarianMessages.id, attachment.owner.librarianMessageId))
+      .where(eq(librarianMessages.id, ownerMeta.owner.librarianMessageId))
       .limit(1);
 
     // Strictly owner-only: even global admins cannot read another user's private Librarian attachments.
@@ -79,6 +80,11 @@ export async function GET(
         { attachmentId, actorUserId: user.id, reason: "owner_mismatch_or_withdrawn" },
         "librarian attachment preview refused",
       );
+      return notFound();
+    }
+
+    const attachment = await readDialogueAttachmentContent(db, attachmentId);
+    if (!attachment || !attachment.contentBytes) {
       return notFound();
     }
 

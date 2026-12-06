@@ -126,6 +126,11 @@ async function decodeRaster(
 }
 
 async function acquireDecodeSlot(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new MaisterError("PRECONDITION", "Preview request aborted", {
+      details: { reason: "aborted" },
+    });
+  }
   while (decoding >= decodeConcurrency) {
     if (signal?.aborted) {
       throw new MaisterError("PRECONDITION", "Preview request aborted", {

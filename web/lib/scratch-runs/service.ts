@@ -2747,7 +2747,7 @@ export async function* launchLocalPackageAssistantStaged(
         files: uploadedFiles,
       });
       try {
-        await db.transaction(async (tx: any) => {
+        await db.transaction(async (tx: Db) => {
           await assertRuntimeObjectsReferenceable(
             tx,
             uploadedAttachments.map((a) => a.value),

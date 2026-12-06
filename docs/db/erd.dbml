@@ -1147,10 +1147,7 @@ table dialogue_attachments {
     (space_discussion_id, space_message_id, ordinal) [name: 'dialogue_attachments_space_ord_uq', unique]
     (specialist_assignment_id, specialist_input_revision, ordinal) [name: 'dialogue_attachments_specialist_ord_uq', unique]
     (gate_chat_message_id, ordinal) [name: 'dialogue_attachments_gate_chat_ord_uq', unique]
-    librarian_message_id [name: 'dialogue_attachments_librarian_idx']
-    (space_discussion_id, space_message_id) [name: 'dialogue_attachments_space_idx']
-    (specialist_assignment_id, specialist_input_revision) [name: 'dialogue_attachments_specialist_idx']
-    gate_chat_message_id [name: 'dialogue_attachments_gate_chat_idx']
+    created_by_user_id [name: 'dialogue_attachments_created_by_idx']
   }
 }
 

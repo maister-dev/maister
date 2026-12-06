@@ -7,6 +7,11 @@ import type { ScratchUploadedFileInput } from "@/lib/scratch-runs/types";
 import pino from "pino";
 
 import { MaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  parseMediaType,
+  readBoundedFormData,
+} from "@/lib/http/bounded-multipart";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const log = pino({
@@ -17,6 +22,8 @@ const log = pino({
 const MAX_UPLOAD_FILES = 10;
 const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 512 * 1024;
+const MAX_MULTIPART_BODY_BYTES = MAX_UPLOAD_TOTAL_BYTES + 1024 * 1024;
 
 export type ParsedScratchRequest<T> = {
   body: T;
@@ -24,10 +31,6 @@ export type ParsedScratchRequest<T> = {
   livePreviewReceipts?: (string | undefined)[];
   contentType: "application/json" | "multipart/form-data";
 };
-
-function mediaType(req: NextRequest): string {
-  return req.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
-}
 
 async function parseJsonPayload<T>(
   payload: unknown,
@@ -88,19 +91,16 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   req: NextRequest,
   schema: TSchema,
 ): Promise<ParsedScratchRequest<z.infer<TSchema>>> {
-  const type = mediaType(req);
+  const type = parseMediaType(req.headers.get("content-type"));
 
-  if (type === "" || type === "application/json" || type === "text/plain") {
-    let payload: unknown;
-
-    try {
-      payload = await req.json();
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `malformed JSON body: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+  if (type === "application/json") {
+    const payload = await readBoundedJson(req, MAX_JSON_BODY_BYTES, {
+      contentType: "unsupported content type: expected application/json",
+      missing: "malformed JSON body: empty body",
+      tooLarge: "JSON body exceeds its byte limit",
+      tooLargeReason: "json_body_too_large",
+      invalid: "malformed JSON body",
+    });
 
     const body = await parseJsonPayload<z.infer<TSchema>>(payload, schema);
 
@@ -114,7 +114,7 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   }
 
   if (type !== "multipart/form-data") {
-    throw new MaisterError("CONFIG", `unsupported content type: ${type}`);
+    throw new MaisterError("CONFIG", `unsupported content type: ${type || "missing"}`);
   }
 
   try {
@@ -127,16 +127,11 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
     throw err;
   }
 
-  let formData: FormData;
-
-  try {
-    formData = await req.formData();
-  } catch (err) {
-    throw new MaisterError(
-      "CONFIG",
-      `malformed multipart body: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
+  const formData = await readBoundedFormData(req, MAX_MULTIPART_BODY_BYTES, {
+    tooLargeReason: "payload_too_large",
+    tooLargeMessage: "multipart request body exceeds byte limit",
+    invalidMessage: "malformed multipart body",
+  });
 
   const payloadEntry = formData.get("payload");
 
