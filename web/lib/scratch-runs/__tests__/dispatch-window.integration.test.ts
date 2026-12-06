@@ -273,6 +273,36 @@ async function adapterPrompt(
     `adapter prompt ${index}`,
   );
 }
+
+async function activeScratchAdapterPrompt(
+  sessionId: string,
+  assignmentEpoch: number,
+  deadline: number,
+): Promise<{ id: string; run_id: string }> {
+  return poll(
+    async () => {
+      const { rows } = await fixture!.database.pool.query<{
+        id: string;
+        run_id: string;
+      }>(
+        `SELECT c.id, c.run_id
+         FROM execution_commands c
+         JOIN run_session_incarnations i ON i.id = c.owner_ref->>'incarnationId'
+         WHERE c.kind = 'session.prompt' AND c.owner_kind = 'scratch_message'
+           AND c.assignment_epoch = $1 AND i.acp_session_id = $2
+           AND i.state = 'active'`,
+        [assignmentEpoch, sessionId],
+      );
+
+      expect(rows.length).toBeLessThanOrEqual(1);
+
+      return rows[0] ?? null;
+    },
+    deadline - Date.now(),
+    "canonical scratch prompt on the active adapter incarnation",
+  );
+}
+
 async function signalAdapter(
   index: number,
   signal: NodeJS.Signals,
@@ -422,6 +452,7 @@ it("S1 Recover: death after the recovery generation's Running commit preserves i
 
 it("S1 D-A8: death after a parked permission respawns preserves the generation turn and stored answer", async () => {
   fixture = await suite.startFixture({
+    fixtureArgs: ["--controlled-prompt"],
     fixtureEnv: { MAISTER_PERMISSION_MAX_HOURS: "0.00222" },
   });
   const launching = fixture
@@ -432,37 +463,33 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
       (runId) => runId,
       (error: unknown) => error,
     );
-  let resumedPrompt: FaultBarrier | undefined;
-  let resumedPromptReleased = false;
-
   try {
+    const parkingDeadline = Date.now() + 60_000;
+    const initialAdapter = await adapterPrompt(0);
+    const initial = await activeScratchAdapterPrompt(
+      initialAdapter.sessionId,
+      1,
+      parkingDeadline,
+    );
+
+    await signalAdapter(0, "SIGUSR1");
     const parked = await poll(
       async () => {
         const result = await fixture!.database.pool.query<{
           run_id: string;
           id: string;
         }>(
-          `SELECT h.run_id, h.id FROM hitl_requests h JOIN runs r ON r.id = h.run_id WHERE r.status = 'NeedsInputIdle' AND h.kind = 'permission' AND h.responded_at IS NULL AND h.superseded_at IS NULL`,
+          `SELECT h.run_id, h.id FROM hitl_requests h JOIN runs r ON r.id = h.run_id WHERE h.run_id = $1 AND r.status = 'NeedsInputIdle' AND h.kind = 'permission' AND h.responded_at IS NULL AND h.superseded_at IS NULL`,
+          [initial.run_id],
         );
 
         return result.rows[0] ?? null;
       },
-      60_000,
+      parkingDeadline - Date.now(),
       "host cap parks scratch permission",
     );
 
     await launching;
-    // The short cap creates the initial park. Do not start its second timer
-    // while the restarted web is still booting on the hosted Intel runner.
-    resumedPrompt = fixture.proxy.arm(
-      {
-        caseId: "s1-idle-resume-after-web-ready",
-        method: "POST",
-        path: /^\/sessions\/[^/]+\/prompts$/,
-        assignmentEpoch: 2,
-      },
-      "hold-request",
-    );
     const recovered = await restartUnadmittedTurn(
       () =>
         fixture!.api(`/api/runs/${parked.run_id}/hitl/${parked.id}/respond`, {
@@ -471,16 +498,18 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
           body: JSON.stringify({ optionId: "allow" }),
         }),
       async () => {
-        const witness = await resumedPrompt!.awaitReached();
-        const admitted = await fixture!.database.pool.query<{ id: string }>(
-          "SELECT id FROM execution_commands WHERE run_id=$1 AND kind='session.prompt' ORDER BY created_at DESC LIMIT 1",
-          [parked.run_id],
+        const resumeDeadline = Date.now() + 60_000;
+        // Allow POST admission during Web boot. Only the ACP adapter waits to
+        // request permission until the restarted Web is ready.
+        const successorAdapter = await adapterPrompt(1);
+        const successor = await activeScratchAdapterPrompt(
+          successorAdapter.sessionId,
+          2,
+          resumeDeadline,
         );
 
-        expect(witness.assignmentEpoch).toBe(2);
-        expect(witness.commandId).toBe(admitted.rows[0]!.id);
-        resumedPrompt!.release();
-        resumedPromptReleased = true;
+        expect(successor.run_id).toBe(parked.run_id);
+        await signalAdapter(1, "SIGUSR1");
       },
     );
 
@@ -498,8 +527,6 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
     expect(permissions.rows).toHaveLength(1);
   } finally {
     await fixture.web.kill("SIGKILL");
-    if (resumedPrompt?.observations.length && !resumedPromptReleased)
-      resumedPrompt.ownedProcessKilled();
     await launching;
   }
 }, 240_000);
@@ -854,24 +881,10 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
 
     // The adapter has received the prompt and waits before requesting
     // permission. Activation can finish without a held socket or command lock.
-    const initial = await poll(
-      async () => {
-        const result = await fixture!.database.pool.query<{ id: string }>(
-          `SELECT c.id
-           FROM execution_commands c
-           JOIN run_session_incarnations i ON i.id = c.owner_ref->>'incarnationId'
-           WHERE c.kind = 'session.prompt' AND c.owner_kind = 'scratch_message'
-             AND c.assignment_epoch = 1 AND i.acp_session_id = $1
-             AND i.state = 'active'`,
-          [initialAdapter.sessionId],
-        );
-
-        expect(result.rows.length).toBeLessThanOrEqual(1);
-
-        return result.rows[0] ?? null;
-      },
-      initialDeadline - Date.now(),
-      "canonical session creation before the permission lifetime starts",
+    const initial = await activeScratchAdapterPrompt(
+      initialAdapter.sessionId,
+      1,
+      initialDeadline,
     );
 
     // Install the terminal barrier before the host starts its permission

@@ -413,8 +413,8 @@ jobs:
         timeout-minutes: 40
         shell: bash
         env:
-          # Parts 5 and 6 keep a fresh production build but omit source maps.
-          MAISTER_BUILD_PROFILE: ${{ (matrix.part == 5 || matrix.part == 6) && 'cold-no-maps' || 'cold' }}
+          # These serial parts keep a fresh production build but omit source maps.
+          MAISTER_BUILD_PROFILE: ${{ (matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && 'cold-no-maps' || 'cold' }}
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: ${{ (matrix.part == 1 || matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && '1' || '0' }}
         run: |
           set -o pipefail
@@ -632,8 +632,9 @@ jobs:
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
-    # Reserve time after the functional cases for both serial control sample sets.
-    timeout-minutes: 60
+    # Keep both control series serial on the signed build. The 60-minute
+    # envelope ended during the second series, before all 50 runs completed.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0

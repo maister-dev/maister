@@ -629,8 +629,8 @@ The hosted Intel profile sets `MAISTER_PROJECTION_CONCURRENCY=1` to reduce
 background use of the shared database pool during foreground calls.
 
 The macOS split keeps each owning suite whole. Partition fault injection and
-AT-16 kernel isolation run independently on parts 5 and 6. These parts use
-the `cold-no-maps` profile to compile the checked-out production Web source
+AT-16 kernel isolation run independently on parts 5 and 6. Parts 2, 5 and 6
+use the `cold-no-maps` profile to compile the checked-out production Web source
 with Turbopack while omitting source maps. Fixture servers in parts 1, 2, 5
 and 6 load built routes on demand and finish production startup and answer
 `/login` before reporting readiness. Each nested cleanup control starts its

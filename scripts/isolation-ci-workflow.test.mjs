@@ -53,7 +53,7 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
 
   assert.equal(production["timeout-minutes"], 40);
   assert.equal(production.env.MAISTER_BUILD_PROFILE,
-    "${{ (matrix.part == 5 || matrix.part == 6) && 'cold-no-maps' || 'cold' }}");
+    "${{ (matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && 'cold-no-maps' || 'cold' }}");
   assert.equal(production.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES,
     "${{ (matrix.part == 1 || matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && '1' || '0' }}");
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));

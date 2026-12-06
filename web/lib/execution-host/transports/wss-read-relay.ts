@@ -153,6 +153,7 @@ export function createWssReadRelay(
   const receiveWaiters = new Map<string, Set<() => void>>();
   let wakeVersion = 0;
   let scan: Promise<void> | undefined;
+  let scanRequested = false;
   let listener: Client | undefined;
   let startingListener: Promise<void> | undefined;
   let stopping = false;
@@ -337,14 +338,22 @@ export function createWssReadRelay(
             "execution host relay could not record completion",
           ),
         )
-        .finally(() => pending.delete(task));
+        .finally(() => {
+          pending.delete(task);
+          if (scanRequested) pump();
+        });
 
       pending.add(task);
     }
   }
 
   function pump(): void {
-    if (scan || stopping) return;
+    if (stopping) return;
+    // A NOTIFY can arrive after the active scan has read its snapshot.
+    // Coalesce those wakes into one follow-up when capacity is available.
+    scanRequested = true;
+    if (scan || pending.size >= maxInFlight) return;
+    scanRequested = false;
     scan = claim()
       .catch((error: unknown) => {
         log.error(
@@ -354,6 +363,7 @@ export function createWssReadRelay(
       })
       .finally(() => {
         scan = undefined;
+        if (scanRequested) pump();
       });
   }
 
