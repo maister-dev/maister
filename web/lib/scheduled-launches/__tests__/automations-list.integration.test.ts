@@ -288,4 +288,78 @@ describe("listProjectAutomations — the statement actually runs", () => {
     expect(second.rows).toMatchObject([{ id: eventId, type: "agent_event" }]);
     expect(second.nextCursor).toBeNull();
   });
+
+  it("projects recurring overlapPolicy/queueOnePending/queuedFireAt and agent_event eventFilters (ADR-239)", async () => {
+    const fixture = await seed();
+    const queuedAt = new Date("2026-06-10T09:15:00.000Z");
+    const nextFireAt = new Date("2026-06-11T09:00:00.000Z");
+    const recurringId = randomUUID();
+
+    await db.insert(schema.runSchedules).values({
+      id: recurringId,
+      projectId: fixture.projectId,
+      taskId: fixture.taskId,
+      name: "Catch-up schedule",
+      cronExpr: "0 9 * * *",
+      timezone: "Europe/Moscow",
+      overlapPolicy: "queue_one",
+      queueOnePending: true,
+      queuedFireAt: queuedAt,
+      enabled: true,
+      nextFireAt,
+    });
+
+    const agentId = `automations-filters:${fixture.projectId}`;
+    const eventScheduleId = randomUUID();
+
+    await db.insert(schema.agents).values({
+      id: agentId,
+      packageName: "automations-filters",
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: "Filtered Agent",
+      description: "Reacts to filtered events",
+      workspace: "none",
+      mode: "session",
+      triggers: ["domain_event"],
+      riskTier: "read_only",
+      sourcePath: "/tmp/automations/filtered.md",
+    });
+    await db.insert(schema.agentProjectLinks).values({
+      projectId: fixture.projectId,
+      agentId,
+    });
+    await db.insert(schema.agentSchedules).values({
+      id: eventScheduleId,
+      agentId,
+      projectId: fixture.projectId,
+      triggerType: "event",
+      enabled: true,
+      eventMatch: {
+        kinds: ["run.failed"],
+        filters: { flowIds: ["maintenance"], causes: ["budget_breach"] },
+      },
+    });
+
+    const { rows } = await listProjectAutomations({
+      projectId: fixture.projectId,
+      limit: 50,
+    });
+
+    const recurringRow = rows.find((row) => row.id === recurringId);
+    const agentEventRow = rows.find((row) => row.id === eventScheduleId);
+
+    expect(recurringRow).toMatchObject({
+      id: recurringId,
+      type: "recurring_task_schedule",
+      overlapPolicy: "queue_one",
+      queueOnePending: true,
+      queuedFireAt: queuedAt.toISOString(),
+    });
+    expect(agentEventRow).toMatchObject({
+      id: eventScheduleId,
+      type: "agent_event",
+      eventFilters: { flowIds: ["maintenance"], causes: ["budget_breach"] },
+    });
+  });
 });

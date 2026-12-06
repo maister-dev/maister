@@ -22,6 +22,12 @@ import { requireProjectActionForUser } from "@/lib/authz";
 import { revokeAgentProjectTokens } from "@/lib/agents/tokens";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
+import {
+  agentEventMatchFiltersSchema,
+  areAgentEventFiltersEqual,
+  normalizeAgentEventMatch,
+  type AgentEventMatchFilters,
+} from "@/lib/agents/event-match";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
 import { normalizeScheduledRequest } from "@/lib/agents/scheduled-request";
@@ -68,6 +74,7 @@ export type AgentScheduleInput = {
   cronExpr?: string;
   timezone?: string;
   eventKinds?: string[];
+  eventFilters?: AgentEventMatchFilters | null;
   enabled?: boolean;
   requestAtLaunch?: string | null;
   reviewForAssignments?: boolean;
@@ -106,6 +113,7 @@ export type AttachedAgentView = {
     cronExpr?: string;
     timezone?: string;
     eventKinds?: string[];
+    eventFilters?: AgentEventMatchFilters | null;
     enabled: boolean;
     requestAtLaunch: string | null;
     assignmentReview: ProjectSourceReview | null;
@@ -149,6 +157,12 @@ function normalizeSchedule(
     throw new MaisterError(
       "CONFIG",
       "Request at launch is supported only for cron schedules",
+    );
+  }
+  if (input.triggerType !== "event" && input.eventFilters != null) {
+    throw new MaisterError(
+      "CONFIG",
+      "eventFilters is only supported on event schedules",
     );
   }
   // ADR-151: a mention binding is a bare grant — it carries no cron and no
@@ -208,13 +222,27 @@ function normalizeSchedule(
     }
   }
 
+  let parsedFilters: AgentEventMatchFilters | undefined;
+
+  if (input.eventFilters != null) {
+    const parsed = agentEventMatchFiltersSchema.safeParse(input.eventFilters);
+
+    if (!parsed.success) {
+      throw new MaisterError(
+        "CONFIG",
+        `invalid eventFilters: ${parsed.error.message}`,
+      );
+    }
+    parsedFilters = parsed.data;
+  }
+
   return {
     triggerType: "event",
     requestAtLaunch,
     cronExpr: null,
     timezone: null,
     nextFireAt: null,
-    eventMatch: { kinds },
+    eventMatch: normalizeAgentEventMatch({ kinds, filters: parsedFilters }),
     enabled: input.enabled ?? true,
   };
 }
@@ -225,6 +253,7 @@ function scheduleToView(row: Record<string, any>): {
   cronExpr?: string;
   timezone?: string;
   eventKinds?: string[];
+  eventFilters?: AgentEventMatchFilters | null;
   enabled: boolean;
   requestAtLaunch: string | null;
   assignmentReview: ProjectSourceReview | null;
@@ -253,12 +282,16 @@ function scheduleToView(row: Record<string, any>): {
     };
   }
 
+  const eventFilters =
+    (row.eventMatch?.filters as AgentEventMatchFilters | undefined) ?? null;
+
   return {
     assignmentReview,
     id: row.id as string,
     requestAtLaunch: null,
     triggerType: "event",
     eventKinds: (row.eventMatch?.kinds ?? []) as string[],
+    ...(eventFilters ? { eventFilters } : {}),
     enabled: row.enabled as boolean,
   };
 }
@@ -992,6 +1025,22 @@ export async function updateAgentLink(
             previous.timezone === schedule.values.timezone &&
             previous.enabled === schedule.values.enabled;
           const { nextFireAt: next, ...values } = schedule.values;
+
+          const filtersChanged = !areAgentEventFiltersEqual(
+            previous?.eventMatch?.filters,
+            schedule.values.eventMatch?.filters,
+          );
+
+          if (filtersChanged) {
+            log.info(
+              {
+                projectId: input.projectId,
+                agentId: input.agentId,
+                scheduleId: schedule.id,
+              },
+              "agent schedule eventFilters updated",
+            );
+          }
 
           await tx
             .update(agentSchedules)

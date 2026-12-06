@@ -8,13 +8,19 @@ import { and, eq, gt, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  agentEventMatchFiltersSchema,
+  evaluateAgentEventFilter,
+  extractEventCauseToken,
+  type AgentEventFilterContext,
+} from "./event-match";
+import {
   claimEventAgentAttempt,
   settleCompanyAgentTriggerAttempt,
 } from "./trigger-attempts";
 import { resolveCompanyEventChainDepth } from "./chain-depth";
 import { companyTriggerBindingSnapshotSchema } from "./trigger-attempt-types";
 
-import { agentSchedules, runs } from "@/lib/db/schema";
+import { agentSchedules, flows, runs } from "@/lib/db/schema";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -42,14 +48,34 @@ export async function dispatchCompanyAgentEvents(
       event.runId === null
         ? []
         : await db
-            .select({ sourceAgentId: runs.sourceAgentId })
+            .select({
+              sourceAgentId: runs.sourceAgentId,
+              runKind: runs.runKind,
+              flowId: runs.flowId,
+              flowRefId: flows.flowRefId,
+            })
             .from(runs)
+            .leftJoin(flows, eq(flows.id, runs.flowId))
             .where(
               and(
                 eq(runs.id, event.runId),
                 eq(runs.companyId, event.companyId),
               ),
             );
+    const companyFlowCandidates = [
+      producing?.flowRefId,
+      producing?.flowId,
+    ].filter((v): v is string => typeof v === "string" && v.length > 0);
+    const companyFilterContext: AgentEventFilterContext = {
+      kind: event.kind,
+      actorType: event.actorType,
+      flowId: companyFlowCandidates[0] ?? null,
+      flowAliases: companyFlowCandidates.slice(1),
+      cause: extractEventCauseToken(
+        event.payload as Record<string, unknown> | null | undefined,
+      ),
+      runKind: producing?.runKind ?? null,
+    };
     let cursor: string | null = null;
     let chain: ChainDepth | null = null;
 
@@ -91,6 +117,38 @@ export async function dispatchCompanyAgentEvents(
               },
             );
           if (!kinds.data.includes(event.kind)) continue;
+          if (source.eventMatch?.filters !== undefined) {
+            const parsedFilters = agentEventMatchFiltersSchema.safeParse(
+              source.eventMatch.filters,
+            );
+
+            if (!parsedFilters.success)
+              throw new MaisterError(
+                "CONFIG",
+                "Company event source filters are invalid",
+                {
+                  details: { reason: "company_event_source_kinds_invalid" },
+                },
+              );
+            const filterEval = evaluateAgentEventFilter(
+              parsedFilters.data,
+              companyFilterContext,
+            );
+
+            log.debug(
+              {
+                scheduleId: source.id,
+                eventId: event.id,
+                kind: event.kind,
+                matched: filterEval.matched,
+                ...(filterEval.matched
+                  ? {}
+                  : { failedAxis: filterEval.failedAxis }),
+              },
+              "company event filter evaluated",
+            );
+            if (!filterEval.matched) continue;
+          }
           claim = await claimEventAgentAttempt(db, source.id, now, event.id);
         } catch (error) {
           if (!isMaisterError(error)) throw error;

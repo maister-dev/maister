@@ -180,7 +180,31 @@ describe("POST /api/projects/[slug]/schedules", () => {
     expect((await res.json()).code).toBe("CONFIG");
   });
 
-  it("rejects an invalid body shape with 400 before auth side effects", async () => {
+  it("enforces auth-first (401/403 before 400 CONFIG on invalid body)", async () => {
+    mocks.requireActiveSession.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "no session"),
+    );
+    const unauth = await collection.POST(
+      jsonRequest("POST", { unknownField: 1 }),
+      params(),
+    );
+
+    expect(unauth.status).toBe(401);
+    expect(mocks.createSchedule).not.toHaveBeenCalled();
+
+    mocks.requireProjectAction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "requires member"),
+    );
+    const forbidden = await collection.POST(
+      jsonRequest("POST", { unknownField: 1 }),
+      params(),
+    );
+
+    expect(forbidden.status).toBe(403);
+    expect(mocks.createSchedule).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid body shape with 400 after auth succeeds", async () => {
     const res = await collection.POST(
       jsonRequest("POST", { ...validPost, unknownField: 1 }),
       params(),
@@ -188,6 +212,75 @@ describe("POST /api/projects/[slug]/schedules", () => {
 
     expect(res.status).toBe(400);
     expect(mocks.createSchedule).not.toHaveBeenCalled();
+  });
+
+  it("accepts omitted, null, or blank optional name on POST", async () => {
+    const { name: _omitted, ...withoutName } = validPost;
+
+    for (const payload of [
+      withoutName,
+      { ...withoutName, name: null },
+      { ...withoutName, name: "" },
+      { ...withoutName, name: "   " },
+    ]) {
+      const res = await collection.POST(jsonRequest("POST", payload), params());
+
+      expect(res.status).toBe(201);
+    }
+    expect(mocks.createSchedule).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("GET /api/projects/[slug]/schedules/[scheduleId]", () => {
+  it("returns the single project-scoped schedule DTO for readBoard members", async () => {
+    const res = await item.GET(
+      jsonRequest("GET"),
+      params({ scheduleId: "sched-1" }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ schedule: dto });
+    expect(mocks.requireProjectAction).toHaveBeenCalledWith(
+      "project-1",
+      "readBoard",
+    );
+    expect(mocks.getProjectScheduleDTO).toHaveBeenCalledWith(
+      "project-1",
+      "sched-1",
+    );
+  });
+
+  it("returns 401 unauthenticated, 403 forbidden, 409 missing project, and bare 404 for foreign/missing schedule", async () => {
+    mocks.requireActiveSession.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "no session"),
+    );
+    expect(
+      (await item.GET(jsonRequest("GET"), params({ scheduleId: "sched-1" })))
+        .status,
+    ).toBe(401);
+
+    mocks.requireProjectAction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "no board access"),
+    );
+    expect(
+      (await item.GET(jsonRequest("GET"), params({ scheduleId: "sched-1" })))
+        .status,
+    ).toBe(403);
+
+    mocks.projectRows = [];
+    expect(
+      (await item.GET(jsonRequest("GET"), params({ scheduleId: "sched-1" })))
+        .status,
+    ).toBe(409);
+
+    mocks.projectRows = [{ id: "project-1", archivedAt: null }];
+    mocks.getProjectScheduleDTO.mockResolvedValueOnce(null);
+    const missing = await item.GET(
+      jsonRequest("GET"),
+      params({ scheduleId: "foreign-sched" }),
+    );
+
+    expect(missing.status).toBe(404);
   });
 });
 
@@ -227,6 +320,60 @@ describe("PATCH /api/projects/[slug]/schedules/[scheduleId]", () => {
     );
 
     expect(res.status).toBe(404);
+  });
+
+  it("enforces auth-first on PATCH (401/403 before 400 on empty/malformed body)", async () => {
+    mocks.requireActiveSession.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "no session"),
+    );
+    expect(
+      (
+        await item.PATCH(
+          jsonRequest("PATCH", {}),
+          params({ scheduleId: "sched-1" }),
+        )
+      ).status,
+    ).toBe(401);
+
+    mocks.requireProjectAction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "requires member"),
+    );
+    expect(
+      (
+        await item.PATCH(
+          jsonRequest("PATCH", {}),
+          params({ scheduleId: "sched-1" }),
+        )
+      ).status,
+    ).toBe(403);
+  });
+
+  it("passes null or blank name through for clearable re-derivation", async () => {
+    const resNull = await item.PATCH(
+      jsonRequest("PATCH", { name: null }),
+      params({ scheduleId: "sched-1" }),
+    );
+
+    expect(resNull.status).toBe(200);
+    expect(mocks.updateSchedule).toHaveBeenCalledWith(
+      "project-1",
+      "sched-1",
+      { name: null },
+      { actorUserId: "user-1" },
+    );
+
+    const resBlank = await item.PATCH(
+      jsonRequest("PATCH", { name: "" }),
+      params({ scheduleId: "sched-1" }),
+    );
+
+    expect(resBlank.status).toBe(200);
+    expect(mocks.updateSchedule).toHaveBeenCalledWith(
+      "project-1",
+      "sched-1",
+      { name: "" },
+      { actorUserId: "user-1" },
+    );
   });
 
   it("passes runnerId: null through (CLEAR semantics)", async () => {

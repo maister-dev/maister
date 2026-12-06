@@ -127,7 +127,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
 
 ### Phase 1: Pure Domain Helpers, DB Migration `0484` & Backend Contracts (TDD)
 
-- [ ] **Task 2: TDD pure client-safe `cron-builder`, `timezones`, `draft`, `event-match`, and `event-catalog` (`RSF-01`, `RSF-06`, `RSF-09`, `RSF-15`, `RSF-17`)**
+- [x] **Task 2: TDD pure client-safe `cron-builder`, `timezones`, `draft`, `event-match`, and `event-catalog` (`RSF-01`, `RSF-06`, `RSF-09`, `RSF-15`, `RSF-17`)**
   - **RED:** Write failing unit tests first:
     - `web/lib/run-schedules/__tests__/cron-builder.test.ts`: bidirectional parse/build (`interval`, `daily`, `weekly`, `monthly`, exotic `cron` preserved verbatim); `deriveDefaultScheduleName` (from `taskTitle` only, ≤ 120 chars, fallback `"Scheduled run"`, never embeds `cronExpr`); **parity matrix** asserting `previewCronSchedule(...).runs[0]` matches `web/lib/run-schedules/cron.ts`'s `nextFireAt(...)` across presets, `*/15 9-18 * * 1-5`, `0 9,18 * * *`, `0 9 1 1,4,7,10 *`, `0 9 * * 7`, `0 9 * * MON-FRI`, DOM+DOW OR-semantics (`0 9 15 * 1`), leap day (`0 0 29 2 *`), spring-forward (`2026-03-29` `Europe/Berlin`), fall-back (`2026-10-25` `Europe/Berlin`), plus invalid field index, invalid timezone, too-frequent warning, and impossible date (`0 0 31 2 *`) bounded refusal.
     - `web/lib/run-schedules/__tests__/timezones.test.ts`: browser zone + `UTC` pinned first without duplicates, UTC offset formatting, case-insensitive filtering.
@@ -144,7 +144,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
   - **Logging requirements:** Dev/debug-gated helper (`process.env.NODE_ENV !== "production"` / `DEBUG`) logging `[cron-builder.parse]` raw-cron fallback (DEBUG), `[cron-builder.preview]` invalid expression `{ errorCode, fieldIndex }` (DEBUG), horizon exhaustion (WARN), and `[event-match]` filter rejection reason `{ kind, failedAxis }` (DEBUG). Zero secrets/prompts logged.
   - **Files:** `web/lib/run-schedules/cron-builder.ts`, `web/lib/run-schedules/timezones.ts`, `web/lib/scheduled-launches/draft.ts`, `web/lib/agents/event-match.ts`, `web/lib/domain-events/event-catalog.ts`, plus their 5 `__tests__/*.test.ts` files (depends on 1)
 
-- [ ] **Task 3: TDD `/api/projects/[slug]/schedules*` auth-first ordering, optional `name`, and `GET /{scheduleId}` (`RSF-02`, `RSF-03`, `RSF-05`)**
+- [x] **Task 3: TDD `/api/projects/[slug]/schedules*` auth-first ordering, optional `name`, and `GET /{scheduleId}` (`RSF-02`, `RSF-03`, `RSF-05`)**
   - **RED:** Write failing tests first:
     - `web/app/api/projects/[slug]/schedules/__tests__/routes.test.ts`: `GET/{id}` 200/401/403/404(IDOR)/409; auth-first `401`/`403` before `400` on malformed `POST`/`PATCH`; omitted/`null`/`""` `name` on `POST`; `""`/`null` clearable `name` on `PATCH`.
     - `web/lib/run-schedules/__tests__/service.integration.test.ts` (real Postgres): omitted/blank `name` derives `tasks.title` (≤ 120 chars, no `cronExpr` embedded); `PATCH` `name: null`/`""` re-derives from `tasks.title`; later `cronExpr`-only `PATCH` preserves `name`; `getProjectScheduleDTO` project scoping.
@@ -153,7 +153,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
   - **Logging requirements:** Existing `pino` loggers (`LOG_LEVEL`-driven): DEBUG `{ slug, scheduleId?, hasCustomName }`, INFO `{ scheduleId, projectId, action, derivedNameUsed }`, DEBUG on `GET/{id}` hit/404, WARN/ERROR via `errorResponse`.
   - **Files:** `web/lib/run-schedules/service.ts`, `web/app/api/projects/[slug]/schedules/route.ts`, `web/app/api/projects/[slug]/schedules/[scheduleId]/route.ts`, `web/app/api/projects/[slug]/schedules/__tests__/routes.test.ts`, `web/lib/run-schedules/__tests__/service.integration.test.ts` (depends on 1, 2)
 
-- [ ] **Task 4: TDD forward DB migration `0484` + backend `event_match.filters`, package `recommended.eventFilters`, and agent PATCH/dispatcher wiring (`RSF-05`, `RSF-15`, `RSF-16`, `RSF-18`)**
+- [x] **Task 4: TDD forward DB migration `0484` + backend `event_match.filters`, package `recommended.eventFilters`, and agent PATCH/dispatcher wiring (`RSF-05`, `RSF-15`, `RSF-16`, `RSF-18`)**
   - **RED:** Write failing tests first:
     - `web/lib/agents/__tests__/definition-recommended-filters.test.ts` (pure unit): `agentDefinitionFrontmatterSchema` accepts valid `recommended.eventFilters` when `recommended.events` is present, refuses `eventFilters` without `events`, refuses unknown filter keys.
     - `web/app/api/projects/[slug]/agents/__tests__/agent-schedules-route.test.ts` (route unit): `PATCH /api/projects/{slug}/agents/{agentId}` accepts all 19 `AGENT_TRIGGER_EVENT_KINDS` (`max 32`) + valid `eventFilters` on `event` rows, refuses `eventFilters` on `cron`/`mention` with `400 CONFIG`.
@@ -170,7 +170,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
   - **Logging requirements:** `pino` loggers (`agent-triggers`, `company-event-dispatch`, `project-links`): DEBUG `{ scheduleId, eventId, kind, matched, failedAxis? }`, INFO on reconciliation update when `eventFilters` changes (`{ projectId, agentId, scheduleId }`), WARN on invalid stored `event_match` (`CONFIG` refusal). Never log event prompt text or secrets.
   - **Files:** `web/lib/db/schema.ts`, `web/lib/db/migrations/0484_agent_event_match_filters.sql`, `web/lib/db/migrations/meta/*`, `web/lib/db/canonical/guard_project_reviewed_trigger_insert.sql`, `web/lib/db/canonical/project_event_retry_source_matches.sql`, `web/lib/agents/definition.ts`, `web/lib/agents/project-source-review.ts`, `web/lib/agents/trigger-attempt-types.ts`, `web/lib/agents/trigger-binding-snapshot.ts`, `web/lib/agents/project-links.ts`, `web/app/api/projects/[slug]/agents/[agentId]/route.ts`, `web/lib/agents/triggers.ts`, `web/lib/agents/company-event-dispatch.ts`, plus the unit & integration test files above (depends on 1, 2)
 
-- [ ] **Task 5: TDD additive recurring telemetry & event filter projection in `listProjectAutomations` (`RSF-04`, `RSF-15`)**
+- [x] **Task 5: TDD additive recurring telemetry & event filter projection in `listProjectAutomations` (`RSF-04`, `RSF-15`)**
   - **RED:** Extend `web/lib/scheduled-launches/__tests__/automations-list.integration.test.ts` (real Postgres) asserting `recurring_task_schedule` rows include `overlapPolicy`, `queueOnePending`, `queuedFireAt` and `agent_event` rows include `eventFilters` (when set), without altering sort order, cursor v2 pagination, or C12 disclosure behavior.
   - **GREEN:** Select `overlapPolicy`, `queueOnePending`, `queuedFireAt` in `recurringQuery` and project `eventFilters` from `agentSchedules.eventMatch?.filters ?? null` in `web/lib/scheduled-launches/queries.ts` (zero extra joins).
   - **REFACTOR:** Tighten `AutomationRow` TypeScript union to match `web.openapi.yaml`; verify `automations-list.integration.test.ts` passes.

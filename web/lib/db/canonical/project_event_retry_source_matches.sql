@@ -17,6 +17,7 @@ AS $function$
       AND invocation.provenance='claim' AND invocation.outcome IN ('queued','launched','deduplicated')
       AND invocation.binding_snapshot->'review'=schedule.project_source_review
       AND invocation.binding_snapshot->'eventKinds'=schedule.event_match->'kinds'
+      AND COALESCE(invocation.binding_snapshot->'eventFilters','null'::jsonb)=COALESCE(schedule.event_match->'filters','null'::jsonb)
       AND invocation.binding_snapshot->'eventKinds' ? fact.kind
       AND schedule.project_id=source.project_id AND schedule.company_id IS NULL
       AND schedule.enabled AND schedule.trigger_type='event' AND schedule.agent_id=source.source_agent_id

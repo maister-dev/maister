@@ -13,6 +13,10 @@ import {
   lockCompanyFlowBindingConfiguration,
   loadCompanyFlowBindingRevision,
 } from "./company-flow-bindings";
+import {
+  normalizeAgentEventFilters,
+  type AgentEventMatchFilters,
+} from "./event-match";
 import { parseAgentTriggerBindingSnapshot } from "./trigger-attempt-types";
 import { parseProjectSourceReview } from "./project-source-review-types";
 import { projectSourceContentDigest } from "./project-source-review";
@@ -30,7 +34,10 @@ export type TriggerScheduleCapture = Readonly<{
   triggerType: "cron" | "event" | "mention";
   cronExpr: string | null;
   timezone: string | null;
-  eventMatch: Readonly<{ kinds: string[] }> | null;
+  eventMatch: Readonly<{
+    kinds: string[];
+    filters?: AgentEventMatchFilters;
+  }> | null;
   projectSourceReview?: unknown;
   requestAtLaunch?: string | null;
 }>;
@@ -40,12 +47,14 @@ export async function captureTriggerBindingSnapshot(
   tx: SqlTransaction,
   source: TriggerScheduleCapture,
 ): Promise<AgentTriggerBindingSnapshot> {
+  const eventFilters = normalizeAgentEventFilters(source.eventMatch?.filters);
   const base = {
     scheduleId: source.id,
     triggerType: source.triggerType,
     cronExpr: source.cronExpr,
     timezone: source.timezone,
     eventKinds: source.eventMatch?.kinds ?? [],
+    ...(eventFilters ? { eventFilters } : {}),
   };
 
   if (source.projectId !== null && source.companyId === null) {

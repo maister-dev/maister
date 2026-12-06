@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  agentEventMatchFiltersSchema,
+  countActiveEventFilters,
+  extractEventCauseToken,
+  matchesAgentEventFilter,
+  normalizeAgentEventFilters,
+  normalizeAgentEventMatch,
+} from "@/lib/agents/event-match";
+
+describe("agentEventMatchFiltersSchema & normalization", () => {
+  it("deduplicates, sorts axes, and omits empty filter axes so empty filters serialize without a filters key", () => {
+    expect(
+      normalizeAgentEventMatch({
+        kinds: ["run.failed", "task.created", "run.failed"],
+        filters: { flowIds: [], actorTypes: [] },
+      }),
+    ).toEqual({
+      kinds: ["run.failed", "task.created"],
+    });
+    expect(
+      "filters" in
+        normalizeAgentEventMatch({
+          kinds: ["task.created"],
+          filters: { flowIds: [] },
+        }),
+    ).toBe(false);
+
+    const normalized = normalizeAgentEventMatch({
+      kinds: ["run.failed", "run.crashed"],
+      filters: {
+        flowIds: ["flow-b", "flow-a", "flow-b"],
+        actorTypes: ["user", "agent", "user"],
+        causes: ["budget_breach", "max_duration"],
+      },
+    });
+
+    expect(normalized).toEqual({
+      kinds: ["run.crashed", "run.failed"],
+      filters: {
+        actorTypes: ["agent", "user"],
+        causes: ["budget_breach", "max_duration"],
+        flowIds: ["flow-a", "flow-b"],
+      },
+    });
+    expect(countActiveEventFilters(normalized.filters)).toBe(3);
+  });
+
+  it("rejects unknown keys, invalid enums, and oversize arrays", () => {
+    expect(
+      agentEventMatchFiltersSchema.safeParse({ unknownAxis: ["x"] }).success,
+    ).toBe(false);
+    expect(
+      agentEventMatchFiltersSchema.safeParse({ actorTypes: ["robot"] }).success,
+    ).toBe(false);
+    expect(
+      agentEventMatchFiltersSchema.safeParse({
+        flowIds: Array.from({ length: 33 }, (_, i) => `flow-${i}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      agentEventMatchFiltersSchema.safeParse({
+        taskStatuses: ["NotAStatus"],
+      }).success,
+    ).toBe(false);
+    expect(
+      agentEventMatchFiltersSchema.safeParse({
+        runKinds: ["unknown"],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("matchesAgentEventFilter", () => {
+  it("matches all events when filters are omitted or empty", () => {
+    expect(matchesAgentEventFilter(undefined, { kind: "task.created" })).toBe(
+      true,
+    );
+    expect(matchesAgentEventFilter({}, { kind: "run.failed" })).toBe(true);
+    expect(normalizeAgentEventFilters({})).toBeUndefined();
+  });
+
+  it("enforces AND across axes and OR within each axis", () => {
+    const filters = {
+      flowIds: ["flow-a", "flow-b"],
+      causes: ["budget_breach", "rework_exhausted"],
+      runKinds: ["flow" as const],
+    };
+
+    expect(
+      matchesAgentEventFilter(filters, {
+        kind: "run.failed",
+        flowId: "flow-b",
+        cause: "budget_breach",
+        runKind: "flow",
+      }),
+    ).toBe(true);
+
+    expect(
+      matchesAgentEventFilter(filters, {
+        kind: "run.failed",
+        flowId: "flow-c",
+        cause: "budget_breach",
+        runKind: "flow",
+      }),
+    ).toBe(false);
+
+    expect(
+      matchesAgentEventFilter(filters, {
+        kind: "run.failed",
+        flowId: "flow-a",
+        cause: "budget_breach",
+        runKind: "agent",
+      }),
+    ).toBe(false);
+  });
+
+  it("fails closed when the event context lacks a filtered attribute", () => {
+    expect(
+      matchesAgentEventFilter(
+        { flowIds: ["flow-a"] },
+        { kind: "task.created", flowId: null },
+      ),
+    ).toBe(false);
+    expect(
+      matchesAgentEventFilter(
+        { taskStatuses: ["Review"] },
+        { kind: "run.failed", taskStatus: undefined },
+      ),
+    ).toBe(false);
+    expect(
+      matchesAgentEventFilter(
+        { causes: ["budget_breach"] },
+        { kind: "run.failed", cause: null },
+      ),
+    ).toBe(false);
+    expect(
+      matchesAgentEventFilter(
+        { actorTypes: ["user"] },
+        { kind: "task.comment_added", actorType: null },
+      ),
+    ).toBe(false);
+  });
+
+  it("extracts cause tokens from TerminalCause objects, string causes, and reason fields", () => {
+    expect(
+      extractEventCauseToken({
+        cause: { code: "BUDGET_EXCEEDED", reason: "budget_breach", source: "sweeper" },
+      }),
+    ).toBe("budget_breach");
+    expect(extractEventCauseToken({ cause: "graph_completed" })).toBe(
+      "graph_completed",
+    );
+    expect(extractEventCauseToken({ reason: "node_interrupt" })).toBe(
+      "node_interrupt",
+    );
+    expect(extractEventCauseToken({})).toBeNull();
+  });
+});

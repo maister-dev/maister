@@ -1,0 +1,258 @@
+// Structured event match filter contract & pure matcher (ADR-239).
+// Client-import-safe (zero `server-only`, zero DB imports).
+
+import { z } from "zod";
+
+export const AGENT_EVENT_FILTER_ACTOR_TYPES = [
+  "user",
+  "system",
+  "agent",
+] as const;
+export type AgentEventFilterActorType =
+  (typeof AGENT_EVENT_FILTER_ACTOR_TYPES)[number];
+
+export const AGENT_EVENT_FILTER_TASK_STATUSES = [
+  "Backlog",
+  "InProgress",
+  "Review",
+  "Done",
+  "Abandoned",
+] as const;
+export type AgentEventFilterTaskStatus =
+  (typeof AGENT_EVENT_FILTER_TASK_STATUSES)[number];
+
+export const AGENT_EVENT_FILTER_RUN_KINDS = [
+  "flow",
+  "agent",
+  "scratch",
+] as const;
+export type AgentEventFilterRunKind =
+  (typeof AGENT_EVENT_FILTER_RUN_KINDS)[number];
+
+const nonEmptyTokenSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .refine((v) => !v.includes("\0"), "token must not contain NUL bytes");
+
+export const agentEventMatchFiltersSchema = z
+  .object({
+    flowIds: z.array(nonEmptyTokenSchema).max(32).optional(),
+    actorTypes: z.array(z.enum(AGENT_EVENT_FILTER_ACTOR_TYPES)).max(3).optional(),
+    causes: z.array(nonEmptyTokenSchema).max(32).optional(),
+    taskStatuses: z
+      .array(z.enum(AGENT_EVENT_FILTER_TASK_STATUSES))
+      .max(8)
+      .optional(),
+    runKinds: z.array(z.enum(AGENT_EVENT_FILTER_RUN_KINDS)).max(3).optional(),
+  })
+  .strict();
+
+export type AgentEventMatchFilters = z.infer<typeof agentEventMatchFiltersSchema>;
+
+export type AgentEventMatch = {
+  kinds: string[];
+  filters?: AgentEventMatchFilters;
+};
+
+export type AgentEventFilterContext = Readonly<{
+  kind: string;
+  actorType?: string | null;
+  flowId?: string | null;
+  flowAliases?: readonly string[];
+  cause?: string | null;
+  taskStatus?: string | null;
+  runKind?: string | null;
+}>;
+
+function dedupeSorted<T extends string>(values: readonly T[] | undefined): T[] | undefined {
+  if (!values || values.length === 0) return undefined;
+  const cleaned = [...new Set(values.map((v) => v.trim() as T).filter((v) => v.length > 0))].sort(
+    (a, b) => a.localeCompare(b),
+  );
+
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function normalizeAgentEventFilters(
+  filters?: AgentEventMatchFilters | null,
+): AgentEventMatchFilters | undefined {
+  if (!filters) return undefined;
+
+  const actorTypes = dedupeSorted(filters.actorTypes);
+  const causes = dedupeSorted(filters.causes);
+  const flowIds = dedupeSorted(filters.flowIds);
+  const runKinds = dedupeSorted(filters.runKinds);
+  const taskStatuses = dedupeSorted(filters.taskStatuses);
+
+  const normalized: AgentEventMatchFilters = {};
+
+  if (actorTypes) normalized.actorTypes = actorTypes;
+  if (causes) normalized.causes = causes;
+  if (flowIds) normalized.flowIds = flowIds;
+  if (runKinds) normalized.runKinds = runKinds;
+  if (taskStatuses) normalized.taskStatuses = taskStatuses;
+
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+export function normalizeAgentEventMatch(input: {
+  kinds: readonly string[];
+  filters?: AgentEventMatchFilters | null;
+}): AgentEventMatch {
+  const kinds = dedupeSorted(input.kinds) ?? [];
+  const filters = normalizeAgentEventFilters(input.filters);
+
+  return filters ? { kinds, filters } : { kinds };
+}
+
+export function countActiveEventFilters(
+  filters?: AgentEventMatchFilters | null,
+): number {
+  const normalized = normalizeAgentEventFilters(filters);
+
+  if (!normalized) return 0;
+
+  return Object.keys(normalized).length;
+}
+
+export function areAgentEventFiltersEqual(
+  a?: AgentEventMatchFilters | null,
+  b?: AgentEventMatchFilters | null,
+): boolean {
+  const normA = normalizeAgentEventFilters(a);
+  const normB = normalizeAgentEventFilters(b);
+
+  if (!normA && !normB) return true;
+  if (!normA || !normB) return false;
+
+  return JSON.stringify(normA) === JSON.stringify(normB);
+}
+
+function logFilterRejection(kind: string, failedAxis: keyof AgentEventMatchFilters): void {
+  if (
+    typeof process !== "undefined" &&
+    process.env.DEBUG &&
+    typeof console.debug === "function"
+  ) {
+    // eslint-disable-next-line no-console -- DEBUG-gated pure matcher diagnostics
+    console.debug("[event-match]", { kind, failedAxis });
+  }
+}
+
+export type AgentEventFilterEvaluation =
+  | { matched: true }
+  | { matched: false; failedAxis: keyof AgentEventMatchFilters };
+
+export function evaluateAgentEventFilter(
+  filters: AgentEventMatchFilters | null | undefined,
+  context: AgentEventFilterContext,
+): AgentEventFilterEvaluation {
+  const normalized = normalizeAgentEventFilters(filters);
+
+  if (!normalized) return { matched: true };
+
+  if (normalized.flowIds) {
+    const candidates = [
+      ...(context.flowId ? [context.flowId] : []),
+      ...(context.flowAliases ?? []),
+    ];
+    const matchedFlow = candidates.some((id) =>
+      normalized.flowIds!.includes(id),
+    );
+
+    if (!matchedFlow) {
+      logFilterRejection(context.kind, "flowIds");
+
+      return { matched: false, failedAxis: "flowIds" };
+    }
+  }
+
+  if (normalized.actorTypes) {
+    if (
+      !context.actorType ||
+      !(normalized.actorTypes as readonly string[]).includes(context.actorType)
+    ) {
+      logFilterRejection(context.kind, "actorTypes");
+
+      return { matched: false, failedAxis: "actorTypes" };
+    }
+  }
+
+  if (normalized.causes) {
+    if (!context.cause || !normalized.causes.includes(context.cause)) {
+      logFilterRejection(context.kind, "causes");
+
+      return { matched: false, failedAxis: "causes" };
+    }
+  }
+
+  if (normalized.taskStatuses) {
+    if (
+      !context.taskStatus ||
+      !(normalized.taskStatuses as readonly string[]).includes(context.taskStatus)
+    ) {
+      logFilterRejection(context.kind, "taskStatuses");
+
+      return { matched: false, failedAxis: "taskStatuses" };
+    }
+  }
+
+  if (normalized.runKinds) {
+    if (
+      !context.runKind ||
+      !(normalized.runKinds as readonly string[]).includes(context.runKind)
+    ) {
+      logFilterRejection(context.kind, "runKinds");
+
+      return { matched: false, failedAxis: "runKinds" };
+    }
+  }
+
+  return { matched: true };
+}
+
+export function matchesAgentEventFilter(
+  filters: AgentEventMatchFilters | null | undefined,
+  context: AgentEventFilterContext,
+): boolean {
+  return evaluateAgentEventFilter(filters, context).matched;
+}
+
+/**
+ * Extracts a normalized token-only cause/reason from a domain event payload.
+ * Supports `TerminalCause` objects (`payload.cause.reason`), string causes
+ * (`run.review` `payload.cause`), and `payload.reason` (`run.escalated`).
+ */
+export function extractEventCauseToken(
+  payload: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!payload || typeof payload !== "object") return null;
+
+  const rawCause = payload.cause;
+
+  if (typeof rawCause === "string" && rawCause.trim().length > 0) {
+    return rawCause.trim();
+  }
+  if (rawCause && typeof rawCause === "object") {
+    const reason = (rawCause as Record<string, unknown>).reason;
+
+    if (typeof reason === "string" && reason.trim().length > 0) {
+      return reason.trim();
+    }
+    const code = (rawCause as Record<string, unknown>).code;
+
+    if (typeof code === "string" && code.trim().length > 0) {
+      return code.trim();
+    }
+  }
+
+  const rawReason = payload.reason;
+
+  if (typeof rawReason === "string" && rawReason.trim().length > 0) {
+    return rawReason.trim();
+  }
+
+  return null;
+}

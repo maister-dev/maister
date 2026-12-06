@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import {
+  agentEventMatchFiltersSchema,
+} from "./event-match";
 import { projectSourceReviewSchema } from "./project-source-review-types";
 
 import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
@@ -25,6 +28,7 @@ const legacyBindingSchema = z
     cronExpr: z.string().nullable(),
     timezone: z.string().nullable(),
     eventKinds: z.array(z.string()),
+    eventFilters: agentEventMatchFiltersSchema.optional(),
   })
   .strict();
 
@@ -54,6 +58,7 @@ export const companyTriggerBindingSnapshotSchema = legacyBindingSchema
         (kinds) => new Set(kinds).size === kinds.length,
         "Company event kinds must be distinct",
       ),
+    eventFilters: agentEventMatchFiltersSchema.optional(),
   })
   .strict()
   .superRefine((snapshot, context) => {
@@ -61,7 +66,8 @@ export const companyTriggerBindingSnapshotSchema = legacyBindingSchema
       snapshot.triggerType === "cron"
         ? snapshot.cronExpr !== null &&
           snapshot.timezone !== null &&
-          snapshot.eventKinds.length === 0
+          snapshot.eventKinds.length === 0 &&
+          snapshot.eventFilters === undefined
         : snapshot.cronExpr === null &&
           snapshot.timezone === null &&
           snapshot.eventKinds.length > 0;
@@ -86,11 +92,12 @@ export const projectTriggerBindingSnapshotSchema = legacyBindingSchema
     timezone: postgresTextSchema.min(1).max(64).nullable(),
     eventKinds: z
       .array(postgresTextSchema.min(1).max(128))
-      .max(16)
+      .max(32)
       .refine(
         (kinds) => new Set(kinds).size === kinds.length,
         "Project event kinds must be distinct",
       ),
+    eventFilters: agentEventMatchFiltersSchema.optional(),
   })
   .strict()
   .superRefine((snapshot, context) => {
@@ -98,11 +105,12 @@ export const projectTriggerBindingSnapshotSchema = legacyBindingSchema
       snapshot.triggerType === "cron"
         ? snapshot.cronExpr !== null &&
           snapshot.timezone !== null &&
-          snapshot.eventKinds.length === 0
+          snapshot.eventKinds.length === 0 &&
+          snapshot.eventFilters === undefined
         : snapshot.cronExpr === null &&
           snapshot.timezone === null &&
           snapshot.eventKinds.length > 0 &&
-          snapshot.eventKinds.length <= 16;
+          snapshot.eventKinds.length <= 32;
 
     if (
       !valid ||

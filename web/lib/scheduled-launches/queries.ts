@@ -1,6 +1,8 @@
 import "server-only";
 
+import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
+import type { RunScheduleOverlapPolicy } from "@/lib/db/schema";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
 import type { ScheduledLaunchRequest } from "@/lib/scheduled-launches/types";
@@ -8,6 +10,7 @@ import type { ScheduledLaunchRequest } from "@/lib/scheduled-launches/types";
 import { createHash } from "node:crypto";
 
 import { and, asc, desc, eq, ne, sql, type SQL } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { inspectOperationalOutcomes } from "@/lib/run-results/operational-projection";
@@ -27,6 +30,11 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import { postgresTextSchema } from "@/lib/text-schema";
+
+const log = pino({
+  name: "project-automations-queries",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 type DateValue = Date | string | null;
 
@@ -227,6 +235,10 @@ export type AutomationRow = {
   target: string;
   trigger: string;
   timezone: string | null;
+  overlapPolicy?: RunScheduleOverlapPolicy;
+  queueOnePending?: boolean;
+  queuedFireAt?: string | null;
+  eventFilters?: AgentEventMatchFilters | null;
   nextActionAt: string | null;
   state: string;
   latestOutcome: string | null;
@@ -512,6 +524,9 @@ async function listProjectAutomationRows(input: {
       taskTitle: tasks.title,
       cronExpr: runSchedules.cronExpr,
       timezone: runSchedules.timezone,
+      overlapPolicy: runSchedules.overlapPolicy,
+      queueOnePending: runSchedules.queueOnePending,
+      queuedFireAt: runSchedules.queuedFireAt,
       nextFireAt: runSchedules.nextFireAt,
       enabled: runSchedules.enabled,
       lastOutcome: runSchedules.lastFireOutcome,
@@ -623,6 +638,9 @@ async function listProjectAutomationRows(input: {
       target: row.taskTitle ?? "Deleted task",
       trigger: row.cronExpr,
       timezone: row.timezone,
+      overlapPolicy: row.overlapPolicy,
+      queueOnePending: row.queueOnePending,
+      queuedFireAt: iso(row.queuedFireAt),
       nextActionAt: row.enabled ? iso(row.nextFireAt) : null,
       state: row.enabled ? "Enabled" : "Disabled",
       latestOutcome: row.lastOutcome,
@@ -649,6 +667,9 @@ async function listProjectAutomationRows(input: {
         row.triggerType === "cron"
           ? (row.cronExpr ?? "")
           : (row.eventMatch?.kinds.join(", ") ?? ""),
+      ...(row.triggerType === "event"
+        ? { eventFilters: row.eventMatch?.filters ?? null }
+        : {}),
       timezone: row.timezone,
       nextActionAt:
         row.triggerType === "cron" && row.enabled ? iso(row.nextFireAt) : null,
@@ -729,6 +750,15 @@ export async function listProjectAutomations(input: {
   });
   const page = ordered.slice(0, input.limit);
   const finalRow = page.at(-1);
+
+  log.debug(
+    {
+      projectId: input.projectId,
+      kind: input.kind ?? "all",
+      count: page.length,
+    },
+    "project automations projected",
+  );
 
   return {
     rows: await hydrateAutomationEvidence(

@@ -1,0 +1,295 @@
+import { describe, expect, it } from "vitest";
+
+import { nextFireAt } from "@/lib/run-schedules/cron";
+import {
+  CRON_POWER_TEMPLATES,
+  buildCronFromState,
+  deriveDefaultScheduleName,
+  parseCronToState,
+  previewCronSchedule,
+  type CronBuilderState,
+} from "@/lib/run-schedules/cron-builder";
+
+describe("parseCronToState & buildCronFromState", () => {
+  it("round-trips interval minutes and hours states", () => {
+    const cases: Array<{ cron: string; state: CronBuilderState }> = [
+      {
+        cron: "* * * * *",
+        state: { mode: "interval", unit: "minutes", every: 1 },
+      },
+      {
+        cron: "*/15 * * * *",
+        state: { mode: "interval", unit: "minutes", every: 15 },
+      },
+      {
+        cron: "0 * * * *",
+        state: { mode: "interval", unit: "hours", every: 1, minuteOffset: 0 },
+      },
+      {
+        cron: "30 */4 * * *",
+        state: { mode: "interval", unit: "hours", every: 4, minuteOffset: 30 },
+      },
+    ];
+
+    for (const c of cases) {
+      expect(parseCronToState(c.cron)).toEqual(c.state);
+      expect(buildCronFromState(c.state)).toBe(c.cron);
+    }
+  });
+
+  it("round-trips daily, weekly (including ranges & names), and monthly states", () => {
+    expect(parseCronToState("0 9 * * *")).toEqual({
+      mode: "daily",
+      hour: 9,
+      minute: 0,
+    });
+    expect(buildCronFromState({ mode: "daily", hour: 9, minute: 0 })).toBe(
+      "0 9 * * *",
+    );
+
+    expect(parseCronToState("15 8 * * 1-5")).toEqual({
+      mode: "weekly",
+      days: [1, 2, 3, 4, 5],
+      hour: 8,
+      minute: 15,
+    });
+    expect(
+      buildCronFromState({
+        mode: "weekly",
+        days: [1, 2, 3, 4, 5],
+        hour: 8,
+        minute: 15,
+      }),
+    ).toBe("15 8 * * 1-5");
+
+    expect(parseCronToState("0 10 * * MON,WED,FRI")).toEqual({
+      mode: "weekly",
+      days: [1, 3, 5],
+      hour: 10,
+      minute: 0,
+    });
+    expect(
+      buildCronFromState({
+        mode: "weekly",
+        days: [1, 3, 5],
+        hour: 10,
+        minute: 0,
+      }),
+    ).toBe("0 10 * * 1,3,5");
+
+    // Sunday 7 normalizes to 0
+    expect(parseCronToState("0 18 * * 7")).toEqual({
+      mode: "weekly",
+      days: [0],
+      hour: 18,
+      minute: 0,
+    });
+
+    expect(parseCronToState("45 6 15 * *")).toEqual({
+      mode: "monthly",
+      dayOfMonth: 15,
+      hour: 6,
+      minute: 45,
+    });
+    expect(
+      buildCronFromState({
+        mode: "monthly",
+        dayOfMonth: 15,
+        hour: 6,
+        minute: 45,
+      }),
+    ).toBe("45 6 15 * *");
+  });
+
+  it("preserves exotic or complex cron expressions verbatim in cron mode", () => {
+    const exotic = [
+      "*/15 9-18 * * 1-5",
+      "0 9,18 * * *",
+      "0 9 1 1,4,7,10 *",
+      "0 9 15 * 1",
+      "0 2,14 * 1-6 1-5",
+    ];
+
+    for (const expr of exotic) {
+      const parsed = parseCronToState(expr);
+
+      expect(parsed).toEqual({ mode: "cron", raw: expr });
+      expect(buildCronFromState(parsed)).toBe(expr);
+    }
+  });
+
+  it("ships valid power-user templates", () => {
+    expect(CRON_POWER_TEMPLATES.length).toBeGreaterThanOrEqual(4);
+    for (const tpl of CRON_POWER_TEMPLATES) {
+      const preview = previewCronSchedule(tpl.cronExpr, "UTC", {
+        count: 3,
+        from: new Date("2026-06-10T08:00:00.000Z"),
+      });
+
+      expect(preview.ok).toBe(true);
+    }
+  });
+});
+
+describe("deriveDefaultScheduleName", () => {
+  it("derives deterministically from task title without embedding cronExpr", () => {
+    expect(deriveDefaultScheduleName("  Nightly dependency audit  ")).toBe(
+      "Nightly dependency audit",
+    );
+    expect(deriveDefaultScheduleName("")).toBe("Scheduled run");
+    expect(deriveDefaultScheduleName("   ")).toBe("Scheduled run");
+    expect(deriveDefaultScheduleName(null)).toBe("Scheduled run");
+    expect(deriveDefaultScheduleName(undefined)).toBe("Scheduled run");
+
+    const longTitle = "A".repeat(150);
+
+    expect(deriveDefaultScheduleName(longTitle)).toHaveLength(120);
+  });
+});
+
+describe("previewCronSchedule parity against croner nextFireAt", () => {
+  const parityMatrix: Array<{
+    label: string;
+    expr: string;
+    timezone: string;
+    from: string;
+  }> = [
+    {
+      label: "hourly preset",
+      expr: "0 * * * *",
+      timezone: "UTC",
+      from: "2026-06-10T08:15:30.000Z",
+    },
+    {
+      label: "daily Moscow",
+      expr: "0 9 * * *",
+      timezone: "Europe/Moscow",
+      from: "2026-06-10T08:00:00.000Z",
+    },
+    {
+      label: "work hours step-range",
+      expr: "*/15 9-18 * * 1-5",
+      timezone: "Europe/Berlin",
+      from: "2026-06-12T17:50:00.000Z",
+    },
+    {
+      label: "twice daily list",
+      expr: "0 9,18 * * *",
+      timezone: "America/New_York",
+      from: "2026-06-10T14:00:00.000Z",
+    },
+    {
+      label: "quarterly month list",
+      expr: "0 9 1 1,4,7,10 *",
+      timezone: "UTC",
+      from: "2026-05-01T00:00:00.000Z",
+    },
+    {
+      label: "Sunday as 7",
+      expr: "0 9 * * 7",
+      timezone: "UTC",
+      from: "2026-06-10T08:00:00.000Z",
+    },
+    {
+      label: "3-letter weekday and month names",
+      expr: "30 14 * JAN,JUN MON-FRI",
+      timezone: "UTC",
+      from: "2026-06-12T15:00:00.000Z",
+    },
+    {
+      label: "DOM + DOW OR-semantics",
+      expr: "0 9 15 * 1",
+      timezone: "UTC",
+      from: "2026-06-10T00:00:00.000Z",
+    },
+    {
+      label: "leap day Feb 29",
+      expr: "0 0 29 2 *",
+      timezone: "UTC",
+      from: "2026-03-01T00:00:00.000Z",
+    },
+    {
+      label: "DST spring-forward Europe/Berlin",
+      expr: "30 2 * * *",
+      timezone: "Europe/Berlin",
+      from: "2026-03-29T00:30:00.000Z",
+    },
+    {
+      label: "DST fall-back Europe/Berlin",
+      expr: "30 2 * * *",
+      timezone: "Europe/Berlin",
+      from: "2026-10-25T00:00:00.000Z",
+    },
+    {
+      label: "DST spring-forward America/New_York",
+      expr: "30 2 * * *",
+      timezone: "America/New_York",
+      from: "2026-03-08T05:00:00.000Z",
+    },
+    {
+      label: "DST fall-back America/New_York",
+      expr: "30 1 * * *",
+      timezone: "America/New_York",
+      from: "2026-11-01T04:00:00.000Z",
+    },
+  ];
+
+  for (const row of parityMatrix) {
+    it(`matches croner nextFireAt for ${row.label} (${row.expr} @ ${row.timezone})`, () => {
+      const from = new Date(row.from);
+      const expectedFirst = nextFireAt(row.expr, row.timezone, from);
+      const expectedSecond = nextFireAt(row.expr, row.timezone, expectedFirst);
+      const preview = previewCronSchedule(row.expr, row.timezone, {
+        count: 3,
+        from,
+      });
+
+      expect(preview.ok).toBe(true);
+      if (!preview.ok) return;
+      expect(preview.runs).toHaveLength(3);
+      expect(preview.runs[0]).toBe(expectedFirst.toISOString());
+      expect(preview.runs[1]).toBe(expectedSecond.toISOString());
+    });
+  }
+
+  it("flags high-frequency schedules (< 5 min interval)", () => {
+    const fast = previewCronSchedule("* * * * *", "UTC", {
+      count: 3,
+      from: new Date("2026-06-10T08:00:00.000Z"),
+    });
+    const slow = previewCronSchedule("*/15 * * * *", "UTC", {
+      count: 3,
+      from: new Date("2026-06-10T08:00:00.000Z"),
+    });
+
+    expect(fast.ok && fast.isHighFrequency).toBe(true);
+    expect(slow.ok && slow.isHighFrequency).toBe(false);
+  });
+
+  it("reports field-level errors, invalid timezone, and bounded impossible-date refusal", () => {
+    const badCount = previewCronSchedule("0 0 3 * * *", "UTC");
+
+    expect(badCount.ok).toBe(false);
+    if (!badCount.ok) expect(badCount.errorCode).toBe("field_count");
+
+    const badHour = previewCronSchedule("0 25 * * *", "UTC");
+
+    expect(badHour.ok).toBe(false);
+    if (!badHour.ok) {
+      expect(badHour.errorCode).toBe("invalid_field");
+      expect(badHour.fieldIndex).toBe(1);
+    }
+
+    const badTz = previewCronSchedule("0 9 * * *", "Mars/Olympus");
+
+    expect(badTz.ok).toBe(false);
+    if (!badTz.ok) expect(badTz.errorCode).toBe("invalid_timezone");
+
+    const impossible = previewCronSchedule("0 0 31 2 *", "UTC", {
+      from: new Date("2026-06-10T00:00:00.000Z"),
+    });
+
+    expect(impossible.ok).toBe(false);
+    if (!impossible.ok) expect(impossible.errorCode).toBe("never_matches");
+  });
+});

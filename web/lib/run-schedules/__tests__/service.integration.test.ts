@@ -522,4 +522,80 @@ describe("run-schedule service (integration)", () => {
     expect(withRun.lastFireOutcome).toBe("launched");
     expect(withRun.lastFiredAt).toBe("2026-06-09T10:00:00.000Z");
   });
+
+  it("derives default schedule name from tasks.title when omitted/blank, supports clearable name on PATCH, and scopes getProjectScheduleDTO", async () => {
+    const seed = await seedBase();
+    const foreign = await seedBase();
+    const actor = { actorUserId: seed.userId };
+
+    const createdOmitted = await service.createSchedule({
+      projectId: seed.projectId,
+      taskId: seed.taskId,
+      cronExpr: "0 9 * * 1-5",
+      timezone: "UTC",
+      actorUserId: seed.userId,
+    });
+
+    expect(createdOmitted.name).toBe(seed.taskTitle);
+    expect(createdOmitted.name).not.toContain("0 9");
+
+    const customRenamed = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: "Custom label" },
+      actor,
+    );
+
+    expect(customRenamed?.name).toBe("Custom label");
+
+    // Clear with null -> re-derives from tasks.title
+    const clearedNull = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: null },
+      actor,
+    );
+
+    expect(clearedNull?.name).toBe(seed.taskTitle);
+
+    // Set again, then clear with blank string -> re-derives from tasks.title
+    await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: "Another label" },
+      actor,
+    );
+    const clearedBlank = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: "   " },
+      actor,
+    );
+
+    expect(clearedBlank?.name).toBe(seed.taskTitle);
+
+    // Later cron-only PATCH preserves name verbatim
+    const cronOnly = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { cronExpr: "0 18 * * *" },
+      actor,
+    );
+
+    expect(cronOnly?.name).toBe(seed.taskTitle);
+    expect(cronOnly?.cronExpr).toBe("0 18 * * *");
+
+    // Project-scoped single DTO read
+    const ownedDto = await queries.getProjectScheduleDTO(
+      seed.projectId,
+      createdOmitted.id,
+    );
+    const foreignDto = await queries.getProjectScheduleDTO(
+      foreign.projectId,
+      createdOmitted.id,
+    );
+
+    expect(ownedDto?.id).toBe(createdOmitted.id);
+    expect(foreignDto).toBeNull();
+  });
 });

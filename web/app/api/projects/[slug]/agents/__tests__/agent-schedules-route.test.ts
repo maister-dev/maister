@@ -1,0 +1,143 @@
+import type { NextRequest } from "next/server";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
+import { MaisterError } from "@/lib/errors-core";
+
+const mocks = vi.hoisted(() => ({
+  requireActiveSession: vi.fn(),
+  requireProjectAction: vi.fn(),
+  updateAgentLink: vi.fn(),
+  projectRows: [] as unknown[],
+}));
+
+vi.mock("@/lib/authz", () => ({
+  requireActiveSession: mocks.requireActiveSession,
+  requireProjectAction: mocks.requireProjectAction,
+}));
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => ({
+    select: () => ({
+      from: () => ({ where: async () => mocks.projectRows }),
+    }),
+  }),
+}));
+vi.mock("@/lib/agents/project-links", () => ({
+  detachAgent: vi.fn(),
+  updateAgentLink: mocks.updateAgentLink,
+}));
+
+function patchRequest(body: Record<string, unknown>): NextRequest {
+  return new Request("http://x/api/projects/proj/agents/core%3Atriager", {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }) as NextRequest;
+}
+
+let route: typeof import("../[agentId]/route");
+
+beforeEach(async () => {
+  mocks.requireActiveSession.mockResolvedValue({ id: "user-1" });
+  mocks.requireProjectAction.mockResolvedValue({ role: "admin" });
+  mocks.projectRows = [{ id: "project-1", archivedAt: null }];
+  mocks.updateAgentLink.mockResolvedValue(undefined);
+  route = await import("../[agentId]/route");
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-239)", () => {
+  it("accepts all 19 AGENT_TRIGGER_EVENT_KINDS (max 32) and structured eventFilters on event schedules", async () => {
+    expect(AGENT_TRIGGER_EVENT_KINDS.length).toBeGreaterThan(16);
+
+    const res = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 1,
+        schedules: [
+          {
+            triggerType: "event",
+            eventKinds: [...AGENT_TRIGGER_EVENT_KINDS],
+            eventFilters: {
+              flowIds: ["aif-dev"],
+              actorTypes: ["user"],
+              causes: ["budget_breach"],
+            },
+            enabled: true,
+          },
+        ],
+      }),
+      {
+        params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(mocks.updateAgentLink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "project-1",
+        agentId: "core:triager",
+        patch: expect.objectContaining({
+          schedules: [
+            expect.objectContaining({
+              triggerType: "event",
+              eventKinds: [...AGENT_TRIGGER_EVENT_KINDS],
+              eventFilters: {
+                flowIds: ["aif-dev"],
+                actorTypes: ["user"],
+                causes: ["budget_breach"],
+              },
+            }),
+          ],
+        }),
+      }),
+    );
+  });
+
+  it("refuses eventFilters on cron and mention schedules with CONFIG (422)", async () => {
+    mocks.updateAgentLink.mockRejectedValueOnce(
+      new MaisterError("CONFIG", "eventFilters is only supported on event schedules"),
+    );
+
+    const cronRes = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 1,
+        schedules: [
+          {
+            triggerType: "cron",
+            cronExpr: "0 9 * * *",
+            timezone: "UTC",
+            eventFilters: { flowIds: ["aif-dev"] },
+          },
+        ],
+      }),
+      {
+        params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
+      },
+    );
+
+    expect(cronRes.status).toBe(422);
+    expect((await cronRes.json()).code).toBe("CONFIG");
+
+    const mentionRes = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 1,
+        schedules: [
+          {
+            triggerType: "mention",
+            eventFilters: { actorTypes: ["user"] },
+          },
+        ],
+      }),
+      {
+        params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
+      },
+    );
+
+    expect(mentionRes.status).toBe(422);
+    expect((await mentionRes.json()).code).toBe("CONFIG");
+  });
+});

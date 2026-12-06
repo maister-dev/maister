@@ -11,6 +11,7 @@ import {
 } from "@/lib/agents/activity-access";
 import { contextRepoSchema } from "@/lib/config.schema";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
+import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import {
   additionalMcpRefsSchema,
   promptOverrideSchema,
@@ -31,13 +32,23 @@ const scheduleSchema = z
     triggerType: z.enum(["cron", "event", "mention"]),
     cronExpr: z.string().min(1).max(255).optional(),
     timezone: z.string().min(1).max(64).optional(),
-    eventKinds: z.array(z.string().min(1)).max(16).optional(),
+    eventKinds: z.array(z.string().min(1)).max(32).optional(),
+    eventFilters: agentEventMatchFiltersSchema.nullable().optional(),
     enabled: z.boolean().optional(),
     requestAtLaunch: z.string().nullable().optional(),
     reviewForAssignments: z.boolean().optional(),
     shareEventContext: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.triggerType !== "event" && value.eventFilters != null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["eventFilters"],
+        message: "eventFilters is only supported on event schedules",
+      });
+    }
+  });
 
 // (ADR-106) Instance runner-policy override — the AgentRunnerPolicy projection
 // ({autoApply, onBudgetBreach}); explicit null at the wrapping field clears it.
