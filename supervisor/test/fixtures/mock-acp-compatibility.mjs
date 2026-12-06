@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,6 +10,15 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { serveAgent } from "./acp-agent-app.mjs";
+
+const noResume = process.argv.includes("--no-resume");
+const recordWireIdx = process.argv.indexOf("--record-wire");
+const recordWirePath =
+  recordWireIdx >= 0 ? process.argv[recordWireIdx + 1] : null;
+const wireTrace = {
+  initializeClientCapabilities: null,
+  newSessionMcpServers: null,
+};
 
 const mode = process.argv.includes("--gemini-load-only")
   ? "gemini-load-only"
@@ -66,18 +75,30 @@ class CompatibilityAgent {
     this.pendingQuestion = new Map();
   }
 
-  async initialize() {
+  async initialize(params) {
+    wireTrace.initializeClientCapabilities = params?.clientCapabilities ?? null;
+    if (recordWirePath) {
+      await writeFile(recordWirePath, JSON.stringify(wireTrace), "utf8");
+    }
+
     return {
       protocolVersion: acp.PROTOCOL_VERSION,
       agentCapabilities: {
         promptCapabilities: {},
-        sessionCapabilities:
-          mode === "gemini-load-only" ? { load: true } : { resume: true },
+        sessionCapabilities: noResume
+          ? {}
+          : mode === "gemini-load-only"
+            ? { load: true }
+            : { resume: true },
       },
     };
   }
 
   async newSession(params) {
+    wireTrace.newSessionMcpServers = params?.mcpServers ?? null;
+    if (recordWirePath) {
+      await writeFile(recordWirePath, JSON.stringify(wireTrace), "utf8");
+    }
     if (process.argv.includes("--require-capability-server") &&
         !params.mcpServers.some(server => server.name === "maister" && server.command && server.args.some(arg => arg.endsWith("smoke-capability-server.ts")))) {
       throw new Error("Capability probe requires its isolated MCP server");

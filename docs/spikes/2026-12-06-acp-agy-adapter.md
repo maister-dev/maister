@@ -67,4 +67,11 @@ Logs MUST NEVER contain resolved environment variable values, Google OAuth/keych
 
 ## Live `smoke:acp` Qualification Log
 
-_(Populated in Phase 4 Task 18 after supervisor smoke integration lands.)_
+- **Date:** 2026-12-06
+- **Host binary:** `agy 1.5.20` (`~/.local/bin/agy`, redacted host path)
+- **Command:** `pnpm --filter @maister/supervisor smoke:acp --cache <scratch>/agy-smoke.json agy`
+- **Cold-start observation:** Initial cold invocation hit `SMOKE_OPERATION_TIMEOUT_MS` (10 s) during `newSession` (`status: "error"`, `reason: "agy newSession timed out"`) while the Antigravity CLI language server warmed up.
+- **Warm-start qualification result (exit 0):**
+  - Output: `{"adapter":"agy","status":"ok","binary":"<redacted>/agy","protocolVersion":1,"acpSessionId":"<redacted-uuid>","steering":{"supported":false}}`
+  - Persisted cache (v2): `adapters.agy.status = "ok"`, `protocolVersion = 1`, `steering.supported = false`.
+- **Qualification scope note:** Basic ACP compatibility smoke (`initialize` + `newSession` + teardown) passed live on `agy 1.5.20`. `readOnlySession` and `capabilityEnforcement` probes remain `"pending"` until explicitly run with `--read-only-session` and `--capability-enforcement` against a signed-in host account.

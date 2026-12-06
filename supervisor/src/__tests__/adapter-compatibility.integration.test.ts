@@ -10,7 +10,12 @@ import type {
 
 import { spawn, execFileSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { createWriteStream, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  createWriteStream,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -144,7 +149,7 @@ function waitForEvent(
 }
 
 async function expectPromptPermission(args: {
-  adapter: "opencode" | "mimo";
+  adapter: "opencode" | "mimo" | "agy";
   acpSessionId: string;
   connection: Awaited<ReturnType<typeof createAcpConnection>>["connection"];
   emitter: EventEmitter;
@@ -317,6 +322,135 @@ describe("adapter compatibility fixtures", () => {
     });
 
     expect(resumed.acpSessionId).toBe("existing-mimo-session");
+  });
+
+  it("drives Antigravity (agy) initialize (no-FS/no-compaction), MCP forwarding, permissions, and resume/refusal through ACP", async () => {
+    const pendingPermissions = createPendingPermissions({ timeoutMs: 5_000 });
+    const wireRoot = mkdtempSync(join(tmpdir(), "maister-agy-wire-"));
+    const wirePath = join(wireRoot, "wire.json");
+
+    try {
+      const newChild = spawnFixture(["--record-wire", wirePath]);
+      const newEmitter = new EventEmitter();
+      const newEvents = eventCollector(newEmitter);
+      const newRecord = recordFor("agy");
+      const newConnection = await createAcpConnection({
+        stdin: newChild.stdin,
+        stdoutSource: newChild.stdout,
+        sessionId: newRecord.sessionId,
+        worktreePath: process.cwd(),
+        record: newRecord,
+        emitter: newEmitter,
+        logger,
+        adapter: "agy",
+        pendingPermissions,
+        runner: runnerFor("agy"),
+        mcpServers: [
+          {
+            name: "maister",
+            transport: "stdio",
+            command: "node",
+            args: ["mcp.mjs"],
+            env: { SAFE_FLAG: "1" },
+          },
+          {
+            name: "docs",
+            transport: "http",
+            url: "https://mcp.example.test/http",
+            headers: { "X-Client": "maister" },
+          },
+        ],
+      });
+
+      expect(newConnection.acpSessionId).toMatch(/^compat-/);
+      const recorded = JSON.parse(readFileSync(wirePath, "utf8")) as {
+        initializeClientCapabilities: Record<string, unknown> | null;
+        newSessionMcpServers: Array<Record<string, unknown>> | null;
+      };
+
+      expect(recorded.initializeClientCapabilities).toMatchObject({
+        fs: { readTextFile: false, writeTextFile: false },
+      });
+      expect(recorded.initializeClientCapabilities).not.toHaveProperty(
+        "contextCompaction",
+      );
+      expect(recorded.newSessionMcpServers).toEqual([
+        expect.objectContaining({
+          name: "maister",
+          command: "node",
+          args: ["mcp.mjs"],
+        }),
+        expect.objectContaining({
+          type: "http",
+          name: "docs",
+          url: "https://mcp.example.test/http",
+        }),
+      ]);
+      expect(newEvents).toContainEqual(
+        expect.objectContaining({
+          type: "session.update",
+          update: expect.objectContaining({
+            sessionUpdate: "model_advisory",
+            channel: "set_session_model",
+            configuredModel: "configured-model",
+          }),
+        }),
+      );
+
+      await expectPromptPermission({
+        adapter: "agy",
+        acpSessionId: newConnection.acpSessionId,
+        connection: newConnection.connection,
+        emitter: newEmitter,
+        pendingPermissions,
+        record: newRecord,
+      });
+
+      // Advertised session/resume succeeds for agy.
+      const resumeChild = spawnFixture();
+      const resumeEmitter = new EventEmitter();
+      const resumeRecord = recordFor("agy");
+      const resumed = await createAcpConnection({
+        stdin: resumeChild.stdin,
+        stdoutSource: resumeChild.stdout,
+        sessionId: resumeRecord.sessionId,
+        worktreePath: process.cwd(),
+        record: resumeRecord,
+        emitter: resumeEmitter,
+        logger,
+        adapter: "agy",
+        pendingPermissions,
+        resumeSessionId: "existing-agy-session",
+        runner: runnerFor("agy"),
+      });
+
+      expect(resumed.acpSessionId).toBe("existing-agy-session");
+
+      // Unadvertised resume refuses with CHECKPOINT instead of falling back.
+      const noResumeChild = spawnFixture(["--no-resume"]);
+      const noResumeEmitter = new EventEmitter();
+      const noResumeRecord = recordFor("agy");
+
+      await expect(
+        createAcpConnection({
+          stdin: noResumeChild.stdin,
+          stdoutSource: noResumeChild.stdout,
+          sessionId: noResumeRecord.sessionId,
+          worktreePath: process.cwd(),
+          record: noResumeRecord,
+          emitter: noResumeEmitter,
+          logger,
+          adapter: "agy",
+          pendingPermissions,
+          resumeSessionId: "missing-agy-session",
+          runner: runnerFor("agy"),
+        }),
+      ).rejects.toMatchObject({
+        code: "CHECKPOINT",
+      });
+    } finally {
+      await rm(wireRoot, { recursive: true, force: true });
+    }
   });
 
   async function driveReadOnlyPrompt(

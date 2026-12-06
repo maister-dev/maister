@@ -7,8 +7,10 @@ import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
+import { Writable } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
+import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -29,6 +31,7 @@ import {
   createEnvelope,
   envelope,
   fenceFor,
+  FIXTURES_DIR,
   postJson,
   silentLogger,
   type BootedHost,
@@ -381,6 +384,7 @@ describe("supervisor lifecycle integration", () => {
 
     expect(body.status).toBe("ready");
     expect(body.adapters.map((item) => item.id).sort()).toEqual([
+      "agy",
       "claude",
       "codex",
       "gemini",
@@ -412,6 +416,12 @@ describe("supervisor lifecycle integration", () => {
     ).toMatchObject({
       status: "pending",
       reason: "mimo ACP compatibility smoke has not been cached",
+    });
+    expect(
+      body.adapters.find((item) => item.id === "agy")?.smoke,
+    ).toMatchObject({
+      status: "pending",
+      reason: "agy ACP compatibility smoke has not been cached",
     });
     expect(body.envRefs).toContainEqual({
       name: "GEMINI_API_KEY",
@@ -1217,5 +1227,136 @@ describe("supervisor lifecycle integration", () => {
     const logContents = await readFile(logPath, "utf8");
 
     expect(logContents).not.toContain(sentinel);
+  });
+
+  it("spawns agy with deduplicated permission argv and logs adapter=agy without leaking sentinel secrets", async () => {
+    const sentinel = "agy-secret-redact-sentinel-9f31";
+    const wrapperDir = await mkdtemp(join(tmpdir(), "maister-agy-wrapper-"));
+    const argvLogPath = join(wrapperDir, "argv.jsonl");
+    const wrapperPath = join(wrapperDir, "agy-wrapper.sh");
+    const lifecycleFixture = join(FIXTURES_DIR, "mock-acp-lifecycle.mjs");
+
+    await writeFile(
+      wrapperPath,
+      [
+        "#!/bin/sh",
+        `ARGV_LOG=${JSON.stringify(argvLogPath)} ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); fs.appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(1)) + "\\n");' -- "$@"`,
+        `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(lifecycleFixture)} --lines 1 --hang`,
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(wrapperPath, 0o755);
+
+    const logLines: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _enc, cb) {
+        logLines.push(chunk.toString("utf8"));
+        cb();
+      },
+    });
+    const capturingLogger = pino({ level: "info" }, logStream);
+    const prevOverride = process.env.MAISTER_ADAPTER_BINARY_AGY;
+
+    process.env.MAISTER_ADAPTER_BINARY_AGY = wrapperPath;
+    try {
+      booted = await bootHost({
+        logger: capturingLogger,
+        spawnOverrides: {},
+      });
+
+      const defaultRes = await postJson(
+        `${booted.url}/sessions`,
+        await createEnvelope(
+          booted,
+          { runId: "run-agy-default" },
+          {
+            executor: {
+              agent: "agy",
+              model: "gemini-4-neon",
+              env: { CUSTOM_SECRET_TOKEN: sentinel },
+            },
+            runner: {
+              version: 1,
+              runnerId: "agy-native",
+              adapter: "agy",
+              capabilityAgent: "agy",
+              model: "gemini-4-neon",
+              provider: { kind: "agent_native" },
+              permissionPolicy: "default",
+            },
+          },
+        ),
+      );
+
+      expect(defaultRes.status).toBe(201);
+      const defaultSessionId = (defaultRes.body as { sessionId: string })
+        .sessionId;
+
+      const dangerousRes = await postJson(
+        `${booted.url}/sessions`,
+        await createEnvelope(
+          booted,
+          { runId: "run-agy-dangerous" },
+          {
+            executor: {
+              agent: "agy",
+              model: "gemini-4-neon",
+              env: { CUSTOM_SECRET_TOKEN: sentinel },
+            },
+            runner: {
+              version: 1,
+              runnerId: "agy-dangerous",
+              adapter: "agy",
+              capabilityAgent: "agy",
+              model: "gemini-4-neon",
+              provider: { kind: "agent_native" },
+              permissionPolicy: "dangerously_skip_permissions",
+            },
+            adapterLaunch: {
+              preArgs: ["--dangerously-skip-permissions"],
+            },
+          },
+        ),
+      );
+
+      expect(dangerousRes.status).toBe(201);
+      const dangerousSessionId = (dangerousRes.body as { sessionId: string })
+        .sessionId;
+
+      const spawnedArgvs = (await readFile(argvLogPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+
+      expect(spawnedArgvs).toEqual([
+        ["acp"],
+        ["acp", "--dangerously-skip-permissions"],
+      ]);
+
+      const structuredText = logLines.join("");
+      const parsedLogs = logLines
+        .flatMap((chunk) => chunk.trim().split("\n"))
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+      expect(parsedLogs).toContainEqual(
+        expect.objectContaining({ adapter: "agy" }),
+      );
+      expect(structuredText).not.toContain(sentinel);
+
+      for (const sid of [defaultSessionId, dangerousSessionId]) {
+        const logPath = booted.registry.get(sid)!.record.logPath;
+        const sessionLog = await readFile(logPath, "utf8");
+
+        expect(sessionLog).not.toContain(sentinel);
+      }
+    } finally {
+      if (prevOverride === undefined) {
+        delete process.env.MAISTER_ADAPTER_BINARY_AGY;
+      } else {
+        process.env.MAISTER_ADAPTER_BINARY_AGY = prevOverride;
+      }
+      await fs.promises.rm(wrapperDir, { recursive: true, force: true });
+    }
   });
 });

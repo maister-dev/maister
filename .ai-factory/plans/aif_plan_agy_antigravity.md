@@ -284,13 +284,13 @@ Every implementation task in Phases 1–3 follows strict **`RED → GREEN → RE
 
 ### Phase 4: Cross-Boundary Verification, Full Suites, and Live Host Qualification
 
-- [ ] **Task 17: Add `agy` ACP compatibility integration suite and verify secret redaction.** (depends on 9, 10, 11, 12) _(Satisfies FR-5, FR-6, NFR-3, AC-5)_
+- [x] **Task 17: Add `agy` ACP compatibility integration suite and verify secret redaction.** (depends on 9, 10, 11, 12) _(Satisfies FR-5, FR-6, NFR-3, AC-5)_
   - Extend `supervisor/src/__tests__/adapter-compatibility.integration.test.ts` and `supervisor/src/__tests__/lifecycle.integration.test.ts` with one focused `agy` compatibility slice proving: `initialize` (no-FS, no compaction), `newSession` (`mcpServers` forwarded), `requestPermission` (read-only & capability-guard probes), `default` vs `dangerously_skip_permissions` spawned argv, unsupported-resume `CHECKPOINT` refusal vs advertised `session/resume`, and structured logs containing `adapter: "agy"` with zero sentinel secret strings.
   - Run focused collector: `pnpm --filter @maister/supervisor exec vitest run --project integration src/__tests__/adapter-compatibility.integration.test.ts src/__tests__/lifecycle.integration.test.ts`.
   - Files: `supervisor/src/__tests__/adapter-compatibility.integration.test.ts`, `supervisor/src/__tests__/lifecycle.integration.test.ts`.
   - Logging requirements: assert structured logs/events include `adapter: "agy"` and exclude sentinel secret tokens.
 
-- [ ] **Task 18: Execute live `agy` host smoke and run full code validation suites.** (depends on 7, 8, 13, 14, 15, 16, 17) _(Satisfies NFR-5, AC-11, AC-12)_
+- [x] **Task 18: Execute live `agy` host smoke and run full code validation suites.** (depends on 7, 8, 13, 14, 15, 16, 17) _(Satisfies NFR-5, AC-11, AC-12)_
   - Run live host smoke outside sandbox (if host access to `~/.gemini/antigravity-cli` is permitted):
     - `pnpm --filter @maister/supervisor smoke:acp agy`
     - Optionally `--read-only-session` and `--capability-enforcement` probes if signed in.
