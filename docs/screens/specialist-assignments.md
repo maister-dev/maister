@@ -132,3 +132,5 @@ the owner scope, so only the portfolio list applies the optional Owner filter.
 Status, Requested by me, Clear, and First preserve the fixed project. Assignment
 status uses the shared status colors. [Assignment browser coverage](../../web/e2e/specialist-assignments.spec.ts)
 exercises project scope and nested work history.
+
+Clipboard screenshot paste on the manual assignment form and the detail page Input & Attachments section follow [Clipboard image paste](../system-analytics/clipboard-image-paste.md).

@@ -65,4 +65,13 @@ the ordered upgrade in one transaction with the SQLite version update.
 Qualify replay of existing receipts and refusal to open a newer store with an
 older supervisor. Install capable readers before enabling producers.
 
-[Media publications](../system-analytics/media-publications.md) · [Media questions](../system-analytics/media-questions.md) · [Migration rules](../../web/lib/db/README.md)
+### Dialogue image attachments (`dialogue_attachments`)
+
+**Status:** Designed ([Clipboard image paste](../system-analytics/clipboard-image-paste.md)).
+
+- `dialogue_attachments` stores validated, metadata-stripped PNG or JPEG images (`verified_media_type IN ('image/png', 'image/jpeg')`, `byte_size BETWEEN 1 AND 8388608`, `width/height BETWEEN 1 AND 4096`) attached to dialogue messages or specialist inputs that may precede execution-host placement.
+- `dialogue_attachments_owner_xor_check` binds each row to exactly one owner via `owner_kind` and cascading foreign keys: `librarian_message` → `librarian_messages(id)`, `space_message` → `space_discussion_messages(discussion_id, id)`, `specialist_input` → `specialist_input_revisions(assignment_id, revision)`, or `gate_chat_message` → `gate_chat_messages(id)` (all `ON DELETE CASCADE`).
+- `space_discussion_messages` gains `has_attachments boolean NOT NULL DEFAULT false` and nullable `attachment_digest text`, relaxing `space_discussion_messages_shape_check` to permit empty `body` when `has_attachments = true`. `librarian_messages` gains nullable `attachment_digest text` for `client_message_id` replay verification.
+- On turn dispatch or recovery, the owning runtime materializes rows as run-scoped supervisor `runtime_object` attachments (`kind = 'attachment'`, `retention_class = 'run'`) without duplicating bytes across retries; preview reads serve canonical bytes directly from `dialogue_attachments` under current authorization.
+
+[Media publications](../system-analytics/media-publications.md) · [Media questions](../system-analytics/media-questions.md) · [Clipboard image paste](../system-analytics/clipboard-image-paste.md) · [Migration rules](../../web/lib/db/README.md)

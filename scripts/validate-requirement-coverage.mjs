@@ -39,6 +39,15 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0[4-9]|[12]\d|3[0-5])$/,
     testRoots: ["web", "supervisor", "mcp", "scripts"],
   },
+  "clipboard-image-paste": {
+    label: "Clipboard image paste across dialogue surfaces",
+    planPath: ".ai-factory/plans/paste_image_clipboard_support.md",
+    documents: ["clipboard-image-paste.md"],
+    prefixes: ["CLIP"],
+    matrixPath: "docs/system-analytics/clipboard-image-paste-traceability.md",
+    implementationPhases: /^T(?:0[1-9]|1[0-5])$/,
+    testRoots: ["web"],
+  },
   "stage-d": {
     label: "Stage D execution hosts",
     planPath: ".ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md",

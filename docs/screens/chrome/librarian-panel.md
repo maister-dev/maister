@@ -252,7 +252,8 @@ In a Space discussion the Librarian responds using the selected repositories and
   [`../../system-analytics/librarian-authority.md`](../../system-analytics/librarian-authority.md),
   [`../../system-analytics/librarian-operations.md`](../../system-analytics/librarian-operations.md),
   [`../../system-analytics/librarian-memory.md`](../../system-analytics/librarian-memory.md),
-  [`../../system-analytics/task-clarifications.md`](../../system-analytics/task-clarifications.md).
+  [`../../system-analytics/task-clarifications.md`](../../system-analytics/task-clarifications.md),
+  [`../../system-analytics/clipboard-image-paste.md`](../../system-analytics/clipboard-image-paste.md).
 - Neighbouring chrome: [`top-nav.md`](top-nav.md),
   [`launch-dialog.md`](launch-dialog.md).
 - Source (planned): `web/components/librarian/`, `web/app/(app)/layout.tsx`,

@@ -10911,6 +10911,8 @@ paths:
               additionalProperties: false
               properties:
                 message: { type: string, minLength: 1 }
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "200":
           description: |
@@ -17439,6 +17441,8 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/StudioAssistantLaunchBody"
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "200":
           description: |
@@ -17536,6 +17540,8 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/StudioAssistantMessageBody"
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "200":
           description: Turn sent; returns dialog status, stop reason, and optional sanitized action result.
@@ -21306,6 +21312,8 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/LibrarianPostMessageBody" }
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "200":
           description: A repeat of an already stored `clientMessageId`; the stored message and its turn.
@@ -24773,6 +24781,8 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/CBAssignmentInput"
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "200":
           description: Exact content-guarded replay returns the currently accessible prior receipt without repeating
@@ -28274,6 +28284,8 @@ paths:
               title: "Engine 4.2 check for atlas"
               initialMessage: "How can a user see before launch that a package needs a newer MAIster engine?"
               selectedProjectIds: ["1c9e0f52-7d4b-4a8e-9f3a-2b6c5d7e8f90"]
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "201":
           description: Created discussion (and created message + queued initial turn receipt when initialMessage was supplied)
@@ -28419,6 +28431,8 @@ paths:
               refProjectIds: []
               refTaskIds: []
               invokeLibrarian: true
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "202":
           description: Committed message and queued scoped turn (or idempotent replay)
@@ -32122,6 +32136,101 @@ paths:
             image/png: { schema: { type: string, format: binary } }
             application/octet-stream: { schema: { type: string, format: binary } }
         "404": { description: Capture unavailable under current Run and source access. }
+  /api/scratch-runs/{runId}/attachments/{attachmentId}/preview:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
+    get:
+      tags: [scratch-runs]
+      operationId: readScratchAttachmentPreview
+      summary: Read an authorized preview or original download for an uploaded Scratch or Studio assistant attachment
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Authorized verified PNG/JPEG preview under sandboxed CSP, or forced attachment download when `view=original`.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { description: Attachment is not a previewable passive image (use `view=original`). }
+  /api/librarian/attachments/{attachmentId}:
+    parameters:
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
+    get:
+      tags: [librarian]
+      operationId: readLibrarianMessageAttachment
+      summary: Read an owner-only preview or download of a Personal Librarian message image attachment
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Verified PNG/JPEG image under sandboxed CSP, or forced download when `view=original`.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/space-discussions/{discussionId}/attachments/{attachmentId}:
+    parameters:
+      - { name: discussionId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
+    get:
+      tags: [spaces]
+      operationId: readSpaceDiscussionMessageAttachment
+      summary: Read an authorized preview or download of a Space discussion message image attachment
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Verified PNG/JPEG image under sandboxed CSP, or forced download when `view=original`.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+  /api/specialist-assignments/{assignmentId}/attachments/{attachmentId}:
+    parameters:
+      - { name: assignmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
+    get:
+      operationId: readSpecialistAssignmentAttachment
+      summary: Read an authorized preview or download of a specialist assignment input image attachment
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Verified PNG/JPEG image under sandboxed CSP, or forced download when `view=original`.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/runs/{runId}/hitl/{hitlRequestId}/chat/attachments/{attachmentId}:
+    parameters:
+      - { name: runId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: hitlRequestId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
+    get:
+      tags: [hitl]
+      operationId: readRunHitlChatAttachment
+      summary: Read an authorized preview or download of a HITL Gate Chat message image attachment
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Verified PNG/JPEG image under sandboxed CSP, or forced download when `view=original`.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
 components:
   securitySchemes:
     cbHelperCredential:
@@ -59727,3 +59836,29 @@ components:
               type: string
               minLength: 1
               maxLength: 128
+    DialogueAttachmentSummary:
+      type: object
+      additionalProperties: false
+      required: [id, fileName, mimeType, byteSize, width, height, previewUrl]
+      properties:
+        id: { type: string, format: uuid }
+        fileName: { type: string, minLength: 1, maxLength: 160 }
+        mimeType: { type: string, enum: [image/png, image/jpeg] }
+        byteSize: { type: integer, minimum: 1, maximum: 8388608 }
+        width: { type: integer, minimum: 1, maximum: 4096 }
+        height: { type: integer, minimum: 1, maximum: 4096 }
+        previewUrl: { type: string, minLength: 1, maxLength: 512 }
+    DialogueMultipartBody:
+      type: object
+      required: [payload]
+      properties:
+        payload:
+          type: string
+          description: JSON-encoded payload matching the endpoint's JSON request schema.
+        files:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            format: binary
+          description: Binary image/file parts attached via clipboard paste, drop, or file picker.

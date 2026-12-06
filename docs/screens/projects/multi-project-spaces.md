@@ -102,3 +102,4 @@ The Engineering Space lists release-coupled initiatives and opens each compatibi
 - [Product workspace screen](product-workspace.md)
 - [Engineering Desk screen](../desk.md)
 - [Librarian panel chrome](../chrome/librarian-panel.md)
+- [Clipboard image paste](../../system-analytics/clipboard-image-paste.md)
