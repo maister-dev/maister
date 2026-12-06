@@ -25,7 +25,7 @@ cache; `platform_acp_runners.model` stays free text.
   from `supervisor/src/types.ts`. Implemented provider kinds are `anthropic |
 anthropic_compatible | openai | openai_compatible`; ADR-084 designs
   `google_gemini | google_vertex | google_gateway | agent_native` for Gemini,
-  OpenCode, and MiMo. Env-ref fields (`authTokenEnv`, `apiKeyEnv`) carry **bare** names
+  OpenCode, MiMo, and Antigravity CLI (`agy`). Env-ref fields (`authTokenEnv`, `apiKeyEnv`) carry **bare** names
   (`^[A-Za-z_][A-Za-z0-9_]*$`); the supervisor rejects an `env:`-prefixed or
   raw-secret value. The web tier converts its stored `env:NAME` refs to bare
   names via `envRefName()` before forwarding. (Implemented for current
@@ -65,9 +65,9 @@ displayName? }] }]; resolvedAt; ttlSeconds }`. (Implemented)
   (`{ sessionUpdate: "model_advisory", configuredModel, observedModelId, channel }`)
   emitted on a post-application mismatch; informational only. (Implemented)
 
-## Gemini/OpenCode/MiMo model behavior (Designed, ADR-084/ADR-085)
+## Gemini/OpenCode/MiMo/Antigravity (`agy`) model behavior (ADR-084/ADR-085/ADR-239)
 
-Gemini, OpenCode, and MiMo must not inherit Claude/Codex model defaults. Every
+Gemini, OpenCode, MiMo, and `agy` must not inherit Claude/Codex model defaults. Every
 model suggestion response for these adapters must be source-labelled as live,
 curated, observed, or skipped.
 
@@ -76,6 +76,7 @@ curated, observed, or skipped.
 | `gemini`   | ACP probe when SDK smoke passes; Google provider API only for provider kinds with documented list APIs; passive `agent_observed` harvest                                 | `unstable_setSessionModel` only if advertised, else advisory-only                                                                                | `skipped` until auth and protocol smoke prove a source          |
 | `opencode` | Native OpenCode ACP probe when binary/writable-state smoke passes; optional curated/native list only if OpenCode exposes stable output; passive `agent_observed` harvest | `unstable_setSessionModel` only if advertised, else advisory-only                                                                                | `skipped` until stdio ACP smoke and model capability are proven |
 | `mimo`     | Native MiMo ACP probe only after binary and stdio smoke pass; passive `agent_observed` harvest                                                                           | `set_session_model` — live ACP smoke proved `session/set_model` (Implemented); the adapter returns `models` + accepts `unstable_setSessionModel` | `skipped` until stdio ACP smoke and model capability are proven |
+| `agy`      | Native `agy acp` ACP probe (honoring `MAISTER_ADAPTER_BINARY_AGY`); `provider_api` and `curated` skip `agent_native`; passive `agent_observed` harvest                   | `set_session_model` — live `agy 1.5.20` spike proved ACP 1.x `configOptions` (`category: "model"`) + `session/set_config_option`                 | Active via `acp_probe` when binary and native login are healthy |
 
 Source statuses for the new adapters are part of the contract:
 
@@ -344,7 +345,8 @@ NAMES)` — names, NEVER secret values; two drafts differing
 - **Events:** [`api/async/supervisor-sse.asyncapi.yaml`](../api/async/supervisor-sse.asyncapi.yaml)
   — the `model_advisory` `session.update` payload variant.
 - **Decision:** [ADR-076](../decisions.md#adr-076-acp-runner-model-discovery-resolver-on-supervisor--configured-model-application),
-  [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode).
+  [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family).
 - **Spike basis:** [`spikes/2026-06-11-acp-model-discovery-spikes.md`](../spikes/2026-06-11-acp-model-discovery-spikes.md).
 - **Architecture:** [`architecture.md`](../architecture.md) — the `model-catalog`
   supervisor component.

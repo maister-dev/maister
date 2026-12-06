@@ -397,7 +397,7 @@ paths:
           description: Pinned preview
           content:
             application/json:
-              example: {"previewId": "8aa18df0-2ff0-496f-8b88-72a95b1556ab", "importId": "1111111111111111111111111111111111111111111111111111111111111111", "publisher": "com.example", "sourceUrl": "https://registry.modelcontextprotocol.io/v0.1/servers/com.example%2Fdesign/versions/1.0.0", "destination": "mcps/design.yaml", "pin": "1.0.0", "digest": "1111111111111111111111111111111111111111111111111111111111111111", "artifactDigest": null, "expectedDraftBase": "2222222222222222222222222222222222222222222222222222222222222222", "notices": [], "files": [], "affectedRefs": [], "configuration": ["Streamable HTTP", "https://example.com/mcp"], "runnerCompatibility": {"transport": "http", "compatibleAdapters": ["claude", "codex", "gemini", "opencode", "mimo"]}, "expiresAt": "2026-11-24T12:15:00Z"}
+              example: {"previewId": "8aa18df0-2ff0-496f-8b88-72a95b1556ab", "importId": "1111111111111111111111111111111111111111111111111111111111111111", "publisher": "com.example", "sourceUrl": "https://registry.modelcontextprotocol.io/v0.1/servers/com.example%2Fdesign/versions/1.0.0", "destination": "mcps/design.yaml", "pin": "1.0.0", "digest": "1111111111111111111111111111111111111111111111111111111111111111", "artifactDigest": null, "expectedDraftBase": "2222222222222222222222222222222222222222222222222222222222222222", "notices": [], "files": [], "affectedRefs": [], "configuration": ["Streamable HTTP", "https://example.com/mcp"], "runnerCompatibility": {"transport": "http", "compatibleAdapters": ["claude", "codex", "gemini", "opencode", "mimo", "agy"]}, "expiresAt": "2026-11-24T12:15:00Z"}
               schema:
                 type: object
                 additionalProperties: false
@@ -499,7 +499,7 @@ paths:
                       compatibleAdapters:
                         type: array
                         uniqueItems: true
-                        items: {type: string, enum: [claude, codex, gemini, opencode, mimo]}
+                        items: {type: string, enum: [claude, codex, gemini, opencode, mimo, agy]}
                   expiresAt:
                     type: string
                     format: date-time
@@ -2362,8 +2362,10 @@ paths:
         Admin-only. Creates an ACP runner and optionally updates the platform
         default. Secret material is accepted only as `env:NAME` references.
         Runner env overrides may be raw values or `env:NAME` references.
-        ADR-084 designs `gemini` and `opencode` runner rows; readiness may keep
-        them `NotReady` until supervisor diagnostics and ACP smoke pass.
+        ADR-084/ADR-085/ADR-239 define `gemini`, `opencode`, `mimo`, and `agy`
+        runner rows; readiness and workflow gates rely on supervisor diagnostics
+        and ACP smoke evidence. `dangerously_skip_permissions` is allowed only
+        for `claude` and `agy` (explicit opt-in; default is `default`).
       operationId: postAdminAcpRunner
       requestBody:
         required: true
@@ -2378,7 +2380,7 @@ paths:
                 adapter:
                   {
                     type: string,
-                    enum: [claude, codex, gemini, opencode, mimo],
+                    enum: [claude, codex, gemini, opencode, mimo, agy],
                   }
                 model: { type: string }
                 env:
@@ -5165,7 +5167,7 @@ paths:
         - name: agent
           in: query
           required: false
-          description: Capability runner id (claude/codex/gemini/opencode/mimo). Unknown → claude.
+          description: Capability runner id (claude/codex/gemini/opencode/mimo/agy). Unknown → claude.
           schema: { type: string, default: claude }
       responses:
         "200":
@@ -18937,7 +18939,7 @@ paths:
                   items:
                     {
                       type: string,
-                      enum: [claude, codex, gemini, opencode, mimo],
+                      enum: [claude, codex, gemini, opencode, mimo, agy],
                     }
                 enabled: { type: boolean }
                 trustStatus:
@@ -19188,7 +19190,7 @@ paths:
                   items:
                     {
                       type: string,
-                      enum: [claude, codex, gemini, opencode, mimo],
+                      enum: [claude, codex, gemini, opencode, mimo, agy],
                     }
       responses:
         "200":
@@ -36675,7 +36677,7 @@ components:
           enum: [mcps, tools, skills, restrictions, permissionMode, workspaceAccess, hooks]
         capabilityAgent:
           type: string
-          enum: [claude, codex, gemini, opencode, mimo]
+          enum: [claude, codex, gemini, opencode, mimo, agy]
         declared: { type: string, enum: [strict] }
         capability: { type: string, enum: [instructed, unsupported] }
     TaskLaunchError:
@@ -42457,7 +42459,7 @@ components:
           type: array
           items:
             type: string
-            enum: [claude, codex, gemini, opencode, mimo]
+            enum: [claude, codex, gemini, opencode, mimo, agy]
     ScratchProjectOption:
       type: object
       required: [id, slug, name, mainBranch, branchPrefix]
@@ -42977,9 +42979,9 @@ components:
               id: { type: string }
               displayLabel: { type: string }
               adapter:
-                { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+                { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
               capabilityAgent:
-                { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+                { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
               model: { type: string }
               providerKind: { type: string }
               permissionPolicy: { type: string }
@@ -43603,7 +43605,7 @@ components:
       properties:
         id: { type: string }
         label: { type: string }
-        adapter: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+        adapter: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
         model: { type: string, nullable: true }
         isDefault: { type: boolean }
     StudioAssistantRunnersResponse:
@@ -43708,7 +43710,7 @@ components:
             capabilityAgent:
               type: string
               nullable: true
-              enum: [claude, codex, gemini, opencode, mimo]
+              enum: [claude, codex, gemini, opencode, mimo, agy]
             createdByUserId: { type: string, format: uuid, nullable: true }
             createdByDisplayName: { type: string, nullable: true }
             isOwn:
@@ -48136,7 +48138,7 @@ components:
           description: Free-text operator note shown beside the row.
         supportedAgents:
           type: array
-          items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+          items: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
         trustStatus:
           type: string
           enum: [untrusted, trusted, trusted_by_policy]
@@ -48197,8 +48199,8 @@ components:
             - { type: object, nullable: true, enum: [null] }
         supportedAgents:
           type: array
-          items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
-          default: ["claude", "codex"]
+          items: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
+          default: ["claude", "codex", "gemini", "opencode", "mimo", "agy"]
         enabled:
           type: boolean
           default: true
@@ -48246,7 +48248,7 @@ components:
           description: Free-text operator note shown beside the row.
         supportedAgents:
           type: array
-          items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+          items: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
 
@@ -48291,8 +48293,8 @@ components:
           description: Free-text operator note shown beside the row.
         supportedAgents:
           type: array
-          items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
-          default: ["claude", "codex"]
+          items: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
+          default: ["claude", "codex", "gemini", "opencode", "mimo", "agy"]
 
     ResolvedMcpEntry:
       type: object
@@ -48327,7 +48329,7 @@ components:
             - { type: object, nullable: true, enum: [null] }
         supportedAgents:
           type: array
-          items: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+          items: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
     McpConfigOverlay:
       type: object
       additionalProperties: false
@@ -48406,7 +48408,7 @@ components:
         converts them to bare names before forwarding to the supervisor. Raw
         (non-`env:`) secret values are rejected with `CONFIG` (422).
       properties:
-        adapter: { type: string, enum: [claude, codex, gemini, opencode, mimo] }
+        adapter: { type: string, enum: [claude, codex, gemini, opencode, mimo, agy] }
         provider:
           type: object
           description: |

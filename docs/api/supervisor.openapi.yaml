@@ -4964,12 +4964,12 @@ components:
           minimum: 0
     ExecutorAgent:
       type: string
-      enum: [claude, codex, gemini, opencode, mimo]
+      enum: [claude, codex, gemini, opencode, mimo, agy]
       description: |
         Identity dispatch — picks the code-owned adapter family. `gemini`,
-        `opencode`, and `mimo` are implemented adapter ids, but workflow
-        readiness remains launch-gated by diagnostics and adapter-specific
-        smoke evidence.
+        `opencode`, `mimo`, and `agy` (Antigravity CLI) are implemented adapter
+        ids, with workflow readiness launch-gated by diagnostics and
+        adapter-specific smoke evidence.
     Executor:
       type: object
       required: [agent, model]
@@ -5058,8 +5058,9 @@ components:
         already resolved by the web tier from `env:NAME` references; raw secret
         values are not accepted. `google_gemini`, `google_vertex`,
         `google_gateway`, and `agent_native` are implemented provider intents
-        for the Gemini/OpenCode/MiMo adapter families and remain adapter-readiness
-        gated until the selected workflow is smoke-proven.
+        for the Gemini/OpenCode/MiMo/Antigravity (`agy`) adapter families and
+        remain adapter-readiness gated until the selected workflow is
+        smoke-proven.
     RunnerLaunch:
       type: object
       additionalProperties: false
@@ -5087,6 +5088,12 @@ components:
         permissionPolicy:
           type: string
           enum: [default, dangerously_skip_permissions]
+          description: |
+            Permission policy for the spawned adapter. `default` is the safe
+            default across all adapters. `dangerously_skip_permissions` is
+            supported only by `claude` and `agy` (explicit opt-in; refused for
+            read-only workspaces, strict enforcement, Librarian, and smoke
+            attestation).
         env:
           type: object
           additionalProperties: { type: string }
@@ -6016,7 +6023,7 @@ components:
           minItems: 1
           maxItems: 20
           uniqueItems: true
-          items: { type: string, pattern: '^(?:claude|codex|gemini|opencode|mimo):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$' }
+          items: { type: string, pattern: '^(?:claude|codex|gemini|opencode|mimo|agy):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$' }
         limits:
           type: object
           additionalProperties: false

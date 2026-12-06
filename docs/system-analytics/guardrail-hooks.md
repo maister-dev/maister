@@ -482,8 +482,8 @@ clobbers the sibling — see `writeAdapterSmokeCache` merge):
 
 | Dimension | Ritual command | Gates | Pass criterion (per adapter) |
 | --- | --- | --- | --- |
-| `readOnlySession` (ADR-090) | `smoke:acp --cache <path> --read-only-session gemini opencode mimo` | `none`/`repo_read` agent launches | read-kind allowed + write-kind denied + unknown-kind denied |
-| `capabilityEnforcement` (ADR-130) | `smoke:acp --cache <path> --capability-enforcement claude codex gemini opencode mimo` | strict `tools`/`mcps` flow/agent launches | Contract v2: each write, benign shell, ordinary MCP and read-only MCP target independently reaches `requestPermission` with stable tool/server identity; historical success without the current probe version becomes pending |
+| `readOnlySession` (ADR-090) | `smoke:acp --cache <path> --read-only-session gemini opencode mimo agy` | `none`/`repo_read` agent launches | read-kind allowed + write-kind denied + unknown-kind denied |
+| `capabilityEnforcement` (ADR-130) | `smoke:acp --cache <path> --capability-enforcement claude codex gemini opencode mimo agy` | strict `tools`/`mcps` flow/agent launches | Contract v2: each write, benign shell, ordinary MCP and read-only MCP target independently reaches `requestPermission` with stable tool/server identity; historical success without the current probe version becomes pending |
 
 - **CI** runs each probe against the mock-ACP adapter (`mock-acp-compatibility.mjs`),
   proving the wire contract green (`smoke-acp-adapter-script.test.ts`). **Live**

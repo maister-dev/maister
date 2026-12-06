@@ -126,13 +126,13 @@ stateDiagram-v2
 
 ## FROZEN SPEC — `ENFORCEABILITY_BY_AGENT` (`tools`/`mcps`/`hooks` enforced, adapter-agnostic; evidence-gated at launch — ADR-130)
 
-`tools`, `mcps`, and `hooks` are **`enforced` for ALL five adapters**. The
+`tools`, `mcps`, and `hooks` are **`enforced` for ALL six adapters**. The
 enforcement point is the **adapter-agnostic** `capability_guard` interceptor at the
 supervisor↔ACP seam (ADR-130, [`guardrail-hooks.md`](guardrail-hooks.md)) — one code
 path, not a per-adapter flag — so the static table is **uniform** across adapters.
 **Per-adapter admission moves out of the table to an async launch evidence gate**
 (`assertEnforcementEvidence`): a strict-enforced launch refuses unless the resolved
-adapter's `capabilityEnforcement` smoke `=== "ok"`. So gemini/opencode/mimo (and
+adapter's `capabilityEnforcement` smoke `=== "ok"`. So gemini/opencode/mimo/agy (and
 claude/codex before their smoke is cached) **refuse launch via the evidence gate**,
 not via an `instructed` table cell — the honesty guarantee is the gate, never a
 false-enforce (ADR-032). The three other authorable classes and the retained
@@ -151,6 +151,7 @@ tool-identity seam mechanism.
 | `gemini`      | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
 | `opencode`    | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
 | `mimo`        | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
+| `agy`         | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
 
 The runtime table also retains `skills: "instructed"` for legacy reads. The
 authoring validator rejects both `settings.skills` and
@@ -174,6 +175,7 @@ export const ENFORCEABILITY_BY_AGENT: EnforceabilityTable = {
   gemini: { ...SEAM_ENFORCED_ROW },
   opencode: { ...SEAM_ENFORCED_ROW },
   mimo: { ...SEAM_ENFORCED_ROW },
+  agy: { ...SEAM_ENFORCED_ROW },
 };
 ```
 
@@ -370,7 +372,7 @@ adapter registry's materialization descriptor (`supports`,
 
 **Surface forms (wire layer) — `surfaceForm(kind, slug, agent)`:**
 
-| Entity | claude | codex | gemini / opencode / mimo |
+| Entity | claude | codex | gemini / opencode / mimo / agy |
 | --- | --- | --- | --- |
 | skill | `/<slug>` (bare name; `/` added client-side) | `$<slug>` (`$` baked into the ACP name) | `/<slug>` *(T3.5)* |
 | subagent | `@<name>` | — unsupported → advisory (FR-E5) | — unsupported → advisory (FR-E5) |

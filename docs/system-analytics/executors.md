@@ -178,6 +178,7 @@ families in this slice.
 | `gemini`   | `gemini`         | `gemini --acp`     | Designed, ADR-084: Google Gemini/Vertex/Gateway only after SDK initialize/newSession/auth smoke                                                   |
 | `opencode` | `opencode`       | `opencode acp`     | Designed, ADR-084: native OpenCode provider config only after binary, writable-state, stdio ACP, permission, MCP, resume, and model-channel smoke |
 | `mimo`     | `mimo`           | `mimo acp`         | Designed, ADR-085: MiMo Code native provider config only after binary, stdio ACP, permissions, MCP, resume, and model-channel smoke               |
+| `agy`      | `agy`            | `agy acp`          | Designed/Implemented, ADR-239: Antigravity CLI native Google login (`agent_native`), default safe permissions with opt-in `dangerously_skip_permissions`, ACP 1.x `set_session_model` |
 
 The adapter registry is the only source for `capability_agent`. Capability
 selection, capability enforcement, native materialization, run detail, resume,
@@ -185,7 +186,7 @@ and recovery read the resolved runner snapshot or registry-derived identity.
 No runtime path should read the retired `executors.agent` value as launch
 truth.
 
-Gemini/OpenCode/MiMo support extends this registry rather than introducing a
+Gemini/OpenCode/MiMo/Antigravity (`agy`) support extends this registry rather than introducing a
 generic "command runner". Operators may not enter arbitrary argv; MAIster owns
 the allow-listed command shape, default arguments, binary override source,
 adapter-specific ACP client capabilities, model channel, and resume strategy.
@@ -303,6 +304,25 @@ installed.
 OpenCode docs say ACP mode carries configured MCP servers, agents, permissions,
 formatters, and linters. MAIster still records every capability class as
 `instructed` or `unsupported` until a live spike proves enforcement.
+
+### Antigravity CLI (`agy`)
+
+Antigravity CLI (`agy`) exposes a first-party ACP stdio server at `agy acp`
+(verified on `1.5.20`, [ADR-239](../decisions/adr-239.md)). Authentication stays
+native to `agy` (`agy acp --login` / `~/.gemini/antigravity-cli`) under provider
+kind `agent_native`; MAIster stores no raw credentials and synthesizes no auth
+files.
+
+By default (`permission_policy: default`, preset `agy-native`), MAIster spawns
+`agy acp` without bypass flags. When an operator explicitly configures
+`permission_policy: dangerously_skip_permissions`, MAIster appends
+`--dangerously-skip-permissions` at most once (`["acp", "--dangerously-skip-permissions"]`),
+deduplicated across Web and Supervisor, while all read-only, strict-enforcement,
+Librarian, and `--runner` smoke refusals remain enforced. Live `agy 1.5.20`
+probes verified ACP 1.x `configOptions` model selection (`modelChannel: set_session_model`),
+untagged `stdio`/`http`/`sse` MCP forwarding, and workspace `.agents/skills/`
+discovery. Stage C/D addressed `package-skill-home` explicitly refuses `agy`
+with `PRECONDITION` until an env-safe or flag-aware relocation contract is proven.
 
 ## Spawn intent
 
@@ -451,3 +471,4 @@ config bodies, or raw ACP payloads.
 - [Model catalog](model-catalog.md) — discovers valid `model` ids for a runner draft and applies the configured model to the agent (ADR-076).
 - [ADR-050](../decisions/adr-050.md)
 - [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode)
+- [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family)

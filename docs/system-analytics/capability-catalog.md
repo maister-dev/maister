@@ -23,15 +23,15 @@ install, trust, setup, Flow package enablement, or runtime materialization.
   import ledger; this domain reads beside it but never mutates it from
   authored edits.
 
-## Adapter compatibility widening (Designed, ADR-084/ADR-085)
+## Adapter compatibility widening (ADR-084/ADR-085/ADR-239)
 
-Gemini, OpenCode, and MiMo are new capability-agent ids, not new capability
+Gemini, OpenCode, MiMo, and Antigravity CLI (`agy`) are new capability-agent ids, not new capability
 kinds. When their adapter families are implemented, every capability surface
 must widen in lockstep:
 
 - `capability_records.agents[]`, authored capability manifests, imported
   capability manifests, MCP `supportedAgents`, Flow node tool maps, and runner
-  snapshots may include `gemini`, `opencode`, and `mimo`.
+  snapshots may include `gemini`, `opencode`, `mimo`, and `agy`.
 - Existing records that currently list `claude`/`codex` MUST NOT be silently
   rewritten to include new agents. Compatibility stays explicit unless a future
   migration/spec names a deterministic widening rule.
@@ -40,7 +40,7 @@ must widen in lockstep:
 - `resolveCapabilityProfile` MUST refuse enforced-unsupported requirements for
   the selected adapter instead of downgrading them to instructions.
 - MCP resolution keeps the existing explicit compatibility model: a required MCP
-  whose `supportedAgents` excludes `gemini`, `opencode`, or `mimo` is a launch
+  whose `supportedAgents` excludes `gemini`, `opencode`, `mimo`, or `agy` is a launch
   refusal for that adapter, not a best-effort omission.
 
 Capability-resolution logs use structured fields: `projectId`, `runnerId`,
@@ -524,6 +524,7 @@ state renders through message keys. Raw enum strings are not user-facing copy.
 - ADR: [ADR-061](../decisions.md#adr-061-local-authored-capability-catalog-lifecycle),
   [ADR-066 authored editor](../decisions.md#adr-066-editor-and-diff-rendering-stack-shiki-git-diff-view-codemirror) (Implemented),
   [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode) (Designed),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) (Accepted),
   [ADR-149](../decisions.md#adr-149) editor session edit-lock (Implemented).
 - Source seams: `web/lib/capabilities/catalog.ts`,
   `web/lib/capabilities/materialize.ts`, `web/lib/capabilities/cleanup.ts`.

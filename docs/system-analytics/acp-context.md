@@ -149,7 +149,7 @@ Both pinned adapters emitted one native completion marker. For Codex, the
 immediate reset remains unknown until the adapter reports a new sample. The
 initial Codex probe using the workstation’s default model was refused by the
 provider. The qualifying test used an advertised model without editing the
-workstation’s global config. Gemini, OpenCode and MiMo keep their existing advertisements. A one-turn
+workstation’s global config. Gemini, OpenCode, MiMo, and `agy` keep their existing advertisements. A one-turn
 provider probe saw `12,100 / 200,000` from OpenCode 2.3.0 and an explicit
 `0 / 1,048,576` from MiMo 0.1.0. Gemini 0.68.0 refused session creation
 before it reported usage. A silent or unavailable adapter has no reading.
