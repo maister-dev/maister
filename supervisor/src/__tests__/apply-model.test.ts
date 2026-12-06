@@ -17,7 +17,7 @@ import { SESSION_EVENT_CHANNEL } from "../registry";
 const silent = pino({ level: "silent" });
 
 function runnerFor(
-  adapter: "claude" | "codex" | "gemini" | "opencode" | "mimo",
+  adapter: "claude" | "codex" | "gemini" | "opencode" | "mimo" | "agy",
   model: string,
 ): RunnerLaunch {
   const provider =
@@ -25,7 +25,7 @@ function runnerFor(
       ? { kind: "openai" as const }
       : adapter === "gemini"
         ? { kind: "google_gemini" as const, apiKeyEnv: "GEMINI_API_KEY" }
-        : adapter === "opencode" || adapter === "mimo"
+        : adapter === "opencode" || adapter === "mimo" || adapter === "agy"
           ? { kind: "agent_native" as const }
           : { kind: "anthropic" as const };
 
@@ -346,6 +346,32 @@ describe("applyAndVerifyModel", () => {
       sessionId: "acp-1",
       configId: "model",
       value: "xiaomi/mimo-v2.5-pro",
+    });
+    expect(events).toHaveLength(0);
+  });
+
+  // agy exposes ACP 1.x configOptions category="model" (proven on agy 1.5.20),
+  // so it pins via setSessionConfigOption and emits no advisory on success.
+  it("agy mismatch → calls setSessionConfigOption, emits NO advisory", async () => {
+    const setModel = vi.fn().mockResolvedValue({});
+    const emitter = new EventEmitter();
+    const events = capture(emitter);
+
+    await applyAndVerifyModel({
+      connection: fakeConnection(setModel),
+      runner: runnerFor("agy", "gemini-4-carbon"),
+      models: state("gemini-4-neon"),
+      acpSessionId: "acp-1",
+      sessionId: "s",
+      record: makeRecord(),
+      emitter,
+      logger: silent,
+    });
+
+    expect(setModel).toHaveBeenCalledWith({
+      sessionId: "acp-1",
+      configId: "model",
+      value: "gemini-4-carbon",
     });
     expect(events).toHaveLength(0);
   });

@@ -217,6 +217,94 @@ describe("provisionRunnerLaunch", () => {
     });
   });
 
+  it("maps agy native runners with default policy without extra flags", () => {
+    expect(
+      provisionRunnerLaunch({
+        version: 1,
+        runnerId: "agy-native",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        provider: { kind: "agent_native" },
+        permissionPolicy: "default",
+      }),
+    ).toEqual({
+      executor: { agent: "agy", model: "gemini-4-neon" },
+    });
+  });
+
+  it("maps agy opt-in dangerous policy to one deduplicated --dangerously-skip-permissions flag", () => {
+    expect(
+      provisionRunnerLaunch({
+        version: 1,
+        runnerId: "agy-dangerous",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        provider: { kind: "agent_native" },
+        permissionPolicy: "dangerously_skip_permissions",
+      }),
+    ).toEqual({
+      executor: { agent: "agy", model: "gemini-4-neon" },
+      adapterLaunch: { preArgs: ["--dangerously-skip-permissions"] },
+    });
+
+    expect(
+      provisionRunnerLaunch(
+        {
+          version: 1,
+          runnerId: "agy-dangerous",
+          adapter: "agy",
+          capabilityAgent: "agy",
+          model: "gemini-4-neon",
+          provider: { kind: "agent_native" },
+          permissionPolicy: "dangerously_skip_permissions",
+        },
+        { preArgs: ["--dangerously-skip-permissions", "--sandbox"] },
+      ),
+    ).toEqual({
+      executor: { agent: "agy", model: "gemini-4-neon" },
+      adapterLaunch: {
+        preArgs: ["--dangerously-skip-permissions", "--sandbox"],
+      },
+    });
+  });
+
+  it("rejects non-agent_native providers on agy and dangerous policy on adapters that forbid it", () => {
+    expect(() =>
+      provisionRunnerLaunch({
+        version: 1,
+        runnerId: "agy-bad-provider",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        provider: { kind: "google_gemini" },
+        permissionPolicy: "default",
+      }),
+    ).toThrow(SupervisorError);
+
+    for (const adapter of ["codex", "gemini", "opencode", "mimo"] as const) {
+      const provider =
+        adapter === "codex"
+          ? ({ kind: "openai" } as const)
+          : adapter === "gemini"
+            ? ({ kind: "google_gemini" } as const)
+            : ({ kind: "agent_native" } as const);
+
+      expect(() =>
+        provisionRunnerLaunch({
+          version: 1,
+          runnerId: `${adapter}-dangerous`,
+          adapter,
+          capabilityAgent: adapter,
+          model: "default",
+          provider,
+          permissionPolicy: "dangerously_skip_permissions",
+        }),
+      ).toThrow(SupervisorError);
+    }
+  });
+
   it("rejects unsupported Codex OpenAI-compatible providers until native materialization exists", () => {
     expect(() =>
       provisionRunnerLaunch({

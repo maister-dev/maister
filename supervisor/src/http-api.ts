@@ -550,15 +550,7 @@ function diagnosticEnvRefs(): SupervisorDiagnosticsResponse["envRefs"] {
 }
 
 function versionProbeArgs(runtime: AdapterRuntime): readonly string[] | null {
-  if (
-    runtime.id === "gemini" ||
-    runtime.id === "opencode" ||
-    runtime.id === "mimo"
-  ) {
-    return ["--version"];
-  }
-
-  return null;
+  return runtime.versionProbeArgs;
 }
 
 async function probeAdapterVersion(

@@ -45,6 +45,7 @@ import {
 import { extractToolIdentity } from "../src/guardrail-hooks";
 import { claudeToolArbitrationMeta } from "../src/claude-tool-arbitration";
 import {
+  SMOKE_REQUIRED_ADAPTERS,
   invalidateAdapterReadOnlySmokeCache,
   writeAdapterSmokeCache,
   namedRunnerSmokeFailure,
@@ -475,6 +476,10 @@ function allAdapters(): ExecutorAgent[] {
   return listAdapterRuntimes().map((runtime) => runtime.id);
 }
 
+export function defaultSmokeAdapters(): ExecutorAgent[] {
+  return [...SMOKE_REQUIRED_ADAPTERS];
+}
+
 function parseArgs(): CliArgs {
   const requested: string[] = [];
   let cachePath: string | undefined;
@@ -522,7 +527,7 @@ function parseArgs(): CliArgs {
 
   if (requested.length === 0) {
     return {
-      adapters: ["gemini", "opencode", "mimo"],
+      adapters: defaultSmokeAdapters(),
       cachePath: cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH,
       readOnlySession,
       capabilityEnforcement,

@@ -23,6 +23,7 @@ import { readSessionModels, type LegacyModelInfo } from "../../session-models";
 import {
   clientCapabilitiesForAdapter,
   getAdapterRuntime,
+  resolveAdapterBinary,
 } from "../../adapter-registry";
 import { provisionRunnerLaunch } from "../../runner-provisioner";
 import { buildChildEnv } from "../../spawn";
@@ -235,7 +236,10 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
       }
 
       const cwd = await mkdtemp(join(tmpdir(), "maister-model-probe-"));
-      const binary = opts.binaryOverride ?? runtime.defaultBinary;
+      const binary = resolveAdapterBinary({
+        adapter: draft.adapter,
+        testOverride: opts.binaryOverride,
+      }).binary;
       const childEnv = buildChildEnv({ executor });
       const args = [...runtime.defaultArgs, ...(opts.preArgs ?? [])];
 

@@ -5,7 +5,10 @@ import type {
   StartSessionRequest,
 } from "./types";
 
+import { getAdapterRuntime } from "./adapter-registry";
 import { SupervisorError } from "./types";
+
+const DANGEROUS_SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
 
 type ProvisionedRunnerLaunch = {
   executor: Executor;
@@ -25,17 +28,33 @@ function resolveEnvRef(name: string, context: string): string {
   return value;
 }
 
+function mergePreArgs(
+  base: readonly string[] | undefined,
+  patch: readonly string[] | undefined,
+): string[] | undefined {
+  if (!base && !patch) return undefined;
+  const merged = [...(base ?? [])];
+
+  for (const arg of patch ?? []) {
+    if (arg === DANGEROUS_SKIP_PERMISSIONS_FLAG && merged.includes(arg)) {
+      continue;
+    }
+    merged.push(arg);
+  }
+
+  return merged;
+}
+
 function mergeAdapterLaunch(
   base: AdapterLaunch | undefined,
   patch: AdapterLaunch | undefined,
 ): AdapterLaunch | undefined {
+  const preArgs = mergePreArgs(base?.preArgs, patch?.preArgs);
   const merged: AdapterLaunch = {
     ...(base?.env || patch?.env
       ? { env: { ...(base?.env ?? {}), ...(patch?.env ?? {}) } }
       : {}),
-    ...(base?.preArgs || patch?.preArgs
-      ? { preArgs: [...(base?.preArgs ?? []), ...(patch?.preArgs ?? [])] }
-      : {}),
+    ...(preArgs ? { preArgs } : {}),
     ...(base?.postArgs || patch?.postArgs
       ? { postArgs: [...(base?.postArgs ?? []), ...(patch?.postArgs ?? [])] }
       : {}),
@@ -44,28 +63,18 @@ function mergeAdapterLaunch(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-function requireAdapter(
-  actual: RunnerLaunch["adapter"],
-  expected: RunnerLaunch["adapter"],
+function requireProviderSupported(
+  adapter: RunnerLaunch["adapter"],
+  providerKind: RunnerLaunch["provider"]["kind"],
   context: string,
 ): void {
-  if (actual !== expected) {
-    throw new SupervisorError(
-      "EXECUTOR_UNAVAILABLE",
-      `${context} requires ${expected} adapter`,
-    );
-  }
-}
+  const runtime = getAdapterRuntime(adapter);
 
-function requireAgentNativeAdapter(
-  actual: RunnerLaunch["adapter"],
-  context: string,
-): void {
-  if (actual === "opencode" || actual === "mimo") return;
+  if (runtime.providerKinds.includes(providerKind)) return;
 
   throw new SupervisorError(
     "EXECUTOR_UNAVAILABLE",
-    `${context} requires opencode or mimo adapter`,
+    `${context} is unsupported by ${adapter} adapter`,
   );
 }
 
@@ -110,33 +119,31 @@ export function provisionRunnerLaunch(
   };
   let adapterLaunch: AdapterLaunch | undefined;
 
-  if (runner.permissionPolicy === "dangerously_skip_permissions") {
-    if (runner.adapter !== "claude") {
-      throw new SupervisorError(
-        "EXECUTOR_UNAVAILABLE",
-        `runner ${runner.runnerId} permission policy is unsupported by ${runner.adapter}`,
-      );
-    }
+  const runtime = getAdapterRuntime(runner.adapter);
 
+  if (!runtime.permissionPolicies.includes(runner.permissionPolicy)) {
+    throw new SupervisorError(
+      "EXECUTOR_UNAVAILABLE",
+      `runner ${runner.runnerId} permission policy is unsupported by ${runner.adapter}`,
+    );
+  }
+
+  if (runner.permissionPolicy === "dangerously_skip_permissions") {
     adapterLaunch = mergeAdapterLaunch(adapterLaunch, {
-      preArgs: ["--dangerously-skip-permissions"],
+      preArgs: [DANGEROUS_SKIP_PERMISSIONS_FLAG],
     });
   }
 
+  requireProviderSupported(
+    runner.adapter,
+    runner.provider.kind,
+    `runner ${runner.runnerId} provider ${runner.provider.kind}`,
+  );
+
   switch (runner.provider.kind) {
     case "anthropic":
-      requireAdapter(
-        runner.adapter,
-        "claude",
-        `runner ${runner.runnerId} provider anthropic`,
-      );
       break;
     case "anthropic_compatible":
-      requireAdapter(
-        runner.adapter,
-        "claude",
-        `runner ${runner.runnerId} provider anthropic_compatible`,
-      );
       executor.env = {
         ...(executor.env ?? {}),
         ...(runner.provider.baseUrl
@@ -153,11 +160,6 @@ export function provisionRunnerLaunch(
       };
       break;
     case "openai":
-      requireAdapter(
-        runner.adapter,
-        "codex",
-        `runner ${runner.runnerId} provider openai`,
-      );
       break;
     case "openai_compatible":
       throw new SupervisorError(
@@ -165,11 +167,6 @@ export function provisionRunnerLaunch(
         `runner ${runner.runnerId} provider openai_compatible requires Codex profile materialization before spawn`,
       );
     case "google_gemini":
-      requireAdapter(
-        runner.adapter,
-        "gemini",
-        `runner ${runner.runnerId} provider google_gemini`,
-      );
       if (runner.provider.apiKeyEnv) {
         executor.env = {
           ...(executor.env ?? {}),
@@ -181,11 +178,6 @@ export function provisionRunnerLaunch(
       }
       break;
     case "google_vertex":
-      requireAdapter(
-        runner.adapter,
-        "gemini",
-        `runner ${runner.runnerId} provider google_vertex`,
-      );
       if (
         !runner.provider.apiKeyEnv &&
         (!runner.provider.projectId || !runner.provider.location)
@@ -215,11 +207,6 @@ export function provisionRunnerLaunch(
       };
       break;
     case "google_gateway":
-      requireAdapter(
-        runner.adapter,
-        "gemini",
-        `runner ${runner.runnerId} provider google_gateway`,
-      );
       if (!runner.provider.baseUrl || !runner.provider.apiKeyEnv) {
         throw new SupervisorError(
           "EXECUTOR_UNAVAILABLE",
@@ -236,10 +223,6 @@ export function provisionRunnerLaunch(
       };
       break;
     case "agent_native":
-      requireAgentNativeAdapter(
-        runner.adapter,
-        `runner ${runner.runnerId} provider agent_native`,
-      );
       break;
   }
 

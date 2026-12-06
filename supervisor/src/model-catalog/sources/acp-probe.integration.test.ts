@@ -13,6 +13,7 @@ import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAcpProbeSource } from "./acp-probe";
+import { ModelCatalogDraftSchema } from "../types";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = resolve(here, "../../../test/fixtures/mock-acp-models.mjs");
@@ -192,12 +193,61 @@ describe("createAcpProbeSource", () => {
       },
       ctx,
     );
+    const agy = await source.resolve(
+      {
+        adapter: "agy",
+        provider: { kind: "agent_native" },
+      },
+      ctx,
+    );
 
     // The gate is lifted: each adapter now attempts a real spawn instead of
     // short-circuiting to "skipped: pending compatibility smoke".
-    expect(children).toHaveLength(3);
-    for (const result of [gemini, opencode, mimo]) {
+    expect(children).toHaveLength(4);
+    for (const result of [gemini, opencode, mimo, agy]) {
       expect(result.status.status).not.toBe("skipped");
+    }
+  });
+
+  it("validates agy draft and honors MAISTER_ADAPTER_BINARY_AGY override without test binaryOverride", async () => {
+    expect(
+      ModelCatalogDraftSchema.safeParse({
+        adapter: "agy",
+        provider: { kind: "agent_native" },
+      }).success,
+    ).toBe(true);
+    expect(
+      ModelCatalogDraftSchema.safeParse({
+        adapter: "agy",
+        provider: { kind: "google_gemini" },
+      }).success,
+    ).toBe(false);
+
+    const prev = process.env.MAISTER_ADAPTER_BINARY_AGY;
+    const spawnedBinaries: string[] = [];
+    const { spawnImpl } = spyingSpawn();
+    const trackingSpawn = ((bin: string, args: readonly string[], opts: unknown) => {
+      spawnedBinaries.push(bin);
+
+      return spawnImpl(bin, args as string[], opts as never);
+    }) as typeof spawnImpl;
+
+    process.env.MAISTER_ADAPTER_BINARY_AGY = "node";
+    try {
+      const source = createAcpProbeSource({
+        spawnImpl: trackingSpawn,
+        preArgs: [fixture],
+        timeoutMs: 1_000,
+      });
+
+      await source.resolve(
+        { adapter: "agy", provider: { kind: "agent_native" } },
+        ctx,
+      );
+      expect(spawnedBinaries).toEqual(["node"]);
+    } finally {
+      if (prev === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
+      else process.env.MAISTER_ADAPTER_BINARY_AGY = prev;
     }
   });
 });

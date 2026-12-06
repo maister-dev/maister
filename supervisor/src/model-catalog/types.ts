@@ -2,25 +2,20 @@ import type { Logger } from "pino";
 
 import { z } from "zod";
 
-import { ExecutorAgentSchema, RunnerProviderSchema } from "../types";
-
-const PROVIDERS_BY_ADAPTER = {
-  claude: ["anthropic", "anthropic_compatible"],
-  codex: ["openai", "openai_compatible"],
-  gemini: ["google_gemini", "google_vertex", "google_gateway"],
-  opencode: ["agent_native"],
-  mimo: ["agent_native"],
-} as const;
-
-type SourceAdapter = keyof typeof PROVIDERS_BY_ADAPTER;
+import { getAdapterRuntime } from "../adapter-registry";
+import {
+  ExecutorAgentSchema,
+  RunnerProviderSchema,
+  type ExecutorAgent,
+} from "../types";
 
 function providerBelongsToAdapter(
-  adapter: SourceAdapter,
+  adapter: ExecutorAgent,
   providerKind: string,
 ): boolean {
-  return (PROVIDERS_BY_ADAPTER[adapter] as readonly string[]).includes(
-    providerKind,
-  );
+  return (
+    getAdapterRuntime(adapter).providerKinds as readonly string[]
+  ).includes(providerKind);
 }
 
 export type SourceKind =

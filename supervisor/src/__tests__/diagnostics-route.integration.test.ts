@@ -30,7 +30,7 @@ import { writeAdapterSmokeCache } from "../adapter-smoke-cache";
 
 import { bootHost, type BootedHost } from "./_fixtures/boot-host";
 
-const PROBED = ["GEMINI", "OPENCODE", "MIMO"] as const;
+const PROBED = ["GEMINI", "OPENCODE", "MIMO", "AGY"] as const;
 
 let host: BootedHost;
 let shimDir: string;
@@ -95,6 +95,14 @@ describe("GET /diagnostics snapshot wiring", () => {
     expect(responses.every((res) => res.status === 200)).toBe(true);
     expect(new Set(bodies).size).toBe(1);
     expect(await probeCount()).toBe(PROBED.length);
+    const parsed = JSON.parse(bodies[0]!) as {
+      adapters: Array<{ id: string; available: boolean; version: string | null }>;
+    };
+    expect(parsed.adapters.find((a) => a.id === "agy")).toMatchObject({
+      id: "agy",
+      available: true,
+      version: "agy 9.9.9",
+    });
   });
 
   it("DIAG-05 refresh=1 probes the host again inside the TTL", async () => {
@@ -171,4 +179,36 @@ describe("GET /diagnostics snapshot wiring", () => {
       expect(await probeCount()).toBe(0);
     },
   );
+
+  it("marks agy unavailable when its --version probe exits non-zero", async () => {
+    const failingShim = join(shimDir, "agy-fail");
+    const prevAgy = process.env.MAISTER_ADAPTER_BINARY_AGY;
+
+    await writeFile(failingShim, "#!/bin/sh\necho broken >&2\nexit 2\n", "utf8");
+    await chmod(failingShim, 0o755);
+    spawnSync(failingShim, ["--version"], { stdio: "ignore" });
+    process.env.MAISTER_ADAPTER_BINARY_AGY = failingShim;
+    try {
+      const res = await fetch(`${host.url}/diagnostics?refresh=1`);
+      const body = (await res.json()) as {
+        adapters: Array<{
+          id: string;
+          available: boolean;
+          version: string | null;
+          error: string | null;
+        }>;
+      };
+
+      expect(res.status).toBe(200);
+      expect(body.adapters.find((a) => a.id === "agy")).toMatchObject({
+        id: "agy",
+        available: false,
+        version: null,
+        error: expect.stringContaining("exited 2"),
+      });
+    } finally {
+      if (prevAgy === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
+      else process.env.MAISTER_ADAPTER_BINARY_AGY = prevAgy;
+    }
+  });
 });

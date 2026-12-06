@@ -14,6 +14,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it } from "vitest";
 
+import { preparePackageSkillHome } from "../package-skill-home";
+import { SupervisorError, type StartSessionRequest } from "../types";
+
 import { packageSkillTreeDigest } from "../../../runtime/package-skill-tree";
 
 import {
@@ -172,6 +175,38 @@ it("IT-CAP-04 sends distinct ACP IDs, progressive discovery companions and selec
     await new Promise<void>((resolve, reject) =>
       endpoint.close((err) => (err ? reject(err) : resolve())),
     );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION (ADR-239)", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "maister-agy-skill-home-"));
+
+  try {
+    await expect(
+      preparePackageSkillHome(
+        {
+          runId: "run-agy-1",
+          stepId: "step-1",
+          worktreePath: root,
+          executor: { agent: "agy", model: "gemini-4-neon" },
+          packageSkillView: {
+            skillsDigest: "0".repeat(64),
+          },
+        } as unknown as StartSessionRequest,
+        {
+          runId: "run-agy-1",
+          cwd: root,
+          runDir: root,
+          ownershipKind: "host_owned",
+        } as never,
+      ),
+    ).rejects.toMatchObject({
+      name: SupervisorError.name,
+      code: "PRECONDITION",
+      message: "Unsupported adapter skill discovery",
+    });
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

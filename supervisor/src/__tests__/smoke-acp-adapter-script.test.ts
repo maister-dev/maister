@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
+  defaultSmokeAdapters,
   smokeAdapter,
   summarizeCapabilityEnforcementProbe,
 } from "../../scripts/smoke-acp-adapter";
@@ -235,4 +236,60 @@ describe("smoke ACP adapter CLI helpers", () => {
     expect(Number.isSafeInteger(pid)).toBe(true);
     expect(() => process.kill(pid, 0)).toThrow();
   }, 15_000);
+
+  it("includes agy in default smoke adapters, skips when missing, and probes read-only + capability-enforcement", async () => {
+    expect(defaultSmokeAdapters()).toContain("agy");
+
+    const prevAgy = process.env.MAISTER_ADAPTER_BINARY_AGY;
+
+    try {
+      process.env.MAISTER_ADAPTER_BINARY_AGY = "/nonexistent/maister-missing-agy";
+      const missing = await smokeAdapter("agy");
+
+      expect(missing).toMatchObject({
+        adapter: "agy",
+        status: "skipped",
+      });
+
+      const binaryPath = await fixtureBinary(fixturePath);
+
+      cleanupDirs.push(dirname(binaryPath));
+      process.env.MAISTER_ADAPTER_BINARY_AGY = binaryPath;
+
+      const readOnlyProbed = await smokeAdapter("agy", {
+        readOnlySession: true,
+      });
+      const capabilityProbed = await smokeAdapter("agy", {
+        capabilityEnforcement: true,
+      });
+
+      expect(readOnlyProbed).toMatchObject({
+        adapter: "agy",
+        status: "ok",
+        readOnlySession: { status: "ok" },
+      });
+      expect(capabilityProbed).toMatchObject({
+        adapter: "agy",
+        status: "ok",
+        capabilityEnforcement: { status: "ok" },
+      });
+
+      await expect(
+        smokeAdapter("agy", {
+          runner: {
+            version: 1,
+            runnerId: "agy-dangerous",
+            adapter: "agy",
+            capabilityAgent: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "agent_native" },
+            permissionPolicy: "dangerously_skip_permissions",
+          },
+        }),
+      ).rejects.toThrow(/default permissions/i);
+    } finally {
+      if (prevAgy === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
+      else process.env.MAISTER_ADAPTER_BINARY_AGY = prevAgy;
+    }
+  });
 });
