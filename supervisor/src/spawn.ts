@@ -230,6 +230,7 @@ export async function spawnSession(
         resume: Boolean(request.resumeSessionId),
         runnerId: opts.request.runner?.runnerId ?? null,
         runnerProvider: opts.request.runner?.provider.kind ?? null,
+        permissionPolicy: opts.request.runner?.permissionPolicy ?? null,
         hasEnv: Boolean(
           request.executor.env && Object.keys(request.executor.env).length > 0,
         ),

@@ -6,7 +6,10 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 
 import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
-import { getAdapterRuntime } from "./adapter-registry";
+import {
+  getAdapterRuntime,
+  listAdapterRuntimes,
+} from "./adapter-registry";
 
 export const namedRunnerSmokeFailure = "Named runner model access check did not complete";
 
@@ -152,12 +155,11 @@ export type AdapterSmokeCacheWriteEntry = {
   readonly runnerProfileDigest?: string;
 };
 
-export const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set([
-  "gemini",
-  "opencode",
-  "mimo",
-  "agy",
-]);
+export const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set(
+  listAdapterRuntimes()
+    .filter((runtime) => runtime.readOnlySessionSmoke === "required")
+    .map((runtime) => runtime.id),
+);
 
 export const READ_ONLY_SMOKE_PROBE_VERSION = 1;
 export const CAPABILITY_ENFORCEMENT_SMOKE_PROBE_VERSION = 2;

@@ -16,6 +16,7 @@ type SharedAdapterContract = {
     | "load_session_pending_smoke"
     | "session_resume_pending_smoke";
   readonly permissionPolicies: readonly ("default" | "dangerously_skip_permissions")[];
+  readonly providerKinds: readonly string[];
 };
 
 function sharedContract(adapter: SharedAdapterContract): SharedAdapterContract {
@@ -29,6 +30,7 @@ function sharedContract(adapter: SharedAdapterContract): SharedAdapterContract {
     modelChannel: adapter.modelChannel,
     resumeStrategy: adapter.resumeStrategy,
     permissionPolicies: [...adapter.permissionPolicies],
+    providerKinds: [...adapter.providerKinds],
   };
 }
 

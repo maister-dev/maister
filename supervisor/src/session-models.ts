@@ -52,10 +52,16 @@ export function readSessionModels(response: unknown): SessionModelView {
     const flat: LegacyModelInfo[] = [];
 
     for (const entry of Array.isArray(option.options) ? option.options : []) {
-      const items = "group" in entry ? entry.options : [entry];
+      if (!entry || typeof entry !== "object") continue;
+      const items =
+        "group" in entry
+          ? Array.isArray(entry.options)
+            ? entry.options
+            : []
+          : [entry];
 
       for (const item of items) {
-        if (typeof item?.value === "string")
+        if (item && typeof item === "object" && typeof item.value === "string")
           flat.push({ modelId: item.value, name: item.name });
       }
     }

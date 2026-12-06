@@ -48,13 +48,18 @@ type ReadinessLabels = {
 };
 
 // ADR-094: readiness is shown as a color dot + tooltip, never a hardcoded
-// label. A Ready native anthropic/openai runner is only binary-available (no
-// credential check), so its tooltip says so rather than an unqualified "Ready".
+// label. A Ready native runner without explicit credential env refs
+// (`anthropic`, `openai`, `agent_native`, or keyless `google_gemini`) is only
+// binary-available (no credential check), so its tooltip says so rather than
+// an unqualified "Ready".
 function statusDot(runner: RunnerRow, labels: ReadinessLabels): ReactElement {
   const { readinessStatus, provider, readinessReasons } = runner;
   const isNativeAmbient =
     readinessStatus === "Ready" &&
-    (provider.kind === "anthropic" || provider.kind === "openai");
+    (provider.kind === "anthropic" ||
+      provider.kind === "openai" ||
+      provider.kind === "agent_native" ||
+      (provider.kind === "google_gemini" && !provider.apiKey));
   const tone =
     readinessStatus === "Ready"
       ? "bg-good"

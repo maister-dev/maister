@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 
 import pino from "pino";
 
+import { LOCAL_PACKAGE_RUNTIME_EXCLUDES } from "./paths";
+
 const execFileAsync = promisify(execFile);
 
 const log = pino({
@@ -16,7 +18,6 @@ const log = pino({
 
 const GIT_TIMEOUT_MS = 60_000;
 const EXEC_MAX_BUFFER = 4 * 1024 * 1024;
-const LOCAL_PACKAGE_RUNTIME_EXCLUDES = [".maister/", ".claude/"] as const;
 
 async function git(cwd: string, args: readonly string[]): Promise<void> {
   await execFileAsync("git", [...args], {

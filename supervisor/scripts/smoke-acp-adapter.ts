@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
 import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import {
   connectAcpClient,
   type AcpClientHandlers,
@@ -142,6 +143,15 @@ const WRITE_LIKE_KINDS = new Set([
   "execute",
 ]);
 const SMOKE_OPERATION_TIMEOUT_MS = 10_000;
+const SMOKE_SESSION_TIMEOUT_MS = (() => {
+  const raw = Number.parseInt(
+    process.env.MAISTER_ACP_HANDSHAKE_TIMEOUT_MS ?? "",
+    10,
+  );
+
+  return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
+})();
+const SMOKE_STDERR_TAIL_BYTES = 1_024;
 const SMOKE_TEARDOWN_GRACE_MS = 2_000;
 
 // ADR-130 capability_guard smoke (DES-8): prove `requestPermission` fires per
@@ -722,7 +732,14 @@ export async function smokeAdapter(
   const child = spawn(resolvedPath, runtime.defaultArgs, {
     cwd,
     env: childEnv,
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderrTail = "";
+
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(
+      -SMOKE_STDERR_TAIL_BYTES,
+    );
   });
   const permissionObservations: PermissionProbeObservation[] = [];
   const capabilityObservations: CapabilityProbeObservation[] = [];
@@ -784,21 +801,32 @@ export async function smokeAdapter(
           : [],
       }),
       `${adapter} newSession`,
+      SMOKE_SESSION_TIMEOUT_MS,
     );
 
     if (options.runner && runtime.modelChannel === "set_session_model") {
       const models = readSessionModels(session);
 
-      if (!models.configId)
-        throw new Error("smoke adapter exposes no model configuration option");
-      await withSmokeTimeout(
-        connection.setSessionConfigOption({
-          sessionId: session.sessionId,
-          configId: models.configId,
-          value: runner.model,
-        }),
-        `${adapter} configured model`,
-      );
+      if (models.currentModelId !== runner.model) {
+        if (!models.configId)
+          throw new Error("smoke adapter exposes no model configuration option");
+        const applied = await withSmokeTimeout(
+          connection.setSessionConfigOption({
+            sessionId: session.sessionId,
+            configId: models.configId,
+            value: runner.model,
+          }),
+          `${adapter} configured model`,
+          SMOKE_SESSION_TIMEOUT_MS,
+        );
+        const appliedModelId = readSessionModels(applied).currentModelId;
+
+        if (appliedModelId !== null && appliedModelId !== runner.model) {
+          throw new Error(
+            `${adapter} did not apply configured model ${runner.model} (got ${appliedModelId})`,
+          );
+        }
+      }
     }
     if (attestRunner) {
       if (runtime.modelChannel === "advisory" && runner.model !== "default" && readSessionModels(session).currentModelId !== runner.model)
@@ -806,7 +834,7 @@ export async function smokeAdapter(
       const prompt = await withSmokeTimeout(connection.prompt({
         sessionId: session.sessionId,
         prompt: [{ type: "text", text: `Reply with exactly ${readyText}. Do not call any tools.` }],
-      }), `${adapter} model access`);
+      }), `${adapter} model access`, SMOKE_SESSION_TIMEOUT_MS);
       if (prompt.stopReason !== "end_turn" || modelOutput.trim() !== readyText)
         throw new Error(`${adapter} did not complete the model access check`);
     }
@@ -841,11 +869,16 @@ export async function smokeAdapter(
       ...(capabilityEnforcement ? { capabilityEnforcement } : {}),
     };
   } catch (err) {
+    const safeStderr = stderrTail.trim()
+      ? redactEvidenceText(stderrTail.trim()).text.slice(-512)
+      : "";
+    const baseReason = redactEvidenceText(errorMessage(err)).text;
+
     return {
       adapter,
       status: "error",
       binary: resolvedPath,
-      reason: errorMessage(err),
+      reason: safeStderr ? `${baseReason} (stderr: ${safeStderr})` : baseReason,
     };
   } finally {
     await terminate(child);

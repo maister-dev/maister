@@ -8,6 +8,9 @@ UPDATE "capability_records"
 SET
   "agents" = '["claude","codex","gemini","opencode","mimo","agy"]'::jsonb,
   "updated_at" = now()
-WHERE "kind" = 'skill'
-  AND "source" = 'flow-package'
-  AND "agents" = '["claude","codex","gemini","opencode","mimo"]'::jsonb;
+WHERE "agents" = '["claude","codex","gemini","opencode","mimo"]'::jsonb
+  AND (
+    ("source" = 'platform' AND "kind" = 'mcp')
+    OR ("source" = 'flow-package' AND "kind" IN ('skill', 'mcp', 'restriction', 'agent_definition'))
+    OR ("source" = 'project' AND "material"->>'origin' = 'authored')
+  );

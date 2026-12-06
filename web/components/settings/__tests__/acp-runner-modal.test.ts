@@ -58,6 +58,18 @@ const geminiVertexRunner: RunnerRow = {
   enabled: true,
 };
 
+const agyRunner: RunnerRow = {
+  id: "agy-native",
+  adapter: "agy",
+  capabilityAgent: "agy",
+  model: "default",
+  provider: { kind: "agent_native" },
+  permissionPolicy: "default",
+  readinessStatus: "NotReady",
+  readinessReasons: [],
+  enabled: true,
+};
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -157,6 +169,24 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("maister-prod");
     expect(markup).toContain("us-central1");
     expect(markup).toContain("env:GOOGLE_API_KEY");
+  });
+
+  it("offers dangerously_skip_permissions and setupHint.agy for an agy runner", async () => {
+    const markup = await render(
+      createElement(AcpRunnerModal, {
+        mode: "edit",
+        runner: agyRunner,
+        presets: [],
+        unavailableAdapters: ["agy"],
+        onClose() {},
+        onSaved() {},
+      }),
+    );
+
+    expect(markup).toContain("agy-native");
+    expect(markup).toContain("agent_native");
+    expect(markup).toContain('value="v:dangerously_skip_permissions"');
+    expect(markup).toContain("setupHint.agy");
   });
 });
 

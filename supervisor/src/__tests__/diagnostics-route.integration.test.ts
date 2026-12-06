@@ -180,14 +180,25 @@ describe("GET /diagnostics snapshot wiring", () => {
     },
   );
 
-  it("marks agy unavailable when its --version probe exits non-zero", async () => {
+  it("marks agy unavailable on non-zero --version, strips supervisor secrets from probe env, and redacts/bounds stderr", async () => {
     const failingShim = join(shimDir, "agy-fail");
     const prevAgy = process.env.MAISTER_ADAPTER_BINARY_AGY;
+    const prevToken = process.env.MAISTER_PROJECT_TOKEN;
+    const tokenSentinel = "mai_probe_secret_sentinel_12345678901234567890";
 
-    await writeFile(failingShim, "#!/bin/sh\necho broken >&2\nexit 2\n", "utf8");
+    await writeFile(
+      failingShim,
+      [
+        "#!/bin/sh",
+        'printf "leaked_token=%s Authorization: Bearer sk-secret-token-value %s\\n" "${MAISTER_PROJECT_TOKEN:-STRIPPED}" "$(head -c 2000 /dev/zero | tr "\\0" "x")" >&2',
+        "exit 2",
+      ].join("\n"),
+      "utf8",
+    );
     await chmod(failingShim, 0o755);
     spawnSync(failingShim, ["--version"], { stdio: "ignore" });
     process.env.MAISTER_ADAPTER_BINARY_AGY = failingShim;
+    process.env.MAISTER_PROJECT_TOKEN = tokenSentinel;
     try {
       const res = await fetch(`${host.url}/diagnostics?refresh=1`);
       const body = (await res.json()) as {
@@ -198,17 +209,24 @@ describe("GET /diagnostics snapshot wiring", () => {
           error: string | null;
         }>;
       };
+      const agy = body.adapters.find((a) => a.id === "agy");
 
       expect(res.status).toBe(200);
-      expect(body.adapters.find((a) => a.id === "agy")).toMatchObject({
+      expect(agy).toMatchObject({
         id: "agy",
         available: false,
         version: null,
         error: expect.stringContaining("exited 2"),
       });
+      expect(agy?.error).toContain("leaked_token=STRIPPED");
+      expect(agy?.error).not.toContain(tokenSentinel);
+      expect(agy?.error).not.toContain("sk-secret-token-value");
+      expect((agy?.error ?? "").length).toBeLessThanOrEqual(600);
     } finally {
       if (prevAgy === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
       else process.env.MAISTER_ADAPTER_BINARY_AGY = prevAgy;
+      if (prevToken === undefined) delete process.env.MAISTER_PROJECT_TOKEN;
+      else process.env.MAISTER_PROJECT_TOKEN = prevToken;
     }
   });
 });

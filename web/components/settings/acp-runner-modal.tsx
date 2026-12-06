@@ -26,6 +26,7 @@ import {
   type KeyValueRow,
 } from "@/components/settings/key-value-rows";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 import {
   buildCreateBody,
   buildPatchBody,
@@ -415,7 +416,7 @@ export function AcpRunnerModal({
               options={[
                 ...ADAPTER_IDS.map((adapter) => ({
                   value: String(adapter),
-                  label: adapter,
+                  label: ADAPTER_UI[adapter].label,
                 })),
               ]}
               size="sm"

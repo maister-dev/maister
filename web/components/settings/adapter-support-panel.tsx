@@ -4,6 +4,7 @@ import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 
 import { getTranslations } from "next-intl/server";
 
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 import { PanelSection } from "@/components/settings/panel-section";
 
@@ -102,7 +103,7 @@ export async function AdapterSupportPanel({
                     title={stateLabel}
                   />
                   <h3 className="m-0 truncate text-[14px] font-semibold text-ink">
-                    {adapter.id}
+                    {ADAPTER_UI[adapter.id].label}
                   </h3>
                 </div>
                 <span className="shrink-0 font-mono text-[10.5px] text-mute">
@@ -124,7 +125,7 @@ export async function AdapterSupportPanel({
                   <div>
                     <dt className="text-mute">{t("binary")}</dt>
                     <dd className="m-0 text-ink">
-                      {diagnostic?.binary ?? adapter.id}
+                      {diagnostic?.binary ?? adapter.binaryId}
                     </dd>
                   </div>
                   <div>

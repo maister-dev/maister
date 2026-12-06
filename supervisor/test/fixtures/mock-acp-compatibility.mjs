@@ -11,6 +11,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 import { serveAgent } from "./acp-agent-app.mjs";
 
+const useConfigOptionsModel = process.argv.includes("--config-options-model");
 const noResume = process.argv.includes("--no-resume");
 const recordWireIdx = process.argv.indexOf("--record-wire");
 const recordWirePath =
@@ -56,6 +57,22 @@ function toolNameForPrompt(params) {
   const match = promptText(params).match(/tool-name:([A-Za-z0-9_-]+)/);
 
   return match?.[1] ?? "compat permission";
+}
+
+function configOptionsModelState(currentValue = "observed-model") {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: [
+        { value: "observed-model", name: "Observed Model" },
+        { value: "configured-model", name: "Configured Model" },
+      ],
+    },
+  ];
 }
 
 function modelState(currentModelId = "observed-model") {
@@ -109,10 +126,9 @@ class CompatibilityAgent {
 
     const sessionId = `compat-${randomUUID()}`;
     this.workspaces.set(sessionId, params);
-    return {
-      sessionId,
-      models: modelState(),
-    };
+    return useConfigOptionsModel
+      ? { sessionId, configOptions: configOptionsModelState() }
+      : { sessionId, models: modelState() };
   }
 
   async loadSession() {
@@ -146,7 +162,10 @@ class CompatibilityAgent {
     return {};
   }
 
-  async setSessionConfigOption() {
+  async setSessionConfigOption(params) {
+    if (useConfigOptionsModel && params?.configId === "model" && typeof params?.value === "string") {
+      return { configOptions: configOptionsModelState(params.value) };
+    }
     return { configOptions: [] };
   }
 

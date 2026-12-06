@@ -1303,6 +1303,7 @@ export async function createAcpConnection(
         record,
         emitter,
         logger,
+        timeoutMs: handshakeTimeoutMs,
       });
 
       return { connection, acpSessionId: resumeSessionId, capabilities };
@@ -1350,6 +1351,7 @@ export async function createAcpConnection(
     record,
     emitter,
     logger,
+    timeoutMs: handshakeTimeoutMs,
   });
 
   return {
@@ -1368,6 +1370,7 @@ type ApplyModelArgs = {
   record: SessionRecord;
   emitter: EventEmitter;
   logger: Logger;
+  timeoutMs?: number;
 };
 
 // ADR-076 model application + verification (T3.2/T3.3). claude is pinned ahead
@@ -1413,22 +1416,51 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
 
   if (channel === "set_session_model") {
     if (models.configId) {
-      try {
-        await connection.setSessionConfigOption({
-          sessionId: acpSessionId,
-          configId: models.configId,
-          value: configured,
-        });
-        logger.info(
-          { sessionId, configuredModel: configured, observedModelId: observed },
-          "model applied via setSessionConfigOption",
-        );
+      const configId = models.configId;
 
-        return;
+      try {
+        const ack = await callAcpMethod({
+          adapter: runner.adapter,
+          method: "setSessionConfigOption",
+          sessionId,
+          logger,
+          timeoutMs: args.timeoutMs ?? resolveAcpHandshakeTimeoutMs(),
+          run: () =>
+            connection.setSessionConfigOption({
+              sessionId: acpSessionId,
+              configId,
+              value: configured,
+            }),
+        });
+        const appliedModelId = readSessionModels(ack).currentModelId;
+
+        if (appliedModelId === null || appliedModelId === configured) {
+          logger.info(
+            {
+              sessionId,
+              adapter: runner.adapter,
+              configuredModel: configured,
+              observedModelId: appliedModelId ?? observed,
+            },
+            "model applied via setSessionConfigOption",
+          );
+
+          return;
+        }
+        logger.warn(
+          {
+            sessionId,
+            adapter: runner.adapter,
+            configuredModel: configured,
+            observedModelId: appliedModelId,
+          },
+          "setSessionConfigOption returned different model; emitting advisory",
+        );
       } catch (err) {
         logger.warn(
           {
             sessionId,
+            adapter: runner.adapter,
             configuredModel: configured,
             err: err instanceof Error ? err.message : String(err),
           },
@@ -1437,7 +1469,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
       }
     } else {
       logger.warn(
-        { sessionId, configuredModel: configured },
+        { sessionId, adapter: runner.adapter, configuredModel: configured },
         "adapter exposes no model config option; emitting advisory",
       );
     }

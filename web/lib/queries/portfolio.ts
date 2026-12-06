@@ -817,7 +817,7 @@ export async function getPortfolio(
     const agentSet = new Set<AgentRole>();
 
     for (const ws of activeWorkspaces) {
-      if (ws.agent === "claude" || ws.agent === "codex") agentSet.add(ws.agent);
+      if (ws.agent && ws.agent !== "dev") agentSet.add(ws.agent);
     }
     const agents = [...agentSet];
     const defaultRunnerId = defaultRunnerByProject.get(p.id) ?? null;

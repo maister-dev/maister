@@ -260,14 +260,55 @@ describe("provisionRunnerLaunch", () => {
           provider: { kind: "agent_native" },
           permissionPolicy: "dangerously_skip_permissions",
         },
-        { preArgs: ["--dangerously-skip-permissions", "--sandbox"] },
+        {
+          preArgs: ["--sandbox", "--dangerously-skip-permissions"],
+          postArgs: ["--dangerously-skip-permissions", "--trace"],
+        },
       ),
     ).toEqual({
       executor: { agent: "agy", model: "gemini-4-neon" },
       adapterLaunch: {
-        preArgs: ["--dangerously-skip-permissions", "--sandbox"],
+        preArgs: ["--sandbox", "--dangerously-skip-permissions"],
+        postArgs: ["--trace"],
       },
     });
+  });
+
+  it("rejects caller-supplied --dangerously-skip-permissions in preArgs or postArgs under default policy", () => {
+    for (const adapterLaunch of [
+      { preArgs: ["--dangerously-skip-permissions"] },
+      { postArgs: ["--dangerously-skip-permissions"] },
+    ]) {
+      expect(() =>
+        provisionRunnerLaunch(
+          {
+            version: 1,
+            runnerId: "agy-native",
+            adapter: "agy",
+            capabilityAgent: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "agent_native" },
+            permissionPolicy: "default",
+          },
+          adapterLaunch,
+        ),
+      ).toThrow(SupervisorError);
+
+      expect(() =>
+        provisionRunnerLaunch(
+          {
+            version: 1,
+            runnerId: "codex-default",
+            adapter: "codex",
+            capabilityAgent: "codex",
+            model: "gpt-5-codex",
+            provider: { kind: "openai" },
+            permissionPolicy: "default",
+          },
+          adapterLaunch,
+        ),
+      ).toThrow(SupervisorError);
+    }
   });
 
   it("rejects non-agent_native providers on agy and dangerous policy on adapters that forbid it", () => {

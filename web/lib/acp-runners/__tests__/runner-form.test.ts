@@ -247,6 +247,31 @@ describe("validateRunnerDraft", () => {
     expect(result.ok).toBe(false);
     expect(result.errors.providerKind).toBeTruthy();
   });
+
+  it("accepts agent_native + dangerously_skip_permissions for agy and rejects anthropic", () => {
+    expect(
+      validateRunnerDraft({
+        id: "agy-yolo",
+        adapter: "agy",
+        model: "default",
+        providerKind: "agent_native",
+        permissionPolicy: "dangerously_skip_permissions",
+        enabled: true,
+      }),
+    ).toEqual({ ok: true, errors: {} });
+
+    const foreign = validateRunnerDraft({
+      id: "agy-bad",
+      adapter: "agy",
+      model: "default",
+      providerKind: "anthropic",
+      permissionPolicy: "default",
+      enabled: true,
+    });
+
+    expect(foreign.ok).toBe(false);
+    expect(foreign.errors.providerKind).toBeTruthy();
+  });
 });
 
 describe("buildCreateBody", () => {
@@ -342,6 +367,26 @@ describe("buildCreateBody", () => {
     }) as { provider: unknown };
 
     expect(body.provider).toEqual({ kind: "agent_native" });
+  });
+
+  it("emits an agy create body with agent_native and dangerously_skip_permissions", () => {
+    expect(
+      buildCreateBody({
+        id: "agy-yolo",
+        adapter: "agy",
+        model: "default",
+        providerKind: "agent_native",
+        permissionPolicy: "dangerously_skip_permissions",
+        enabled: true,
+      }),
+    ).toEqual({
+      id: "agy-yolo",
+      adapter: "agy",
+      model: "default",
+      provider: { kind: "agent_native" },
+      permissionPolicy: "dangerously_skip_permissions",
+      enabled: true,
+    });
   });
 });
 

@@ -135,7 +135,7 @@ export function evaluateRunnerReadiness(args: {
   } else if (!diagnosticAdapter.available) {
     reasons.push(`adapter binary is unavailable: ${args.runner.adapter}`);
   }
-  // ACP compatibility smoke (gemini/opencode/mimo) is advisory, not a readiness
+  // ACP compatibility smoke (gemini/opencode/mimo/agy) is advisory, not a readiness
   // gate: a genuine handshake failure already flips `available` false on the
   // supervisor side. Pending/skipped smoke must not hold an otherwise-usable
   // adapter NotReady — the live model probe and launch surface real failures.

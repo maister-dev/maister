@@ -213,9 +213,9 @@ export async function writeAiFactoryConfigOverride(args: {
 // shows in the run diff nor trips the commit gate's clean-tree check; `/.gitignore`
 // is self-ignored so an untracked `.gitignore` on a fresh repo can't be swept in.
 //
-// Do NOT ignore whole adapter roots: a consumer may track its own `.claude/` or
-// `.gemini/`. Callers pass only paths MAIster actually wrote, so repo-owned peers
-// remain visible to Git.
+// Do NOT ignore whole adapter roots: a consumer may track its own `.claude/`,
+// `.gemini/`, or `.agents/`. Callers pass only paths MAIster actually wrote,
+// so repo-owned peers remain visible to Git.
 const MATERIALIZED_GITIGNORE_PATTERNS = [
   "/.gitignore",
   "/.ai-factory/config.yaml",

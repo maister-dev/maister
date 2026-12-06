@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   materializeAdapterCapabilityHome,
+  materializeFlowAuthoringSkill,
   materializeOperationalAdapterCapabilityHome,
   materializeSubagentDefinition,
 } from "@/lib/capabilities/adapter-home";
@@ -401,6 +402,69 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
       lstat(path.join(work, ".agents", "skills", "aif-plan")),
     ).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(repoSkill, "utf8")).toBe("REPO TRACKED SKILL");
+  });
+
+  it("agy (cwd-dir): preserves a same-name repo-tracked .agents/skills/aif-plan, refuses symlinked .agents/skills, and materializes Studio flow-authoring", async () => {
+    const existingSameName = path.join(
+      work,
+      ".agents",
+      "skills",
+      "aif-plan",
+      "SKILL.md",
+    );
+
+    await mkdir(path.dirname(existingSameName), { recursive: true });
+    await writeFile(existingSameName, "USER OWNED aif-plan");
+
+    await materializeAdapterCapabilityHome({
+      agent: "agy",
+      worktreePath: work,
+      runId: "r-agy-same",
+      installedPaths: [pkg],
+    });
+    expect(await readFile(existingSameName, "utf8")).toBe("USER OWNED aif-plan");
+    await releaseAgentMaterialization(work, "r-agy-same");
+    expect(await readFile(existingSameName, "utf8")).toBe("USER OWNED aif-plan");
+
+    const symWork = path.join(base, "agy-sym-worktree");
+    const outside = path.join(base, "agy-outside");
+
+    await mkdir(path.join(symWork, ".agents"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, path.join(symWork, ".agents", "skills"));
+
+    await expect(
+      materializeAdapterCapabilityHome({
+        agent: "agy",
+        worktreePath: symWork,
+        runId: "r-agy-sym",
+        installedPaths: [pkg],
+      }),
+    ).rejects.toThrow(/symlinked path component/);
+    await expect(lstat(path.join(outside, "aif-plan"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const studioWork = path.join(base, "agy-studio-pkg");
+
+    await mkdir(studioWork, { recursive: true });
+    const authoring = await materializeFlowAuthoringSkill({
+      agent: "agy",
+      worktreePath: studioWork,
+      runId: "r-agy-studio",
+    });
+
+    expect(authoring.env).toEqual({});
+    expect(
+      await readFile(
+        path.join(studioWork, ".agents", "skills", "flow-authoring", "SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("flow-authoring");
+    await releaseAgentMaterialization(studioWork, "r-agy-studio");
+    await expect(
+      lstat(path.join(studioWork, ".agents", "skills", "flow-authoring")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("refuses to materialize through a symlinked adapter root", async () => {

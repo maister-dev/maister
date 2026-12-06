@@ -35,7 +35,7 @@ const AVATAR: Record<NonNullable<HitlItem["agent"]>, string> = {
   gemini: "bg-accent-2 text-white",
   opencode: "bg-ink-2 text-paper",
   mimo: "bg-ink text-paper",
-  agy: "bg-accent-2 text-white",
+  agy: "bg-[var(--cv-violet)] text-white",
 };
 
 function avatarInitials(agent: HitlItem["agent"]): string {

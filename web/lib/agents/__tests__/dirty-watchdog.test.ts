@@ -739,4 +739,24 @@ describe("package skill materialization manifest", () => {
       ]),
     ).toBe(movedOutOfOwnedPath);
   });
+
+  it("normalizes and filters leased .agents/skills paths while keeping sibling repo-tracked skills visible", () => {
+    expect(normalizeAgentMaterializationPath(".agents/skills/aif-plan")).toBe(
+      ".agents/skills/aif-plan",
+    );
+    const porcelain = [
+      "?? .agents/skills/aif-plan/SKILL.md",
+      "?? .agents/skills/aif-planner/SKILL.md",
+      " M .agents/skills/repo-owned/SKILL.md",
+    ].join("\n");
+
+    expect(
+      filterManifestPorcelain(porcelain, [".agents/skills/aif-plan"]),
+    ).toBe(
+      [
+        "?? .agents/skills/aif-planner/SKILL.md",
+        " M .agents/skills/repo-owned/SKILL.md",
+      ].join("\n"),
+    );
+  });
 });

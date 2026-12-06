@@ -30,6 +30,7 @@ import { MAX_OBJECT_RESPONSE_BYTES, objectDigest, objectEtag } from "../../runti
 import { readSharedMediaProfiles } from "../../runtime/media-storage-profile";
 import { MAX_SHARED_MEDIA_BYTES, s3MediaStore, SharedMediaError } from "../../runtime/s3-media-store";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
   EXECUTION_HOST_KEY_HEADER,
@@ -553,6 +554,25 @@ function versionProbeArgs(runtime: AdapterRuntime): readonly string[] | null {
   return runtime.versionProbeArgs;
 }
 
+const VERSION_PROBE_MAX_OUTPUT_BYTES = 4_096;
+
+function sanitizedProbeEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) =>
+        !name.startsWith("MAISTER_MCP_SECRET_") &&
+        name !== "MAISTER_PROJECT_TOKEN" &&
+        name !== "MAISTER_ACCESS_TOKEN",
+    ),
+  );
+}
+
+function appendBounded(current: string, chunk: Buffer, limit: number): string {
+  if (current.length >= limit) return current;
+
+  return (current + chunk.toString("utf8")).slice(0, limit);
+}
+
 async function probeAdapterVersion(
   runtime: AdapterRuntime,
   binary: string,
@@ -567,6 +587,7 @@ async function probeAdapterVersion(
     let stderr = "";
     let timer: ReturnType<typeof setTimeout>;
     const child = spawn(binary, [...args], {
+      env: sanitizedProbeEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
     const settle = (result: {
@@ -585,25 +606,30 @@ async function probeAdapterVersion(
     }, 1_000);
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+      stdout = appendBounded(stdout, chunk, VERSION_PROBE_MAX_OUTPUT_BYTES);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
+      stderr = appendBounded(stderr, chunk, VERSION_PROBE_MAX_OUTPUT_BYTES);
     });
     child.once("error", (err) => {
-      settle({ version: null, error: err.message });
+      settle({ version: null, error: redactEvidenceText(err.message).text });
     });
     child.once("close", (code) => {
       if (code !== 0) {
+        const safeStderr = redactEvidenceText(stderr.trim()).text.slice(0, 512);
+
         settle({
           version: null,
-          error: `version probe exited ${code}: ${stderr.trim()}`,
+          error: `version probe exited ${code}: ${safeStderr}`,
         });
 
         return;
       }
 
-      const version = (stdout || stderr).split("\n")[0]?.trim() || null;
+      const rawVersion = (stdout || stderr).split("\n")[0]?.trim() || null;
+      const version = rawVersion
+        ? redactEvidenceText(rawVersion).text.slice(0, 256)
+        : null;
 
       settle({ version, error: null });
     });
@@ -641,8 +667,14 @@ async function diagnoseAdapterBinary(
       };
 
       logger.debug(
-        { adapter: runtime.id, source: "override", available },
-        "[FIX] adapter diagnostics computed",
+        {
+          adapter: runtime.id,
+          source: "override",
+          available,
+          smokeStatus: smoke.status,
+          staleReason: smoke.readOnlySession.staleReason,
+        },
+        "adapter diagnostics computed",
       );
 
       return diagnostic;
@@ -685,8 +717,14 @@ async function diagnoseAdapterBinary(
   };
 
   logger.debug(
-    { adapter: runtime.id, source: "path", available },
-    "[FIX] adapter diagnostics computed",
+    {
+      adapter: runtime.id,
+      source: "path",
+      available,
+      smokeStatus: smoke.status,
+      staleReason: smoke.readOnlySession.staleReason,
+    },
+    "adapter diagnostics computed",
   );
 
   return diagnostic;

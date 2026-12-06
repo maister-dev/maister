@@ -12,6 +12,7 @@ import pino from "pino";
 import { describe, expect, it, vi } from "vitest";
 
 import { applyAndVerifyModel } from "../acp-client";
+import { readSessionModels } from "../session-models";
 import { SESSION_EVENT_CHANNEL } from "../registry";
 
 const silent = pino({ level: "silent" });
@@ -374,5 +375,100 @@ describe("applyAndVerifyModel", () => {
       value: "gemini-4-carbon",
     });
     expect(events).toHaveLength(0);
+  });
+
+  it("agy setSessionConfigOption timeout or mismatched acknowledgement falls through to model_advisory", async () => {
+    // 1. Timeout on a hung RPC must not hang session creation.
+    const hanging = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const timeoutEmitter = new EventEmitter();
+    const timeoutEvents = capture(timeoutEmitter);
+
+    await applyAndVerifyModel({
+      connection: fakeConnection(hanging),
+      runner: runnerFor("agy", "gemini-4-carbon"),
+      models: state("gemini-4-neon"),
+      acpSessionId: "acp-1",
+      sessionId: "s",
+      record: makeRecord(),
+      emitter: timeoutEmitter,
+      logger: silent,
+      timeoutMs: 25,
+    });
+
+    expect(timeoutEvents).toContainEqual(
+      expect.objectContaining({
+        type: "session.update",
+        update: expect.objectContaining({
+          sessionUpdate: "model_advisory",
+          configuredModel: "gemini-4-carbon",
+          observedModelId: "gemini-4-neon",
+        }),
+      }),
+    );
+
+    // 2. Adapter acknowledges RPC without switching currentValue -> emits advisory.
+    const silentClamp = vi.fn().mockResolvedValue({
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "gemini-4-neon",
+          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+      ],
+    });
+    const clampEmitter = new EventEmitter();
+    const clampEvents = capture(clampEmitter);
+
+    await applyAndVerifyModel({
+      connection: fakeConnection(silentClamp),
+      runner: runnerFor("agy", "gemini-4-carbon"),
+      models: state("gemini-4-neon"),
+      acpSessionId: "acp-1",
+      sessionId: "s",
+      record: makeRecord(),
+      emitter: clampEmitter,
+      logger: silent,
+    });
+
+    expect(clampEvents).toContainEqual(
+      expect.objectContaining({
+        type: "session.update",
+        update: expect.objectContaining({
+          sessionUpdate: "model_advisory",
+          configuredModel: "gemini-4-carbon",
+          observedModelId: "gemini-4-neon",
+        }),
+      }),
+    );
+  });
+
+  it("readSessionModels ignores malformed configOptions entries without throwing", () => {
+    expect(
+      readSessionModels({
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-4-neon",
+            options: [
+              null,
+              "stray-primitive",
+              { group: "bad", options: null },
+              {
+                group: "valid",
+                options: [null, { value: "gemini-4-neon", name: "Neon" }],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      configId: "model",
+      currentModelId: "gemini-4-neon",
+      availableModels: [{ modelId: "gemini-4-neon", name: "Neon" }],
+    });
   });
 });

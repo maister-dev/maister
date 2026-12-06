@@ -179,26 +179,74 @@ it("IT-CAP-04 sends distinct ACP IDs, progressive discovery companions and selec
   }
 });
 
-it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION (ADR-239)", async () => {
+it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION through POST /sessions (ADR-239)", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "maister-agy-skill-home-"));
+  const host = await bootHost({ runtimeRoot: root });
 
   try {
+    const runId = "run-agy-1";
+    const fence = fenceFor(host, runId);
+    const cwd = path.join(root, "checkout");
+    const skillDir = path.join(
+      cwd,
+      ".maister",
+      "capabilities",
+      runId,
+      "design",
+      "package-skills",
+    );
+
+    await mkdir(path.join(skillDir, "design"), { recursive: true });
+    await writeFile(path.join(skillDir, "design", "SKILL.md"), "Design skill");
+    await adoptDirectory(host, fence, { dir: cwd });
+
+    const res = await postJson(
+      `${host.url}/sessions`,
+      await createEnvelope(host, fence, {
+        nodeAttemptId: "design",
+        sessionName: "bound-design",
+        stepId: "design",
+        executor: { agent: "agy", model: "gemini-4-neon" },
+        packageSkillView: {
+          skillsDigest: await packageSkillTreeDigest(skillDir),
+        },
+      }),
+    );
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "PRECONDITION",
+      details: {
+        sessionCreateQuiescence: { version: 1, process: "not_started" },
+      },
+    });
+
     await expect(
       preparePackageSkillHome(
         {
-          runId: "run-agy-1",
-          stepId: "step-1",
-          worktreePath: root,
+          executionWorkspaceId: "ws_123",
+          stepId: "design",
           executor: { agent: "agy", model: "gemini-4-neon" },
-          packageSkillView: {
-            skillsDigest: "0".repeat(64),
-          },
-        } as unknown as StartSessionRequest,
+          addressedPackageSkills: [
+            {
+              slug: "design",
+              treeDigest: "0".repeat(64),
+            },
+          ],
+        } as StartSessionRequest,
         {
-          runId: "run-agy-1",
-          cwd: root,
-          runDir: root,
+          executionWorkspaceId: "ws_123",
+          projectSlug: "demo",
+          runId,
+          cwd,
           ownershipKind: "host_owned",
+          baseCommit: null,
+          branch: null,
+          contextMounts: [],
+          addressedPackageSkills: {
+            bundlesRoot: path.join(root, "bundles"),
+            entries: [],
+          },
         } as never,
       ),
     ).rejects.toMatchObject({
@@ -207,6 +255,7 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION (AD
       message: "Unsupported adapter skill discovery",
     });
   } finally {
+    await host.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

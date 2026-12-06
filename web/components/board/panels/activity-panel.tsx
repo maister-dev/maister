@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 import clsx from "clsx";
 
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
+
 export interface ActivityPanelProps {
   events: ActivityEvent[];
 }
@@ -13,25 +15,20 @@ export interface ActivityPanelProps {
 const AVA_UNKNOWN = "bg-mute";
 
 const AVA: Record<NonNullable<ActivityEvent["agent"]>, string> = {
-  claude: "bg-amber",
-  codex: "bg-accent-3",
-  gemini: "bg-accent-2",
-  opencode: "bg-ink-2",
-  mimo: "bg-ink",
-  agy: "bg-accent-2",
+  claude: ADAPTER_UI.claude.dotClass,
+  codex: ADAPTER_UI.codex.dotClass,
+  gemini: ADAPTER_UI.gemini.dotClass,
+  opencode: ADAPTER_UI.opencode.dotClass,
+  mimo: ADAPTER_UI.mimo.dotClass,
+  agy: ADAPTER_UI.agy.dotClass,
   dev: "bg-accent-4",
 };
 
 function avaInitials(agent: ActivityEvent["agent"]): string {
   if (agent === null) return "—";
-  if (agent === "claude") return "cl";
-  if (agent === "codex") return "cx";
-  if (agent === "gemini") return "gm";
-  if (agent === "opencode") return "oc";
-  if (agent === "mimo") return "mi";
-  if (agent === "agy") return "ag";
+  if (agent === "dev") return "dv";
 
-  return "dv";
+  return ADAPTER_UI[agent].initials;
 }
 
 export async function ActivityPanel({

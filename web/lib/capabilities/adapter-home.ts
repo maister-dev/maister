@@ -567,7 +567,7 @@ async function copyBundleAgents(
  * agent discovers it as `/flow-authoring`. The assistant carries NO project
  * catalog and NO installed bundles, so this is the ONLY skill materialization on
  * its path. Reuses `materializeAdapterCapabilityHome` by staging the skill as a
- * synthetic single-skill bundle in a tmp dir (claude/gemini → cwd skills,
+ * synthetic single-skill bundle in a tmp dir (claude/gemini/agy → cwd skills,
  * codex/opencode/mimo → composed home + redirect env where required). Returns
  * the redirect env to merge into the session's adapterLaunch.
  */

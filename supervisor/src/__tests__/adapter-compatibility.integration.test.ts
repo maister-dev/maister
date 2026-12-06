@@ -330,7 +330,11 @@ describe("adapter compatibility fixtures", () => {
     const wirePath = join(wireRoot, "wire.json");
 
     try {
-      const newChild = spawnFixture(["--record-wire", wirePath]);
+      const newChild = spawnFixture([
+        "--record-wire",
+        wirePath,
+        "--config-options-model",
+      ]);
       const newEmitter = new EventEmitter();
       const newEvents = eventCollector(newEmitter);
       const newRecord = recordFor("agy");
@@ -371,8 +375,9 @@ describe("adapter compatibility fixtures", () => {
       expect(recorded.initializeClientCapabilities).toMatchObject({
         fs: { readTextFile: false, writeTextFile: false },
       });
+      // contextCompaction=false must omit the `session` (`session.compaction`) capability block.
       expect(recorded.initializeClientCapabilities).not.toHaveProperty(
-        "contextCompaction",
+        "session",
       );
       expect(recorded.newSessionMcpServers).toEqual([
         expect.objectContaining({
@@ -386,13 +391,12 @@ describe("adapter compatibility fixtures", () => {
           url: "https://mcp.example.test/http",
         }),
       ]);
-      expect(newEvents).toContainEqual(
+      // ACP 1.x configOptions model was applied via setSessionConfigOption -> no mismatch advisory.
+      expect(newEvents).not.toContainEqual(
         expect.objectContaining({
           type: "session.update",
           update: expect.objectContaining({
             sessionUpdate: "model_advisory",
-            channel: "set_session_model",
-            configuredModel: "configured-model",
           }),
         }),
       );

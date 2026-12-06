@@ -1233,6 +1233,7 @@ describe("supervisor lifecycle integration", () => {
     const sentinel = "agy-secret-redact-sentinel-9f31";
     const wrapperDir = await mkdtemp(join(tmpdir(), "maister-agy-wrapper-"));
     const argvLogPath = join(wrapperDir, "argv.jsonl");
+    const envWitnessPath = join(wrapperDir, "env.jsonl");
     const wrapperPath = join(wrapperDir, "agy-wrapper.sh");
     const lifecycleFixture = join(FIXTURES_DIR, "mock-acp-lifecycle.mjs");
 
@@ -1240,7 +1241,7 @@ describe("supervisor lifecycle integration", () => {
       wrapperPath,
       [
         "#!/bin/sh",
-        `ARGV_LOG=${JSON.stringify(argvLogPath)} ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); fs.appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(1)) + "\\n");' -- "$@"`,
+        `ARGV_LOG=${JSON.stringify(argvLogPath)} ENV_WITNESS=${JSON.stringify(envWitnessPath)} ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); fs.appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(1)) + "\\n"); fs.appendFileSync(process.env.ENV_WITNESS, JSON.stringify({ hasSentinel: process.env.CUSTOM_SECRET_TOKEN === ${JSON.stringify(sentinel)} }) + "\\n");' -- "$@"`,
         `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(lifecycleFixture)} --lines 1 --hang`,
       ].join("\n"),
       "utf8",
@@ -1256,8 +1257,10 @@ describe("supervisor lifecycle integration", () => {
     });
     const capturingLogger = pino({ level: "info" }, logStream);
     const prevOverride = process.env.MAISTER_ADAPTER_BINARY_AGY;
+    const prevSentinel = process.env.MAISTER_TEST_AGY_SENTINEL;
 
     process.env.MAISTER_ADAPTER_BINARY_AGY = wrapperPath;
+    process.env.MAISTER_TEST_AGY_SENTINEL = sentinel;
     try {
       booted = await bootHost({
         logger: capturingLogger,
@@ -1273,7 +1276,6 @@ describe("supervisor lifecycle integration", () => {
             executor: {
               agent: "agy",
               model: "gemini-4-neon",
-              env: { CUSTOM_SECRET_TOKEN: sentinel },
             },
             runner: {
               version: 1,
@@ -1283,6 +1285,7 @@ describe("supervisor lifecycle integration", () => {
               model: "gemini-4-neon",
               provider: { kind: "agent_native" },
               permissionPolicy: "default",
+              env: { CUSTOM_SECRET_TOKEN: "env:MAISTER_TEST_AGY_SENTINEL" },
             },
           },
         ),
@@ -1301,7 +1304,6 @@ describe("supervisor lifecycle integration", () => {
             executor: {
               agent: "agy",
               model: "gemini-4-neon",
-              env: { CUSTOM_SECRET_TOKEN: sentinel },
             },
             runner: {
               version: 1,
@@ -1311,6 +1313,7 @@ describe("supervisor lifecycle integration", () => {
               model: "gemini-4-neon",
               provider: { kind: "agent_native" },
               permissionPolicy: "dangerously_skip_permissions",
+              env: { CUSTOM_SECRET_TOKEN: "env:MAISTER_TEST_AGY_SENTINEL" },
             },
             adapterLaunch: {
               preArgs: ["--dangerously-skip-permissions"],
@@ -1327,10 +1330,19 @@ describe("supervisor lifecycle integration", () => {
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as string[]);
+      const envWitnesses = (await readFile(envWitnessPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { hasSentinel: boolean });
 
       expect(spawnedArgvs).toEqual([
         ["acp"],
         ["acp", "--dangerously-skip-permissions"],
+      ]);
+      // Prove the resolved secret actually flowed through runner.env into childEnv.
+      expect(envWitnesses).toEqual([
+        { hasSentinel: true },
+        { hasSentinel: true },
       ]);
 
       const structuredText = logLines.join("");
@@ -1340,7 +1352,16 @@ describe("supervisor lifecycle integration", () => {
         .map((line) => JSON.parse(line) as Record<string, unknown>);
 
       expect(parsedLogs).toContainEqual(
-        expect.objectContaining({ adapter: "agy" }),
+        expect.objectContaining({
+          adapter: "agy",
+          permissionPolicy: "default",
+        }),
+      );
+      expect(parsedLogs).toContainEqual(
+        expect.objectContaining({
+          adapter: "agy",
+          permissionPolicy: "dangerously_skip_permissions",
+        }),
       );
       expect(structuredText).not.toContain(sentinel);
 
@@ -1355,6 +1376,11 @@ describe("supervisor lifecycle integration", () => {
         delete process.env.MAISTER_ADAPTER_BINARY_AGY;
       } else {
         process.env.MAISTER_ADAPTER_BINARY_AGY = prevOverride;
+      }
+      if (prevSentinel === undefined) {
+        delete process.env.MAISTER_TEST_AGY_SENTINEL;
+      } else {
+        process.env.MAISTER_TEST_AGY_SENTINEL = prevSentinel;
       }
       await fs.promises.rm(wrapperDir, { recursive: true, force: true });
     }

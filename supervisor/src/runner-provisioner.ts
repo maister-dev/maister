@@ -28,36 +28,68 @@ function resolveEnvRef(name: string, context: string): string {
   return value;
 }
 
-function mergePreArgs(
+function assertNoUnauthorizedDangerousFlag(
+  args: readonly string[] | undefined,
+  policy: RunnerLaunch["permissionPolicy"],
+  adapter: RunnerLaunch["adapter"],
+  runnerId: string,
+): void {
+  if (!args || policy === "dangerously_skip_permissions") return;
+  if (args.includes(DANGEROUS_SKIP_PERMISSIONS_FLAG)) {
+    throw new SupervisorError(
+      "EXECUTOR_UNAVAILABLE",
+      `runner ${runnerId} cannot inject ${DANGEROUS_SKIP_PERMISSIONS_FLAG} under ${policy} policy for ${adapter}`,
+    );
+  }
+}
+
+function dedupeDangerousFlag(
+  args: readonly string[] | undefined,
+): string[] | undefined {
+  if (!args) return undefined;
+  const deduped: string[] = [];
+  let seenDangerous = false;
+
+  for (const arg of args) {
+    if (arg === DANGEROUS_SKIP_PERMISSIONS_FLAG) {
+      if (seenDangerous) continue;
+      seenDangerous = true;
+    }
+    deduped.push(arg);
+  }
+
+  return deduped;
+}
+
+function mergeArgs(
   base: readonly string[] | undefined,
   patch: readonly string[] | undefined,
 ): string[] | undefined {
   if (!base && !patch) return undefined;
-  const merged = [...(base ?? [])];
 
-  for (const arg of patch ?? []) {
-    if (arg === DANGEROUS_SKIP_PERMISSIONS_FLAG && merged.includes(arg)) {
-      continue;
-    }
-    merged.push(arg);
-  }
-
-  return merged;
+  return dedupeDangerousFlag([...(base ?? []), ...(patch ?? [])]);
 }
 
 function mergeAdapterLaunch(
   base: AdapterLaunch | undefined,
   patch: AdapterLaunch | undefined,
 ): AdapterLaunch | undefined {
-  const preArgs = mergePreArgs(base?.preArgs, patch?.preArgs);
+  const preArgs = mergeArgs(base?.preArgs, patch?.preArgs);
+  const rawPostArgs = mergeArgs(base?.postArgs, patch?.postArgs);
+  // Prevent a duplicate --dangerously-skip-permissions split across preArgs and postArgs.
+  const hasDangerousInPre =
+    preArgs?.includes(DANGEROUS_SKIP_PERMISSIONS_FLAG) ?? false;
+  const postArgs = rawPostArgs
+    ? rawPostArgs.filter(
+        (arg) => !(hasDangerousInPre && arg === DANGEROUS_SKIP_PERMISSIONS_FLAG),
+      )
+    : undefined;
   const merged: AdapterLaunch = {
     ...(base?.env || patch?.env
       ? { env: { ...(base?.env ?? {}), ...(patch?.env ?? {}) } }
       : {}),
     ...(preArgs ? { preArgs } : {}),
-    ...(base?.postArgs || patch?.postArgs
-      ? { postArgs: [...(base?.postArgs ?? []), ...(patch?.postArgs ?? [])] }
-      : {}),
+    ...(postArgs && postArgs.length > 0 ? { postArgs } : {}),
   };
 
   return Object.keys(merged).length > 0 ? merged : undefined;
@@ -127,6 +159,19 @@ export function provisionRunnerLaunch(
       `runner ${runner.runnerId} permission policy is unsupported by ${runner.adapter}`,
     );
   }
+
+  assertNoUnauthorizedDangerousFlag(
+    baseAdapterLaunch?.preArgs,
+    runner.permissionPolicy,
+    runner.adapter,
+    runner.runnerId,
+  );
+  assertNoUnauthorizedDangerousFlag(
+    baseAdapterLaunch?.postArgs,
+    runner.permissionPolicy,
+    runner.adapter,
+    runner.runnerId,
+  );
 
   if (runner.permissionPolicy === "dangerously_skip_permissions") {
     adapterLaunch = mergeAdapterLaunch(adapterLaunch, {
@@ -235,9 +280,29 @@ export function provisionRunnerLaunch(
     };
   }
 
+  // Preserve caller preArgs order before runner-injected flags (matching
+  // web/lib/acp-runners/spawn-intent.ts) while baseAdapterLaunch env overrides.
+  const mergedPreArgs = mergeArgs(
+    baseAdapterLaunch?.preArgs,
+    adapterLaunch?.preArgs,
+  );
+
   return {
     executor,
-    adapterLaunch: mergeAdapterLaunch(adapterLaunch, baseAdapterLaunch),
+    adapterLaunch: mergeAdapterLaunch(
+      {
+        ...adapterLaunch,
+        ...(mergedPreArgs ? { preArgs: mergedPreArgs } : {}),
+      },
+      baseAdapterLaunch
+        ? {
+            ...(baseAdapterLaunch.env ? { env: baseAdapterLaunch.env } : {}),
+            ...(baseAdapterLaunch.postArgs
+              ? { postArgs: baseAdapterLaunch.postArgs }
+              : {}),
+          }
+        : undefined,
+    ),
   };
 }
 

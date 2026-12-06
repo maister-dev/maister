@@ -233,15 +233,20 @@ describe("mergeTrees case table", () => {
     expect(kept.equals(oursBytes)).toBe(true);
   });
 
-  it("runtime dirs (.git/.maister/.claude) are never merged", async () => {
+  it("runtime dirs (.git/.maister/.claude/.gemini/.agents) are never merged", async () => {
     await seed(theirsDir, ".git/config", "core\n");
     await seed(theirsDir, ".maister/state.json", "{}\n");
     await seed(oursDir, ".claude/settings.json", "{}\n");
+    await seed(oursDir, ".agents/skills/flow-authoring/SKILL.md", "agy\n");
+    await seed(theirsDir, ".gemini/skills/flow-authoring/SKILL.md", "gem\n");
 
     const result = await run();
 
     expect(result).toEqual({ cleanFiles: [], conflictedFiles: [] });
     expect(await oursExists(".git/config")).toBe(false);
+    expect(await oursExists(".gemini/skills/flow-authoring/SKILL.md")).toBe(
+      false,
+    );
   });
 
   it("IDEMPOTENT: re-running on the already-merged clean result is a no-op", async () => {

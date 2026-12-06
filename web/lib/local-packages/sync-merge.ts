@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { gitMergeFile } from "./git";
+import { LOCAL_PACKAGE_INTERNAL_EXCLUDES } from "./paths";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -43,7 +44,7 @@ import { MaisterError } from "@/lib/errors";
 // (idempotent, the crash-window Resume guarantee).
 
 // Never part of package content — the fork's git dir + runtime materializations.
-const MERGE_EXCLUDES = [".git/", ".maister/", ".claude/"] as const;
+const MERGE_EXCLUDES = LOCAL_PACKAGE_INTERNAL_EXCLUDES;
 // git's binary heuristic: a NUL byte within the first 8000 bytes.
 const BINARY_SNIFF_BYTES = 8000;
 

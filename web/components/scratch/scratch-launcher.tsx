@@ -18,6 +18,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { McpSelect } from "@/components/mcp/mcp-select";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 import { readApiError } from "@/lib/api-error";
 import { readLaunchStream } from "@/lib/runs/launch-progress";
 import { errorText } from "@/lib/scratch-runs/dialog";
@@ -269,17 +270,17 @@ function AgentMark({
 }: {
   agent: RunnerOption["capabilityAgent"];
 }): ReactElement {
+  const ui = ADAPTER_UI[agent];
+
   return (
     <span
       aria-hidden="true"
       className={clsx(
         "inline-flex h-5 w-5 items-center justify-center rounded-full font-mono text-[11px] font-semibold",
-        agent === "claude"
-          ? "bg-[#f27f4c]/15 text-[#f27f4c]"
-          : "bg-amber-soft text-amber",
+        ui.markClass,
       )}
     >
-      {agent === "claude" ? "*" : "C"}
+      {ui.mark}
     </span>
   );
 }

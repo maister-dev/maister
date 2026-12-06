@@ -6,7 +6,9 @@
 import type { ModelCatalogDraft, ResolveContext } from "../types";
 
 import { spawn as realSpawn, type ChildProcess } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import pino from "pino";
@@ -209,7 +211,7 @@ describe("createAcpProbeSource", () => {
     }
   });
 
-  it("validates agy draft and honors MAISTER_ADAPTER_BINARY_AGY override without test binaryOverride", async () => {
+  it("validates agy draft, honors MAISTER_ADAPTER_BINARY_AGY with ['acp'], and discovers models", async () => {
     expect(
       ModelCatalogDraftSchema.safeParse({
         adapter: "agy",
@@ -223,31 +225,54 @@ describe("createAcpProbeSource", () => {
       }).success,
     ).toBe(false);
 
+    vi.stubEnv("MOCK_ACP_MODELS_MODE", "ok");
+    const wrapperDir = await mkdtemp(join(tmpdir(), "maister-agy-probe-"));
+    const wrapperPath = join(wrapperDir, "agy-probe-wrapper.sh");
+
+    await writeFile(
+      wrapperPath,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "acp" ]; then shift; fi',
+        `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)} "$@"`,
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(wrapperPath, 0o755);
+
     const prev = process.env.MAISTER_ADAPTER_BINARY_AGY;
-    const spawnedBinaries: string[] = [];
-    const { spawnImpl } = spyingSpawn();
-    const trackingSpawn = ((bin: string, args: readonly string[], opts: unknown) => {
-      spawnedBinaries.push(bin);
+    const spawned: Array<{ bin: string; args: readonly string[] }> = [];
+    const { spawnImpl, children } = spyingSpawn();
+    const trackingSpawn = ((
+      bin: string,
+      args: readonly string[],
+      opts: unknown,
+    ) => {
+      spawned.push({ bin, args: [...args] });
 
       return spawnImpl(bin, args as string[], opts as never);
     }) as typeof spawnImpl;
 
-    process.env.MAISTER_ADAPTER_BINARY_AGY = "node";
+    process.env.MAISTER_ADAPTER_BINARY_AGY = wrapperPath;
     try {
       const source = createAcpProbeSource({
         spawnImpl: trackingSpawn,
-        preArgs: [fixture],
-        timeoutMs: 1_000,
+        timeoutMs: 5_000,
       });
 
-      await source.resolve(
+      const { models, status } = await source.resolve(
         { adapter: "agy", provider: { kind: "agent_native" } },
         ctx,
       );
-      expect(spawnedBinaries).toEqual(["node"]);
+
+      expect(spawned).toEqual([{ bin: wrapperPath, args: ["acp"] }]);
+      expect(status).toEqual({ kind: "acp_probe", status: "ok", count: 2 });
+      expect(models.map((m) => m.id)).toEqual(["glm-5.1", "glm-5"]);
+      expect(children[0]?.kill).toHaveBeenCalledWith("SIGTERM");
     } finally {
       if (prev === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
       else process.env.MAISTER_ADAPTER_BINARY_AGY = prev;
+      await rm(wrapperDir, { recursive: true, force: true });
     }
   });
 });

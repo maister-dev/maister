@@ -69,6 +69,16 @@ const diagnostics = {
         protocolVersion: null,
       },
     },
+    {
+      id: "agy",
+      available: true,
+      smoke: {
+        status: "pending",
+        reason: "agy ACP compatibility smoke has not been cached",
+        checkedAt: null,
+        protocolVersion: null,
+      },
+    },
   ],
   envRefs: [
     { name: "ANTHROPIC_AUTH_TOKEN", present: true },
@@ -83,7 +93,8 @@ const smokeReadyDiagnostics = {
   adapters: diagnostics.adapters.map((adapter) =>
     adapter.id === "gemini" ||
     adapter.id === "opencode" ||
-    adapter.id === "mimo"
+    adapter.id === "mimo" ||
+    adapter.id === "agy"
       ? {
           ...adapter,
           smoke: {
@@ -434,5 +445,66 @@ describe("evaluateRunnerReadiness", () => {
     });
 
     expect(result).toEqual({ status: "Ready", reasons: [] });
+  });
+
+  it("evaluates agy readiness across pending smoke, dangerously_skip_permissions, binary unavailable, and foreign provider", () => {
+    expect(
+      evaluateRunnerReadiness({
+        runner: {
+          adapter: "agy",
+          capabilityAgent: "agy",
+          enabled: true,
+          permissionPolicy: "dangerously_skip_permissions",
+          provider: { kind: "agent_native" },
+        },
+        diagnostics,
+      }),
+    ).toEqual({ status: "Ready", reasons: [] });
+
+    const unavailable = evaluateRunnerReadiness({
+      runner: {
+        adapter: "agy",
+        capabilityAgent: "agy",
+        enabled: true,
+        permissionPolicy: "default",
+        provider: { kind: "agent_native" },
+      },
+      diagnostics: {
+        ...diagnostics,
+        adapters: diagnostics.adapters.map((adapter) =>
+          adapter.id === "agy"
+            ? {
+                ...adapter,
+                available: false,
+                smoke: {
+                  status: "error" as const,
+                  reason: "agy binary exited with code 1",
+                  checkedAt: "2026-06-11T12:00:00.000Z",
+                  protocolVersion: null,
+                },
+              }
+            : adapter,
+        ),
+      },
+    });
+
+    expect(unavailable.status).toBe("NotReady");
+    expect(unavailable.reasons).toContain("adapter binary is unavailable: agy");
+
+    const foreignProvider = evaluateRunnerReadiness({
+      runner: {
+        adapter: "agy",
+        capabilityAgent: "agy",
+        enabled: true,
+        permissionPolicy: "default",
+        provider: { kind: "anthropic" },
+      },
+      diagnostics: smokeReadyDiagnostics,
+    });
+
+    expect(foreignProvider.status).toBe("NotReady");
+    expect(foreignProvider.reasons.some((r) => r.includes("anthropic"))).toBe(
+      true,
+    );
   });
 });
