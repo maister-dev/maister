@@ -297,7 +297,7 @@ wrapper. Do not introduce new corner radii or border colors for cards — pick t
 nearest of the three shells above. (A shared `Card` component is a future
 extraction; until then this convention is the contract.)
 
-## Schedule & Event Automation Primitives (ADR-239 — Designed)
+## Schedule & Event Automation Primitives (ADR-239 — Implemented)
 
 Shared schedule and event authoring primitives live under
 `web/components/schedules/` and read localized EN/RU copy from the client

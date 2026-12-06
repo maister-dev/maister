@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // `en.json` fails the render, so these cases double as proof that every key
 // added for this axis is actually consumed by the component.
 vi.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations:
     (namespace: string) =>
     (key: string): string => {

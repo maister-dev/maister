@@ -4491,7 +4491,7 @@
         },
         "agent_schedules_event_shape_check": {
           "name": "agent_schedules_event_shape_check",
-          "value": "(\"agent_schedules\".\"trigger_type\" <> 'event') OR (\"agent_schedules\".\"event_match\" IS NOT NULL AND jsonb_typeof(\"agent_schedules\".\"event_match\") = 'object' AND jsonb_typeof(\"agent_schedules\".\"event_match\"->'kinds') = 'array' AND (NOT (\"agent_schedules\".\"event_match\" ? 'filters') OR jsonb_typeof(\"agent_schedules\".\"event_match\"->'filters') = 'object'))"
+          "value": "(\"agent_schedules\".\"trigger_type\" <> 'event') OR (\"agent_schedules\".\"event_match\" IS NOT NULL AND jsonb_typeof(\"agent_schedules\".\"event_match\") = 'object' AND (NOT (\"agent_schedules\".\"event_match\" ? 'filters') OR jsonb_typeof(\"agent_schedules\".\"event_match\"->'filters') = 'object'))"
         }
       },
       "isRLSEnabled": false

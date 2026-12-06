@@ -40419,7 +40419,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        (ADR-239 — Designed) Optional structured, bounded, secret-free attribute
+        (ADR-239 — Implemented) Optional structured, bounded, secret-free attribute
         filters for `triggerType = 'event'` bindings. Evaluated with AND across
         axes, OR within each axis, and fail-closed when the event context lacks
         a filtered attribute. Normalized by deduplicating, sorting, and omitting

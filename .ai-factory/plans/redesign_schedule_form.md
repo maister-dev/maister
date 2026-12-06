@@ -227,14 +227,14 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
 
 ### Phase 4: Reuse & Unification Across Launch Popover, Agents, Flow Studio & Stands (TDD)
 
-- [ ] **Task 9: TDD `LaunchPopover` upgrade using `OneTimeScheduleFields` & `draft.ts` (`RSF-11`)**
+- [x] **Task 9: TDD `LaunchPopover` upgrade using `OneTimeScheduleFields` & `draft.ts` (`RSF-11`)**
   - **RED:** Update `web/components/board/__tests__/launch-popover.dom.test.ts` asserting `OneTimeScheduleFields` rendering, conditional DST (hidden when unambiguous, shown when ambiguous), corrected button hierarchy (`Confirm schedule` = `primary`, `Back to immediate launch` = `secondary`), and shared `buildScheduledLaunchBody` + stable `Idempotency-Key`.
   - **GREEN:** Refactor `web/components/board/launch-popover.tsx` to use `<OneTimeScheduleFields compact />` and `web/lib/scheduled-launches/draft.ts`, fixing footer button variants while preserving default-host notice and `flowRunnerDraft`/`flowPublicationRequired` guards.
   - **REFACTOR:** Remove duplicated inline scheduling payload/DST markup from `launch-popover.tsx` (DRY); verify `launch-popover.dom.test.ts` passes.
   - **Logging requirements:** DEBUG/ERROR on schedule-mode toggle, DST ambiguity appearance, and `POST .../scheduled-launches` response status (`{ taskId, timezone, isAmbiguous, status? }`).
   - **Files:** `web/components/board/launch-popover.tsx`, `web/components/board/__tests__/launch-popover.dom.test.ts` (depends on 2, 6)
 
-- [ ] **Task 10: TDD `AttachEditModal`, `AgentsAttachPanel`, `ProjectAgentsPanel`, and `FrontmatterArtifactEditor` (Flow Studio) — Package `recommended` + `CronScheduleBuilder` + `EventTriggerPicker` (`RSF-12`, `RSF-16`, `RSF-17`, `RSF-18`)**
+- [x] **Task 10: TDD `AttachEditModal`, `AgentsAttachPanel`, `ProjectAgentsPanel`, and `FrontmatterArtifactEditor` (Flow Studio) — Package `recommended` + `CronScheduleBuilder` + `EventTriggerPicker` (`RSF-12`, `RSF-16`, `RSF-17`, `RSF-18`)**
   - **RED:** Write failing DOM tests first:
     - `web/components/board/panels/__tests__/agents-attach-schedule-builder.dom.test.ts`:
       - Package-prefilled `recommended.cron` (both simple like `0 9 * * 1-5` and complex like `0 2,14 * * 1-5`) opens cleanly in `<CronScheduleBuilder variant="compact" showTimezone />` with *"Package recommended"* badge; modifying and clicking *"Restore recommended"* resets cleanly.
@@ -253,7 +253,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
   - **Logging requirements:** DEBUG/ERROR on cron/event row edits, recommended restore, validation state, and PATCH failure (`{ slug, agentId, scheduleCount, valid }`), never logging `requestAtLaunch` or prompt bodies.
   - **Files:** `web/components/board/panels/agents-attach-edit-modal.tsx`, `web/components/board/panels/agents-attach-panel.tsx`, `web/components/agents/project-agents-panel.tsx`, `web/components/flows/artifact-editors/frontmatter-artifact-editor.tsx`, `web/components/studio/agent-view.tsx`, `web/components/board/panels/__tests__/agents-attach-schedule-builder.dom.test.ts`, `web/components/flows/artifact-editors/__tests__/frontmatter-artifact-editor-schedules.dom.test.ts` (depends on 2, 4, 6)
 
-- [ ] **Task 11: TDD `StandInspectionScheduleForm` (Company Stand Inspections) adoption of compact `CronScheduleBuilder` (`RSF-12`)**
+- [x] **Task 11: TDD `StandInspectionScheduleForm` (Company Stand Inspections) adoption of compact `CronScheduleBuilder` (`RSF-12`)**
   - **RED:** Write failing DOM test in `web/components/specialist-assignments/__tests__/stand-inspection-schedule-form.dom.test.ts` asserting `<CronScheduleBuilder variant="compact" showTimezone />` rendering, visual & custom cron submission with exact company-scoped `createStandInspectionSchedule` payload + `idempotencyKey`, and inline refusal blocking submit on invalid cron.
   - **GREEN:** Replace raw `cron`/`timezone` `TextField`s in `web/components/specialist-assignments/stand-inspection-schedule-form.tsx` with controlled `<CronScheduleBuilder variant="compact" showTimezone />`, preserving company authority boundary and `DisableStandInspection`.
   - **REFACTOR:** Remove raw cron/timezone boilerplate and verify `web/components/specialist-assignments/__tests__/` passes.
@@ -262,7 +262,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
 
 ### Phase 5: E2E Browser Coverage & Full SDD Verification Gates
 
-- [ ] **Task 12: Update Playwright E2E specs for unified Automations & redesigned forms (`RSF-09`, `RSF-10`, `RSF-11`)**
+- [x] **Task 12: Update Playwright E2E specs for unified Automations & redesigned forms (`RSF-09`, `RSF-10`, `RSF-11`)**
   - **RED:** Update E2E specs to assert the new unified UX contracts:
     - `web/e2e/run-schedules.spec.ts` (`E2E-UIB-05`): verify single unified Automations list (no duplicate Schedules table), create recurring schedule via visual builder with **blank optional Name** (derived task-title name displayed) AND via `Cron` tab (`0 3 * * *`) + searchable `TimezoneCombobox` (`Europe/Moscow`), exercise inline `Pause` → `Resume` → `Trigger now` (`skipped_task_busy`) → `Edit` modal → `Delete`.
     - `web/e2e/project-automations.spec.ts` (`E2E-UIB-13`): exercise one-time scheduling from `LaunchPopover` (`OneTimeScheduleFields`, DST hidden for unambiguous time, primary `Confirm schedule`) AND directly from the unified Automations modal (`One-time` mode), modal edit (`If-Match`), overdue recovery, cancel, tab filters, and zero uncaught console errors.
@@ -270,7 +270,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
   - **Logging requirements:** Assert zero uncaught page errors; rely on Playwright traces and `web/e2e/web-server.ts` server logs.
   - **Files:** `web/e2e/run-schedules.spec.ts`, `web/e2e/project-automations.spec.ts` (depends on 8, 9)
 
-- [ ] **Task 13: Final SDD parity reconciliation & full validation gates (`RSF-01`..`RSF-18`)**
+- [x] **Task 13: Final SDD parity reconciliation & full validation gates (`RSF-01`..`RSF-18`)**
   - **Deliverable:**
     - Reconcile any final detail between implemented code and ADR-239 / OpenAPI / system analytics / screen docs.
     - Execute every required verification gate from this checkout and record exact command, revision, and pass evidence:

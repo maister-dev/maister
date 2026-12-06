@@ -1,6 +1,7 @@
 "use client";
 
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
+import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
 import type { AgentConfigParam } from "@/lib/agents/definition";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
@@ -12,6 +13,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { AgentRetryBatchControl } from "@/components/agents/agent-retry-batch-control";
@@ -19,6 +21,7 @@ import {
   AttachEditModal,
   sendJson,
 } from "@/components/board/panels/agents-attach-edit-modal";
+import { countActiveEventFilters } from "@/lib/agents/event-match";
 
 export type AttachScheduleView = {
   id?: string;
@@ -26,6 +29,7 @@ export type AttachScheduleView = {
   cronExpr?: string;
   timezone?: string;
   eventKinds?: string[];
+  eventFilters?: AgentEventMatchFilters | null;
   enabled: boolean;
   requestAtLaunch?: string | null;
   assignmentReview?: ProjectSourceReview | null;
@@ -50,6 +54,7 @@ export type AgentRecommendedView = {
   branchBase?: string;
   cron?: { expr: string; timezone: string };
   events?: string[];
+  eventFilters?: AgentEventMatchFilters;
   // (ADR-151) Prefills a mention binding row; the operator still has to save.
   mention?: boolean;
   executionPolicy?: ExecutionPolicyOverrideView;
@@ -126,18 +131,30 @@ type Props = {
   available: AvailableAgentRow[];
   runners: Array<{ id: string; label: string }>;
   eventKinds: string[];
+  availableFlows?: Array<{ id: string; label: string }>;
 };
 
-function scheduleSummary(schedules: AttachScheduleView[]): string {
+function scheduleSummary(
+  schedules: AttachScheduleView[],
+  tBuilder: (key: string, values?: Record<string, string | number>) => string,
+): string {
   if (schedules.length === 0) return "—";
 
   return schedules
     .map((s) => {
       if (s.triggerType === "mention") return "mention";
 
-      return s.triggerType === "cron"
-        ? `cron ${s.cronExpr ?? "?"}`
-        : `event ${(s.eventKinds ?? []).join("|")}`;
+      if (s.triggerType === "cron") {
+        const expr = s.cronExpr ?? "?";
+        const human = s.cronExpr ? formatCronSummary(s.cronExpr, tBuilder) : "";
+
+        return human ? `${human} (cron ${expr})` : `cron ${expr}`;
+      }
+
+      const filterCount = countActiveEventFilters(s.eventFilters);
+      const base = `event ${(s.eventKinds ?? []).join("|")}`;
+
+      return filterCount > 0 ? `${base} [+${filterCount}]` : base;
     })
     .join(" · ");
 }
@@ -217,9 +234,11 @@ export function AgentsAttachPanel({
   available,
   runners,
   eventKinds,
+  availableFlows = [],
 }: Props): ReactElement {
   const activityLabels = useTranslations("agentActivity");
   const t = useTranslations("agentsAttach");
+  const tBuilder = useTranslations("scheduleBuilder");
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [pending, setPending] = useState<string | null>(null);
@@ -426,7 +445,7 @@ export function AgentsAttachPanel({
                   )}
                 </td>
                 <td className="px-4 py-3 font-mono text-[11px] text-ink-2">
-                  {scheduleSummary(row.schedules)}
+                  {scheduleSummary(row.schedules, (k, v) => tBuilder(k, v))}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
                   {row.enabled ? "✓" : "—"}
@@ -497,6 +516,7 @@ export function AgentsAttachPanel({
       ) : null}
       {editing ? (
         <AttachEditModal
+          availableFlows={availableFlows}
           eventKinds={eventKinds}
           row={editing}
           runners={runners}
@@ -508,6 +528,7 @@ export function AgentsAttachPanel({
       {attaching ? (
         <AttachEditModal
           attachAgentId={attaching.id}
+          availableFlows={availableFlows}
           eventKinds={eventKinds}
           row={rowFromAvailable(attaching)}
           runners={runners}
@@ -561,6 +582,7 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
             {
               triggerType: "event" as const,
               eventKinds: rec.events,
+              ...(rec.eventFilters ? { eventFilters: rec.eventFilters } : {}),
               enabled: true,
             },
           ]

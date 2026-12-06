@@ -4,12 +4,14 @@ import type { FormEvent, ReactElement } from "react";
 import type { KnowledgeDelivery } from "@/components/brain/knowledge-client";
 import type { StandInspectionSelector } from "@/lib/stand-operations/scheduled-inspection-types";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
+import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import { TextField, TextareaField } from "@/components/ui/text-field";
+import { TextareaField } from "@/components/ui/text-field";
 import {
   createStandInspectionSchedule,
   disableStandInspectionSchedule,
@@ -19,6 +21,7 @@ import {
   knowledgeDeliveryKey,
 } from "@/components/brain/knowledge-client";
 import { MaisterError } from "@/lib/errors-core";
+import { previewCronSchedule } from "@/lib/run-schedules/cron-builder";
 
 export function StandInspectionScheduleForm({
   companyId,
@@ -35,15 +38,32 @@ export function StandInspectionScheduleForm({
     inspector: false,
     component: false,
   });
+  const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
+  const [timezone, setTimezone] = useState("UTC");
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const delivery = useRef<KnowledgeDelivery | null>(null);
   const [state, setState] = useState<"idle" | "pending" | "saved" | "refused">(
     "idle",
   );
+  const cronValid = useMemo(
+    () =>
+      cronExpr.trim().length > 0 &&
+      previewCronSchedule(cronExpr, timezone, { count: 1 }).ok,
+    [cronExpr, timezone],
+  );
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (state === "pending") return;
+    if (!cronValid) {
+      scheduleUiDebug("stand-inspection-form", "validationRefused", {
+        companyId,
+        state: "invalid_cron",
+      });
+      setState("refused");
+
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const inspector = inspectors.find(({ id }) => id === form.get("inspector"));
     const appointment = components.find(
@@ -61,14 +81,19 @@ export function StandInspectionScheduleForm({
     const body = {
       owner: { kind: "company" as const, companyId },
       specialistBindingId: inspector.id,
-      cronExpr: String(form.get("cron") ?? ""),
-      timezone: String(form.get("timezone") ?? ""),
+      cronExpr: cronExpr.trim(),
+      timezone: timezone.trim(),
       requestAtLaunch: String(form.get("request") ?? ""),
       standInspection: appointment,
       enabled: true,
     };
 
     setState("pending");
+    scheduleUiDebug("stand-inspection-form", "submitStart", {
+      companyId,
+      specialistBindingId: inspector.id,
+      state: "pending",
+    });
     try {
       const result = await createStandInspectionSchedule({
         ...body,
@@ -77,9 +102,19 @@ export function StandInspectionScheduleForm({
 
       if (!result.ok) throw new MaisterError(result.code, "Schedule refused");
       setState("saved");
+      scheduleUiDebug("stand-inspection-form", "submitSaved", {
+        companyId,
+        specialistBindingId: inspector.id,
+        state: "saved",
+      });
     } catch (error) {
       setErrorCode(knowledge(knowledgeClientErrorKey(error)));
       setState("refused");
+      scheduleUiDebug("stand-inspection-form", "submitRefused", {
+        companyId,
+        specialistBindingId: inspector.id,
+        state: "refused",
+      });
     }
   }
 
@@ -126,21 +161,20 @@ export function StandInspectionScheduleForm({
           setSelectionErrors((current) => ({ ...current, component: false }))
         }
       />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <TextField
-          required
-          label={t("inspectionCron")}
-          maxLength={128}
-          name="cron"
-          size="sm"
-        />
-        <TextField
-          required
-          defaultValue="UTC"
-          label={t("inspectionTimezone")}
-          maxLength={64}
-          name="timezone"
-          size="sm"
+      <div className="flex flex-col gap-1.5">
+        <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+          {t("inspectionCron")}
+        </span>
+        <CronScheduleBuilder
+          showTimezone
+          cronExpr={cronExpr}
+          cronInputName="cron"
+          disabled={state === "pending"}
+          timezone={timezone}
+          timezoneInputName="timezone"
+          variant="compact"
+          onCronChange={setCronExpr}
+          onTimezoneChange={setTimezone}
         />
       </div>
       <TextareaField

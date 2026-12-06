@@ -47,7 +47,7 @@ incompatible_disabled | dispatching`,
   task, and last run. It links to `/runs/{lastRunId}` when a last run exists,
   and to `/projects/{slug}?tab=automations` for edits instead of creating global
   schedule CRUD.
-- **Schedule builder & presets** (project Automations tab, Designed — ADR-239) —
+- **Schedule builder & presets** (project Automations tab, Implemented — ADR-239) —
   guided Variant A visual builder (`Interval · Daily · Weekly · Monthly · Cron`)
   backed by a pure client-safe preview helper (`web/lib/run-schedules/cron-builder.ts`)
   tested for next-fire parity against `web/lib/run-schedules/cron.ts`. The builder

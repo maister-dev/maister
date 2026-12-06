@@ -31,7 +31,9 @@ export interface AgentViewModel {
   mode: string;
   capabilityProfile: Record<string, unknown> | null;
   recommendedCron: string | null;
+  recommendedCronSummary?: string | null;
   recommendedEvents: string[] | null;
+  recommendedEventLabels?: Array<{ kind: string; label: string }> | null;
   recommendedMention: boolean;
   prompt: string;
 }
@@ -93,10 +95,38 @@ export function AgentView({
         </MetaRow>
         <MetaRow label={labels.mode}>{agent.mode}</MetaRow>
         <MetaRow label={labels.recommendedCron}>
-          {agent.recommendedCron ?? labels.none}
+          {agent.recommendedCron ? (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {agent.recommendedCronSummary ? (
+                <span className="font-medium text-ink">
+                  {agent.recommendedCronSummary}
+                </span>
+              ) : null}
+              <code className="rounded border border-line bg-ivory px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
+                {agent.recommendedCron}
+              </code>
+            </span>
+          ) : (
+            labels.none
+          )}
         </MetaRow>
         <MetaRow label={labels.recommendedEvents}>
-          {agent.recommendedEvents && agent.recommendedEvents.length > 0 ? (
+          {agent.recommendedEventLabels &&
+          agent.recommendedEventLabels.length > 0 ? (
+            <span className="flex flex-wrap gap-1.5">
+              {agent.recommendedEventLabels.map(({ kind, label }) => (
+                <span
+                  key={kind}
+                  className="inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 text-[11px] text-ink"
+                >
+                  <span className="font-medium">{label}</span>
+                  <code className="font-mono text-[10px] text-mute">
+                    {kind}
+                  </code>
+                </span>
+              ))}
+            </span>
+          ) : agent.recommendedEvents && agent.recommendedEvents.length > 0 ? (
             <span className="flex flex-wrap gap-1.5">
               {agent.recommendedEvents.map((event) => (
                 <span

@@ -21,7 +21,13 @@ import {
   capabilityProfileSchema,
 } from "@/lib/agents/definition";
 import { subagentFrontmatterSchema } from "@/lib/agents/subagent-definition";
-import { DOMAIN_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
+import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
+import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
+import {
+  normalizeAgentEventFilters,
+  type AgentEventMatchFilters,
+} from "@/lib/agents/event-match";
+import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import {
   serializeFrontmatter,
   splitFrontmatter,
@@ -599,10 +605,11 @@ function SkillAgentFields({
     editField("capability_profile", next);
     setPickerRevision((revision) => revision + 1);
   };
-  const recommended = (fm.recommended ?? {}) as {
+  const recommended = (fm.recommended ?? {}) as Record<string, unknown> & {
     runner?: string;
     cron?: { expr?: string; timezone?: string };
     events?: string[];
+    eventFilters?: AgentEventMatchFilters;
     mention?: boolean;
   };
   const editRecommended = (
@@ -610,24 +617,73 @@ function SkillAgentFields({
       runner: string;
       cronExpr: string;
       cronTz: string;
+      clearCron: boolean;
       events: string[];
+      eventFilters: AgentEventMatchFilters | undefined;
       mention: boolean;
     }>,
   ): void => {
-    const runner = patch.runner ?? recommended.runner ?? "";
-    const cronExpr = patch.cronExpr ?? recommended.cron?.expr ?? "";
-    const cronTz = patch.cronTz ?? recommended.cron?.timezone ?? "";
-    const events = patch.events ?? recommended.events ?? [];
-    const mention = patch.mention ?? recommended.mention ?? false;
+    const next: Record<string, unknown> = { ...recommended };
 
-    const next: Record<string, unknown> = {
-      ...(runner.trim() !== "" ? { runner: runner.trim() } : {}),
-      ...(cronExpr.trim() !== "" || cronTz.trim() !== ""
-        ? { cron: { expr: cronExpr.trim(), timezone: cronTz.trim() } }
-        : {}),
-      ...(events.length > 0 ? { events } : {}),
-      ...(mention ? { mention: true } : {}),
-    };
+    if ("runner" in patch) {
+      const trimmed = (patch.runner ?? "").trim();
+
+      if (trimmed !== "") {
+        next.runner = trimmed;
+      } else {
+        delete next.runner;
+      }
+    }
+
+    if (patch.clearCron) {
+      delete next.cron;
+    } else if ("cronExpr" in patch || "cronTz" in patch) {
+      const cronExpr = (patch.cronExpr ?? recommended.cron?.expr ?? "").trim();
+      const cronTz = (
+        patch.cronTz ??
+        recommended.cron?.timezone ??
+        (cronExpr !== "" ? "UTC" : "")
+      ).trim();
+
+      if (cronExpr !== "" || cronTz !== "") {
+        next.cron = { expr: cronExpr, timezone: cronTz || "UTC" };
+      } else {
+        delete next.cron;
+      }
+    }
+
+    if ("events" in patch) {
+      const events = patch.events ?? [];
+
+      if (events.length > 0) {
+        next.events = events;
+      } else {
+        delete next.events;
+        delete next.eventFilters;
+      }
+    }
+
+    if ("eventFilters" in patch) {
+      const currentEvents = Array.isArray(next.events) ? next.events : [];
+      const normalized =
+        currentEvents.length > 0
+          ? normalizeAgentEventFilters(patch.eventFilters)
+          : undefined;
+
+      if (normalized) {
+        next.eventFilters = normalized;
+      } else {
+        delete next.eventFilters;
+      }
+    }
+
+    if ("mention" in patch) {
+      if (patch.mention) {
+        next.mention = true;
+      } else {
+        delete next.mention;
+      }
+    }
 
     editField("recommended", Object.keys(next).length === 0 ? undefined : next);
   };
@@ -737,25 +793,37 @@ function SkillAgentFields({
             value={asText(recommended.runner)}
             onValue={(next) => editRecommended({ runner: next })}
           />
-          <ArtifactTextField
-            label={labels.agentRecommendedCronExpr}
-            readOnly={readOnly}
-            value={asText(recommended.cron?.expr)}
-            onValue={(next) => editRecommended({ cronExpr: next })}
-          />
-          <ArtifactTextField
-            label={labels.agentRecommendedCronTz}
-            readOnly={readOnly}
-            value={asText(recommended.cron?.timezone)}
-            onValue={(next) => editRecommended({ cronTz: next })}
-          />
-          <MultiSelectField
-            label={labels.agentRecommendedEvents}
-            options={DOMAIN_EVENT_KINDS}
-            readOnly={readOnly}
-            values={asList(recommended.events)}
-            onValues={(next) => editRecommended({ events: next })}
-          />
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+              {labels.agentRecommendedCronExpr}
+            </span>
+            <CronScheduleBuilder
+              allowClear
+              showTimezone
+              cronExpr={asText(recommended.cron?.expr)}
+              readOnly={readOnly}
+              timezone={asText(recommended.cron?.timezone) || "UTC"}
+              variant="compact"
+              onClear={() => editRecommended({ clearCron: true })}
+              onCronChange={(next) => editRecommended({ cronExpr: next })}
+              onTimezoneChange={(next) => editRecommended({ cronTz: next })}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+              {labels.agentRecommendedEvents}
+            </span>
+            <EventTriggerPicker
+              allowedKinds={AGENT_TRIGGER_EVENT_KINDS}
+              filters={recommended.eventFilters}
+              readOnly={readOnly}
+              selectedEvents={asList(recommended.events)}
+              onEventsChange={(kinds) => editRecommended({ events: kinds })}
+              onFiltersChange={(filters) =>
+                editRecommended({ eventFilters: filters })
+              }
+            />
+          </div>
           <CheckboxField
             disabled={readOnly}
             isSelected={recommended.mention === true}

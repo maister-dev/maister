@@ -4,6 +4,7 @@ import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { chooseSelectOption } from "./_seed/select-field";
 
 const created = {
   runIds: [] as string[],
@@ -36,6 +37,21 @@ test.afterEach(async () => {
   created.taskIds.length = 0;
 });
 
+async function selectTimezone(
+  page: import("@playwright/test").Page,
+  scope: import("@playwright/test").Locator,
+  zone: string,
+): Promise<void> {
+  const input = scope.locator('[data-testid="timezone-combobox"] input');
+
+  await input.click();
+  await input.fill(zone);
+  await page
+    .getByRole("option", { name: new RegExp(`^${zone}\\b`) })
+    .first()
+    .click();
+}
+
 async function scheduleFromLaunchDialog(input: {
   page: import("@playwright/test").Page;
   projectSlug: string;
@@ -54,13 +70,24 @@ async function scheduleFromLaunchDialog(input: {
 
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Schedule run" }).click();
+  await expect(dialog.getByTestId("one-time-schedule-fields")).toBeVisible();
+  // DST disambiguation stays hidden for unambiguous wall-clock times
+  await expect(dialog.getByTestId("one-time-dst-selector")).toHaveCount(0);
+
   await dialog
-    .getByRole("textbox", { name: "Local date and time" })
-    .fill("2030-01-02T03:04");
-  await dialog.getByRole("textbox", { name: "IANA timezone" }).fill("UTC");
-  await expect(
-    dialog.getByText("Resolves to 2030-01-02T03:04:00.000Z."),
-  ).toBeVisible();
+    .locator('[data-testid="one-time-date-input"] input')
+    .fill("2030-01-02");
+  await dialog
+    .locator('[data-testid="one-time-time-input"] input')
+    .fill("03:04");
+  await selectTimezone(input.page, dialog, "UTC");
+  await expect(dialog.getByTestId("one-time-utc-preview")).toContainText(
+    "2030-01-02T03:04:00.000Z",
+  );
+
+  const confirmBtn = dialog.getByTestId("launch-confirm-schedule");
+
+  await expect(confirmBtn).toHaveClass(/button--primary/);
 
   const createdResponse = input.page.waitForResponse(
     (response) =>
@@ -70,7 +97,7 @@ async function scheduleFromLaunchDialog(input: {
       response.request().method() === "POST",
   );
 
-  await dialog.getByRole("button", { name: "Confirm schedule" }).click();
+  await confirmBtn.click();
 
   const response = await createdResponse;
 
@@ -84,6 +111,10 @@ async function scheduleFromLaunchDialog(input: {
 test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and show a safe terminal refusal", async ({
   page,
 }) => {
+  const pageErrors: Error[] = [];
+
+  page.on("pageerror", (err) => pageErrors.push(err));
+
   const fx = loadFixtures().byKey.board;
   const taskId = randomUUID();
   const taskTitle = `e2e automation target ${Date.now()}`;
@@ -168,20 +199,69 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
     overdueRow.getByRole("link", { name: "View Run" }),
   ).toHaveAttribute("href", `/runs/${overdueRunId}`);
 
-  await page.goto(`/projects/${fx.projectSlug}`);
-  const cancellableIntentId = await scheduleFromLaunchDialog({
-    page,
-    projectSlug: fx.projectSlug,
-    taskTitle,
-  });
+  // Create a one-time launch directly from the unified Automations modal (One-time tab -> defaults to One-time mode)
+  const panel = page.getByRole("region", { name: "Automations", exact: true });
+
+  await panel.getByTestId("automations-create-cta").click();
+  const modal = page.getByRole("dialog");
+
+  await expect(modal).toBeVisible();
+  await expect(modal.getByTestId("automation-mode-one-time")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await chooseSelectOption(modal, /\bTask$/, { value: taskId });
+  await modal
+    .locator('[data-testid="one-time-date-input"] input')
+    .fill("2030-01-03");
+  await modal
+    .locator('[data-testid="one-time-time-input"] input')
+    .fill("04:05");
+  await selectTimezone(page, modal, "UTC");
+
+  const modalCreateResponse = page.waitForResponse(
+    (response) =>
+      response
+        .url()
+        .includes(`/api/projects/${fx.projectSlug}/scheduled-launches`) &&
+      response.request().method() === "POST",
+  );
+
+  await modal.getByTestId("automation-submit").click();
+  const modalCreatedRes = await modalCreateResponse;
+
+  expect(modalCreatedRes.status()).toBe(201);
+  const modalCreatedBody = (await modalCreatedRes.json()) as {
+    intent: { id: string };
+  };
+  const cancellableIntentId = modalCreatedBody.intent.id;
 
   created.scheduledLaunchIds.push(cancellableIntentId);
 
-  await page.goto(`/projects/${fx.projectSlug}?tab=automations`);
   const cancellableRow = page
     .getByRole("listitem")
     .filter({ hasText: scheduleName })
     .filter({ hasText: "Scheduled" });
+
+  await expect(cancellableRow).toBeVisible();
+
+  // Edit the one-time launch via the unified modal (If-Match PATCH)
+  await cancellableRow.getByRole("button", { name: "Edit" }).click();
+  await expect(modal).toBeVisible();
+  await modal
+    .locator('[data-testid="one-time-time-input"] input')
+    .fill("05:15");
+  const editResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/scheduled-launches/${cancellableIntentId}`) &&
+      response.request().method() === "PATCH",
+  );
+
+  await modal.getByTestId("automation-submit").click();
+  expect((await editResponse).status()).toBe(200);
+  await expect(cancellableRow).toContainText("2030-01-03T05:15");
+
+  // Cancel via portaled ConfirmDialog
   const cancelResponse = page.waitForResponse(
     (response) =>
       response
@@ -190,9 +270,6 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
       response.request().method() === "POST",
   );
 
-  // Cancelling is gated by an in-page `ConfirmDialog`, not `window.confirm`, so
-  // the old `page.once("dialog", …)` handler never fired — the click merely
-  // opened the dialog and the POST this waits for was never sent.
   await cancellableRow.getByRole("button", { name: "Cancel" }).click();
   await page.getByTestId("automation-cancel-confirm-submit").click();
   expect((await cancelResponse).status()).toBe(200);
@@ -284,7 +361,6 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
     );
   }
   const recurring = groups.getByRole("link", { name: "Recurring schedules" });
-  const panel = page.getByRole("region", { name: "Automations", exact: true });
   const unavailable = panel
     .getByRole("alert")
     .getByText("Source access required");
@@ -368,4 +444,6 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   } finally {
     releaseContinuation.resolve();
   }
+
+  expect(pageErrors).toEqual([]);
 });

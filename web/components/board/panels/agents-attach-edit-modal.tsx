@@ -1,5 +1,6 @@
 "use client";
 
+import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
 import type {
   AttachScheduleView,
@@ -13,17 +14,22 @@ import type { AgentConfigParam } from "@/lib/agents/definition";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
+import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
+import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { TextareaField } from "@/components/ui/text-field";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Button } from "@/components/ui/button";
+import { normalizeAgentEventFilters } from "@/lib/agents/event-match";
 import {
   normalizeScheduledRequest,
   SCHEDULED_REQUEST_MAX_CODE_POINTS,
 } from "@/lib/agents/scheduled-request";
 import { MaisterError } from "@/lib/errors-core";
+import { previewCronSchedule } from "@/lib/run-schedules/cron-builder";
 
 // (ADR-111) Seed each control from the effective value: the instance config
 // value when the operator set one, else the declared default. A param with
@@ -73,6 +79,7 @@ type EditableSchedule = {
   cronExpr: string;
   timezone: string;
   eventKinds: string[];
+  eventFilters?: AgentEventMatchFilters;
   requestAtLaunch: string;
   reviewForAssignments: boolean;
   shareEventContext: boolean;
@@ -86,6 +93,7 @@ function toEditable(s: AttachScheduleView): EditableSchedule {
     cronExpr: s.cronExpr ?? "",
     timezone: s.timezone ?? "UTC",
     eventKinds: s.eventKinds ?? [],
+    ...(s.eventFilters ? { eventFilters: s.eventFilters } : {}),
     requestAtLaunch: s.requestAtLaunch ?? "",
     reviewForAssignments: s.assignmentReview != null,
     shareEventContext:
@@ -100,6 +108,7 @@ export function AttachEditModal({
   row,
   runners,
   eventKinds,
+  availableFlows = [],
   attachAgentId,
   onClose,
   onSaved,
@@ -108,6 +117,7 @@ export function AttachEditModal({
   row: AttachedAgentRow;
   runners: Array<{ id: string; label: string }>;
   eventKinds: string[];
+  availableFlows?: Array<{ id: string; label: string }>;
   // Attach mode (RD5): Save POSTs the attachment first, then the bindings.
   attachAgentId?: string;
   onClose: () => void;
@@ -172,21 +182,6 @@ export function AttachEditModal({
     );
   }
 
-  function toggleKind(index: number, kind: string): void {
-    setSchedules((current) =>
-      current.map((s, i) =>
-        i === index
-          ? {
-              ...s,
-              eventKinds: s.eventKinds.includes(kind)
-                ? s.eventKinds.filter((k) => k !== kind)
-                : [...s.eventKinds, kind],
-            }
-          : s,
-      ),
-    );
-  }
-
   // (ADR-151) A mention row is a bare grant — it has nothing to fill in, so it
   // is always valid; only cron and event rows carry required input.
   const requestLengths = schedules.map(
@@ -213,9 +208,13 @@ export function AttachEditModal({
     schedules.every((s) => {
       if (s.triggerType === "mention") return true;
 
-      return s.triggerType === "cron"
-        ? s.cronExpr.trim() !== "" && s.timezone.trim() !== ""
-        : s.eventKinds.length > 0;
+      if (s.triggerType === "cron") {
+        if (s.cronExpr.trim() === "" || s.timezone.trim() === "") return false;
+
+        return previewCronSchedule(s.cronExpr, s.timezone, { count: 1 }).ok;
+      }
+
+      return s.eventKinds.length > 0;
     });
 
   async function save(): Promise<void> {
@@ -267,6 +266,11 @@ export function AttachEditModal({
             };
           }
 
+          const normalizedFilters =
+            s.triggerType === "event"
+              ? normalizeAgentEventFilters(s.eventFilters)
+              : undefined;
+
           return s.triggerType === "cron"
             ? {
                 ...(s.id ? { id: s.id } : {}),
@@ -283,6 +287,9 @@ export function AttachEditModal({
                 ...(s.id ? { id: s.id } : {}),
                 triggerType: "event",
                 eventKinds: s.eventKinds,
+                ...(normalizedFilters
+                  ? { eventFilters: normalizedFilters }
+                  : {}),
                 requestAtLaunch: null,
                 ...(s.reviewForAssignments
                   ? {
@@ -296,6 +303,12 @@ export function AttachEditModal({
               };
         }),
       });
+      scheduleUiDebug("attach-edit-modal", "saveOk", {
+        slug,
+        agentId: row.agent.id,
+        scheduleCount: schedules.length,
+        valid,
+      });
       onSaved({
         agentId: row.agent.id,
         runnerId: runnerOverrideId === "" ? null : runnerOverrideId,
@@ -306,6 +319,12 @@ export function AttachEditModal({
       });
       onClose();
     } catch (err) {
+      scheduleUiDebug("attach-edit-modal", "saveFailed", {
+        slug,
+        agentId: row.agent.id,
+        scheduleCount: schedules.length,
+        valid,
+      });
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -668,25 +687,23 @@ export function AttachEditModal({
               {t("mentionHint")}
             </p>
           ) : schedule.triggerType === "cron" ? (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <TextField
-                label={t("cronExpr")}
-                size="sm"
-                value={schedule.cronExpr}
-                onChange={(nextValue) =>
+            <div className="flex flex-col gap-3">
+              <CronScheduleBuilder
+                showTimezone
+                cronExpr={schedule.cronExpr}
+                disabled={busy}
+                recommendedCron={rec?.cron ?? null}
+                timezone={schedule.timezone}
+                variant="compact"
+                onCronChange={(nextValue) =>
                   patchSchedule(index, { cronExpr: nextValue })
                 }
-              />
-              <TextField
-                label={t("timezone")}
-                size="sm"
-                value={schedule.timezone}
-                onChange={(nextValue) =>
+                onTimezoneChange={(nextValue) =>
                   patchSchedule(index, { timezone: nextValue })
                 }
               />
 
-              <div className="flex flex-col gap-1 sm:col-span-2">
+              <div className="flex flex-col gap-1">
                 <TextareaField
                   description={t("requestHint", {
                     limit: SCHEDULED_REQUEST_MAX_CODE_POINTS,
@@ -714,20 +731,23 @@ export function AttachEditModal({
               </div>
             </div>
           ) : (
-            <fieldset className="m-0 border-0 p-0">
-              <legend className={fieldLabel}>{t("eventKinds")}</legend>
-              <div className="mt-1 flex flex-wrap gap-2.5">
-                {eventKinds.map((kind) => (
-                  <CheckboxField
-                    key={kind}
-                    isSelected={schedule.eventKinds.includes(kind)}
-                    onChange={() => toggleKind(index, kind)}
-                  >
-                    {kind}
-                  </CheckboxField>
-                ))}
-              </div>
-            </fieldset>
+            <EventTriggerPicker
+              allowedKinds={
+                eventKinds as readonly import("@/lib/domain-events/taxonomy").DomainEventKind[]
+              }
+              availableFlows={availableFlows}
+              disabled={busy}
+              filters={schedule.eventFilters}
+              recommendedEvents={rec?.events ?? null}
+              recommendedFilters={rec?.eventFilters ?? null}
+              selectedEvents={schedule.eventKinds}
+              onEventsChange={(kinds) =>
+                patchSchedule(index, { eventKinds: kinds })
+              }
+              onFiltersChange={(filters) =>
+                patchSchedule(index, { eventFilters: filters })
+              }
+            />
           )}
         </article>
       ))}
