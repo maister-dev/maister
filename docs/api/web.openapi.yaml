@@ -40440,7 +40440,7 @@ components:
         taskStatuses:
           type: array
           maxItems: 8
-          items: { type: string, enum: [Backlog, InProgress, Review, Done, Abandoned] }
+          items: { type: string, enum: [Backlog, InFlight, Done, Abandoned] }
         runKinds:
           type: array
           maxItems: 3

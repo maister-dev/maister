@@ -50,6 +50,8 @@ describe("SchedulerRunSchedulesOverview", () => {
     );
 
     expect(markup).toContain("Nightly bugfix sweep");
+    expect(markup).toContain("cron.summary.dailyAt");
+    expect(markup).toContain("0 3 * * *");
     expect(markup).toContain("Running");
     expect(markup).toContain('href="/runs/run-9"');
     expect(markup).toContain('href="/projects/maister?tab=automations"');

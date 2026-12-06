@@ -13,8 +13,7 @@ export type AgentEventFilterActorType =
 
 export const AGENT_EVENT_FILTER_TASK_STATUSES = [
   "Backlog",
-  "InProgress",
-  "Review",
+  "InFlight",
   "Done",
   "Abandoned",
 ] as const;

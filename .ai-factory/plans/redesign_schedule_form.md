@@ -180,7 +180,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
 
 ### Phase 2: Shared Reusable Schedule & Event UI Primitives + EN/RU i18n (TDD)
 
-- [ ] **Task 6: TDD EN/RU localization (`scheduleBuilder`) + `TimezoneCombobox`, `CronScheduleBuilder`, `OneTimeScheduleFields`, and `EventTriggerPicker` (`RSF-06`, `RSF-07`, `RSF-08`, `RSF-13`, `RSF-17`)**
+- [x] **Task 6: TDD EN/RU localization (`scheduleBuilder`) + `TimezoneCombobox`, `CronScheduleBuilder`, `OneTimeScheduleFields`, and `EventTriggerPicker` (`RSF-06`, `RSF-07`, `RSF-08`, `RSF-13`, `RSF-17`)**
   - **RED:** Write failing component tests first:
     - `web/components/schedules/__tests__/timezone-combobox.test.ts`: pinned browser zone + `UTC`, search filtering by zone/city/offset, `onChange`, `readOnly`, hidden `<input name>` sync.
     - `web/components/schedules/__tests__/cron-schedule-builder.test.ts`:
@@ -198,7 +198,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
 
 ### Phase 3: Unified Project Automations Tab & Variant A Modal (TDD)
 
-- [ ] **Task 7: TDD unified `AutomationScheduleModal` (Variant A — One-time & Recurring create/edit) (`RSF-09`)**
+- [x] **Task 7: TDD unified `AutomationScheduleModal` (Variant A — One-time & Recurring create/edit) (`RSF-09`)**
   - **RED:** Write failing DOM tests in `web/components/schedules/__tests__/automation-schedule-modal.test.ts` (and compatibility checks in `schedule-edit-modal.test.ts`):
     - Create mode segmented `One-time` | `Recurring` switch (`initialMode` respected); `canLaunchRun=false` disables `One-time` with localized reason while `Recurring` stays usable.
     - Recurring create: submits cleanly with **blank optional Name**, keeps Advanced options collapsed by default; recurring edit locks mode, auto-expands Advanced if non-default values are set, sends minimal `buildSchedulePatch` (including `name: null` when cleared), supports Delete via `ConfirmDeleteDialog` with busy lock.
@@ -209,7 +209,7 @@ Every implementation task follows strict **RED → GREEN → REFACTOR**:
   - **Logging requirements:** Client debug logger (`DEBUG`/`WARN`/`ERROR`) for modal lifecycle (`open`, `modeSwitch`, `launchOptionsFetch`, `submitStart`, `submitOk`, `submitRefused`, `deleteConfirm`) with `{ mode, isCreate, slug, taskId, entityId?, status? }`, zero prompts/secrets.
   - **Files:** `web/components/schedules/automation-schedule-modal.tsx`, `web/components/schedules/schedule-edit-modal.tsx`, `web/components/schedules/__tests__/automation-schedule-modal.test.ts`, `web/components/schedules/__tests__/schedule-edit-modal.test.ts` (depends on 2, 3, 6)
 
-- [ ] **Task 8: TDD unified `AutomationsPanel` & retire duplicate `SchedulesPanel` (`RSF-04`, `RSF-10`)**
+- [x] **Task 8: TDD unified `AutomationsPanel` & retire duplicate `SchedulesPanel` (`RSF-04`, `RSF-10`)**
   - **RED:** Extend `web/components/automations/__tests__/automations-panel.dom.test.ts` with failing tests verifying:
     - Primary create button (`canManage=true`, hidden when `false`) opens `AutomationScheduleModal` (`initialMode="one_time"` on One-time tab, else `"recurring"`).
     - Recurring rows render human cron summary + mono cron, timezone, overlap policy chip, `queuedCatchUp` badge (`queueOnePending=true`), state, next fire, last outcome/error, and inline actions (`Pause/Resume` → `PATCH .../schedules/{id}`, `Trigger now` → `POST .../trigger` + `role="status"` banner, `Edit` → `GET .../schedules/{id}` → modal edit, working on rows loaded via `Load more`).

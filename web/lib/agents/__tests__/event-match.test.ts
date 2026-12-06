@@ -125,7 +125,7 @@ describe("matchesAgentEventFilter", () => {
     ).toBe(false);
     expect(
       matchesAgentEventFilter(
-        { taskStatuses: ["Review"] },
+        { taskStatuses: ["InFlight"] },
         { kind: "run.failed", taskStatus: undefined },
       ),
     ).toBe(false);

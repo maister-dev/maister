@@ -7,6 +7,7 @@ import type { ReactElement } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { StatusChip } from "@/components/ui/status-chip";
 
 export type SchedulerRunScheduleOverviewRow =
@@ -104,6 +105,10 @@ function ScheduleRow({
   schedule: SchedulerRunScheduleOverviewRow;
 }): ReactElement {
   const t = useTranslations("adminScheduler");
+  const tBuilder = useTranslations("scheduleBuilder");
+  const cronSummary = formatCronSummary(schedule.cronExpr, (k, v) =>
+    tBuilder(k, v),
+  );
   const automationsHref = `/projects/${schedule.projectSlug}?tab=automations`;
   const lastRunHref = schedule.lastRunId
     ? `/runs/${encodeURIComponent(schedule.lastRunId)}`
@@ -136,7 +141,8 @@ function ScheduleRow({
         </div>
       </td>
       <td className="px-4 py-3.5">
-        <div className="font-mono text-[11.5px] text-ink">
+        <div className="text-[12px] font-medium text-ink">{cronSummary}</div>
+        <div className="mt-0.5 font-mono text-[11px] text-ink-2">
           {schedule.cronExpr}
         </div>
         <div className="mt-1 font-mono text-[10px] text-mute">

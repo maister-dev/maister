@@ -29,7 +29,6 @@ import { SettingsPanel } from "@/components/board/panels/settings-panel";
 import { WebhooksPanel } from "@/components/board/panels/webhooks-panel";
 import { ProjectMembersPanel } from "@/components/project/project-members-panel";
 import { ConfigPersistBanner } from "@/components/projects/config-persist-banner";
-import { SchedulesPanel } from "@/components/schedules/schedules-panel";
 import { SpaceOriginBar } from "@/components/spaces/space-origin-bar";
 import { AutomationsPanel } from "@/components/automations/automations-panel";
 import { PageHeader } from "@/components/ui/page-header";
@@ -87,7 +86,6 @@ import {
 } from "@/lib/mcp/binding-service";
 import { listProjectMcps } from "@/lib/mcp/project-mcp-service";
 import { listProjectMembers } from "@/lib/project-members";
-import { listProjectSchedules } from "@/lib/run-schedules/queries";
 import { automationListKindSchema } from "@/lib/scheduled-launches/automation-list-selection";
 import { listProjectAutomations } from "@/lib/scheduled-launches/queries";
 import { listTaskDTOs } from "@/lib/services/tasks";
@@ -928,6 +926,7 @@ export default async function ProjectBoardPage({
       ) : null}
       {tab === "automations" ? (
         <AutomationsPanel
+          canLaunchRun={canAct}
           canManage={canAct}
           initialPage={automationsPage}
           kind={automationKind}
@@ -1009,23 +1008,19 @@ export default async function ProjectBoardPage({
             viewRun: tAutomations("viewRun"),
           }}
           slug={slug}
+          tasks={
+            automationsPage
+              ? (await listTaskDTOs(project.id)).map((task) => ({
+                  id: task.id,
+                  title: task.title,
+                  status: task.status,
+                }))
+              : []
+          }
           unavailable={
             automationsPage === null ? <RunSourceUnavailable /> : null
           }
-        >
-          {automationsPage ? (
-            <SchedulesPanel
-              canManage={canAct}
-              schedules={await listProjectSchedules(project.id)}
-              slug={slug}
-              tasks={(await listTaskDTOs(project.id)).map((task) => ({
-                id: task.id,
-                title: task.title,
-                status: task.status,
-              }))}
-            />
-          ) : null}
-        </AutomationsPanel>
+        />
       ) : null}
       {tab === "agents" ? (
         <>

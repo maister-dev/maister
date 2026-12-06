@@ -230,7 +230,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         title: "Investigate failure",
         prompt: "prompt",
         flowId: flowA,
-        status: "InProgress",
+        status: "InFlight",
       });
 
       const runId = await seedRun(db, {

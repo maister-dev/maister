@@ -68,6 +68,7 @@ export interface TextFieldProps extends SharedFieldProps {
     | "number"
     | "search"
     | "date"
+    | "time"
     | "datetime-local";
   list?: string;
   minLength?: number;
