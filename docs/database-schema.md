@@ -537,8 +537,8 @@ and [`system-analytics/branch-sync.md`](system-analytics/branch-sync.md).
 ```ts
 platform_acp_runners {
   id,
-  adapter: 'claude' | 'codex' | 'gemini' | 'opencode' | 'mimo',
-  capabilityAgent: 'claude' | 'codex' | 'gemini' | 'opencode' | 'mimo',
+  adapter: 'claude' | 'codex' | 'gemini' | 'opencode' | 'mimo' | 'agy',
+  capabilityAgent: 'claude' | 'codex' | 'gemini' | 'opencode' | 'mimo' | 'agy',
   model,
   provider,                      // typed jsonb provider shape
   env,                           // jsonb child env overrides; env:NAME values resolve at launch
@@ -566,15 +566,18 @@ or sidecar usage-reference service guards disable/delete actions.
 created `platform_acp_runners.adapter`, `platform_acp_runners.capability_agent`,
 and `runs.capability_agent` as plain SQL `text` columns with no CHECK constraint
 or Postgres enum. Drizzle's `{ enum: [...] }` annotations on those columns are
-TypeScript-level only. Adding `gemini`, `opencode`, and `mimo` therefore requires a
+TypeScript-level only. Adding `gemini`, `opencode`, `mimo`, and `agy` therefore requires a
 schema/type update and contract tests, but no SQL DDL migration for these
 columns. The same rule applies to JSONB provider and runner snapshot payloads:
-shape validation is application-owned. Migration
-`0044_mcp_supported_agents_all_adapters.sql` and
-`0045_mcp_supported_agents_mimo.sql` update the
+shape validation is application-owned. Migrations
+`0044_mcp_supported_agents_all_adapters.sql`,
+`0045_mcp_supported_agents_mimo.sql`, and
+`0484_mcp_supported_agents_agy.sql` update the
 `platform_mcp_servers.supported_agents` default for newly created MCP rows.
-Migration `0045` also backfills rows that exactly matched the old all-adapter
-default; custom compatibility choices are not rewritten.
+Migrations `0045` and `0484` also backfill rows that exactly matched the old
+all-adapter default (`0484` also widens exact-default `flow-package` skill rows
+in `capability_records`); custom compatibility choices and explicit project MCP
+selections are not rewritten.
 
 ## `platform_mcp_servers` (Designed)
 
@@ -604,7 +607,7 @@ is resolved on the execution host.
                                  //   composes Authorization: Bearer <value>
                                  //   and appends it LAST. Refused alongside an
                                  //   Authorization header row.
-  supportedAgents (jsonb, DEFAULT '["claude","codex","gemini","opencode","mimo"]'),
+  supportedAgents (jsonb, DEFAULT '["claude","codex","gemini","opencode","mimo","agy"]'),
   trustStatus: 'untrusted' | 'trusted' | 'trusted_by_policy',
                                  // DEFAULT 'untrusted'; mirrors
                                  //   platform_acp_runners.trustStatus semantics
@@ -676,9 +679,11 @@ route derives `project_id` from the URL slug (server-state) and validates
 the target's declared slots (unknown slot → `CONFIG` 422) and rewrites only
 NAMES web-side — the ACP `mcpServers` wire shape is unchanged (§ supervisor).
 See [`system-analytics/mcp-management.md`](system-analytics/mcp-management.md).
-ADR-084/ADR-086 allow `supportedAgents` to include all five adapter families.
-New rows default to `["claude","codex","gemini","opencode","mimo"]` after
-migrations `0044` and `0045`; existing custom rows are not silently widened.
+ADR-084/ADR-086/ADR-239 allow `supportedAgents` to include all six adapter families.
+New rows default to `["claude","codex","gemini","opencode","mimo","agy"]` after
+migrations `0044`, `0045`, and `0484`; existing custom rows and explicit project
+MCP `material.supportedAgents` selections are not silently widened (null/missing
+values default dynamically to all adapters).
 
 ## `project_flow_roles`
 

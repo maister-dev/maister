@@ -24,6 +24,16 @@ describe("adapter registry", () => {
       defaultArgs: ["acp"],
       binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_MIMO",
     });
+    expect(getAdapterRuntime("agy")).toMatchObject({
+      defaultBinary: "agy",
+      defaultArgs: ["acp"],
+      binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_AGY",
+      versionProbeArgs: ["--version"],
+      providerKinds: ["agent_native"],
+      permissionPolicies: ["default", "dangerously_skip_permissions"],
+      modelChannel: "set_session_model",
+      resumeStrategy: "session_resume_pending_smoke",
+    });
   });
 
   it("advertises compaction only to Claude and Codex and preserves no-FS", () => {
@@ -33,6 +43,7 @@ describe("adapter registry", () => {
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ] as const) {
       expect(clientCapabilitiesForAdapter(adapter)).toEqual({
         fs: {
@@ -53,16 +64,8 @@ describe("adapter registry", () => {
   });
 
   it("requires capability-enforcement smoke for every adapter runtime (ADR-130)", () => {
-    for (const adapter of [
-      "claude",
-      "codex",
-      "gemini",
-      "opencode",
-      "mimo",
-    ] as const) {
-      expect(getAdapterRuntime(adapter).capabilityEnforcementSmoke).toBe(
-        "required",
-      );
+    for (const adapter of listAdapterRuntimes()) {
+      expect(adapter.capabilityEnforcementSmoke).toBe("required");
     }
   });
 
@@ -91,5 +94,12 @@ describe("adapter registry", () => {
       kind: "unsupported",
       reason: expect.stringContaining("mimo"),
     });
+    expect(resolveResumeAction("agy", {})).toMatchObject({
+      kind: "unsupported",
+      reason: expect.stringContaining("agy"),
+    });
+    expect(
+      resolveResumeAction("agy", { sessionCapabilities: { resume: {} } }),
+    ).toEqual({ kind: "resume_session" });
   });
 });

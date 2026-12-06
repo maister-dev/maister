@@ -124,8 +124,8 @@ erDiagram
 
     PLATFORM_ACP_RUNNERS {
         text id PK
-        text adapter "claude|codex|gemini|opencode|mimo"
-        text capability_agent "claude|codex|gemini|opencode|mimo"
+        text adapter "claude|codex|gemini|opencode|mimo|agy"
+        text capability_agent "claude|codex|gemini|opencode|mimo|agy"
         text model
         jsonb provider
         text permission_policy
@@ -143,7 +143,7 @@ erDiagram
         text url "nullable; sse|http only"
         jsonb headers "ADR-179: Record header to literal or env:NAME; DEFAULT {}"
         text bearer_token_env "ADR-179: nullable env:NAME; sse|http only"
-        jsonb supported_agents "DEFAULT [claude,codex,gemini,opencode,mimo]"
+        jsonb supported_agents "DEFAULT [claude,codex,gemini,opencode,mimo,agy]"
         text trust_status "untrusted|trusted|trusted_by_policy (DEFAULT untrusted)"
         text readiness_status "Unknown|Ready|NotReady (DEFAULT Unknown)"
         jsonb readiness_reasons "DEFAULT []"
@@ -365,13 +365,15 @@ project-scoped memory items its members kept about it.
 - `flow_revisions.exec_trust` **(Designed)**: second independent trust axis. `untrusted | trusted`. Gates `runRevisionSetup` (setup.sh) and MCP stdio command spawn. Default `untrusted`; requires an explicit operator flip. Drawn in the narrative; `FLOW_REVISIONS` is not included in this partial ERD.
 - `platform_mcp_servers` **(Implemented — ADR-070)**: platform-admin-managed MCP server catalog. No FK to other tables in this diagram. Mirrors `platform_acp_runners` in admin CRUD surface. **(ADR-129 Implemented)** `trust_status` becomes load-bearing at materialization (untrusted ⇒ visible-but-withheld); `last_probe_status`/`last_probe_at`/`last_probe_reason` cache the admin global health probe (never a secret value). **(ADR-179 Implemented, migration `0172`)** `env`/`headers` are `Record<name, value>` maps whose values are whole-value `literal | env:NAME`, plus `bearer_token_env` (`env:NAME`, sse/http only, composed into `Authorization: Bearer` on the host and appended LAST) and a free-text `description`; they replaced the two pre-ADR-179 name-list columns. A LITERAL is the operator's declaration that the value is not a secret; the value behind a REFERENCE is never stored and is resolved only on the execution host. `readiness_status`/`readiness_reasons` are recomputed on every write from host env-ref presence (`POST /diagnostics/env-refs`) crossed with adapter availability.
 - `project_mcp_bindings` **(Implemented, ADR-129)**: the explicit binding of a capability `ref_id` to a concrete MCP target within one project. FK `project_id` → `projects` (CASCADE). UNIQUE `(project_id, ref_id)` — one binding per ref per project. An enabled binding's target WINS over `project > platform > flow-package` precedence; a disabled binding makes the ref unresolvable (explicit opt-out); an absent binding leaves resolution unchanged (grandfather). **(ADR-179)** `config_overlay` replaces the VALUE for a key the target declares and PRESERVES the key — the key is the server's contract; slots are the keys of the target's `env`/`headers` maps, overlay values use the same `literal | env:NAME` grammar, and `bearerTokenEnv` is overridable for an http/sse target. Migration `0172` leaves stored overlay rows untouched. See [`../system-analytics/mcp-management.md`](../system-analytics/mcp-management.md).
-- ADR-084 DB audit: runner adapter/capability-agent columns are SQL `text`
-  without CHECK/enum constraints, so adding `gemini`, `opencode`, and `mimo` is a
+- ADR-084/ADR-239 DB audit: runner adapter/capability-agent columns are SQL `text`
+  without CHECK/enum constraints, so adding `gemini`, `opencode`, `mimo`, and `agy` is a
   TypeScript/schema contract change, not a SQL DDL migration for runner rows.
-  Migrations `0044_mcp_supported_agents_all_adapters.sql` and
-  `0045_mcp_supported_agents_mimo.sql` change the MCP `supported_agents`
-  default for new rows to all five adapter families; `0045` only backfills
-  rows that exactly matched the previous all-adapter default.
+  Migrations `0044_mcp_supported_agents_all_adapters.sql`,
+  `0045_mcp_supported_agents_mimo.sql`, and
+  `0484_mcp_supported_agents_agy.sql` change the MCP `supported_agents`
+  default for new rows to all six adapter families; `0045` and `0484` only
+  backfill rows that exactly matched the previous all-adapter default (`0484`
+  also widens exact-default `flow-package` skill rows in `capability_records`).
 
 - **(Implemented, ADR-088)** `flows.package_install_id` and
   `capability_imports.package_install_id` are nullable FKs (`ON DELETE SET

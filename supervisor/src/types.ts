@@ -20,12 +20,13 @@ import { AttestedRunnerProfileSchema } from "./adapter-smoke-cache";
 import { NEW_WORK_REFUSALS, type OutboxLimit } from "./host-runtime-errors";
 import { RuntimeEventSequenceSchema } from "./runtime-events";
 
-const EXECUTOR_AGENTS = [
+export const EXECUTOR_AGENTS = [
   "claude",
   "codex",
   "gemini",
   "opencode",
   "mimo",
+  "agy",
 ] as const;
 
 export const ExecutorAgentSchema = z.enum(EXECUTOR_AGENTS);

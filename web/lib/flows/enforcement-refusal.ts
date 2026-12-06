@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { flowNodeIdSchema } from "@/lib/config.schema";
 
 /** Public enforcement identities only; settings, causes and source text never enter this contract. */
@@ -16,7 +17,7 @@ export const nodeEnforcementRefusalSchema = z
       "workspaceAccess",
       "hooks",
     ]),
-    capabilityAgent: z.enum(["claude", "codex", "gemini", "opencode", "mimo"]),
+    capabilityAgent: z.enum(ADAPTER_IDS),
     declared: z.literal("strict"),
     capability: z.enum(["instructed", "unsupported"]),
   })

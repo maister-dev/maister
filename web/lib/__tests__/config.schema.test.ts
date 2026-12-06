@@ -127,7 +127,7 @@ describe("maisterYamlV2Schema", () => {
       id: "github",
       kind: "mcp",
       source: "project",
-      agents: ["claude", "codex", "gemini", "opencode", "mimo"],
+      agents: ["claude", "codex", "gemini", "opencode", "mimo", "agy"],
       enforceability: "enforced",
       selected_by_default: true,
     });
@@ -143,7 +143,7 @@ describe("maisterYamlV2Schema", () => {
           {
             id: "github",
             command: "github-mcp-server",
-            agents: ["gemini", "opencode", "mimo"],
+            agents: ["gemini", "opencode", "mimo", "agy"],
           },
         ],
         settings: [
@@ -160,6 +160,7 @@ describe("maisterYamlV2Schema", () => {
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ]);
     expect(parsed.capabilities.settings[0].agent).toBe("gemini");
   });

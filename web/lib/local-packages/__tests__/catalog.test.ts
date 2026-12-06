@@ -777,7 +777,7 @@ it("IT-CAT-01 reviews immutable npm metadata and rejects lifecycle hooks, missin
     artifactDigest: result.mcp?.distribution?.artifactDigest,
     runnerCompatibility: {
       transport: "stdio",
-      compatibleAdapters: ["claude", "codex", "gemini", "opencode", "mimo"],
+      compatibleAdapters: ["claude", "codex", "gemini", "opencode", "mimo", "agy"],
     },
   });
   for (const unsupported of [

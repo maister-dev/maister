@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { assertSupportedNode, RuntimeVersionError, SUPPORTED_NODE_RANGE } from "../runtime/node-version.ts";
+import { STRUCTURED_ASK_FILE_RUNNER } from "../runtime/structured-ask-capability.ts";
 
 test("runtime preflight accepts qualified patches and rejects unsupported versions", () => {
   for (const version of ["24.15.0", "24.22.3", "26.13.0", "26.13.1"]) assert.doesNotThrow(() => assertSupportedNode(version));
@@ -29,4 +30,9 @@ test("the quickstart preflight enforces the same qualified Node range", async ()
 
   assert.ok(quickstart.includes(`NODE_RANGE="${SUPPORTED_NODE_RANGE}"`), "NODE_RANGE mirrors SUPPORTED_NODE_RANGE");
   assert.ok(quickstart.includes("(major === 24 && minor >= 15) || (major === 26 && minor >= 13)"), "check_node mirrors assertSupportedNode");
+});
+
+test("structured ask file runner pattern accepts agy alongside existing adapters", () => {
+  assert.match("agy:gemini-4-neon", STRUCTURED_ASK_FILE_RUNNER);
+  assert.doesNotMatch("unknown:model-1", STRUCTURED_ASK_FILE_RUNNER);
 });

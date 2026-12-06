@@ -44,14 +44,17 @@ const AdapterSmokeCacheEntrySchema = AdapterSmokeEvidenceSchema.extend({
   attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).optional(),
 }).strict();
 
+const AdapterSmokeAdaptersShape = {
+  claude: AdapterSmokeCacheEntrySchema.optional(),
+  codex: AdapterSmokeCacheEntrySchema.optional(),
+  gemini: AdapterSmokeCacheEntrySchema.optional(),
+  opencode: AdapterSmokeCacheEntrySchema.optional(),
+  mimo: AdapterSmokeCacheEntrySchema.optional(),
+  agy: AdapterSmokeCacheEntrySchema.optional(),
+} satisfies Record<ExecutorAgent, z.ZodOptional<typeof AdapterSmokeCacheEntrySchema>>;
+
 const AdapterSmokeAdaptersSchema = z
-  .object({
-    claude: AdapterSmokeCacheEntrySchema.optional(),
-    codex: AdapterSmokeCacheEntrySchema.optional(),
-    gemini: AdapterSmokeCacheEntrySchema.optional(),
-    opencode: AdapterSmokeCacheEntrySchema.optional(),
-    mimo: AdapterSmokeCacheEntrySchema.optional(),
-  })
+  .object(AdapterSmokeAdaptersShape)
   .strict();
 
 const AdapterSmokeCacheV1Schema = z
@@ -149,10 +152,11 @@ export type AdapterSmokeCacheWriteEntry = {
   readonly runnerProfileDigest?: string;
 };
 
-const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set([
+export const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set([
   "gemini",
   "opencode",
   "mimo",
+  "agy",
 ]);
 
 export const READ_ONLY_SMOKE_PROBE_VERSION = 1;

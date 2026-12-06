@@ -8,12 +8,14 @@ type SharedAdapterContract = {
   readonly contextCompaction: boolean;
   readonly readOnlyCapable: boolean;
   readonly readOnlySessionSmoke: "required" | "not_required";
+  readonly capabilityEnforcementSmoke: "required" | "not_required";
   readonly readOnlyMaterializer: "claude-settings" | "none";
   readonly modelChannel: "settings_local" | "set_session_model" | "advisory";
   readonly resumeStrategy:
     | "session_resume"
     | "load_session_pending_smoke"
     | "session_resume_pending_smoke";
+  readonly permissionPolicies: readonly ("default" | "dangerously_skip_permissions")[];
 };
 
 function sharedContract(adapter: SharedAdapterContract): SharedAdapterContract {
@@ -22,9 +24,11 @@ function sharedContract(adapter: SharedAdapterContract): SharedAdapterContract {
     contextCompaction: adapter.contextCompaction,
     readOnlyCapable: adapter.readOnlyCapable,
     readOnlySessionSmoke: adapter.readOnlySessionSmoke,
+    capabilityEnforcementSmoke: adapter.capabilityEnforcementSmoke,
     readOnlyMaterializer: adapter.readOnlyMaterializer,
     modelChannel: adapter.modelChannel,
     resumeStrategy: adapter.resumeStrategy,
+    permissionPolicies: [...adapter.permissionPolicies],
   };
 }
 

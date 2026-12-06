@@ -4,6 +4,7 @@ export const ADAPTER_IDS = [
   "gemini",
   "opencode",
   "mimo",
+  "agy",
 ] as const;
 
 export type AdapterId = (typeof ADAPTER_IDS)[number];
@@ -205,6 +206,27 @@ export const ADAPTER_SUPPORT = [
       dir: "mimo-home",
       redirectEnv: "XDG_CONFIG_HOME",
     },
+    readOnlyMaterializer: "none",
+  },
+  {
+    id: "agy",
+    contextCompaction: false,
+    capabilityAgent: "agy",
+    readOnlyCapable: true,
+    readOnlySessionSmoke: "required",
+    capabilityEnforcementSmoke: "required",
+    providerKinds: ["agent_native"],
+    permissionPolicies: ["default", "dangerously_skip_permissions"],
+    binaryId: "agy",
+    launchCommandHint: ["agy", "acp"],
+    modelChannel: "set_session_model",
+    resumeStrategy: "session_resume_pending_smoke",
+    // Verified against agy 1.5.20 (`agy acp` session/new, 2026-12-06): accepts
+    // untagged stdio, sse, and http.
+    mcpTransports: ["stdio", "sse", "http"],
+    fsPolicy: "none",
+    capabilitySurface: { skills: true, subagents: false, skillSigil: "/" },
+    materialization: { mode: "cwd-dir", dir: ".agents" },
     readOnlyMaterializer: "none",
   },
 ] as const satisfies readonly AdapterSupport[];
