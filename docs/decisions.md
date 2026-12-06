@@ -278,7 +278,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-236](#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) | Universal multilingual hybrid retrieval, quantized Cursor v2, lexical-only degradation, and dual-owner indexing | Implemented | 2026-12-01 |
 | [ADR-237](#adr-237-retained-media-for-human-decisions-and-run-review) | Retained media for Human decisions and Run review | Implemented | 2026-12-02 |
 | [ADR-238](#adr-238-outbound-delivery-shares-one-execution-host-lease) | Outbound delivery shares one execution-host lease | Designed | 2026-12-02 |
-| [ADR-239](#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) | Antigravity CLI (`agy`) as a distinct ACP adapter family | Accepted | 2026-12-06 |
+| [ADR-239](#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) | Antigravity CLI (`agy`) as a distinct ACP adapter family | Implemented | 2026-12-06 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2707,7 +2707,7 @@ Full record: [`decisions/adr-238.md`](decisions/adr-238.md)
 
 ### ADR-239: Antigravity CLI (`agy`) as a distinct ACP adapter family
 
-**Status:** Accepted
+**Status:** Implemented
 **Date:** 2026-12-06
 
 Full record: [`decisions/adr-239.md`](decisions/adr-239.md)

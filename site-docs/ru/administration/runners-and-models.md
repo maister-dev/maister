@@ -36,7 +36,7 @@ Claude Code также читает переменные `DISABLE_AUTO_COMPACT`,
 
 ## Поддерживаемые семейства адаптеров
 
-MAIster хранит профили Claude, Codex, Gemini, OpenCode и MiMo в одном каталоге.
+MAIster хранит профили Claude, Codex, Gemini, OpenCode, MiMo и Antigravity CLI (`agy`) в одном каталоге.
 Маршруты охватывают Anthropic, OpenAI, Google, собственные маршруты агентов и
 совместимые шлюзы вроде OpenRouter. Диагностика проверяет готовность каждого
 профиля отдельно.
@@ -48,6 +48,7 @@ MAIster хранит профили Claude, Codex, Gemini, OpenCode и MiMo в �
 | `gemini` | `gemini --acp` в `PATH` хоста | Вход Gemini CLI или переменные Google Gemini / Vertex / шлюза | По проверке read-only | Streamable HTTP, stdio |
 | `opencode` | `opencode acp` в `PATH` хоста | Локальная конфигурация / переменные окружения на хосте | По проверке read-only | Streamable HTTP, stdio |
 | `mimo` | `mimo acp` в `PATH` хоста | Локальная конфигурация / переменные окружения на хосте | По проверке read-only | Streamable HTTP, stdio |
+| `agy` | `agy acp` в `PATH` хоста | Штатный вход Google (`agy acp --login`) на хосте | По проверке read-only | Streamable HTTP, stdio, SSE |
 
 | Поле профиля | Назначение |
 | --- | --- |
@@ -73,7 +74,7 @@ MAIster хранит профили Claude, Codex, Gemini, OpenCode и MiMo в �
    безопасный вариант для повседневных задач.
 
 Штатная авторизация консольных приложений продолжает работать. Профиль может
-использовать уже выполненный вход Codex, Claude Code или Gemini CLI без
+использовать уже выполненный вход Codex, Claude Code, Gemini CLI или Antigravity CLI (`agy`) без
 копирования ключа в MAIster. Супервизор сохраняет домашний каталог и файлы входа
 адаптера по правилам его контракта запуска.
 

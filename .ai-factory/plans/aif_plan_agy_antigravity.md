@@ -307,7 +307,7 @@ Every implementation task in Phases 1–3 follows strict **`RED → GREEN → RE
 
 ### Phase 5: Operator Docs, Bilingual Public `site-docs/`, and Final CI Gate
 
-- [ ] **Task 19: Publish operator docs, deployment templates, bilingual `site-docs/`, and pass full docs CI gates.** (depends on 18) _(Satisfies FR-8, FR-10, NFR-4, NFR-5, AC-1, AC-11)_
+- [x] **Task 19: Publish operator docs, deployment templates, bilingual `site-docs/`, and pass full docs CI gates.** (depends on 18) _(Satisfies FR-8, FR-10, NFR-4, NFR-5, AC-1, AC-11)_
   - Update engineering & operator docs: `docs/supervisor.md`, `docs/configuration.md`, `docs/getting-started.md`, `docs/deployment.md`, `README.md`, `AGENTS.md` (add `agy` to `/<skill>` rendering list).
   - Add `MAISTER_ADAPTER_BINARY_AGY` example/comment to `supervisor/.env.sample` and add `agy` to `report_agents()` in `scripts/quickstart.sh`.
   - Update bilingual public `site-docs/` pairs together per `site-docs/AGENTS.md`:

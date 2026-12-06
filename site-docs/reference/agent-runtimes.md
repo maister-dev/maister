@@ -9,7 +9,7 @@ permission policy, and child-process environment.
 
 ## One runtime catalog
 
-Claude, Codex, Gemini, OpenCode, and MiMo profiles live in one governed runner
+Claude, Codex, Gemini, OpenCode, MiMo, and Antigravity CLI (`agy`) profiles live in one governed runner
 catalog. Model routing connects to Anthropic, OpenAI, OpenRouter, and other
 Anthropic- or OpenAI-compatible endpoints through provider settings. The same
 platform controls govern all of these runtime choices.

@@ -62,9 +62,9 @@ adapters. For Codex, sign in with:
 pnpm --filter @maister/supervisor exec codex-acp login
 ```
 
-For Claude Code, OpenCode, Gemini CLI, or MiMo, complete the agent's own login
-under the same OS user account that runs the supervisor. Make sure the
-`gemini`, `opencode`, and `mimo` binaries are on that account's `PATH`. If you
+For Claude Code, OpenCode, Gemini CLI, MiMo, or Antigravity CLI (`agy`), complete the agent's own login
+under the same OS user account that runs the supervisor (`agy acp --login` for `agy`). Make sure the
+`gemini`, `opencode`, `mimo`, and `agy` binaries are on that account's `PATH`. If you
 prefer API keys over interactive login, pass provider secrets through
 environment variables on the host; keep secrets out of project files.
 

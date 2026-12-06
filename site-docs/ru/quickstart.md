@@ -65,9 +65,9 @@ cp supervisor/.env.sample supervisor/.env
 pnpm --filter @maister/supervisor exec codex-acp login
 ```
 
-Для Claude Code, OpenCode, Gemini CLI или MiMo выполните обычный вход от имени
-того же пользователя операционной системы, под которым работает супервизор.
-Исполняемые файлы `gemini`, `opencode` и `mimo` должны находиться в его `PATH`.
+Для Claude Code, OpenCode, Gemini CLI, MiMo или Antigravity CLI (`agy`) выполните обычный вход от имени
+того же пользователя операционной системы, под которым работает супервизор (для `agy` — `agy acp --login`).
+Исполняемые файлы `gemini`, `opencode`, `mimo` и `agy` должны находиться в его `PATH`.
 Если вместо интерактивного входа вы используете ключи API, передайте их через
 переменные окружения на сервере и не сохраняйте в файлах проекта.
 

@@ -33,7 +33,7 @@ sessions on that host. Both sets belong to the agent CLIs themselves.
 
 ## Supported adapter families
 
-MAIster keeps Claude, Codex, Gemini, OpenCode, and MiMo in one runner catalog.
+MAIster keeps Claude, Codex, Gemini, OpenCode, MiMo, and Antigravity CLI (`agy`) in one runner catalog.
 Supported routes cover Anthropic, OpenAI, Google, agent-native endpoints, and
 compatible gateways such as OpenRouter. Diagnostics track each profile's
 readiness on its own.
@@ -45,6 +45,7 @@ readiness on its own.
 | `gemini` | `gemini --acp` on host `PATH` | Gemini CLI login or Google Gemini / Vertex / gateway env credentials | Gated by read-only probe | Streamable HTTP, stdio |
 | `opencode` | `opencode acp` on host `PATH` | Agent-native config / provider env vars on host | Gated by read-only probe | Streamable HTTP, stdio |
 | `mimo` | `mimo acp` on host `PATH` | Agent-native config / provider env vars on host | Gated by read-only probe | Streamable HTTP, stdio |
+| `agy` | `agy acp` on host `PATH` | Native `agy acp --login` Google login on host | Gated by read-only probe | Streamable HTTP, stdio, SSE |
 
 | Runner field | Meaning |
 | --- | --- |
@@ -70,7 +71,7 @@ readiness on its own.
    routine work.
 
 Native CLI authentication keeps working. A runner can reuse your existing Codex,
-Claude Code, or Gemini CLI login without copying a provider key into MAIster.
+Claude Code, Gemini CLI, or Antigravity CLI (`agy`) login without copying a provider key into MAIster.
 The supervisor preserves each adapter's native home directory and login files
 according to its launch contract.
 
