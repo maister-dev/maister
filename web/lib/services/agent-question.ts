@@ -187,7 +187,9 @@ async function persistPendingQuestion(
       })
       .from(runs)
       .where(eq(runs.id, input.sourceRunId))
-      .for("update");
+      // A Structured Ask appends a transcript row. Let the concurrent
+      // projector check its Run foreign key while it owns the allocator.
+      .for("no key update");
     const source = sourceRows[0];
 
     if (

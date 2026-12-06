@@ -6,14 +6,14 @@ shopt -s nullglob
 : "${MAISTER_TEST_POSTGRES_CORES_DIR:?Private PostgreSQL core directory is required}"
 : "${MAISTER_TEST_EVIDENCE_DIR:?Isolation evidence directory is required}"
 
-cores=("$MAISTER_TEST_POSTGRES_CORES_DIR"/*.core)
+cores=("$MAISTER_TEST_POSTGRES_CORES_DIR"/*.core.gz)
 if ((${#cores[@]} == 0)); then
   printf 'No PostgreSQL crash core was preserved. See the fixture log for capture errors.\n'
   exit 0
 fi
 
 for core in "${cores[@]}"; do
-  prefix="${core%.core}"
+  prefix="${core%.core.gz}"
   image_id=$(cat "$prefix.image")
   if [[ ! "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
     printf 'Invalid PostgreSQL image ID in %s\n' "$prefix.image" >&2
@@ -48,16 +48,17 @@ DOCKERFILE
   # GDB may include the process command line in its banner. Only allow stack
   # frames, the signal and version metadata into the upload directory.
   docker run --rm --platform "$platform" --network none \
-    --mount "type=bind,src=$core,dst=/postgres.core,readonly" \
+    --mount "type=bind,src=$core,dst=/postgres.core.gz,readonly" \
     --entrypoint /bin/sh "$debug_image" -ec '
       postgres=/usr/lib/postgresql/16/bin/postgres
+      gzip -dc /postgres.core.gz > /tmp/postgres.core
       printf "postgres=%s\n" "$(dpkg-query -W -f=\${Version} postgresql-16)"
       readelf -n "$postgres" | awk "/Build ID:/ { print; exit }"
       timeout 20s gdb --batch --nx --quiet \
         -iex "set auto-load off" -iex "set debuginfod enabled off" \
         -ex "set print frame-arguments none" \
         -ex "printf \"MAISTER POSTGRES BACKTRACE\\n\"" -ex "bt 40" \
-        "$postgres" /postgres.core
+        "$postgres" /tmp/postgres.core
     ' > "$prefix.gdb" 2>&1
 
   report="$MAISTER_TEST_EVIDENCE_DIR/postgres-backtrace-${prefix##*/}.txt"

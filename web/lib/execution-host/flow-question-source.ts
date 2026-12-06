@@ -142,7 +142,7 @@ async function readFlowQuestionPrompt(
     WHERE execution.id=${runId} AND execution.run_kind='flow' AND execution.status='Running'
       AND NOT EXISTS(SELECT 1 FROM node_attempts newer WHERE newer.run_id=execution.id AND newer.node_id=attempt.node_id AND newer.attempt>attempt.attempt)
       AND ${promptEligibility}
-    FOR UPDATE OF attempt
+    FOR NO KEY UPDATE OF attempt
   `)
   ).rows;
   const source = rows[0];

@@ -115,16 +115,31 @@ async function preservePostgresCrashCore(
 
   try {
     // The postmaster logs the signal after reaping the backend and its core.
-    await execFileAsync("docker", [
-      "cp",
-      `${containerId}:/var/lib/postgresql/data/postgres.core.${pid}`,
-      `${destination}.part`,
-    ], { timeout: 20_000 });
+    // Compress inside the guest before transferring the dump across the VM.
+    const { stdout } = await execFileAsync("docker", [
+      "exec",
+      containerId,
+      "gzip",
+      "-1c",
+      `/var/lib/postgresql/data/postgres.core.${pid}`,
+    ], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, timeout: 20_000 });
+    await writeFile(`${destination}.part`, stdout, { mode: 0o600 });
     await writeFile(`${destination}.image`, `${imageId}\n`, { mode: 0o600 });
-    await rename(`${destination}.part`, `${destination}.core`);
-    log.info({ containerId, imageId, pid }, "preserved PostgreSQL crash core for local symbolization");
+    await rename(`${destination}.part`, `${destination}.core.gz`);
+    log.info({ containerId, imageId, pid, compressedBytes: stdout.length }, "preserved PostgreSQL crash core for local symbolization");
   } catch (error) {
-    log.warn({ containerId, imageId, pid, err: error }, "PostgreSQL crash core capture failed");
+    const failure = error instanceof Error ? error : undefined;
+
+    // Child-process errors can contain the captured binary in stdout.
+    log.warn({
+      containerId,
+      imageId,
+      pid,
+      errorType: failure?.name,
+      code: failure && "code" in failure ? failure.code : undefined,
+      killed: failure && "killed" in failure ? failure.killed : undefined,
+      signal: failure && "signal" in failure ? failure.signal : undefined,
+    }, "PostgreSQL crash core capture failed");
   }
 }
 

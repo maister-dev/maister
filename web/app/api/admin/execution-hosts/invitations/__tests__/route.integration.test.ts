@@ -2435,6 +2435,9 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       },
       { timeout: 10000, interval: 100 },
     );
+    // Pause changes the advertised capacity and triggers a delivery renewal.
+    // Arm the proxy first so that renewal selects HTTPS on its first lease.
+    blockUpgrade = true;
     await run(["pause"]);
     const status = (await run(["status"])).stdout;
     expect(status).not.toContain(active.enrollment.privateKey);
@@ -2444,8 +2447,6 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       slots: 2,
       hostId: receipt.hostId,
     });
-    blockUpgrade = true;
-    for (const socket of sockets) socket.destroy();
     await vi.waitFor(
       async () => {
         expect(await activeLease()).toEqual([
@@ -2454,6 +2455,12 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       },
       { timeout: 12000, interval: 100 },
     );
+    expect(
+      (await database.pool.query<{ owner_slots: number }>(
+        "SELECT owner_slots FROM execution_host_observations WHERE host_id=$1",
+        [receipt.hostId],
+      )).rows,
+    ).toEqual([{ owner_slots: 0 }]);
     // An attempt can fail during the CONNECT/TLS handshake and never reach this proxy handler.
     // Observe both refusal responses and keep the three-attempt ceiling.
     expect(blockedUpgrades).toBeGreaterThanOrEqual(2);

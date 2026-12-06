@@ -10,12 +10,14 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { objectDigest } from "../../../../runtime/object-integrity";
 
 import { RUN_SETTLED_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { operationalSuccessFixture } from "@/test-support/operational-agent";
+import * as schema from "@/lib/db/schema";
 import {
   agents,
   tasks,
@@ -76,6 +78,7 @@ import {
 } from "@/lib/execution-host/resolver";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
+import { appendRunMessage, lockTranscriptState } from "@/lib/execution-host/events/run-message-store";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { interruptPermissionInputAcknowledgement } from "@/test-support/permission-ack-fault";
@@ -106,6 +109,60 @@ let restoreUrl: () => void = () => {};
 const oldWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 const oldRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 const drivers: ChildProcess[] = [];
+
+async function publishWithConcurrentTranscriptAppend<T>(
+  runId: string,
+  publish: () => Promise<T>,
+): Promise<T> {
+  const projector = await database.pool.connect();
+  let publication: Promise<T> | undefined;
+
+  try {
+    await projector.query("BEGIN");
+    const { rows: [{ pid }] } = await projector.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid",
+    );
+    const projectorDb = drizzle(projector, { schema });
+
+    await lockTranscriptState(projectorDb, runId, null);
+    publication = publish();
+    void publication.catch(() => undefined);
+    await poll(
+      async () => {
+        const { rows } = await database.pool.query<{ blocked: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity activity
+             JOIN pg_locks lock ON lock.pid = activity.pid
+             WHERE $1 = ANY(pg_blocking_pids(activity.pid))
+               AND activity.query LIKE '%run_transcript_states%'
+               AND lock.relation = 'hitl_requests'::regclass
+               AND lock.mode = 'RowExclusiveLock' AND lock.granted
+           ) AS blocked`,
+          [pid],
+        );
+
+        return rows[0].blocked ? true : null;
+      },
+      10_000,
+      "the question writer waiting for the transcript allocator",
+    );
+    // A message inserted under the allocator lock also needs the Run's FK key lock.
+    await appendRunMessage(projectorDb, {
+      runId,
+      nodeAttemptId: null,
+      role: "assistant",
+      content: "Concurrent transcript reply",
+    });
+    await projector.query("COMMIT");
+
+    return await publication;
+  } finally {
+    await projector.query("ROLLBACK");
+    projector.release();
+    await publication?.catch(() => undefined);
+  }
+}
+
 const contract: RunResultContract = {
   kind: "agent_profile",
   profileName: "research",
@@ -1620,7 +1677,7 @@ describe("Agent owned prompts through the production launcher", () => {
           { timeout: 30_000, interval: 50 },
         )
         .toBe(true);
-      const followup = await createOrActivateAgentQuestion(
+      const publishFollowup = () => createOrActivateAgentQuestion(
         {
           projectId: initial.projectId!,
           taskId,
@@ -1637,6 +1694,7 @@ describe("Agent owned prompts through the production launcher", () => {
         },
         { db, executionHosts: createExecutionHosts({ db }) },
       );
+      const followup = await publishWithConcurrentTranscriptAppend(runId, publishFollowup);
 
       expect(followup.hitlRequestId).not.toBe(question.hitlRequestId);
       const { readStructuredAskUpload, reserveStructuredAskUpload, uploadStructuredAskMedia } =

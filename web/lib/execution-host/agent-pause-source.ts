@@ -46,7 +46,9 @@ export async function captureAgentPauseSource(
     .select()
     .from(runs)
     .where(eq(runs.id, input.runId))
-    .for("update");
+    // The pause can append a transcript row, so do not upgrade the caller's
+    // Run lock past the projector's foreign-key KEY SHARE.
+    .for("no key update");
 
   if (run?.runKind !== "agent") return null;
   if (run.executionAssignmentId !== input.assignmentId)

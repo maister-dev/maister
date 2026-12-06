@@ -300,7 +300,8 @@ function writeFlowNodeQuestion(
           latestFlowQuestionAttempt(),
         ),
       )
-      .for("update");
+      // The transcript projector may still need to reference this attempt.
+      .for("no key update");
 
     if (
       !attempt ||

@@ -1480,7 +1480,8 @@ The mandatory workflow runs once per pull-request update and on master pushes, u
 
 Intel part 4 enables bounded PostgreSQL core dumps inside its disposable Colima
 guest. For a reported backend `SIGSEGV`, the fault fixture preserves the matching
-core in a private runner directory before dropping the database. The workflow
+core in a private runner directory before dropping the database. It compresses
+the dump inside the guest to limit transfer time. The workflow
 uses the recorded image and matching PGDG build ID to symbolize it before runtime
 cleanup. The diagnostics artifact contains the bounded backtrace without frame
 arguments or local variables. Core files stay outside the artifact directory.

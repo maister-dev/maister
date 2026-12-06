@@ -142,9 +142,8 @@ async function persistAssignmentQuestion(
     resolved.identity.actor.runId !== runId
   )
     throw unavailableAssignment();
-  await tx.execute(sql`SELECT id FROM runs WHERE id=${runId} FOR UPDATE`);
   const source = (
-    await tx.execute(sql`SELECT * FROM runs WHERE id=${runId} FOR UPDATE`)
+    await tx.execute(sql`SELECT * FROM runs WHERE id=${runId} FOR NO KEY UPDATE`)
   ).rows[0];
   const head = (
     await tx.execute(

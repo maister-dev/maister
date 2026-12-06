@@ -11,6 +11,7 @@ import {
   signalInvocationProcess,
 } from "@/test-support/process-invocation";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
+import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import {
   readScratchPromptIntent,
   type ScratchPromptIntent,
@@ -274,24 +275,28 @@ async function adapterPrompt(
   );
 }
 
-async function activeScratchAdapterPrompt(
+type BoundScratchPrompt = {
+  id: string;
+  run_id: string;
+  state: (typeof ADMISSIBLE_PROMPT_INCARNATION_STATES)[number];
+};
+
+async function boundScratchAdapterPrompt(
   sessionId: string,
   assignmentEpoch: number,
   deadline: number,
-): Promise<{ id: string; run_id: string }> {
+): Promise<BoundScratchPrompt> {
   return poll(
     async () => {
-      const { rows } = await fixture!.database.pool.query<{
-        id: string;
-        run_id: string;
-      }>(
-        `SELECT c.id, c.run_id
+      const { rows } = await fixture!.database.pool.query<BoundScratchPrompt>(
+        `SELECT c.id, c.run_id, i.state
          FROM execution_commands c
          JOIN run_session_incarnations i ON i.id = c.owner_ref->>'incarnationId'
          WHERE c.kind = 'session.prompt' AND c.owner_kind = 'scratch_message'
            AND c.assignment_epoch = $1 AND i.acp_session_id = $2
-           AND i.state = 'active'`,
-        [assignmentEpoch, sessionId],
+           AND c.target_session_id = i.host_session_id
+           AND i.state = ANY($3)`,
+        [assignmentEpoch, sessionId, ADMISSIBLE_PROMPT_INCARNATION_STATES],
       );
 
       expect(rows.length).toBeLessThanOrEqual(1);
@@ -299,7 +304,7 @@ async function activeScratchAdapterPrompt(
       return rows[0] ?? null;
     },
     deadline - Date.now(),
-    "canonical scratch prompt on the active adapter incarnation",
+    "canonical scratch prompt bound to the adapter incarnation",
   );
 }
 
@@ -455,6 +460,17 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
     fixtureArgs: ["--controlled-prompt"],
     fixtureEnv: { MAISTER_PERMISSION_MAX_HOURS: "0.00222" },
   });
+  const created = fixture.proxy.arm(
+    {
+      caseId: "s1-idle-created-event",
+      method: "GET",
+      path: /^\/runtime-events$/,
+      eventType: "session.created",
+      assignmentEpoch: 1,
+    },
+    "hold-events",
+  );
+  let createdReleased = false;
   const launching = fixture
     .launchScratch(
       'fixture-output:{"bytes":0,"text":"idle recovered","permission":true}',
@@ -466,12 +482,18 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
   try {
     const admissionDeadline = Date.now() + 60_000;
     const initialAdapter = await adapterPrompt(0);
-    const initial = await activeScratchAdapterPrompt(
+    // The real create ACK permits prompt admission even while the independent
+    // lifecycle consumer has not yet seen session.created.
+    await created.awaitReached(admissionDeadline - Date.now());
+    const initial = await boundScratchAdapterPrompt(
       initialAdapter.sessionId,
       1,
       admissionDeadline,
     );
 
+    expect(initial.state).toBe("created");
+    created.release();
+    createdReleased = true;
     await signalAdapter(0, "SIGUSR1");
     // The host cap starts when the released adapter requests permission.
     // Cold prompt admission must not consume the wait for its projection.
@@ -504,7 +526,7 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
         // Allow POST admission during Web boot. Only the ACP adapter waits to
         // request permission until the restarted Web is ready.
         const successorAdapter = await adapterPrompt(1);
-        const successor = await activeScratchAdapterPrompt(
+        const successor = await boundScratchAdapterPrompt(
           successorAdapter.sessionId,
           2,
           resumeDeadline,
@@ -529,6 +551,8 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
     expect(permissions.rows).toHaveLength(1);
   } finally {
     await fixture.web.kill("SIGKILL");
+    if (!createdReleased && created.observations.length)
+      created.ownedProcessKilled();
     await launching;
   }
 }, 240_000);
@@ -881,9 +905,9 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
     const initialDeadline = Date.now() + 60_000;
     const initialAdapter = await adapterPrompt(0);
 
-    // The adapter has received the prompt and waits before requesting
-    // permission. Activation can finish without a held socket or command lock.
-    const initial = await activeScratchAdapterPrompt(
+    // The adapter has received its durably bound prompt and waits before
+    // requesting permission, without holding a socket or command lock.
+    const initial = await boundScratchAdapterPrompt(
       initialAdapter.sessionId,
       1,
       initialDeadline,
