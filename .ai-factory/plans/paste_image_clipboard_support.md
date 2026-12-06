@@ -212,7 +212,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 2: Scratch Runs & Flow Studio AI Assistant (TDD — Immediate Backend Reuse)
 
-- [ ] **T04 — Enable Ctrl/Cmd+V paste, drag-drop, additive merge, busy-state attach, CSRF guard, and image-only follow-up in Scratch Runs** (depends on T02, T03)
+- [x] **T04 — Enable Ctrl/Cmd+V paste, drag-drop, additive merge, busy-state attach, CSRF guard, and image-only follow-up in Scratch Runs** (depends on T02, T03)
   - **Requirements:** `CLIP-05`.
   - **RED (failing tests first):**
     - `web/components/scratch/__tests__/scratch-launcher-paste.dom.test.ts` (`// @vitest-environment jsdom`): pasting two `image.png` screenshots produces two uniquely named thumbnails; picker appends rather than replacing; addressed-launch `workspace_protocol_unsupported` refusal renders clear localized message.
@@ -226,7 +226,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - `pino` logger in `web/lib/scratch-runs/request.ts`: `DEBUG` on multipart parse (`{ fileCount, totalBytes, hasContent }`), `WARN` on limit or CSRF origin refusal (`{ reason, fileCount, totalBytes }`). Gated client `DEBUG` in `ScratchLauncher`/`ScratchComposer` on paste/submit (`{ surface, fileCount, sendsWhileBusy }`).
 
-- [ ] **T05 — Add verified Scratch attachment preview endpoint (concurrency-safe) and inline thumbnails in `ScratchConversation`** (depends on T04)
+- [x] **T05 — Add verified Scratch attachment preview endpoint (concurrency-safe) and inline thumbnails in `ScratchConversation`** (depends on T04)
   - **Requirements:** `CLIP-06`.
   - **RED (failing tests first):** Write `web/app/api/scratch-runs/__tests__/attachment-preview.integration.test.ts` asserting:
     1. Authorized project reader receives `200 image/png` with `Content-Security-Policy: sandbox; ...`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`; `?view=original` sets `Content-Disposition: attachment`.
@@ -241,7 +241,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - `pino` logger (`name: "scratch.attachment-preview"`): `DEBUG` on entry (`{ runId, attachmentId, view }`), `INFO` on served preview (`{ runId, attachmentId, verifiedMediaType, byteSize }`), `WARN` on authz/media refusal (`{ runId, attachmentId, reason }`), `ERROR` on host read failure (`{ runId, attachmentId, errorCode }`). Exclude filenames and bytes.
 
-- [ ] **T06 — Enable image paste and attachments in Flow Studio AI Assistant (launch + follow-up)** (depends on T04, T05)
+- [x] **T06 — Enable image paste and attachments in Flow Studio AI Assistant (launch + follow-up)** (depends on T04, T05)
   - **Requirements:** `CLIP-07`.
   - **RED (failing tests first):** Write `web/lib/scratch-runs/__tests__/studio-assistant-attachments.integration.test.ts` asserting:
     1. Multipart launch (`POST /api/studio/local-packages/[id]/assistant`) publishes uploaded PNG onto `launchAssignmentId`, inserts `scratch_attachments` after `assertRuntimeObjectsReferenceable`, passes `runtime_object` in `contentBlocks`, and returns `403` on cross-site origin and `409` when lock is not held.

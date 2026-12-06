@@ -11,6 +11,7 @@ import {
 import { requireGlobalRole } from "@/lib/authz";
 import { assertHoldsLock } from "@/lib/local-packages/lock";
 import { getLocalPackage } from "@/lib/local-packages/service";
+import { parseScratchRequest } from "@/lib/scratch-runs/request";
 import { sendLocalPackageAssistantMessage } from "@/lib/scratch-runs/service";
 
 const log = pino({
@@ -23,7 +24,7 @@ type RouteParams = { params: Promise<{ id: string; runId: string }> };
 const bodySchema = z
   .object({
     sessionId: z.string().trim().min(1),
-    content: z.string().trim().min(1).max(60_000),
+    content: z.string().trim().max(60_000),
     attachments: z.array(z.unknown()).max(0).optional(),
     intent: z.enum(["auto", "ask", "edit"]).default("auto"),
     focus: z
@@ -47,11 +48,10 @@ export async function POST(
   try {
     await requireGlobalRole("member");
     const { id, runId } = await params;
-    const parsed = bodySchema.safeParse(await req.json());
-
-    if (!parsed.success) {
-      return badBody(parsed.error.issues[0]?.message ?? "bad body");
-    }
+    const { body: data, uploadedFiles } = await parseScratchRequest(
+      req,
+      bodySchema,
+    );
 
     const pkg = await getLocalPackage(id);
 
@@ -59,17 +59,18 @@ export async function POST(
       return notFoundResponse("local package not found");
     }
 
-    await assertHoldsLock(id, parsed.data.sessionId);
+    await assertHoldsLock(id, data.sessionId);
 
     const result = await sendLocalPackageAssistantMessage({
       runId,
       body: {
         localPackageId: id,
-        sessionId: parsed.data.sessionId,
-        content: parsed.data.content,
-        intent: parsed.data.intent,
-        focus: parsed.data.focus,
+        sessionId: data.sessionId,
+        content: data.content,
+        intent: data.intent,
+        focus: data.focus,
       },
+      uploadedFiles,
     });
 
     log.info(

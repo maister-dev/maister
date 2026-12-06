@@ -7,9 +7,9 @@ All rows stay `Planned` until their named primary test passes in the owning lane
 | CLIP-01 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T01 | UT-CLIP-01 · unit clipboard extraction, dedup, WebP normalization & bounds | Implemented |
 | CLIP-02 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T02 | UT-CLIP-02 · jsdom preview strip, URL revocation, lightbox & StructuredAskUploadField items fallback | Implemented |
 | CLIP-03 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T03 | UT-CLIP-03 · jsdom CapabilityComposer image paste/drop & text/chip preservation | Implemented |
-| CLIP-04 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T04 | IT-CLIP-04 · Scratch Launcher/Composer paste, busy-state attach & image-only follow-up | Planned |
-| CLIP-05 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T05 | IT-CLIP-05 · Scratch attachment preview authz, CSP headers & inline thumbnails | Planned |
-| CLIP-06 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T06 | IT-CLIP-06 · Flow Studio AI Assistant launch/follow-up multipart uploads & contentBlocks | Planned |
+| CLIP-04 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T04 | IT-CLIP-04 · Scratch Launcher/Composer paste, busy-state attach & image-only follow-up | Implemented |
+| CLIP-05 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T05 | IT-CLIP-05 · Scratch attachment preview authz, CSP headers & inline thumbnails | Implemented |
+| CLIP-06 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T06 | IT-CLIP-06 · Flow Studio AI Assistant launch/follow-up multipart uploads & contentBlocks | Implemented |
 | CLIP-07 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T07 | IT-CLIP-07 · dialogue_attachments XOR/bounds/cascade schema & migration integrity | Planned |
 | CLIP-08 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T08 | IT-CLIP-08 · dialogue-attachments sequential validation, zero-redecode preview & host materialization | Planned |
 | CLIP-09 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T09, T10 | IT-CLIP-09 · Personal Librarian Pending/queued/retry materialization, owner-only preview & panel paste | Planned |

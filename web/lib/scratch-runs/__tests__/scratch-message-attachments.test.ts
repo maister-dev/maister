@@ -1,0 +1,99 @@
+import type { NextRequest } from "next/server";
+
+import { describe, expect, it } from "vitest";
+
+import { scratchPromptContentBlocks } from "@/lib/scratch-runs/attachments";
+import { parseScratchRequest } from "@/lib/scratch-runs/request";
+import { scratchMessageInputSchema } from "@/lib/scratch-runs/types";
+
+describe("IT-CLIP-04 & IT-EDGE-CLIP-01 Scratch multipart message parsing, CSRF guard, and empty-text blocks", () => {
+  it("IT-CLIP-04 accepts image-only multipart Scratch messages and omits empty leading text block", async () => {
+    const formData = new FormData();
+
+    formData.set("payload", JSON.stringify({ content: "", attachments: [] }));
+    formData.append(
+      "files",
+      new File([new Uint8Array([137, 80, 78, 71])], "pasted-image-1.png", {
+        type: "image/png",
+      }),
+    );
+
+    const req = new Request("http://localhost:3000/api/scratch-runs/run/messages", {
+      method: "POST",
+      headers: { origin: "http://localhost:3000" },
+      body: formData,
+    }) as NextRequest;
+
+    const parsed = await parseScratchRequest(req, scratchMessageInputSchema);
+
+    expect(parsed.body.content).toBe("");
+    expect(parsed.uploadedFiles).toHaveLength(1);
+
+    const blocks = scratchPromptContentBlocks("", [
+      {
+        kind: "uploaded_file",
+        label: "pasted-image-1.png",
+        value: "11111111-1111-4111-8111-111111111111",
+        fileName: "pasted-image-1.png",
+        mimeType: "image/png",
+        byteSize: 4,
+        sha256: "a".repeat(64),
+        storagePath: null,
+      },
+    ]);
+
+    expect(blocks).toEqual([
+      {
+        type: "runtime_object",
+        objectId: "11111111-1111-4111-8111-111111111111",
+        name: "pasted-image-1.png",
+        mimeType: "image/png",
+      },
+    ]);
+
+    // Still rejects empty content when no files are uploaded
+    const emptyJson = new Request(
+      "http://localhost:3000/api/scratch-runs/run/messages",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: "", attachments: [] }),
+      },
+    ) as NextRequest;
+
+    await expect(
+      parseScratchRequest(emptyJson, scratchMessageInputSchema),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+  });
+
+  it("IT-EDGE-CLIP-01 refuses cross-site multipart requests with FORBIDDEN before parsing files", async () => {
+    const formData = new FormData();
+
+    formData.set("payload", JSON.stringify({ content: "hi", attachments: [] }));
+    formData.append(
+      "files",
+      new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+        type: "image/png",
+      }),
+    );
+
+    const crossSite = new Request(
+      "http://localhost:3000/api/scratch-runs/run/messages",
+      {
+        method: "POST",
+        headers: {
+          origin: "https://evil.example",
+          "sec-fetch-site": "cross-site",
+        },
+        body: formData,
+      },
+    ) as NextRequest;
+
+    await expect(
+      parseScratchRequest(crossSite, scratchMessageInputSchema),
+    ).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+  });
+});

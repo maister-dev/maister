@@ -566,6 +566,7 @@ function multipartLaunchRequest(args: {
 
   return new Request("http://x/api/scratch-runs", {
     method: "POST",
+    headers: { origin: "http://x" },
     body: formData,
   }) as NextRequest;
 }

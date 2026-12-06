@@ -523,7 +523,7 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
         body.append("files", new File([bytes], "live-preview.png", { type: "image/png" }));
         body.set("livePreviewCapture.0", receipt);
         return sendMessage(new NextRequest(`http://localhost/api/scratch-runs/${runId}/messages`, {
-          method: "POST", body,
+          method: "POST", headers: { origin: "http://localhost" }, body,
         }), { params: Promise.resolve({ runId }) });
       };
       const before = await userRows(runId);

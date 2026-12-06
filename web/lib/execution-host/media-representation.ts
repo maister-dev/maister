@@ -21,11 +21,13 @@ const dimensionLimit = 4096;
 const pixelLimit = 12_000_000;
 const textLimit = 256 * 1024;
 const decodeConcurrency = 2;
+const maxDecodeWaiters = 16;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const jpegSignature = Buffer.from([255, 216, 255]);
 let decoding = 0;
+const decodeWaiters: Array<() => void> = [];
 
-type ImageRepresentation = Readonly<{
+export type ImageRepresentation = Readonly<{
   kind: "image";
   mediaType: RasterType;
   bytes: Buffer;
@@ -33,7 +35,7 @@ type ImageRepresentation = Readonly<{
   width: number;
   height: number;
 }>;
-type TextRepresentation = Readonly<{
+export type TextRepresentation = Readonly<{
   kind: "text" | "json" | "sanitized_html" | "delimited";
   mediaType: "text/plain" | "application/json" | "text/html" | DelimitedMediaType;
   bytes: Buffer;
@@ -67,16 +69,19 @@ function rasterType(bytes: Buffer): RasterType | null {
 async function decodeRaster(
   bytes: Buffer,
   mediaType: RasterType,
+  slotClaimed = false,
 ): Promise<ImageRepresentation> {
-  if (decoding >= decodeConcurrency)
-    throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
-      "Image decoder capacity is in use",
-      {
-        details: { reason: "decoder_busy" },
-      },
-    );
-  decoding++;
+  if (!slotClaimed) {
+    if (decoding >= decodeConcurrency)
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Image decoder capacity is in use",
+        {
+          details: { reason: "decoder_busy" },
+        },
+      );
+    decoding++;
+  }
   try {
     const decoder = sharp(bytes, {
       limitInputPixels: pixelLimit,
@@ -114,7 +119,64 @@ async function decodeRaster(
     throw error;
   } finally {
     decoding--;
+    const next = decodeWaiters.shift();
+
+    if (next) next();
   }
+}
+
+async function acquireDecodeSlot(signal?: AbortSignal): Promise<void> {
+  while (decoding >= decodeConcurrency) {
+    if (signal?.aborted) {
+      throw new MaisterError("PRECONDITION", "Preview request aborted", {
+        details: { reason: "aborted" },
+      });
+    }
+    if (decodeWaiters.length >= maxDecodeWaiters) {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Image decoder capacity is in use",
+        { details: { reason: "decoder_busy" } },
+      );
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onWake = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const index = decodeWaiters.indexOf(onWake);
+
+        if (index >= 0) decodeWaiters.splice(index, 1);
+        reject(
+          new MaisterError("PRECONDITION", "Preview request aborted", {
+            details: { reason: "aborted" },
+          }),
+        );
+      };
+
+      decodeWaiters.push(onWake);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  // Claim synchronously before yielding so concurrent callers cannot overshoot.
+  decoding++;
+}
+
+export async function validatePassiveMediaQueued(
+  bytes: Buffer,
+  selectedType: PassiveMediaType,
+  signal?: AbortSignal,
+): Promise<ImageRepresentation | TextRepresentation> {
+  if (selectedType === "image/png" || selectedType === "image/jpeg") {
+    if (bytes.length > MAX_OBJECT_RESPONSE_BYTES) throw invalidMedia();
+    if (rasterType(bytes) !== selectedType) throw invalidMedia();
+    await acquireDecodeSlot(signal);
+
+    return decodeRaster(bytes, selectedType, true);
+  }
+
+  return validatePassiveMedia(bytes, selectedType);
 }
 
 function decodeText(bytes: Buffer, limit: number): string {

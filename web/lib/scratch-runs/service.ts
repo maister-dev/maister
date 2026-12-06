@@ -1506,6 +1506,13 @@ export async function* launchScratchRunStaged(
     },
   );
   const uploadedFiles = args.uploadedFiles ?? [];
+
+  if (uploadedFiles.length > 0 && !hasInitialPrompt) {
+    throw new MaisterError(
+      "CONFIG",
+      "An initial prompt is required when attaching files at launch",
+    );
+  }
   let worktreeCreated = false;
   let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];
 
@@ -2495,6 +2502,7 @@ export async function applyRecordedPackageTurn(
 export async function* launchLocalPackageAssistantStaged(
   args: {
     body: LocalPackageAssistantLaunchInput;
+    uploadedFiles?: readonly ScratchUploadedFileInput[];
     userId: string;
   },
   opts: { signal?: AbortSignal; executionHosts?: ExecutionHosts } = {},
@@ -2718,6 +2726,69 @@ export async function* launchLocalPackageAssistantStaged(
     const { client, admin } = await hosts.executionFor(runId, {
       assignmentId: launchAssignmentId,
     });
+    const uploadedFiles = args.uploadedFiles ?? [];
+    let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];
+
+    if (uploadedFiles.length > 0) {
+      log.debug(
+        {
+          localPackageId: pkg.id,
+          runId,
+          uploadedFileCount: uploadedFiles.length,
+          totalBytes: uploadedFiles.reduce((sum, f) => sum + f.byteSize, 0),
+        },
+        "publishing studio assistant launch attachments",
+      );
+      uploadedAttachments = await storeUploadedFiles({
+        client,
+        runId,
+        messageId,
+        scope: "launch",
+        files: uploadedFiles,
+      });
+      try {
+        await db.transaction(async (tx) => {
+          await assertRuntimeObjectsReferenceable(
+            tx,
+            uploadedAttachments.map((a) => a.value),
+          );
+          await tx.insert(scratchAttachments).values(
+            uploadedAttachments.map((attachment) => ({
+              id: randomUUID(),
+              runId,
+              messageId,
+              kind: attachment.kind,
+              label: attachment.label,
+              value: attachment.value,
+              fileName: attachment.fileName,
+              mimeType: attachment.mimeType,
+              byteSize: attachment.byteSize,
+              sha256: attachment.sha256,
+              storagePath: attachment.storagePath,
+            })),
+          );
+        });
+        log.info(
+          { runId, attachmentCount: uploadedAttachments.length },
+          "studio assistant launch attachments committed",
+        );
+      } catch (err) {
+        await Promise.allSettled(
+          uploadedAttachments.map((attachment) =>
+            client.deleteRuntimeObject(attachment.value),
+          ),
+        );
+        log.error(
+          {
+            runId,
+            attachmentCount: uploadedAttachments.length,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          "studio assistant launch attachment commit failed; compensated host objects",
+        );
+        throw err;
+      }
+    }
     const capabilityBundle = await publishCapabilityBundle({
       client,
       runId,
@@ -2763,7 +2834,15 @@ export async function* launchLocalPackageAssistantStaged(
       postprocessActionId,
       lockGeneration: args.body.sessionId,
     };
-    const launchPayload = { stepId: scratchStepId(), prompt: launchPrompt };
+    const launchContentBlocks = scratchPromptContentBlocks(
+      launchPrompt,
+      uploadedAttachments,
+    );
+    const launchPayload = {
+      stepId: scratchStepId(),
+      prompt: launchPrompt,
+      ...(launchContentBlocks ? { contentBlocks: launchContentBlocks } : {}),
+    };
 
     const createOwner: ScratchCreateOwner = {
       variant: "package_scratch",
@@ -4173,6 +4252,7 @@ export async function sendScratchUserMessage(args: {
 export async function sendLocalPackageAssistantMessage(args: {
   runId: string;
   body: LocalPackageAssistantMessageInput;
+  uploadedFiles?: readonly ScratchUploadedFileInput[];
   executionHosts?: ExecutionHosts;
 }): Promise<ScratchMessageResponse> {
   const db = getDb() as Db;
@@ -4221,6 +4301,7 @@ export async function sendLocalPackageAssistantMessage(args: {
       capabilityAgent,
       skillsPrompt,
       ambientPromptBlock,
+      attachments,
     }) => {
       const basePrompt = appendPackageSkillsPrompt(
         normalizeScratchPrompt(
@@ -4236,6 +4317,7 @@ export async function sendLocalPackageAssistantMessage(args: {
       const prompt = ambientPromptBlock
         ? `${basePrompt}\n\n${ambientPromptBlock}`
         : basePrompt;
+      const contentBlocks = scratchPromptContentBlocks(prompt, attachments);
 
       return {
         owner: {
@@ -4249,13 +4331,14 @@ export async function sendLocalPackageAssistantMessage(args: {
         payload: {
           stepId: scratchStepId(),
           prompt,
+          ...(contentBlocks ? { contentBlocks } : {}),
         },
       };
     },
     db,
     runId: args.runId,
     body: { content: args.body.content, attachments: [] },
-    uploadedFiles: [],
+    uploadedFiles: args.uploadedFiles ?? [],
   });
 
   try {

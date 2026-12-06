@@ -11,11 +11,17 @@ import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import {
   ScratchConversation,
   type ScratchHeaderInfo,
 } from "@/components/scratch/scratch-conversation";
+import { SCRATCH_FILE_LIMITS } from "@/lib/attachments/clipboard-images";
 import {
   FlowAssistantActionResult,
   type FlowAssistantActionResultLabels,
@@ -231,6 +237,11 @@ export function StudioAiTab({
     if (!runId) onHeaderInfo?.(null);
   }, [runId, onHeaderInfo]);
 
+  const filePaste = useImagePaste({
+    limits: SCRATCH_FILE_LIMITS,
+    disabled: !canManage || launching,
+  });
+
   const launch = useCallback(async (): Promise<void> => {
     const trimmed = prompt.trim();
 
@@ -250,19 +261,33 @@ export function StudioAiTab({
       if (!(await ensureLockHeld())) return;
       if (onBeforeSend && !(await onBeforeSend())) return;
 
+      const payload = {
+        sessionId,
+        prompt: trimmed,
+        runnerId: selectedRunnerId,
+        intent: "auto" as const,
+        focus,
+      };
+      const init: RequestInit =
+        filePaste.files.length > 0
+          ? (() => {
+              const formData = new FormData();
+
+              formData.set("payload", JSON.stringify(payload));
+              for (const file of filePaste.files) {
+                formData.append("files", file);
+              }
+
+              return { method: "POST", body: formData };
+            })()
+          : {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(payload),
+            };
       const res = await fetch(
         `/api/studio/local-packages/${packageId}/assistant`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            sessionId,
-            prompt: trimmed,
-            runnerId: selectedRunnerId,
-            intent: "auto",
-            focus,
-          }),
-        },
+        init,
       );
 
       // A pre-stream gate failure short-circuits to a JSON error with its HTTP
@@ -276,6 +301,7 @@ export function StudioAiTab({
       }
 
       setPrompt("");
+      filePaste.clearFiles();
 
       // `session_ready` surfaces `runId` BEFORE the first turn streams — set it
       // immediately so the conversation view (live SSE + working badge) mounts
@@ -322,6 +348,7 @@ export function StudioAiTab({
     onBusyChange,
     onBeforeSend,
     ensureLockHeld,
+    filePaste,
   ]);
 
   // Drop the assistant run: terminate its (possibly idle/dead) supervisor
@@ -393,6 +420,7 @@ export function StudioAiTab({
               canAct
               compact
               attachmentsEnabled={false}
+              fileAttachmentsEnabled
               interruptEndpoint={`/api/studio/local-packages/${packageId}/assistant/${runId}/interrupt`}
               messageBodyExtras={messageBodyExtras}
               messageEndpoint={`/api/studio/local-packages/${packageId}/assistant/${runId}/messages`}
@@ -458,7 +486,19 @@ export function StudioAiTab({
           {loadingRunners ? labels.loadingRunners : labels.noRunners}
         </p>
       ) : null}
-      <div className="relative min-h-0 flex-1">
+      <PastedImageStrip
+        disabled={!canManage || launching}
+        errorReason={filePaste.errorReason}
+        files={filePaste.files}
+        previews={filePaste.previews}
+        onRemove={filePaste.removeFile}
+      />
+      <div
+        className="relative min-h-0 flex-1"
+        onDragLeave={filePaste.handleDragLeave}
+        onDragOver={filePaste.handleDragOver}
+        onDrop={filePaste.handleDrop}
+      >
         <CapabilityComposer
           agent={adapter}
           ariaLabel={labels.promptPlaceholder}
@@ -472,24 +512,33 @@ export function StudioAiTab({
           testId="studio-ai-prompt"
           value={prompt}
           onChange={setPrompt}
+          onDropFiles={(dropped) => void filePaste.addFiles(dropped, "drop")}
+          onPasteFiles={(pasted) => void filePaste.addFiles(pasted, "paste")}
           onSubmitShortcut={() => {
             if (!launchDisabled) void launch();
           }}
         />
-        <Button
-          data-testid="studio-ai-launch"
-          disabled={launchDisabled}
-          size="sm"
-          type="button"
-          variant="primary"
-          onClick={() => void launch()}
-        >
-          {launching
-            ? launchStage
-              ? tScratch(`launchStage.${launchStage}`)
-              : labels.launching
-            : labels.launch}
-        </Button>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <ImageAttachButton
+            accept="*/*"
+            disabled={!canManage || launching}
+            onFiles={(picked) => void filePaste.addFiles(picked, "picker")}
+          />
+          <Button
+            data-testid="studio-ai-launch"
+            disabled={launchDisabled}
+            size="sm"
+            type="button"
+            variant="primary"
+            onClick={() => void launch()}
+          >
+            {launching
+              ? launchStage
+                ? tScratch(`launchStage.${launchStage}`)
+                : labels.launching
+              : labels.launch}
+          </Button>
+        </div>
       </div>
       {error ? (
         <p

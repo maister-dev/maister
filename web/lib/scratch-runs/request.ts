@@ -4,7 +4,15 @@ import type { NextRequest } from "next/server";
 import type { z, ZodTypeAny } from "zod";
 import type { ScratchUploadedFileInput } from "@/lib/scratch-runs/types";
 
+import pino from "pino";
+
 import { MaisterError } from "@/lib/errors";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+
+const log = pino({
+  name: "scratch.request",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 const MAX_UPLOAD_FILES = 10;
 const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
@@ -35,10 +43,33 @@ async function parseJsonPayload<T>(
   }
 }
 
+function assertMessageNotEmptyWhenNoFiles(
+  parsed: unknown,
+  fileCount: number,
+): void {
+  if (fileCount > 0) return;
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    "content" in parsed &&
+    typeof (parsed as { content?: unknown }).content === "string" &&
+    (parsed as { content: string }).content.trim().length === 0
+  ) {
+    throw new MaisterError(
+      "CONFIG",
+      "invalid POST body: message content or at least one file is required",
+    );
+  }
+}
+
 async function uploadedFileInput(
   file: File,
 ): Promise<ScratchUploadedFileInput> {
   if (file.size > MAX_UPLOAD_FILE_BYTES) {
+    log.warn(
+      { reason: "file_too_large", byteSize: file.size },
+      "scratch upload exceeds per-file limit",
+    );
     throw new MaisterError(
       "PRECONDITION",
       `uploaded file is too large: ${file.name} (${file.size} bytes)`,
@@ -71,8 +102,12 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
       );
     }
 
+    const body = await parseJsonPayload<z.infer<TSchema>>(payload, schema);
+
+    assertMessageNotEmptyWhenNoFiles(body, 0);
+
     return {
-      body: await parseJsonPayload(payload, schema),
+      body,
       uploadedFiles: [],
       contentType: "application/json",
     };
@@ -80,6 +115,16 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
 
   if (type !== "multipart/form-data") {
     throw new MaisterError("CONFIG", `unsupported content type: ${type}`);
+  }
+
+  try {
+    assertInteractiveLaunchOrigin(req);
+  } catch (err) {
+    log.warn(
+      { reason: "cross_site_multipart_refused" },
+      "scratch multipart origin check refused request",
+    );
+    throw err;
   }
 
   let formData: FormData;
@@ -115,6 +160,10 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
     .filter((entry): entry is File => entry instanceof File);
 
   if (fileEntries.length > MAX_UPLOAD_FILES) {
+    log.warn(
+      { reason: "too_many_files", fileCount: fileEntries.length },
+      "scratch multipart exceeds max file count",
+    );
     throw new MaisterError(
       "PRECONDITION",
       `too many uploaded files: ${fileEntries.length}`,
@@ -124,6 +173,10 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   const totalBytes = fileEntries.reduce((sum, file) => sum + file.size, 0);
 
   if (totalBytes > MAX_UPLOAD_TOTAL_BYTES) {
+    log.warn(
+      { reason: "total_too_large", fileCount: fileEntries.length, totalBytes },
+      "scratch multipart exceeds aggregate byte limit",
+    );
     throw new MaisterError(
       "PRECONDITION",
       `uploaded files are too large in total: ${totalBytes} bytes`,
@@ -133,12 +186,31 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   const livePreviewReceipts = fileEntries.map((_, index) => {
     const parts = formData.getAll(`livePreviewCapture.${index}`);
     if (parts.length === 0) return undefined;
-    if (parts.length !== 1 || typeof parts[0] !== "string" || parts[0].length > 1070)
+    if (
+      parts.length !== 1 ||
+      typeof parts[0] !== "string" ||
+      parts[0].length > 1070
+    )
       throw new MaisterError("CONFIG", "Invalid live preview part receipt");
     return parts[0];
   });
+  const body = await parseJsonPayload<z.infer<TSchema>>(payload, schema);
+
+  assertMessageNotEmptyWhenNoFiles(body, fileEntries.length);
+
+  log.debug(
+    {
+      fileCount: fileEntries.length,
+      totalBytes,
+      hasContent:
+        Boolean(body && typeof body === "object" && "content" in body) &&
+        String((body as { content?: string }).content ?? "").trim().length > 0,
+    },
+    "parsed scratch multipart request",
+  );
+
   return {
-    body: await parseJsonPayload(payload, schema),
+    body,
     uploadedFiles: await Promise.all(fileEntries.map(uploadedFileInput)),
     ...(livePreviewReceipts.some(Boolean) ? { livePreviewReceipts } : {}),
     contentType: "multipart/form-data",
