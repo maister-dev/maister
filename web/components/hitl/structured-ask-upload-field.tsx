@@ -7,6 +7,11 @@ import { useTranslations } from "next-intl";
 import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
+import {
+  extractClipboardImageFiles,
+  logPasteDebug,
+  normalizePastedImageFiles,
+} from "@/lib/attachments/clipboard-images";
 
 const draftSchema = z.strictObject({
   uploadId: z.string().nullable(),
@@ -114,6 +119,22 @@ export function StructuredAskUploadField({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!file || !file.type.startsWith("image/")) {
+      setPreviewUrl(null);
+
+      return;
+    }
+    const nextUrl = URL.createObjectURL(file);
+
+    setPreviewUrl(nextUrl);
+
+    return () => {
+      URL.revokeObjectURL(nextUrl);
+    };
+  }, [file]);
   const applyDraft = useEffectEvent((next: Draft) => {
     const pending = reconcile(next);
     setError(pending && next.state !== "reserved" && next.state !== "uploading");
@@ -308,12 +329,47 @@ export function StructuredAskUploadField({
 
   function receive(
     event: ClipboardEvent<HTMLDivElement> | DragEvent<HTMLDivElement>,
-    incoming: FileList,
+    incoming: readonly File[] | FileList,
   ): void {
     const candidate = incoming[0];
     if (!candidate || disabled || busy) return;
     event.preventDefault();
-    void start(candidate);
+    void (async () => {
+      let prepared = candidate;
+
+      if (!prepared.name.trim() && prepared.type.startsWith("image/")) {
+        const normalized = await normalizePastedImageFiles([prepared], [], {
+          maxFiles: 1,
+          maxFileBytes: 8 * 1024 * 1024,
+          maxTotalBytes: 8 * 1024 * 1024,
+          allowedMimeTypes: image ? ["image/png", "image/jpeg"] : null,
+        });
+
+        prepared = normalized.accepted[0] ?? prepared;
+      }
+      await start(prepared);
+    })();
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLDivElement>): void {
+    const filesFromData = event.clipboardData?.files;
+
+    if (filesFromData && filesFromData.length > 0) {
+      receive(event, filesFromData);
+
+      return;
+    }
+    const itemsImages = extractClipboardImageFiles(event.clipboardData);
+
+    if (itemsImages.length > 0) {
+      logPasteDebug(
+        "StructuredAskUploadField",
+        "debug",
+        "extracted pasted image via clipboardData.items fallback",
+        { count: itemsImages.length },
+      );
+      receive(event, itemsImages);
+    }
   }
 
   return (
@@ -327,7 +383,7 @@ export function StructuredAskUploadField({
           event.preventDefault();
       }}
       onDrop={(event) => receive(event, event.dataTransfer.files)}
-      onPaste={(event) => receive(event, event.clipboardData.files)}
+      onPaste={handlePaste}
     >
       <div id={`${inputId}-label`} className="text-sm font-medium text-ink">
         {label}
@@ -401,6 +457,14 @@ export function StructuredAskUploadField({
           value={progress}
           max={100}
           aria-label={t("uploadProgress")}
+        />
+      ) : null}
+      {previewUrl ? (
+        <img
+          alt={file?.name || label}
+          className="h-16 w-16 rounded border border-line object-cover"
+          data-testid="structured-ask-upload-preview"
+          src={previewUrl}
         />
       ) : null}
       {draft?.state === "sealed" ? (

@@ -4,9 +4,9 @@ All rows stay `Planned` until their named primary test passes in the owning lane
 
 | ID | Owner | Enforcing tasks | Primary test and lane | Status |
 | --- | --- | --- | --- | --- |
-| CLIP-01 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T01 | UT-CLIP-01 · unit clipboard extraction, dedup, WebP normalization & bounds | Planned |
-| CLIP-02 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T02 | UT-CLIP-02 · jsdom preview strip, URL revocation, lightbox & StructuredAskUploadField items fallback | Planned |
-| CLIP-03 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T03 | UT-CLIP-03 · jsdom CapabilityComposer image paste/drop & text/chip preservation | Planned |
+| CLIP-01 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T01 | UT-CLIP-01 · unit clipboard extraction, dedup, WebP normalization & bounds | Implemented |
+| CLIP-02 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T02 | UT-CLIP-02 · jsdom preview strip, URL revocation, lightbox & StructuredAskUploadField items fallback | Implemented |
+| CLIP-03 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T03 | UT-CLIP-03 · jsdom CapabilityComposer image paste/drop & text/chip preservation | Implemented |
 | CLIP-04 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T04 | IT-CLIP-04 · Scratch Launcher/Composer paste, busy-state attach & image-only follow-up | Planned |
 | CLIP-05 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T05 | IT-CLIP-05 · Scratch attachment preview authz, CSP headers & inline thumbnails | Planned |
 | CLIP-06 | [Clipboard image paste](clipboard-image-paste.md#expectations) | T06 | IT-CLIP-06 · Flow Studio AI Assistant launch/follow-up multipart uploads & contentBlocks | Planned |

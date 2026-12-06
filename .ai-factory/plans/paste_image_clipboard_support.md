@@ -172,7 +172,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 1: Shared Clipboard Paste & Preview Primitives (TDD)
 
-- [ ] **T01 — Create shared clipboard image extraction, WebP-to-PNG normalization, and validation helper** (depends on T00)
+- [x] **T01 — Create shared clipboard image extraction, WebP-to-PNG normalization, and validation helper** (depends on T00)
   - **Requirements:** `CLIP-01`, `CLIP-02`.
   - **RED (failing tests first):** Write `web/lib/attachments/__tests__/clipboard-images.test.ts` (unit, node env) asserting:
     1. `extractClipboardImageFiles` reads `clipboardData.items` (`kind === "file"`, `image/*`), deduplicates overlapping `clipboardData.files`, and falls back to `files` when `items` is empty.
@@ -184,7 +184,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - Gated client debug logger (`[clipboard-images]`, enabled only when `NODE_ENV !== "production"` or `localStorage.getItem("maister:debug:paste") === "1"`): `DEBUG` on extraction/normalization (`{ itemCount, fileCount, acceptedCount, rejectedCount, totalBytes }`), `WARN` on rejection/conversion failure (`{ reason, byteSize, mimeType }`). Never log raw bytes or text.
 
-- [ ] **T02 — Build reusable `useImagePaste`, `PastedImageStrip`, `ImageAttachButton`, `MessageImageAttachments`, and harden `StructuredAskUploadField`** (depends on T01)
+- [x] **T02 — Build reusable `useImagePaste`, `PastedImageStrip`, `ImageAttachButton`, `MessageImageAttachments`, and harden `StructuredAskUploadField`** (depends on T01)
   - **Requirements:** `CLIP-03`.
   - **RED (failing tests first):** Write `web/components/attachments/__tests__/pasted-image-strip.dom.test.ts` (`// @vitest-environment jsdom`) and `web/components/hitl/__tests__/structured-ask-upload-field.dom.test.ts` (`// @vitest-environment jsdom`) asserting:
     1. `useImagePaste` + `PastedImageStrip` appends pasted/picked/dropped files additively, creates object URLs for images, revokes object URLs on remove and unmount (spy on `URL.revokeObjectURL`), restores focus on keyboard remove, and announces validation errors via `role="alert"`.
@@ -196,7 +196,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - Gated client `DEBUG` in `useImagePaste` on merge/remove (`{ source, added, totalCount, totalBytes }`), `WARN` on client limit refusal (`{ source, reason }`), and `DEBUG` in `StructuredAskUploadField` when falling back to `clipboardData.items`.
 
-- [ ] **T03 — Wire `onPasteFiles` and `onDropFiles` into TipTap `CapabilityComposer`** (depends on T01)
+- [x] **T03 — Wire `onPasteFiles` and `onDropFiles` into TipTap `CapabilityComposer`** (depends on T01)
   - **Requirements:** `CLIP-04`.
   - **RED (failing tests first):** Write `web/components/capabilities/__tests__/capability-composer.dom.test.ts` (`// @vitest-environment jsdom`) asserting:
     1. Pasting an image file invokes `onPasteFiles` with the extracted file and prevents default ProseMirror insertion.
