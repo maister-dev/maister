@@ -260,7 +260,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 3: Unified Control-Plane Attachment Staging Schema & Service (TDD)
 
-- [ ] **T07 — Add `dialogue_attachments` Drizzle schema, additive columns, and forward migration** (depends on T00)
+- [x] **T07 — Add `dialogue_attachments` Drizzle schema, additive columns, and forward migration** (depends on T00)
   - **Requirements:** `CLIP-08`.
   - **RED (failing tests first):** Write `web/lib/attachments/__tests__/dialogue-attachments-schema.integration.test.ts` asserting:
     1. Inserting a row violating `dialogue_attachments_owner_xor_check` (two owners populated or mismatched `owner_kind`) fails with PG check violation (`23514`).
@@ -275,7 +275,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - Standard Drizzle migration logs in `web/lib/db/migrate.ts`; `DEBUG` assertions per constraint case in schema test.
 
-- [ ] **T08 — Implement shared `dialogue-attachments` validation, CSRF, persistence, zero-redecode preview, and host materialization service** (depends on T05, T07)
+- [x] **T08 — Implement shared `dialogue-attachments` validation, CSRF, persistence, zero-redecode preview, and host materialization service** (depends on T05, T07)
   - **Requirements:** `CLIP-09`.
   - **RED (failing tests first):**
     - `web/lib/attachments/__tests__/dialogue-attachments.test.ts` (unit): tests `parseDialogueMultipartRequest` (JSON passthrough, multipart bounds `6 / 8 MiB / 24 MiB`, cross-site `Origin`/`Sec-Fetch-Site: cross-site` → `403`), `validateDialogueImages` (sequential `sharp` decode of 6 PNGs never trips `decodeConcurrency = 2`, EXIF stripped, corrupt/0-byte/oversized → `422 invalid_media`, duplicate `image.png` deduped, deterministic `attachmentDigest`), and `serveDialogueAttachmentResponse` (direct `mediaPreviewResponse` without calling `sharp`, sandboxed CSP headers).

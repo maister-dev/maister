@@ -3382,6 +3382,13 @@
       "when": 1796646000000,
       "tag": "0486_stage_d_terminal_launch_settlement",
       "breakpoints": true
+    },
+    {
+      "idx": 487,
+      "version": "7",
+      "when": 1796650000000,
+      "tag": "0487_dialogue_attachments",
+      "breakpoints": true
     }
   ]
 }
