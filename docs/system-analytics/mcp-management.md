@@ -317,10 +317,11 @@ resolved only on the execution host.
 
 **Transport gate.** `mcpTransportsForAdapter(adapter)`
 (`web/lib/acp-runners/adapter-support.ts`) is the accessor for the per-adapter
-transport list: codex is `["stdio","http"]` (verified against the shipped
+transport list: `codex` is `["stdio","http"]` (verified against the shipped
 `codex-acp` binary, whose `createMcpSeverConfig` throws `invalidRequest` for
-`sse`), claude is `["stdio","sse","http"]` (also verified); the other three
-carry an explicit unverified marker. The gate splits by how the ref was
+`sse`), `claude` is `["stdio","sse","http"]` (verified), and `agy` is
+`["stdio","sse","http"]` (verified against `agy 1.5.20`, ADR-239); `gemini`,
+`opencode`, and `mimo` carry an explicit unverified marker. The gate splits by how the ref was
 declared:
 
 - A **REQUIRED** ref whose transport the launch adapter cannot use refuses the

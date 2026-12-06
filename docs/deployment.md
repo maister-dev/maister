@@ -331,7 +331,7 @@ supervisor's `supervisor/.env` are optional overrides: they are inherited by
 spawned adapters (the supervisor process owns the spawn) and should be used for
 explicit compatible-provider routing, gateway config, model discovery, or
 sidecars rather than as the default source of truth for
-Claude/Codex/Gemini/OpenCode/MiMo auth.
+Claude/Codex/Gemini/OpenCode/MiMo/Antigravity (`agy`) auth.
 
 ## 7. systemd services
 

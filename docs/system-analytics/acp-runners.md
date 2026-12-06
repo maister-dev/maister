@@ -159,7 +159,7 @@ Readiness reasons must distinguish these states:
 - model application channel unsupported or advisory-only;
 - strict capability class unsupported by the resolved adapter.
 
-The admin UI may let operators create disabled Gemini/OpenCode/MiMo runners before
+The admin UI may let operators create disabled Gemini/OpenCode/MiMo/Antigravity (`agy`) runners before
 all smoke gates pass, but it must not allow them as platform default or launch
 targets until readiness is `Ready`.
 
@@ -496,10 +496,8 @@ on what the turn is doing when the steer lands.
 - **Unknown runnerId** on PATCH/DELETE → `MaisterError("PRECONDITION")` (409).
 - **Adapter/provider/policy mismatch** → `MaisterError("CONFIG")` (422).
 - **Raw (non-`env:`) secret** in a provider field → `MaisterError("CONFIG")` (422).
-- **Gemini/OpenCode/MiMo runner created before smoke passes** → row may be saved as
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) runner created before binary install or required smoke passes** → row may be saved as
   disabled or `NotReady`, but launch/default selection is refused.
-- **MiMo runner created before binary install or smoke passes** → row may be
-  saved as disabled or `NotReady`, but launch/default selection is refused.
 - **OpenCode binary exists but cannot create its state directory** → `NotReady`
   with an operator-visible writable-state reason; no launch attempt.
 - **Gemini checkpoint requested before `loadSession` is proven compatible** →

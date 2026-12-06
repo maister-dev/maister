@@ -284,6 +284,7 @@ capabilities:
         codex: shell
         gemini: shell
         opencode: shell
+        mimo: shell
         agy: shell
       enforceability: enforced
   restrictions:
@@ -1389,7 +1390,7 @@ to override this setting.
 > | `ANTHROPIC_BASE_URL` | no | api.anthropic.com | Per-executor `env` overrides the global default |
 > | `ANTHROPIC_AUTH_TOKEN` | no | uses tool/provider default | Optional explicit provider env when `ANTHROPIC_BASE_URL` points at a third-party (z.ai GLM, OpenRouter, …). Platform runners should prefer typed env refs only when overriding CLI-native config. |
 > | `OPENAI_API_KEY` | no | — | Model discovery only (ADR-076): the supervisor's `provider_api` source lists models for plain `openai` codex runner drafts; unset → that source reports `skipped`. NOT used to run codex sessions. |
-> | `MAISTER_ADAPTER_SMOKE_CACHE_PATH` | no | `<runtimeRoot>/adapter-smoke-cache.json` | Optional supervisor-side diagnostics cache written by `pnpm -C supervisor smoke:acp --cache <path> gemini opencode mimo agy`. Gemini/OpenCode/MiMo/Antigravity (`agy`) readiness requires cached `smoke.status="ok"`. Host/service-env only; never a compose var in the default Postgres-only topology. |
+> | `MAISTER_ADAPTER_SMOKE_CACHE_PATH` | no | `<runtimeRoot>/adapter-smoke-cache.json` | Optional supervisor-side diagnostics cache written by `pnpm -C supervisor smoke:acp --cache <path> gemini opencode mimo agy`. Generic `smoke.status` is advisory for runner readiness (an explicit `"error"` marks the adapter unavailable, while `"pending"`/`"skipped"` does not block readiness), whereas `readOnlySession` (for read-only standalone runs) and `capabilityEnforcement` (for strict `tools`/`mcps` launches) require cached `"ok"`. Host/service-env only; never a compose var in the default Postgres-only topology. |
 > | `MAISTER_DIAGNOSTIC_ENV_REFS` | no | unset | Optional comma-separated extra env-ref names exposed by supervisor `/diagnostics` as `{name,present}`. Values are never returned. Use for custom runner provider env refs beyond the built-in safe catalog. |
 > | `MAISTER_WEBHOOK_DELIVERY_BATCH` | no | `20` | **(Implemented, ADR-077.)** Max deliveries (and outbox events) claimed per `webhook_delivery` scheduler drain tick. Bounds per-tick memory and HTTP concurrency. Web tier only — `web` runs on the host ([ADR-023](decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres)), so this is wired into `.env.example` + this doc **only**, never `compose.yml`. |
 > | `MAISTER_WEBHOOK_TIMEOUT_MS` | no | `10000` | **(Implemented, ADR-077.)** Per-attempt HTTP timeout in milliseconds for outbound webhook delivery. Applies to both the drain path and the synchronous test-ping route. Web tier only — host/service-env, never a `compose.yml` var (see [ADR-023](decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres)). |

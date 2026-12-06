@@ -679,11 +679,15 @@ route derives `project_id` from the URL slug (server-state) and validates
 the target's declared slots (unknown slot → `CONFIG` 422) and rewrites only
 NAMES web-side — the ACP `mcpServers` wire shape is unchanged (§ supervisor).
 See [`system-analytics/mcp-management.md`](system-analytics/mcp-management.md).
-ADR-084/ADR-086/ADR-239 allow `supportedAgents` to include all six adapter families.
+ADR-084/ADR-085/ADR-239 allow `supportedAgents` to include all six adapter families.
 New rows default to `["claude","codex","gemini","opencode","mimo","agy"]` after
-migrations `0044`, `0045`, and `0484`; existing custom rows and explicit project
-MCP `material.supportedAgents` selections are not silently widened (null/missing
-values default dynamically to all adapters).
+migrations `0044`, `0045`, and `0484`; migration `0484` widens only rows that
+exactly matched the previous 5-adapter default across `platform_mcp_servers` and
+`capability_records` (`platform` MCPs, `flow-package` skills/MCPs/restrictions/agent
+definitions, and `project` authored rows), while leaving custom subsets,
+non-authored project MCP `material.supportedAgents` selections, and
+`project_mcp_bindings` untouched (null/missing values default dynamically to all
+adapters).
 
 ## `project_flow_roles`
 

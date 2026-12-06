@@ -16,7 +16,7 @@ Docker работает только Postgres. Веб-приложение и ф
 - Docker и Docker Compose
 - Локальный Git-репозиторий, который вы хотите подключить
 - Хотя бы один агент-разработчик на этой машине: Codex, Claude Code, OpenCode,
-  Gemini CLI или MiMo
+  Gemini CLI, MiMo или Antigravity CLI (`agy`)
 - Linux или macOS. На Windows выполняйте все шаги внутри WSL2 (Ubuntu) с
   включённой интеграцией Docker Desktop для WSL: сценарии запускают консольные
   команды через `bash`, а установка пакетов создаёт символические ссылки,

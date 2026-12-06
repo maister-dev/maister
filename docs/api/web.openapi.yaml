@@ -2393,11 +2393,14 @@ paths:
                     supervisor host environment.
                 provider: { type: object }
                 permissionPolicy:
-                  {
-                    type: string,
-                    enum: [default, dangerously_skip_permissions],
-                    default: default,
-                  }
+                  type: string
+                  enum: [default, dangerously_skip_permissions]
+                  default: default
+                  description: |
+                    Permission handling policy for the spawned adapter.
+                    `dangerously_skip_permissions` is allowed only on `claude`
+                    and `agy` (ADR-239); other adapters accept `default` only
+                    (rejected with `422 CONFIG` otherwise).
                 enabled: { type: boolean, default: true }
       responses:
         "201":
@@ -2455,10 +2458,13 @@ paths:
                     values resolve from the supervisor host environment.
                 provider: { type: object }
                 permissionPolicy:
-                  {
-                    type: string,
-                    enum: [default, dangerously_skip_permissions],
-                  }
+                  type: string
+                  enum: [default, dangerously_skip_permissions]
+                  description: |
+                    Permission handling policy for the spawned adapter.
+                    `dangerously_skip_permissions` is allowed only on `claude`
+                    and `agy` (ADR-239); other adapters accept `default` only
+                    (rejected with `422 CONFIG` otherwise).
                 enabled: { type: boolean }
       responses:
         "200":
@@ -48413,9 +48419,9 @@ components:
           type: object
           description: |
             RunnerProvider (web shape) — implemented kinds are `anthropic |
-            anthropic_compatible | openai | openai_compatible`; ADR-084 designs
-            `google_gemini | google_vertex | google_gateway | agent_native`.
-            Secret fields use `env:NAME` refs only.
+            anthropic_compatible | openai | openai_compatible | google_gemini |
+            google_vertex | google_gateway | agent_native`
+            (ADR-084/ADR-085/ADR-239). Secret fields use `env:NAME` refs only.
         force:
           type: boolean
           default: false

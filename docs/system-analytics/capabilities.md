@@ -273,7 +273,7 @@ resolved agent **and** clears the evidence gate.
 `tools`/`mcps` is the supervisor↔ACP-seam `capability_guard` interceptor
 ([`guardrail-hooks.md`](guardrail-hooks.md)) — **not** the `settings.local.json`
 materialized-delivery channel (that channel still *materializes* the profile for the
-agent's own use; the *enforcement* is the seam). The table is uniform across all five
+agent's own use; the *enforcement* is the seam). The table is uniform across all six
 adapters; per-adapter readiness is the `capabilityEnforcement` evidence gate, not a
 cell.
 

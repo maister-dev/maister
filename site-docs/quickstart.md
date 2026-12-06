@@ -16,7 +16,7 @@ with local Git repositories.
 - Docker with Compose
 - A local Git repository you want to connect
 - At least one coding agent available on the machine: Codex, Claude Code,
-  OpenCode, Gemini CLI, or MiMo
+  OpenCode, Gemini CLI, MiMo, or Antigravity CLI (`agy`)
 - Linux or macOS. On Windows, run all steps inside WSL2 (Ubuntu) with Docker
   Desktop WSL integration turned on. Workflows execute shell steps through bash
   and package installs create symlinks, so native Windows is not supported.

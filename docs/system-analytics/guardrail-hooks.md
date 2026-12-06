@@ -305,7 +305,7 @@ RPC — the ADR-108 deferred-release invariant).
 Write-path extraction is adapter-agnostic: `toolCall.locations[0].path` (the
 standardized ACP field — verified for claude, schema-backed for codex), with a
 **kind-only fallback** for adapters that do not populate `locations`
-(gemini / opencode / mimo): an armed `path_guard` then denies any write-kind
+(gemini / opencode / mimo / agy): an armed `path_guard` then denies any write-kind
 with no extractable path (conservative deny-and-continue).
 
 ## Process flow — halt → escalate → resume (per `run_kind`)
@@ -625,7 +625,7 @@ clobbers the sibling — see `writeAdapterSmokeCache` merge):
   reconciled, never stranded).
 - **`EXECUTOR_UNAVAILABLE` during the pre-escalate checkpoint** — bail and retry
   on the next signal; no state mutation (no split-brain).
-- **Adapter omits `toolCall.locations[].path`** (gemini / opencode / mimo) →
+- **Adapter omits `toolCall.locations[].path`** (gemini / opencode / mimo / agy) →
   kind-only fallback: an armed `path_guard` denies any write-kind with no
   extractable path (conservative deny-and-continue).
 - **`execute` (bash) writes are NOT confined by `path_guard`** — the guard is

@@ -373,7 +373,10 @@ project-scoped memory items its members kept about it.
   `0484_mcp_supported_agents_agy.sql` change the MCP `supported_agents`
   default for new rows to all six adapter families; `0045` and `0484` only
   backfill rows that exactly matched the previous all-adapter default (`0484`
-  also widens exact-default `flow-package` skill rows in `capability_records`).
+  also widens exact-default `capability_records` rows across `platform` MCPs,
+  `flow-package` `skill`/`mcp`/`restriction`/`agent_definition` rows, and
+  `project` authored rows while leaving custom subsets, non-authored project
+  rows, and `project_mcp_bindings` untouched).
 
 - **(Implemented, ADR-088)** `flows.package_install_id` and
   `capability_imports.package_install_id` are nullable FKs (`ON DELETE SET

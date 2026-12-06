@@ -23,13 +23,12 @@ cache; `platform_acp_runners.model` stays free text.
 - **Runner draft** — the resolve input: `{ adapter, provider }`
   plus a `force?` flag. `provider` reuses the `RunnerProvider` discriminated union
   from `supervisor/src/types.ts`. Implemented provider kinds are `anthropic |
-anthropic_compatible | openai | openai_compatible`; ADR-084 designs
-  `google_gemini | google_vertex | google_gateway | agent_native` for Gemini,
-  OpenCode, MiMo, and Antigravity CLI (`agy`). Env-ref fields (`authTokenEnv`, `apiKeyEnv`) carry **bare** names
+  anthropic_compatible | openai | openai_compatible | google_gemini |
+  google_vertex | google_gateway | agent_native` (ADR-084/ADR-085/ADR-239 for
+  Gemini, OpenCode, MiMo, and Antigravity CLI `agy`). Env-ref fields (`authTokenEnv`, `apiKeyEnv`) carry **bare** names
   (`^[A-Za-z_][A-Za-z0-9_]*$`); the supervisor rejects an `env:`-prefixed or
   raw-secret value. The web tier converts its stored `env:NAME` refs to bare
-  names via `envRefName()` before forwarding. (Implemented for current
-  providers; Designed for ADR-084 providers)
+  names via `envRefName()` before forwarding. (Implemented)
 - **`ModelSource`** — a pluggable resolver: `{ kind; supports(draft): boolean;
 resolve(draft, ctx): Promise<{ models: ModelEntry[]; status: SourceStatus }> }`.
   `SourceKind = "acp_probe" | "provider_api" | "curated" | "agent_observed"`.
@@ -53,14 +52,12 @@ displayName? }] }]; resolvedAt; ttlSeconds }`. (Implemented)
   the supervisor's child `ANTHROPIC_MODEL` and ACP Claude SDK model option at
   session creation and resume. The ADR-043 settings materializer supplies the
   Flow model picker configuration;
-  **codex** via the ACP 1.x `session/set_config_option` call on the adapter's
+  **codex**, **mimo**, and **agy** via the ACP 1.x `session/set_config_option` call on the adapter's
   "model" select (`configOptions`, category `model`; the pre-1.0
   `unstable_setSessionModel` is gone from SDK 1.x — ADR-076 amendment,
-  2026-09-09). ADR-084 extends this to adapter metadata: Gemini/OpenCode/MiMo
-  may use the same call only after initialize capability smoke proves a "model"
-  option is exposed; otherwise they emit advisory-only
-  status or a typed skipped reason. (Implemented for Claude/Codex; Designed for
-  Gemini/OpenCode/MiMo)
+  2026-09-09; verified for `agy` in ADR-239). **gemini** and **opencode** use
+  advisory-only status until initialize capability smoke proves a "model" option
+  is exposed. (Implemented)
 - **Model advisory** — a supervisor-synthesized `session.update` payload
   (`{ sessionUpdate: "model_advisory", configuredModel, observedModelId, channel }`)
   emitted on a post-application mismatch; informational only. (Implemented)
@@ -186,11 +183,13 @@ sequenceDiagram
 
 ### Model application per adapter
 
-claude is pinned before the first turn through materialized settings (the
-supervisor only **verifies** the reported model); codex is pinned with a
-post-session ACP call on new and resumed sessions, including when the adapter
-omits `currentModelId`. A claude-reported mismatch or a failed codex set call
-surfaces as the advisory only — there is no read-back/re-apply loop. (Implemented)
+`claude` is pinned before the first turn through materialized settings (the
+supervisor only **verifies** the reported model); `codex`, `mimo`, and `agy`
+are pinned with a post-session ACP `session/set_config_option` call on new and
+resumed sessions, including when the adapter omits `currentModelId` (and fall
+back to `model_advisory` on failure, timeout, or a clamped `currentModelId`). A
+claude-reported mismatch or a failed `set_session_model` call surfaces as the
+advisory only — there is no read-back/re-apply loop. (Implemented)
 
 ```mermaid
 sequenceDiagram
@@ -208,12 +207,12 @@ sequenceDiagram
         Sup-->>Web: session.update {update.sessionUpdate = model_advisory}
     end
 
-    Note over Sup,Child: codex — set_config_option channel
+    Note over Sup,Child: codex / mimo / agy — set_config_option channel
     Sup->>Child: session/new or session/resume
     Child-->>Sup: configOptions[model] {currentValue?}
     alt runner.model != currentValue (or none reported)
         Sup->>Child: session/set_config_option(model, runner.model)
-        opt no model option or set call fails
+        opt no model option, timeout, clamped id, or set call fails
             Sup-->>Web: session.update {update.sessionUpdate = model_advisory}
         end
     else equal
@@ -292,13 +291,13 @@ NAMES)` — names, NEVER secret values; two drafts differing
 - The catalog MUST live only in supervisor memory — NO Postgres row, NO migration,
   NO new env var; `platform_acp_runners.model` stays free text and an unknown model
   on save MUST be an advisory hint, NOT a validation error.
-- Gemini/OpenCode/MiMo model suggestions MUST return a typed source status even when
+- Gemini/OpenCode/MiMo/Antigravity (`agy`) model suggestions MUST return a typed source status even when
   no model can be listed; the UI MUST render skipped/error reasons and MUST NOT
-  show Claude/Codex fallback models for a different adapter. (Designed, ADR-084)
-- Gemini/OpenCode/MiMo model application MUST be driven by adapter metadata. A missing
-  "model" option or failing `set_config_option` path emits `model_advisory` or a typed
+  show Claude/Codex fallback models for a different adapter. (Implemented, ADR-084/ADR-085/ADR-239)
+- Gemini/OpenCode/MiMo/Antigravity (`agy`) model application MUST be driven by adapter metadata. A missing
+  "model" option, timeout, clamped response, or failing `set_config_option` path emits `model_advisory` or a typed
   skipped status; it MUST NOT silently mutate `runner.model`, change run status,
-  or retry through another adapter's mechanism. (Designed, ADR-084)
+  or retry through another adapter's mechanism. (Implemented, ADR-084/ADR-085/ADR-239)
 
 ## Edge cases
 
@@ -329,10 +328,10 @@ NAMES)` — names, NEVER secret values; two drafts differing
   (503); the modal keeps the offline `presets.ts` layer and a retry affordance.
 - **Unknown model saved** on a runner → accepted (`model` stays `min(1)`); the UI
   shows an advisory "not in the discovered list" hint, never a validation error.
-- **Gemini/OpenCode/MiMo source not yet smoked** → resolve returns HTTP 200 with a
-  `skipped` source status and zero models; the absence of suggestions is not a
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) source unavailable or unauthenticated** → resolve returns HTTP 200 with a
+  `skipped`/`error` source status and zero models; the absence of suggestions is not a
   save blocker.
-- **Gemini/OpenCode/MiMo model set unsupported** → the prompt/session continues only
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) model set unsupported** → the prompt/session continues only
   if launch readiness allows advisory-only application; otherwise readiness
   refuses before spawn. The supervisor never fakes model pinning.
 

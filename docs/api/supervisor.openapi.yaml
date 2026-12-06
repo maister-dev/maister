@@ -5,10 +5,9 @@ info:
   version: "0.12.0"
   description: |
     HTTP + SSE surface exposed by `supervisor/` (the Node daemon that owns ACP
-    sessions and spawns adapter binaries. Implemented adapters are
-    `claude-agent-acp` and `codex-acp`; ADR-084/ADR-085 add `gemini --acp`,
-    `opencode acp`, and `mimo acp` as readiness-gated code-owned adapter
-    families.
+    sessions and spawns adapter binaries). Implemented code-owned adapter
+    families are `claude-agent-acp`, `codex-acp`, `gemini --acp`,
+    `opencode acp`, `mimo acp` (ADR-084/ADR-085), and `agy acp` (ADR-239).
     Consumed by the Next.js web tier through `web/lib/supervisor-client.ts`.
 
     **Implemented route surface; A/B stabilization is Designed.** The lifecycle
@@ -2226,8 +2225,9 @@ paths:
         Spawns the adapter binary determined by the versioned `runner.adapter`
         when present, otherwise by legacy `executor.agent` (`claude-agent-acp`
         for `claude`, `codex-acp` for `codex`), with `cwd = worktreePath`.
-        ADR-084 adapters use the same registry: `gemini` launches
-        `gemini --acp`; `opencode` launches `opencode acp`. Unsupported
+        ADR-084/ADR-085/ADR-239 adapters use the same registry: `gemini` launches
+        `gemini --acp`, `opencode` launches `opencode acp`, `mimo` launches
+        `mimo acp`, and `agy` launches `agy acp`. Unsupported
         adapter/provider/policy combinations, missing required env refs, and
         unsupported checkpoint strategies are rejected before spawn.
         Returns after the adapter process starts and the ACP handshake returns
@@ -2784,8 +2784,8 @@ paths:
       description: |
         Sends a protocol-level ACP `session/cancel` notification to the agent
         without tearing the session down — the adapter-agnostic interrupt used
-        by the composer Stop control (claude, codex, gemini, opencode all honor
-        it). Sets a per-session `cancelRequested` flag so the canonical prompt
+        by the composer Stop control (`claude`, `codex`, `gemini`, `opencode`,
+        `mimo`, and `agy` all honor it). Sets a per-session `cancelRequested` flag so the canonical prompt
         command terminalizes with the `cancelled` stop reason
         as a clean turn end (the session stays live) rather than an
         `ACP_PROTOCOL` abort. Also resolves every open `pendingPermissions`
@@ -7136,9 +7136,10 @@ components:
         Runner draft to resolve. `provider` reuses the `RunnerProvider` union;
         its env-ref fields (`authTokenEnv` / `apiKeyEnv`) are **bare** names
         (`^[A-Za-z_][A-Za-z0-9_]*$`) — an `env:`-prefixed or raw-secret value is
-        rejected with `409 PRECONDITION`. Gemini/OpenCode/MiMo drafts return typed
-        skipped/error model source statuses until their adapter-specific smoke
-        proves a live source.
+        rejected with `409 PRECONDITION`. For `gemini`, `opencode`, `mimo`, and
+        `agy`, `acp_probe` queries the adapter live (when the binary is
+        available) and otherwise returns typed `skipped`/`error` source statuses
+        without leaking Claude/Codex defaults.
       properties:
         adapter: { $ref: "#/components/schemas/ExecutorAgent" }
         provider: { $ref: "#/components/schemas/RunnerProvider" }

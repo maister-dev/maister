@@ -132,6 +132,9 @@ sessions open private adapter configuration directories. For Claude, the
 supervisor links the operator-managed `.credentials.json` file; user settings,
 memory, plugins, and skills stay outside that directory. Bundle required skills
 in packages and configure execution credentials on every eligible host.
+Antigravity CLI (`agy`) does not yet support host-owned packaged skill
+isolation; sessions targeting `agy` with host-isolated packaged skills are
+refused with a precondition error.
 
 To restrict host selection to specific projects, set
 `MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS` to a JSON array of project IDs on
