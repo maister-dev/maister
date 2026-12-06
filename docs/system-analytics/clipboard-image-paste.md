@@ -1,6 +1,6 @@
 # Clipboard image paste across dialogue surfaces
 
-**Status:** Designed. Requirements are frozen below; implementation progress and primary test resolution are tracked in [Clipboard image paste traceability](clipboard-image-paste-traceability.md).
+**Status:** Implemented. Requirements are frozen below; implementation progress and primary test resolution are tracked in [Clipboard image paste traceability](clipboard-image-paste-traceability.md).
 
 ## Purpose
 

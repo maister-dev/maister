@@ -2,7 +2,7 @@ import "server-only";
 
 import type { BoundClient } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
-import type { RuntimeObjectContentBlock } from "../../../runtime/prompt-content";
+import type { RuntimeObjectContentBlock } from "@/lib/attachments/dialogue-attachments";
 import type { DialogueAttachmentSummary } from "@/lib/attachments/dialogue-attachments";
 
 import { eq } from "drizzle-orm";

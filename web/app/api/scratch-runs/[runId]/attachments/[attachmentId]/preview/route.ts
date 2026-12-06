@@ -80,7 +80,7 @@ export async function GET(request: Request, { params }: Context) {
       if (!run || run.runKind !== "scratch") return null;
 
       if (run.projectId) {
-        await authorizeProjectScratchRun(tx, runId, user.id, "read", {
+        await authorizeProjectScratchRun(tx, runId, user.id, "readScratchRun", {
           authMode: "session",
         });
         await authorizeRunMediaReader(runId, user.id)(tx);
@@ -218,8 +218,7 @@ export async function GET(request: Request, { params }: Context) {
     if (
       isMaisterError(error) &&
       (error.details?.reason === "resource_unavailable" ||
-        error.code === "NOT_FOUND" ||
-        error.code === "FORBIDDEN")
+        error.code === "UNAUTHORIZED")
     ) {
       log.warn(
         { runId, attachmentId, reason: error.details?.reason ?? error.code },

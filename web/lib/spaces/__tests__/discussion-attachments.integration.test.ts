@@ -1,7 +1,7 @@
 import type { SessionUser } from "@/lib/authz";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
-import type { PromptContentBlock } from "../../../../runtime/prompt-content";
+import type { PromptContentBlock } from "@/lib/supervisor-client";
 import type { SpaceDb } from "../access";
 
 import { randomUUID } from "node:crypto";
@@ -469,7 +469,7 @@ describe("Space Discussions clipboard image attachments", () => {
         restrictedOnBind: false,
         visibilityRefs: [
           {
-            sourceKind: "project",
+            sourceKind: "board",
             projectId: hiddenProject.id,
             sourceId: hiddenProject.id,
             sourceRevision: null,

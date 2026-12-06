@@ -37,11 +37,11 @@ const {
       sha256: "",
     },
   },
-  objectBytesRef: { value: Buffer.alloc(0) },
-  authorizeProjectRef: { value: vi.fn(async () => {}) },
-  authorizeAssistantRef: { value: vi.fn(async () => {}) },
-  authorizeMediaRef: { value: vi.fn(async () => {}) },
-  authorizeDisclosureRef: { value: vi.fn(async () => {}) },
+  objectBytesRef: { value: Buffer.alloc(0) as Buffer },
+  authorizeProjectRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
+  authorizeAssistantRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
+  authorizeMediaRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
+  authorizeDisclosureRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
 }));
 
 vi.mock("@/lib/authz", () => ({

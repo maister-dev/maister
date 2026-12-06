@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { launchMock, sendMock, assertLockMock } = vi.hoisted(() => ({
   launchMock: vi.fn(),
   sendMock: vi.fn(),
-  assertLockMock: vi.fn(async () => {}),
+  assertLockMock: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 }));
 
 vi.mock("@/lib/authz", async (importOriginal) => {

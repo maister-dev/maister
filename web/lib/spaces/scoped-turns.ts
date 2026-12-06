@@ -1112,6 +1112,7 @@ export async function dispatchSpaceDiscussionTurn(
     | {
         kind: "ready";
         turnId: string;
+        triggerMessageId: string;
         discussionId: string;
         runId: string;
         assignmentId: string;

@@ -1,7 +1,7 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
-import type { PromptContentBlock } from "../../../../runtime/prompt-content";
+import type { PromptContentBlock } from "@/lib/supervisor-client";
 
 import { randomUUID } from "node:crypto";
 

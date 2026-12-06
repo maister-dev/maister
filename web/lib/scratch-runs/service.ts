@@ -2747,7 +2747,7 @@ export async function* launchLocalPackageAssistantStaged(
         files: uploadedFiles,
       });
       try {
-        await db.transaction(async (tx) => {
+        await db.transaction(async (tx: any) => {
           await assertRuntimeObjectsReferenceable(
             tx,
             uploadedAttachments.map((a) => a.value),
@@ -2775,7 +2775,10 @@ export async function* launchLocalPackageAssistantStaged(
       } catch (err) {
         await Promise.allSettled(
           uploadedAttachments.map((attachment) =>
-            client.deleteRuntimeObject(attachment.value),
+            client.deleteRuntimeObject({
+              objectId: attachment.value,
+              generation: 1,
+            }),
           ),
         );
         log.error(

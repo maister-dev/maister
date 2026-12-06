@@ -10,7 +10,12 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { objectDigest } from "../../../runtime/object-integrity";
-import type { RuntimeObjectContentBlock } from "../../../runtime/prompt-content";
+import type { PromptContentBlock } from "@/lib/supervisor-client";
+
+export type RuntimeObjectContentBlock = Extract<
+  PromptContentBlock,
+  { type: "runtime_object" }
+>;
 
 import { privateJson } from "@/lib/api/private-json";
 import { dialogueAttachments } from "@/lib/db/schema";

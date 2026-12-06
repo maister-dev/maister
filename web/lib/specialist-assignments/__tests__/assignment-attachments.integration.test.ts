@@ -297,7 +297,7 @@ describe("Specialist Assignments clipboard image attachments", () => {
         assignmentId: created.id,
         runId: linkedRunId,
         inputRevision: 1,
-        role: "root",
+        role: "specialist",
       });
     }
 

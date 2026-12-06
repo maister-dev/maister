@@ -99,7 +99,16 @@ export async function POST(
 
     ({ id } = await params);
 
-    const parsedRequest = await parseScratchRequest(req, bodySchema);
+    let parsedRequest;
+
+    try {
+      parsedRequest = await parseScratchRequest(req, bodySchema);
+    } catch (err) {
+      if (isMaisterError(err) && err.code === "CONFIG") {
+        return badBody(err.message);
+      }
+      throw err;
+    }
 
     parsed = parsedRequest.body;
     uploadedFiles = parsedRequest.uploadedFiles;

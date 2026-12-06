@@ -204,7 +204,7 @@ describe("LibrarianPanelBody clipboard image paste", () => {
       root.render(
         createElement(
           LibrarianProvider,
-          { initialIndicator: "none" },
+          { ownerId: "user-1", initialIndicator: "none", children: null },
           createElement(LibrarianTrigger, null),
           createElement(LibrarianPanel, { ownerId: "user-1" }),
         ),

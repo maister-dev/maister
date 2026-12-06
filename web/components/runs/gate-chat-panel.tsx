@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   MessageImageAttachments,
-  type MessageImageAttachmentItem,
+  type DialogueAttachmentSummary,
 } from "@/components/attachments/message-image-attachments";
 import {
   ImageAttachButton,
@@ -51,7 +51,7 @@ export interface ChatMessage {
   seq: number;
   mutationReverted: boolean;
   createdAt: string;
-  attachments?: MessageImageAttachmentItem[];
+  attachments?: DialogueAttachmentSummary[];
 }
 
 interface ChatState {

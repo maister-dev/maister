@@ -1407,8 +1407,7 @@ function LibrarianPanelBody({
   const pasteDisabled =
     sending ||
     (view !== null && view.conversation.resetState !== "none") ||
-    view?.activeTurn?.status === "awaiting_answer" ||
-    (view !== null && view.availability.state !== "ready");
+    view?.activeTurn?.status === "awaiting_answer";
   const imagePaste = useImagePaste({ disabled: pasteDisabled });
 
   useEffect(() => {
@@ -1430,7 +1429,7 @@ function LibrarianPanelBody({
     pendingClientIdRef.current ??= crypto.randomUUID();
     setSending(true);
     setErrorKey(null);
-    logPasteDebug("LibrarianPanelBody", "send", {
+    logPasteDebug("LibrarianPanelBody", "debug", "send", {
       hasBody: body.length > 0,
       fileCount: stagedFiles.length,
       hasSubject: Boolean(outboundSubject),
@@ -1465,7 +1464,7 @@ function LibrarianPanelBody({
           (await response.json().catch(() => null)) as RefusalBody,
         );
         setErrorKey(nextErrorKey);
-        logPasteDebug("LibrarianPanelBody", "sendFailed", {
+        logPasteDebug("LibrarianPanelBody", "warn", "sendFailed", {
           errorKey: nextErrorKey,
           preservedFiles: stagedFiles.length,
         });
@@ -1479,7 +1478,7 @@ function LibrarianPanelBody({
       await refresh();
     } catch {
       setErrorKey("errorSend");
-      logPasteDebug("LibrarianPanelBody", "sendError", {
+      logPasteDebug("LibrarianPanelBody", "warn", "sendError", {
         errorKey: "errorSend",
         preservedFiles: stagedFiles.length,
       });

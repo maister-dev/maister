@@ -383,7 +383,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 7: Localization, Browser E2E, Traceability Reconciliation & Release Gates
 
-- [ ] **T14 — Add complete EN and RU localization messages and verify minimal `CLIENT_NAMESPACES`** (depends on T02, T04, T06, T10, T11, T12, T13)
+- [x] **T14 — Add complete EN and RU localization messages and verify minimal `CLIENT_NAMESPACES`** (depends on T02, T04, T06, T10, T11, T12, T13)
   - **Requirements:** `CLIP-14`.
   - **RED (failing check first):** Run `pnpm --filter maister-web test:unit web/lib/__tests__/i18n-client-namespaces.test.ts` and check EN/RU parity for every new key referenced across `web/components/attachments/`, `scratch`, `librarian`, `spaces`, `specialistAssignments`, `run`, `structuredAsk`, and `apiErrors`.
   - **GREEN (minimal implementation):** Update `web/messages/en.json`, `web/messages/ru.json`, and `web/i18n/client-namespaces.ts` (preferring existing namespaces or one minimal `"attachments"` namespace) with all labels, tooltips (`Attach image (Ctrl+V / Cmd+V)` + RU), lightbox controls, client validation errors, `invalid_media`, and addressed-launch `workspace_protocol_unsupported` guidance.
@@ -392,7 +392,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - Zero next-intl missing-message warnings during unit and Playwright runs in both `en` and `ru` locales.
 
-- [ ] **T15 — Add Playwright browser E2E suite for real `ClipboardEvent("paste")` across all target surfaces** (depends on T04, T05, T06, T10, T11, T12, T13, T14)
+- [x] **T15 — Add Playwright browser E2E suite for real `ClipboardEvent("paste")` across all target surfaces** (depends on T04, T05, T06, T10, T11, T12, T13, T14)
   - **Requirements:** `CLIP-15`.
   - **RED → GREEN:** Write `web/e2e/clipboard-image-paste.spec.ts` (following `web/e2e/execution-ab-content.spec.ts:775` `ClipboardEvent("paste")` synthesis, scoping assertions to visible `main` per `web/CLAUDE.md`, zero overlap with unit/integration edge cases — focused strictly on live browser paste, DOM rendering, submission, and preview):
     1. **Scratch Launcher** (`/scratch-runs/new` & `ScratchLaunchPopover`): paste two `image.png` PNGs → 2 thumbnails render → remove 1 → submit → transcript renders inline thumbnail preview (`200 image/png`).
@@ -407,7 +407,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - Structured `test.step` labels per surface; assert zero uncaught `pageerror` / `console.error`; retain failure logs under `web/e2e/web-server.ts` output path.
 
-- [ ] **T16 — Flip SDD traceability matrix to `Implemented`, reconcile docs/OpenAPI, and pass all release gates** (depends on T14, T15)
+- [x] **T16 — Flip SDD traceability matrix to `Implemented`, reconcile docs/OpenAPI, and pass all release gates** (depends on T14, T15)
   - **Requirements:** `CLIP-16` (closes `CLIP-01`..`CLIP-16`).
   - **Deliverable:**
     - Reconcile any implementation refinements back into `docs/system-analytics/clipboard-image-paste.md`, owning `docs/system-analytics/*.md`, `docs/screens/*.md`, `docs/db/media-domain.md`, and `docs/api/web.openapi.yaml` via `aif-docs`.

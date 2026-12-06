@@ -97,7 +97,7 @@ describe("UT-CLIP-04 ScratchLauncher clipboard image paste and additive file sel
 
   it("appends pasted screenshots with unique names and removes individual items", async () => {
     await act(async () => {
-      root.render(createElement(ScratchLauncher, { initialProjectId: "p1" }));
+      root.render(createElement(ScratchLauncher));
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
 
