@@ -31,6 +31,7 @@ const ALLOWED_ROOTS = [
   ".claude/skills",
   ".claude/agents",
   ".gemini/skills",
+  ".agents/skills",
   ".maister/capabilities",
 ] as const;
 const ALLOWED_FILES = [

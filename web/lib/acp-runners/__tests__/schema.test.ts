@@ -183,6 +183,11 @@ describe("platform ACP runner config schema", () => {
         capabilityAgent: "mimo",
         providerKinds: expect.arrayContaining(["agent_native"]),
       }),
+      expect.objectContaining({
+        id: "agy",
+        capabilityAgent: "agy",
+        providerKinds: expect.arrayContaining(["agent_native"]),
+      }),
     ]);
   });
 });

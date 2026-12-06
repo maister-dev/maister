@@ -111,6 +111,7 @@ describe("summarizeAdapterReadiness", () => {
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ]);
   });
 

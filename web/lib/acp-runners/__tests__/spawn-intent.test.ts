@@ -162,5 +162,60 @@ describe("runner spawn intent", () => {
         },
       }).provider,
     ).toEqual({ kind: "agent_native" });
+
+    expect(
+      runnerSupervisorInput({
+        snapshot: {
+          id: "agy-native",
+          adapter: "agy",
+          capabilityAgent: "agy",
+          model: "gemini-4-neon",
+          providerKind: "agent_native",
+          permissionPolicy: "default",
+        },
+      }).provider,
+    ).toEqual({ kind: "agent_native" });
+  });
+
+  it("omits bypass flags for agy default policy and deduplicates --dangerously-skip-permissions on opt-in", () => {
+    expect(
+      mergeRunnerAdapterLaunch({
+        id: "agy-native",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        providerKind: "agent_native",
+        permissionPolicy: "default",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      mergeRunnerAdapterLaunch(
+        {
+          id: "agy-dangerous",
+          adapter: "agy",
+          capabilityAgent: "agy",
+          model: "gemini-4-neon",
+          providerKind: "agent_native",
+          permissionPolicy: "dangerously_skip_permissions",
+        },
+        { preArgs: ["--dangerously-skip-permissions"] },
+      ),
+    ).toEqual({
+      preArgs: ["--dangerously-skip-permissions"],
+    });
+
+    expect(
+      mergeRunnerAdapterLaunch({
+        id: "agy-dangerous",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        providerKind: "agent_native",
+        permissionPolicy: "dangerously_skip_permissions",
+      }),
+    ).toEqual({
+      preArgs: ["--dangerously-skip-permissions"],
+    });
   });
 });

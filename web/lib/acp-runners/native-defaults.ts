@@ -31,6 +31,7 @@ export const nativeDefaultRunnerByAdapter: Record<AdapterId, string> = {
   gemini: "gemini-cli",
   opencode: "opencode-native",
   mimo: "mimo-code-native",
+  agy: "agy-native",
 };
 
 // Deterministic platform-default preference order (ADR-094). The singleton
@@ -41,6 +42,7 @@ const ADAPTER_DEFAULT_PREFERENCE: readonly AdapterId[] = [
   "gemini",
   "opencode",
   "mimo",
+  "agy",
 ];
 
 function sameReasons(

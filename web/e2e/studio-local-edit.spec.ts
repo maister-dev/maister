@@ -1302,7 +1302,7 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
         preview.getByText("Compatible runner adapters"),
       ).toBeVisible();
       await expect(preview).toContainText(
-        "claude, codex, gemini, opencode, mimo",
+        "claude, codex, gemini, opencode, mimo, agy",
       );
       await expect(preview).toContainText(
         "Transport support only. Launch still checks runner readiness and MCP approval.",

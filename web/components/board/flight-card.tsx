@@ -107,6 +107,7 @@ const AGENT_PILL: Record<NonNullable<FlightCardData["agent"]>, string> = {
   opencode:
     "text-ink-2 bg-ivory border-[color-mix(in_oklab,var(--ink-2)_24%,var(--line))]",
   mimo: "text-ink bg-[color-mix(in_oklab,var(--ink)_8%,var(--paper))] border-[color-mix(in_oklab,var(--ink)_24%,var(--line))]",
+  agy: "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]",
   dev: "text-accent-4 bg-accent-4-soft border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))]",
 };
 

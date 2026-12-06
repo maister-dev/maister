@@ -13,6 +13,7 @@ const AGENT_LABELS: Readonly<
   gemini: "Gemini",
   opencode: "OpenCode",
   mimo: "MiMo",
+  agy: "Antigravity (agy)",
 };
 
 export function TaskEnforcementRefusalNotice({

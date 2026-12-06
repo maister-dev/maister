@@ -59,7 +59,7 @@ afterEach(async () => {
 });
 
 describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", () => {
-  it.each(["claude", "codex", "gemini", "opencode", "mimo"] as const)(
+  it.each(["claude", "codex", "gemini", "opencode", "mimo", "agy"] as const)(
     "%s exposes the pinned skill and its references inside the operational checkout",
     async (agent) => {
       const runtime = path.join(base, "private-runtime");
@@ -360,6 +360,47 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
     await expect(
       lstat(path.join(work, ".gemini", "agents", "helper.md")),
     ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("agy (cwd-dir): materializes leased skills into .agents/skills/ and preserves repo-tracked .agents/skills/*", async () => {
+    const repoSkill = path.join(
+      work,
+      ".agents",
+      "skills",
+      "repo-tracked-skill",
+      "SKILL.md",
+    );
+
+    await mkdir(path.dirname(repoSkill), { recursive: true });
+    await writeFile(repoSkill, "REPO TRACKED SKILL");
+
+    const res = await materializeAdapterCapabilityHome({
+      agent: "agy",
+      worktreePath: work,
+      runId: "r-agy",
+      installedPaths: [pkg],
+    });
+
+    expect(res.env).toEqual({});
+    expect(
+      await readFile(
+        path.join(work, ".agents", "skills", "aif-plan", "SKILL.md"),
+        "utf8",
+      ),
+    ).toBe("PROJECT aif-plan");
+    const gitignore = await readFile(path.join(work, ".gitignore"), "utf8");
+
+    expect(gitignore).toContain("/.agents/skills/aif-plan");
+    expect(gitignore).not.toContain("/.agents/skills/repo-tracked-skill");
+    await expect(
+      lstat(path.join(work, ".agents", "agents", "helper.md")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+
+    await releaseAgentMaterialization(work, "r-agy");
+    await expect(
+      lstat(path.join(work, ".agents", "skills", "aif-plan")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(repoSkill, "utf8")).toBe("REPO TRACKED SKILL");
   });
 
   it("refuses to materialize through a symlinked adapter root", async () => {

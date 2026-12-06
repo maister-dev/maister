@@ -19,6 +19,8 @@ function testRunnerModel(agent: TestRunnerAgent): string {
       return "opencode-default";
     case "mimo":
       return "mimo-native";
+    case "agy":
+      return "gemini-4-neon";
   }
 }
 
@@ -32,6 +34,7 @@ function testRunnerProvider(agent: TestRunnerAgent): PlatformRunnerProvider {
       return { kind: "google_gemini", apiKey: "env:GEMINI_API_KEY" };
     case "opencode":
     case "mimo":
+    case "agy":
       return { kind: "agent_native" };
   }
 }

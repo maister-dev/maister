@@ -13,6 +13,7 @@ const SETUP_HINT_KEY_BY_ADAPTER: Record<AdapterId, string> = {
   gemini: "setupHint.gemini",
   opencode: "setupHint.opencode",
   mimo: "setupHint.mimo",
+  agy: "setupHint.agy",
 };
 
 export function adapterSetupHint(adapter: AdapterId): string {

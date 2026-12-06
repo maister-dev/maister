@@ -75,14 +75,19 @@ describe("providerKindsForAdapter", () => {
     expect(providerKindsForAdapter("opencode")).toEqual(["agent_native"]);
   });
 
-  it("returns the agent-native provider kind for mimo", () => {
+  it("returns the agent-native provider kind for mimo and agy", () => {
     expect(providerKindsForAdapter("mimo")).toEqual(["agent_native"]);
+    expect(providerKindsForAdapter("agy")).toEqual(["agent_native"]);
   });
 });
 
 describe("permissionPoliciesForAdapter", () => {
-  it("allows both permission policies for claude", () => {
+  it("allows both permission policies for claude and agy", () => {
     expect(permissionPoliciesForAdapter("claude")).toEqual([
+      "default",
+      "dangerously_skip_permissions",
+    ]);
+    expect(permissionPoliciesForAdapter("agy")).toEqual([
       "default",
       "dangerously_skip_permissions",
     ]);

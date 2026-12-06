@@ -2613,7 +2613,8 @@
       "codex": "Установите `codex-acp`. Нативный OpenAI или OpenAI-совместимый `base_url` с `wire_api = responses` в ~/.codex/config.toml.",
       "gemini": "Установите CLI `gemini` (нативно только Google) и запустите `gemini --acp`. Для не-Google моделей нужен транслирующий шлюз, например LiteLLM.",
       "opencode": "Установите пакет `opencode-ai`, выполните `opencode auth login`, затем `opencode acp`. Мульти-провайдерный нативно.",
-      "mimo": "MiMo Code — нативный форк OpenCode. Установите `mimo`, затем запустите `mimo acp`. Мульти-провайдерный нативно."
+      "mimo": "MiMo Code — нативный форк OpenCode. Установите `mimo`, затем запустите `mimo acp`. Мульти-провайдерный нативно.",
+      "agy": "Установите Antigravity CLI (`agy`), выполните вход через `agy acp --login` и запускайте `agy acp` (или задайте `MAISTER_ADAPTER_BINARY_AGY`)."
     },
     "create": "Создать",
     "save": "Сохранить",

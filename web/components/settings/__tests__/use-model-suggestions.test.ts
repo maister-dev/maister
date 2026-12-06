@@ -65,4 +65,17 @@ describe("buildModelSuggestionRequestBody", () => {
       force: true,
     });
   });
+
+  it("sends Antigravity (agy) native provider drafts without foreign provider defaults", () => {
+    expect(
+      buildModelSuggestionRequestBody(
+        draft({ adapter: "agy", providerKind: "agent_native" }),
+        true,
+      ),
+    ).toEqual({
+      adapter: "agy",
+      provider: { kind: "agent_native" },
+      force: true,
+    });
+  });
 });

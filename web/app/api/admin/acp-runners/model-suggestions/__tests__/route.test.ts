@@ -223,6 +223,26 @@ describe("admin ACP runner model-suggestions proxy", () => {
     });
   });
 
+  it("forwards Antigravity (agy) native drafts without foreign provider defaults", async () => {
+    const { POST } = await import("../route");
+    const res = await POST(
+      jsonRequest({
+        adapter: "agy",
+        provider: { kind: "agent_native" },
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const [draft] = mocks.resolveModelSuggestions.mock.calls[0] as [
+      SupervisorModelCatalogDraft,
+    ];
+
+    expect(draft).toEqual({
+      adapter: "agy",
+      provider: { kind: "agent_native" },
+    });
+  });
+
   it("maps a supervisor EXECUTOR_UNAVAILABLE to 503", async () => {
     mocks.resolveModelSuggestions.mockRejectedValue(
       new MaisterError("EXECUTOR_UNAVAILABLE", "resolveModelSuggestions: down"),

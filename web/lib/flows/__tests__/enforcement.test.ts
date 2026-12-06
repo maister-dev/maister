@@ -246,6 +246,15 @@ const injectedTable: Table = {
     workspaceAccess: "instructed",
     hooks: "instructed",
   },
+  agy: {
+    mcps: "instructed",
+    tools: "instructed",
+    skills: "instructed",
+    restrictions: "instructed",
+    permissionMode: "instructed",
+    workspaceAccess: "instructed",
+    hooks: "instructed",
+  },
 };
 
 // Build an ai_coding settings object that declares `cls` via the `enforcement`

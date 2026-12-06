@@ -18,6 +18,7 @@ const AVA: Record<NonNullable<ActivityEvent["agent"]>, string> = {
   gemini: "bg-accent-2",
   opencode: "bg-ink-2",
   mimo: "bg-ink",
+  agy: "bg-accent-2",
   dev: "bg-accent-4",
 };
 
@@ -28,6 +29,7 @@ function avaInitials(agent: ActivityEvent["agent"]): string {
   if (agent === "gemini") return "gm";
   if (agent === "opencode") return "oc";
   if (agent === "mimo") return "mi";
+  if (agent === "agy") return "ag";
 
   return "dv";
 }

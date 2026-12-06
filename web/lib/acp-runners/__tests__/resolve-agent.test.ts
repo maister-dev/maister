@@ -179,6 +179,23 @@ describe("resolveAgentRunner — compatibility refusals (ADR-089/088)", () => {
           ),
         /dangerously_skip_permissions/,
       );
+      expectUnavailable(
+        () =>
+          resolveAgentRunner(
+            baseInput({
+              launchOverrideRunnerId: "agy-skip",
+              agent: { runnerId: null, mode: "session", workspace },
+              runners: [
+                entry("agy-skip", {
+                  adapter: "agy",
+                  capabilityAgent: "agy",
+                  permissionPolicy: "dangerously_skip_permissions",
+                }),
+              ],
+            }),
+          ),
+        /dangerously_skip_permissions/,
+      );
     }
 
     // worktree agents keep their writes inside the worktree — allowed.

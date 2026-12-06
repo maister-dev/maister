@@ -101,20 +101,22 @@ describe("assertEnforcementEvidence", () => {
   });
 
   it("refuses EXECUTOR_UNAVAILABLE for a skip-permissions runner (before diagnostics)", async () => {
-    const check = vi.fn(diagnostics("ok"));
+    for (const agent of ["claude", "agy"] as const) {
+      const check = vi.fn(diagnostics("ok"));
 
-    const err = await capture(() =>
-      assertEnforcementEvidence({
-        settings: strictTools,
-        agent: "claude",
-        permissionPolicy: "dangerously_skip_permissions",
-        checkDiagnostics: check,
-      }),
-    );
+      const err = await capture(() =>
+        assertEnforcementEvidence({
+          settings: strictTools,
+          agent,
+          permissionPolicy: "dangerously_skip_permissions",
+          checkDiagnostics: check,
+        }),
+      );
 
-    expect(isMaisterError(err) && err.code).toBe("EXECUTOR_UNAVAILABLE");
-    expect((err as Error).message).toMatch(/skip_permissions/);
-    expect(check).not.toHaveBeenCalled();
+      expect(isMaisterError(err) && err.code).toBe("EXECUTOR_UNAVAILABLE");
+      expect((err as Error).message).toMatch(/skip_permissions/);
+      expect(check).not.toHaveBeenCalled();
+    }
   });
 
   it("refuses EXECUTOR_UNAVAILABLE when diagnostics are unavailable", async () => {
