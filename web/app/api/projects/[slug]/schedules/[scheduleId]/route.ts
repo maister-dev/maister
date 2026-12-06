@@ -11,6 +11,7 @@ import {
 } from "@/lib/api/project-route-helpers";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
+import { postgresTextSchema } from "@/lib/text-schema";
 import { getProjectScheduleDTO } from "@/lib/run-schedules/queries";
 import { deleteSchedule, updateSchedule } from "@/lib/run-schedules/service";
 
@@ -21,9 +22,9 @@ const log = pino({
 
 const patchBodySchema = z
   .object({
-    name: z.string().max(120).nullable().optional(),
+    name: postgresTextSchema.max(120).nullable().optional(),
     cronExpr: z.string().min(1).max(100).optional(),
-    timezone: z.string().min(1).optional(),
+    timezone: z.string().min(1).max(64).optional(),
     overlapPolicy: z.enum(["skip", "queue_one", "start_anyway"]).optional(),
     runnerId: z.string().min(1).nullable().optional(),
     enabled: z.boolean().optional(),

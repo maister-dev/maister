@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
+import { pad2 } from "@/components/schedules/cron-summary-text";
 import { OneTimeScheduleFields } from "@/components/schedules/one-time-schedule-fields";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
@@ -161,9 +162,33 @@ export function buildSchedulePatch(
   return patch;
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
+const KNOWN_TASK_STATUS_KEYS = new Set([
+  "Backlog",
+  "InFlight",
+  "Done",
+  "Abandoned",
+]);
+
+const KNOWN_LAUNCH_REASON_KEYS = new Set([
+  "unconfigured",
+  "flow_missing",
+  "flow_not_enabled",
+  "flow_untrusted",
+  "runner_unresolved",
+  "target_terminal",
+  "active_run_exists",
+  "project_archived",
+  "task_blocked",
+  "no_launchable_flow",
+  "unknown",
+]);
+
+const TERMINAL_ONE_TIME_STATES = new Set([
+  "Launched",
+  "Cancelled",
+  "Failed",
+  "Dispatching",
+]);
 
 function defaultOneTimeLocalTime(timezone: string): string {
   try {
@@ -289,10 +314,13 @@ export function AutomationScheduleModal({
   );
   const [oneTimeLaunchRequest, setOneTimeLaunchRequest] =
     useState<ScheduledLaunchRequest>(editingOneTime?.launchRequest ?? {});
+  const [oneTimeTerminal, setOneTimeTerminal] = useState(false);
 
   // Launch options state (used for runner picker in recurring mode & preflight in one-time create)
-  const [launchOptions, setLaunchOptions] =
-    useState<LaunchOptionsPayload | null>(null);
+  const [launchOptionsState, setLaunchOptionsState] = useState<{
+    taskId: string;
+    payload: LaunchOptionsPayload | null;
+  } | null>(null);
   const [loadingLaunchOptions, setLoadingLaunchOptions] = useState(false);
 
   // Lifecycle state
@@ -319,8 +347,8 @@ export function AutomationScheduleModal({
   ]);
 
   useEffect(() => {
-    if (!taskId) {
-      setLaunchOptions(null);
+    if (!taskId || isEditOneTime) {
+      setLaunchOptionsState(null);
       setLoadingLaunchOptions(false);
 
       return;
@@ -328,9 +356,9 @@ export function AutomationScheduleModal({
 
     let cancelled = false;
 
+    setLaunchOptionsState(null);
     setLoadingLaunchOptions(true);
     scheduleUiDebug("automation-modal", "launchOptionsFetch", {
-      mode,
       isCreate,
       slug,
       taskId,
@@ -342,19 +370,24 @@ export function AutomationScheduleModal({
       )
       .then((body) => {
         if (cancelled) return;
-        setLaunchOptions(body);
+        setLaunchOptionsState({ taskId, payload: body });
         setLoadingLaunchOptions(false);
       })
       .catch(() => {
         if (cancelled) return;
-        setLaunchOptions(null);
+        setLaunchOptionsState({ taskId, payload: null });
         setLoadingLaunchOptions(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isCreate, mode, slug, taskId]);
+  }, [isCreate, isEditOneTime, slug, taskId]);
+
+  const launchOptions =
+    launchOptionsState?.taskId === taskId ? launchOptionsState.payload : null;
+  const launchOptionsReadyForTask =
+    launchOptionsState?.taskId === taskId && !loadingLaunchOptions;
 
   const runners = useMemo(() => {
     const enabledRunners = (launchOptions?.runners ?? [])
@@ -396,22 +429,24 @@ export function AutomationScheduleModal({
   }, [disambiguation, mode, scheduledLocalTime, timezone]);
 
   const oneTimePreflight: OneTimePreflightResult | null = useMemo(() => {
-    if (mode !== "one_time" || !isCreate || !taskId || loadingLaunchOptions) {
+    if (mode !== "one_time" || !isCreate || !taskId || !launchOptionsReadyForTask) {
       return null;
     }
 
     return evaluateOneTimeLaunchOptions(launchOptions);
-  }, [isCreate, launchOptions, loadingLaunchOptions, mode, taskId]);
+  }, [isCreate, launchOptions, launchOptionsReadyForTask, mode, taskId]);
 
   const submitBlockedByValidation =
     busy ||
+    oneTimeTerminal ||
+    (isCreate && taskId.length === 0) ||
     (mode === "recurring" &&
       (cronExpr.trim().length === 0 ||
         (recurringPreview !== null && !recurringPreview.ok))) ||
     (mode === "one_time" &&
       (!oneTimeTimeValid ||
         (isCreate &&
-          (loadingLaunchOptions ||
+          (!launchOptionsReadyForTask ||
             (oneTimePreflight !== null && !oneTimePreflight.ready)))));
 
   const handleModeSwitch = (nextMode: AutomationScheduleMode): void => {
@@ -486,16 +521,23 @@ export function AutomationScheduleModal({
     );
   }
 
-  async function refreshStaleOneTime(id: string): Promise<void> {
+  async function refreshStaleOneTime(
+    id: string,
+  ): Promise<
+    | { outcome: "refreshed" }
+    | { outcome: "terminal"; state: string }
+    | { outcome: "failed" }
+  > {
     try {
       const res = await fetch(
         `/api/projects/${encodeURIComponent(slug)}/scheduled-launches/${encodeURIComponent(id)}`,
       );
 
-      if (!res.ok) return;
+      if (!res.ok) return { outcome: "failed" };
       const freshEtag = res.headers.get("ETag") ?? undefined;
       const body = (await res.json()) as {
         intent?: {
+          state?: string;
           revision?: number;
           scheduledLocalTime?: string;
           timezone?: string;
@@ -504,7 +546,7 @@ export function AutomationScheduleModal({
         };
       };
 
-      if (!body.intent) return;
+      if (!body.intent) return { outcome: "failed" };
       if (typeof body.intent.revision === "number") {
         setOneTimeRevision(body.intent.revision);
       }
@@ -517,8 +559,18 @@ export function AutomationScheduleModal({
       if (body.intent.launchRequest) {
         setOneTimeLaunchRequest(body.intent.launchRequest);
       }
+      if (
+        typeof body.intent.state === "string" &&
+        TERMINAL_ONE_TIME_STATES.has(body.intent.state)
+      ) {
+        setOneTimeTerminal(true);
+
+        return { outcome: "terminal", state: body.intent.state };
+      }
+
+      return { outcome: "refreshed" };
     } catch {
-      // Keep stale conflict notice displayed even if refresh fails.
+      return { outcome: "failed" };
     }
   }
 
@@ -568,8 +620,17 @@ export function AutomationScheduleModal({
             entityId: editingOneTime.id,
             status: 409,
           });
-          setError(t("modal.staleConflict"));
-          await refreshStaleOneTime(editingOneTime.id);
+          const refreshed = await refreshStaleOneTime(editingOneTime.id);
+
+          if (refreshed.outcome === "failed") {
+            setError(t("modal.staleConflictRefreshFailed"));
+          } else if (refreshed.outcome === "terminal") {
+            setError(
+              t("modal.staleConflictTerminal", { state: refreshed.state }),
+            );
+          } else {
+            setError(t("modal.staleConflict"));
+          }
 
           return;
         }
@@ -605,6 +666,8 @@ export function AutomationScheduleModal({
       return;
     }
 
+    // One-time mode does not expose a runner override control; never leak a
+    // runnerId selected while viewing Recurring mode.
     const payload = buildScheduledLaunchBody({
       taskId,
       scheduledLocalTime,
@@ -612,7 +675,6 @@ export function AutomationScheduleModal({
       disambiguation,
       isAmbiguous,
       flowId: launchOptions?.selectedFlowId ?? undefined,
-      runnerId: runnerId ?? undefined,
       initialRunnerId: launchOptions?.selectedRunnerId ?? null,
     });
     const idempotencyKey = stableDraftIdempotencyKey(
@@ -752,7 +814,7 @@ export function AutomationScheduleModal({
       <ModalSurface
         isOpen
         busy={busy}
-        closeLabel={tSchedules("modal.cancel")}
+        closeLabel={t("modal.closeLabel")}
         footer={
           <div className="flex w-full items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -792,7 +854,13 @@ export function AutomationScheduleModal({
         title={title}
         onClose={onClose}
       >
-        <div className="flex flex-col gap-4">
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!submitBlockedByValidation) void handleSave();
+          }}
+        >
           {isCreate && !lockRecurringMode ? (
             <div className="flex flex-col gap-1.5">
               <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
@@ -806,7 +874,7 @@ export function AutomationScheduleModal({
                 <button
                   aria-pressed={mode === "one_time"}
                   className={clsx(
-                    "rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    "rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35 disabled:cursor-not-allowed disabled:opacity-50",
                     mode === "one_time"
                       ? "bg-paper text-ink shadow-xs ring-1 ring-line"
                       : "text-ink-2 hover:text-ink",
@@ -821,7 +889,7 @@ export function AutomationScheduleModal({
                 <button
                   aria-pressed={mode === "recurring"}
                   className={clsx(
-                    "rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors disabled:opacity-50",
+                    "rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35 disabled:opacity-50",
                     mode === "recurring"
                       ? "bg-paper text-ink shadow-xs ring-1 ring-line"
                       : "text-ink-2 hover:text-ink",
@@ -853,10 +921,18 @@ export function AutomationScheduleModal({
                   label={t("modal.taskLabel")}
                   options={[
                     { label: t("modal.taskPlaceholder"), value: "" },
-                    ...schedulableTasks.map((task) => ({
-                      label: `${task.title} (${task.status})`,
-                      value: task.id,
-                    })),
+                    ...schedulableTasks.map((task) => {
+                      const statusLabel = KNOWN_TASK_STATUS_KEYS.has(
+                        task.status,
+                      )
+                        ? t(`events.taskStatuses.${task.status}`)
+                        : task.status;
+
+                      return {
+                        label: `${task.title} (${statusLabel})`,
+                        value: task.id,
+                      };
+                    }),
                   ]}
                   value={taskId}
                   onChange={setTaskId}
@@ -895,6 +971,7 @@ export function AutomationScheduleModal({
                 description={t("modal.nameHint")}
                 disabled={busy}
                 label={t("modal.nameLabel")}
+                maxLength={120}
                 placeholder={t("modal.namePlaceholder")}
                 spellCheck={false}
                 testId="automation-name-input"
@@ -915,7 +992,7 @@ export function AutomationScheduleModal({
               <div className="rounded-[10px] border border-line bg-ivory/60">
                 <button
                   aria-expanded={advancedOpen}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
+                  className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[12px] font-medium text-ink-2 transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35"
                   data-testid="automation-advanced-toggle"
                   disabled={busy}
                   type="button"
@@ -1000,20 +1077,24 @@ export function AutomationScheduleModal({
               oneTimePreflight !== null &&
               !oneTimePreflight.ready ? (
                 <div
-                  className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
+                  className="rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[12px] text-danger"
                   data-testid="one-time-launch-blocked"
                   role="alert"
                 >
                   {oneTimePreflight.kind === "flowPublicationRequired"
                     ? t("modal.flowPublicationRequired")
                     : t("modal.launchNotReady", {
-                        reason: oneTimePreflight.reason,
+                        reason: KNOWN_LAUNCH_REASON_KEYS.has(
+                          oneTimePreflight.reason,
+                        )
+                          ? t(`modal.launchReasons.${oneTimePreflight.reason}`)
+                          : t("modal.launchReasons.unknown"),
                       })}
                 </div>
               ) : null}
 
               <OneTimeScheduleFields
-                disabled={busy}
+                disabled={busy || oneTimeTerminal}
                 disambiguation={disambiguation}
                 scheduledLocalTime={scheduledLocalTime}
                 timezone={timezone}
@@ -1028,13 +1109,13 @@ export function AutomationScheduleModal({
           {error ? (
             <div
               aria-live="assertive"
-              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+              className="rounded-lg border border-danger bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
               role="alert"
             >
               {error}
             </div>
           ) : null}
-        </div>
+        </form>
       </ModalSurface>
 
       {confirmingDelete && isEditRecurring ? (

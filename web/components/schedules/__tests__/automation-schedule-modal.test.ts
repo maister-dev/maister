@@ -354,6 +354,108 @@ describe("AutomationScheduleModal", () => {
     expect(patchCall![0]).toBe("/api/projects/proj/schedules/sched-1");
     expect(JSON.parse(String(patchCall![1]?.body))).toEqual({ name: null });
     expect(onSaved).toHaveBeenCalledOnce();
+
+    // Open Delete confirmation dialog and confirm DELETE
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="automation-delete-trigger"]',
+        )!
+        .click(),
+    );
+    const deleteDialog = document.querySelector<HTMLElement>(
+      '[data-testid="run-schedule-delete-confirm"]',
+    );
+
+    expect(deleteDialog).not.toBeNull();
+    const deleteConfirmBtn = Array.from(
+      deleteDialog!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.includes("modal.deleteConfirmYes"));
+
+    expect(deleteConfirmBtn).toBeDefined();
+    await act(async () => deleteConfirmBtn!.click());
+
+    const deleteCall = request.mock.calls.find(
+      ([, init]) => init?.method === "DELETE",
+    );
+
+    expect(deleteCall).toBeDefined();
+    expect(deleteCall![0]).toBe("/api/projects/proj/schedules/sched-1");
+  });
+
+  it("does not leak a runnerId chosen in Recurring mode when switching to One-time mode", async () => {
+    const postedBodies: Array<Record<string, unknown>> = [];
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes("/api/runs/launch-options")) {
+        return Response.json(readyLaunchOptions());
+      }
+      if (init?.method === "POST") {
+        postedBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+
+        return Response.json({ intent: { id: "launch-clean" } }, { status: 201 });
+      }
+
+      return Response.json({});
+    });
+
+    await act(async () =>
+      render(
+        createElement(AutomationScheduleModal, {
+          slug: "proj",
+          tasks: [
+            { id: "task-1", title: "Fix flaky tests", status: "Backlog" },
+          ],
+          initialMode: "recurring",
+          canLaunchRun: true,
+          onClose: () => {},
+          onSaved: () => {},
+        }),
+        request,
+      ),
+    );
+
+    await openSelectByLabel("scheduleBuilder.modal.taskLabel");
+    await chooseOption("Fix flaky tests");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="automation-advanced-toggle"]',
+        )!
+        .click(),
+    );
+    await openSelectByLabel("scheduleBuilder.modal.runnerLabel");
+    await chooseOption("runner-fast");
+
+    // Switch to One-time mode and submit
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="automation-mode-one-time"]',
+        )!
+        .click(),
+    );
+    fillInput(getInput("one-time-date-input"), "2026-07-15");
+    fillInput(getInput("one-time-time-input"), "14:00");
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector<HTMLButtonElement>(
+          '[data-testid="automation-submit"]',
+        )!.disabled,
+      ).toBe(false);
+    });
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="automation-submit"]')!
+        .click(),
+    );
+
+    expect(postedBodies).toHaveLength(1);
+    const launchReq = (postedBodies[0]!.launchRequest ?? {}) as Record<
+      string,
+      unknown
+    >;
+
+    expect(launchReq.runnerId).toBeUndefined();
   });
 
   it("blocks one-time create when task launch options report flowPublicationRequired or unconfigured", async () => {
@@ -413,7 +515,7 @@ describe("AutomationScheduleModal", () => {
         seenBodies.push(
           JSON.parse(String(init.body)) as Record<string, unknown>,
         );
-        if (postCount === 1) {
+        if (postCount <= 2) {
           return Response.json(
             { error: { code: "INTERNAL", message: "transient" } },
             { status: 500 },
@@ -444,7 +546,13 @@ describe("AutomationScheduleModal", () => {
 
     await openSelectByLabel("scheduleBuilder.modal.taskLabel");
     await chooseOption("Fix flaky tests");
-    await act(async () => {});
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector<HTMLButtonElement>(
+          '[data-testid="automation-submit"]',
+        )!.disabled,
+      ).toBe(false);
+    });
 
     // Set an unambiguous date/time
     fillInput(getInput("one-time-date-input"), "2026-07-15");
@@ -464,6 +572,12 @@ describe("AutomationScheduleModal", () => {
     expect(postCount).toBe(2);
     expect(seenKeys[1]).toBe(seenKeys[0]);
     expect(seenKeys[0]!.length).toBeGreaterThan(3);
+
+    // Edit time -> Idempotency-Key MUST rotate!
+    fillInput(getInput("one-time-time-input"), "15:30");
+    await act(async () => submitBtn.click());
+    expect(postCount).toBe(3);
+    expect(seenKeys[2]).not.toBe(seenKeys[0]);
     expect(onSaved).toHaveBeenCalledOnce();
   });
 

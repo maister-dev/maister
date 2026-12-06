@@ -41,7 +41,7 @@ const scheduleSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (value.triggerType !== "event" && value.eventFilters != null) {
+    if (value.triggerType !== "event" && value.eventFilters !== undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["eventFilters"],

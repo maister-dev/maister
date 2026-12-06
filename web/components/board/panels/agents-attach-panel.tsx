@@ -142,19 +142,25 @@ function scheduleSummary(
 
   return schedules
     .map((s) => {
-      if (s.triggerType === "mention") return "mention";
+      if (s.triggerType === "mention") {
+        return tBuilder("panel.triggerKind.mention");
+      }
 
       if (s.triggerType === "cron") {
         const expr = s.cronExpr ?? "?";
         const human = s.cronExpr ? formatCronSummary(s.cronExpr, tBuilder) : "";
 
-        return human ? `${human} (cron ${expr})` : `cron ${expr}`;
+        return human
+          ? `${human} (${expr})`
+          : `${tBuilder("panel.triggerKind.cron")} ${expr}`;
       }
 
       const filterCount = countActiveEventFilters(s.eventFilters);
-      const base = `event ${(s.eventKinds ?? []).join("|")}`;
+      const base = `${tBuilder("panel.triggerKind.event")}: ${(s.eventKinds ?? []).join(", ")}`;
 
-      return filterCount > 0 ? `${base} [+${filterCount}]` : base;
+      return filterCount > 0
+        ? `${base} (${tBuilder("panel.filtersBadge", { count: filterCount })})`
+        : base;
     })
     .join(" · ");
 }

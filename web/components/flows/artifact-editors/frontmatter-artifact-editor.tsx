@@ -638,14 +638,19 @@ function SkillAgentFields({
     if (patch.clearCron) {
       delete next.cron;
     } else if ("cronExpr" in patch || "cronTz" in patch) {
-      const cronExpr = (patch.cronExpr ?? recommended.cron?.expr ?? "").trim();
+      // Preserve raw user keystrokes (including trailing spaces while typing a
+      // 5-field cron expression); trim only when checking emptiness.
+      const cronExpr =
+        "cronExpr" in patch
+          ? (patch.cronExpr ?? "")
+          : (recommended.cron?.expr ?? "");
       const cronTz = (
         patch.cronTz ??
         recommended.cron?.timezone ??
-        (cronExpr !== "" ? "UTC" : "")
+        (cronExpr.trim() !== "" ? "UTC" : "")
       ).trim();
 
-      if (cronExpr !== "" || cronTz !== "") {
+      if (cronExpr.trim() !== "" || cronTz !== "") {
         next.cron = { expr: cronExpr, timezone: cronTz || "UTC" };
       } else {
         delete next.cron;
@@ -801,6 +806,7 @@ function SkillAgentFields({
               allowClear
               showTimezone
               cronExpr={asText(recommended.cron?.expr)}
+              hasClearableValue={Boolean(recommended.cron)}
               readOnly={readOnly}
               timezone={asText(recommended.cron?.timezone) || "UTC"}
               variant="compact"

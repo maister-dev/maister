@@ -153,12 +153,43 @@ describe("FrontmatterArtifactEditor schedules & event picker (RSF-18)", () => {
     ).toContain("knowledge.record_changed");
   });
 
-  it("edits recommended.cron, events, and eventFilters while preserving sibling keys (branch_base, executionPolicy, runner, mention)", async () => {
+  it("edits recommended.cron (preserving spaces while typing & allowClear), events, and eventFilters while preserving sibling keys (branch_base, executionPolicy, runner, mention)", async () => {
     const { node, read } = mountEditor(agentWithSiblings);
+
+    // Toggle raw cron editor and type a space-separated 5-field cron expression
+    const toggleRaw = node.querySelector<HTMLButtonElement>(
+      '[data-testid="cron-compact-toggle-raw"]',
+    )!;
+
+    await act(async () => toggleRaw.click());
+    await act(async () =>
+      node
+        .querySelector<HTMLButtonElement>('[data-testid="cron-mode-cron"]')!
+        .click(),
+    );
+    const rawCronInput = node.querySelector<HTMLInputElement>(
+      '[data-testid="cron-raw-input"] input',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    // Trailing space must NOT be stripped mid-typing
+    await act(async () => {
+      setter.call(rawCronInput, "0 ");
+      rawCronInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(rawCronInput.value).toBe("0 ");
+
+    await act(async () => {
+      setter.call(rawCronInput, "15 8 * * 1-5");
+      rawCronInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
 
     // Remove the invalid legacy token chip so parsed frontmatter validates cleanly
     const removeUnknown = node.querySelector<HTMLButtonElement>(
-      '[data-testid="event-selected-chips"] button[aria-label="knowledge.record_changed"]',
+      '[data-testid="event-remove-chip-knowledge.record_changed"]',
     )!;
 
     await act(async () => removeUnknown.click());
@@ -194,13 +225,22 @@ describe("FrontmatterArtifactEditor schedules & event picker (RSF-18)", () => {
     });
     expect(parsed.recommended?.mention).toBe(true);
     expect(parsed.recommended?.cron).toEqual({
-      expr: "0 9 * * 1-5",
+      expr: "15 8 * * 1-5",
       timezone: "Europe/Berlin",
     });
     expect(parsed.recommended?.events).toEqual(["run.failed", "gate.failed"]);
     expect(parsed.recommended?.eventFilters).toEqual({
       actorTypes: ["agent"],
     });
+
+    // Clear recommended.cron via allowClear button
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>('[data-testid="cron-clear"]')!.click(),
+    );
+    const afterClear = parseAgentDefinition("pkg:watcher", read());
+
+    expect(afterClear.recommended?.cron).toBeUndefined();
+    expect(afterClear.recommended?.branch_base).toBe("release/v2");
   });
 
   it("keeps controls inert when readOnly=true without mutating content", async () => {

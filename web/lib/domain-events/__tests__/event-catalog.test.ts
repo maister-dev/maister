@@ -48,7 +48,7 @@ describe("AGENT_EVENT_CATALOG exhaustive invariants", () => {
     }
   });
 
-  it("computes relevant filter axes from selected event kinds", () => {
+  it("computes relevant filter axes and matches real emitter cause/axis contracts", () => {
     expect(relevantFilterAxesForKinds(["task.created"])).toEqual([
       "actorTypes",
       "taskStatuses",
@@ -56,5 +56,11 @@ describe("AGENT_EVENT_CATALOG exhaustive invariants", () => {
     expect(relevantFilterAxesForKinds(["run.failed"])).toContain("causes");
     expect(relevantFilterAxesForKinds(["run.failed"])).toContain("flowIds");
     expect(relevantFilterAxesForKinds(["run.failed"])).toContain("runKinds");
+    expect(relevantFilterAxesForKinds(["gate.failed"])).not.toContain("causes");
+    expect(getEventCatalogEntry("run.escalated")?.suggestedCauses).toEqual([
+      "budget_exceeded",
+      "node_interrupt",
+      "hook_trip",
+    ]);
   });
 });

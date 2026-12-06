@@ -97,47 +97,64 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-23
     );
   });
 
-  it("refuses eventFilters on cron and mention schedules with CONFIG (422)", async () => {
-    mocks.updateAgentLink.mockRejectedValueOnce(
-      new MaisterError("CONFIG", "eventFilters is only supported on event schedules"),
-    );
+  it("refuses eventFilters (including null) on cron and mention schedules at Zod boundary with CONFIG (422)", async () => {
+    for (const schedule of [
+      {
+        triggerType: "cron",
+        cronExpr: "0 9 * * *",
+        timezone: "UTC",
+        eventFilters: { flowIds: ["aif-dev"] },
+      },
+      {
+        triggerType: "cron",
+        cronExpr: "0 9 * * *",
+        timezone: "UTC",
+        eventFilters: null,
+      },
+      {
+        triggerType: "mention",
+        eventFilters: { actorTypes: ["user"] },
+      },
+      {
+        triggerType: "mention",
+        eventFilters: null,
+      },
+    ]) {
+      const res = await route.PATCH(
+        patchRequest({ schedulesRevision: 1, schedules: [schedule] }),
+        {
+          params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
+        },
+      );
 
-    const cronRes = await route.PATCH(
+      expect(res.status).toBe(422);
+      expect((await res.json()).code).toBe("CONFIG");
+    }
+
+    expect(mocks.updateAgentLink).not.toHaveBeenCalled();
+  });
+
+  it("refuses eventKinds > 32 and enforces auth-first before body validation", async () => {
+    const tooMany = Array.from({ length: 33 }, (_, i) => `event.${i}`);
+    const overLimit = await route.PATCH(
       patchRequest({
         schedulesRevision: 1,
-        schedules: [
-          {
-            triggerType: "cron",
-            cronExpr: "0 9 * * *",
-            timezone: "UTC",
-            eventFilters: { flowIds: ["aif-dev"] },
-          },
-        ],
+        schedules: [{ triggerType: "event", eventKinds: tooMany }],
       }),
-      {
-        params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
-      },
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
     );
 
-    expect(cronRes.status).toBe(422);
-    expect((await cronRes.json()).code).toBe("CONFIG");
+    expect(overLimit.status).toBe(422);
+    expect(mocks.updateAgentLink).not.toHaveBeenCalled();
 
-    const mentionRes = await route.PATCH(
-      patchRequest({
-        schedulesRevision: 1,
-        schedules: [
-          {
-            triggerType: "mention",
-            eventFilters: { actorTypes: ["user"] },
-          },
-        ],
-      }),
-      {
-        params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
-      },
+    mocks.requireActiveSession.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "Sign in required"),
+    );
+    const unauthed = await route.PATCH(
+      patchRequest({ schedules: [{ triggerType: "cron", eventFilters: {} }] }),
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
     );
 
-    expect(mentionRes.status).toBe(422);
-    expect((await mentionRes.json()).code).toBe("CONFIG");
+    expect(unauthed.status).toBe(401);
   });
 });

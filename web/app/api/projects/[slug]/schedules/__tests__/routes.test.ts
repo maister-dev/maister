@@ -322,17 +322,18 @@ describe("PATCH /api/projects/[slug]/schedules/[scheduleId]", () => {
     expect(res.status).toBe(404);
   });
 
-  it("enforces auth-first on PATCH (401/403 before 400 on empty/malformed body)", async () => {
+  it("enforces auth-first on PATCH (401/403 before 400 on unparseable JSON and empty body) and rejects NUL bytes", async () => {
+    const badJsonReq = new Request("http://x/api/projects/proj/schedules/sched-1", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: "{bad json",
+    }) as NextRequest;
+
     mocks.requireActiveSession.mockRejectedValueOnce(
       new MaisterError("UNAUTHENTICATED", "no session"),
     );
     expect(
-      (
-        await item.PATCH(
-          jsonRequest("PATCH", {}),
-          params({ scheduleId: "sched-1" }),
-        )
-      ).status,
+      (await item.PATCH(badJsonReq, params({ scheduleId: "sched-1" }))).status,
     ).toBe(401);
 
     mocks.requireProjectAction.mockRejectedValueOnce(
@@ -341,11 +342,23 @@ describe("PATCH /api/projects/[slug]/schedules/[scheduleId]", () => {
     expect(
       (
         await item.PATCH(
-          jsonRequest("PATCH", {}),
+          new Request("http://x/api/projects/proj/schedules/sched-1", {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: "{bad json",
+          }) as NextRequest,
           params({ scheduleId: "sched-1" }),
         )
       ).status,
     ).toBe(403);
+
+    const nulRes = await item.PATCH(
+      jsonRequest("PATCH", { name: "bad\u0000name" }),
+      params({ scheduleId: "sched-1" }),
+    );
+
+    expect(nulRes.status).toBe(400);
+    expect(mocks.updateSchedule).not.toHaveBeenCalled();
   });
 
   it("passes null or blank name through for clearable re-derivation", async () => {

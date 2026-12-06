@@ -73,7 +73,15 @@ export async function sendJson(
   }
 }
 
+let nextScheduleDraftUid = 0;
+function allocateScheduleDraftUid(): string {
+  nextScheduleDraftUid += 1;
+
+  return `sched-draft-${nextScheduleDraftUid}`;
+}
+
 type EditableSchedule = {
+  uid: string;
   id?: string;
   triggerType: "cron" | "event" | "mention";
   cronExpr: string;
@@ -88,6 +96,7 @@ type EditableSchedule = {
 
 function toEditable(s: AttachScheduleView): EditableSchedule {
   return {
+    uid: s.id ?? allocateScheduleDraftUid(),
     id: s.id,
     triggerType: s.triggerType,
     cronExpr: s.cronExpr ?? "",
@@ -128,6 +137,7 @@ export function AttachEditModal({
   }) => void;
 }): ReactElement {
   const t = useTranslations("agentsAttach");
+  const tBuilder = useTranslations("scheduleBuilder");
   const rec = row.agent.recommended;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -348,10 +358,16 @@ export function AttachEditModal({
       isOpen
       bodyClassName="space-y-4"
       busy={busy}
-      closeLabel={t("cancel")}
+      closeLabel={tBuilder("modal.closeLabel")}
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
-          <Button size="sm" type="button" variant="secondary" onClick={onClose}>
+          <Button
+            disabled={busy}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={onClose}
+          >
             {t("cancel")}
           </Button>
           <Button
@@ -527,6 +543,7 @@ export function AttachEditModal({
         <span className={fieldLabel}>{t("schedules")}</span>
         <div className="flex gap-2">
           <Button
+            disabled={busy}
             size="sm"
             type="button"
             variant="secondary"
@@ -534,6 +551,7 @@ export function AttachEditModal({
               setSchedules((current) => [
                 ...current,
                 {
+                  uid: allocateScheduleDraftUid(),
                   triggerType: "cron",
                   cronExpr: "*/30 * * * *",
                   timezone: "UTC",
@@ -549,6 +567,7 @@ export function AttachEditModal({
             {t("addCron")}
           </Button>
           <Button
+            disabled={busy}
             size="sm"
             type="button"
             variant="secondary"
@@ -556,6 +575,7 @@ export function AttachEditModal({
               setSchedules((current) => [
                 ...current,
                 {
+                  uid: allocateScheduleDraftUid(),
                   triggerType: "event",
                   cronExpr: "",
                   timezone: "UTC",
@@ -571,6 +591,7 @@ export function AttachEditModal({
             {t("addEvent")}
           </Button>
           <Button
+            disabled={busy}
             size="sm"
             type="button"
             variant="secondary"
@@ -578,6 +599,7 @@ export function AttachEditModal({
               setSchedules((current) => [
                 ...current,
                 {
+                  uid: allocateScheduleDraftUid(),
                   triggerType: "mention",
                   cronExpr: "",
                   timezone: "UTC",
@@ -600,7 +622,7 @@ export function AttachEditModal({
       ) : null}
       {schedules.map((schedule, index) => (
         <article
-          key={index}
+          key={schedule.uid}
           className="rounded-[10px] border border-line-soft bg-ivory/40 p-3"
         >
           <div className="mb-2 flex items-center justify-between">
@@ -613,6 +635,7 @@ export function AttachEditModal({
             </span>
             <div className="flex items-center gap-2">
               <CheckboxField
+                disabled={busy}
                 isSelected={schedule.enabled}
                 onChange={(nextValue) =>
                   patchSchedule(index, { enabled: nextValue })
@@ -622,6 +645,7 @@ export function AttachEditModal({
               </CheckboxField>
               <Button
                 aria-label={t("removeSchedule")}
+                disabled={busy}
                 size="sm"
                 type="button"
                 variant="secondary"
@@ -638,7 +662,8 @@ export function AttachEditModal({
           {schedule.triggerType !== "mention" ? (
             <div className="mb-3 text-xs text-ink">
               <CheckboxField
-                aria-describedby={`schedule-review-help-${index}`}
+                aria-describedby={`schedule-review-help-${schedule.uid}`}
+                disabled={busy}
                 isSelected={schedule.reviewForAssignments}
                 onChange={(nextValue) =>
                   patchSchedule(index, {
@@ -650,7 +675,7 @@ export function AttachEditModal({
               </CheckboxField>
               <p
                 className="mt-1 text-mute"
-                id={`schedule-review-help-${index}`}
+                id={`schedule-review-help-${schedule.uid}`}
               >
                 {t(
                   schedule.triggerType === "event"

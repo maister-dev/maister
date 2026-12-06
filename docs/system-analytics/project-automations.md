@@ -219,8 +219,8 @@ Recurring mutation stays in `/schedules` (including single-row edit hydration
 via `GET /api/projects/{slug}/schedules/{scheduleId}`); agent rows only link to
 their authoritative Settings editor. Phase 1 never fabricates an agent Run now
 action. Zero database migration is required on `scheduled_task_launches` or
-`run_schedules`; `agent_schedules.event_match` uses a single backward-compatible
-forward migration (`0484_agent_event_match_filters.sql`).
+`run_schedules`; `agent_schedules.event_match` and `agent_trigger_attempts`
+use a single backward-compatible forward migration (`0484_agent_event_match_filters.sql`).
 
 ## Agent identity, reconciliation, and truthful telemetry
 
@@ -323,4 +323,4 @@ Per-cron current input and immutable claim/run retention are specified in [sched
 - Agent trigger model: [agents.md](agents.md).
 - Task eligibility: [tasks.md](tasks.md).
 - Run lifecycle: [runs.md](runs.md).
-- Planned screen: [../screens/projects/project-automations.md](../screens/projects/project-automations.md).
+- Screen (Implemented): [../screens/projects/project-automations.md](../screens/projects/project-automations.md).

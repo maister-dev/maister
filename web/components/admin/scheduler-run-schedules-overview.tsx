@@ -5,7 +5,7 @@ import type { StatusChipTone } from "@/components/ui/status-chip";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { StatusChip } from "@/components/ui/status-chip";
@@ -37,14 +37,36 @@ const OUTCOME_TONE: Record<
   skipped_unconfigured: "muted",
 };
 
-function formatInTimezone(iso: string | null, timeZone: string): string {
+const KNOWN_TASK_STATUSES = new Set(["Backlog", "InFlight", "Done", "Abandoned"]);
+const KNOWN_RUN_STATUSES = new Set([
+  "Pending",
+  "Running",
+  "NeedsInput",
+  "NeedsInputIdle",
+  "HumanWorking",
+  "Review",
+  "Done",
+  "Abandoned",
+  "Crashed",
+  "Failed",
+]);
+
+function formatInTimezone(
+  iso: string | null,
+  timeZone: string,
+  locale: string,
+): string {
   if (!iso) return "—";
 
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone,
-  }).format(new Date(iso));
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone,
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
 }
 
 export function SchedulerRunSchedulesOverview({
@@ -106,13 +128,21 @@ function ScheduleRow({
 }): ReactElement {
   const t = useTranslations("adminScheduler");
   const tBuilder = useTranslations("scheduleBuilder");
+  const locale = useLocale();
   const cronSummary = formatCronSummary(schedule.cronExpr, (k, v) =>
     tBuilder(k, v),
   );
-  const automationsHref = `/projects/${schedule.projectSlug}?tab=automations`;
+  const automationsHref = `/projects/${encodeURIComponent(schedule.projectSlug)}?tab=automations`;
   const lastRunHref = schedule.lastRunId
     ? `/runs/${encodeURIComponent(schedule.lastRunId)}`
     : null;
+  const localizedTaskStatus = KNOWN_TASK_STATUSES.has(schedule.taskStatus)
+    ? tBuilder(`events.taskStatuses.${schedule.taskStatus}`)
+    : schedule.taskStatus;
+  const localizedLastRunStatus =
+    schedule.lastRunStatus && KNOWN_RUN_STATUSES.has(schedule.lastRunStatus)
+      ? tBuilder(`panel.runStatuses.${schedule.lastRunStatus}`)
+      : schedule.lastRunStatus;
 
   return (
     <tr className="border-b border-line align-middle last:border-b-0">
@@ -137,7 +167,7 @@ function ScheduleRow({
           #{schedule.taskNumber} {schedule.taskTitle}
         </div>
         <div className="mt-1 font-mono text-[10px] text-mute">
-          {schedule.taskStatus}
+          {localizedTaskStatus}
         </div>
       </td>
       <td className="px-4 py-3.5">
@@ -164,7 +194,7 @@ function ScheduleRow({
         suppressHydrationWarning
         className="px-4 py-3.5 font-mono text-[10.5px] tabular-nums text-mute"
       >
-        {formatInTimezone(schedule.nextFireAt, schedule.timezone)}
+        {formatInTimezone(schedule.nextFireAt, schedule.timezone, locale)}
         {schedule.queueOnePending ? (
           <div className="mt-1.5">
             <StatusChip tone="attention">
@@ -172,7 +202,11 @@ function ScheduleRow({
             </StatusChip>
             {schedule.queuedFireAt ? (
               <div className="mt-1 text-[10px] tabular-nums text-mute">
-                {formatInTimezone(schedule.queuedFireAt, schedule.timezone)}
+                {formatInTimezone(
+                  schedule.queuedFireAt,
+                  schedule.timezone,
+                  locale,
+                )}
               </div>
             ) : null}
           </div>
@@ -200,10 +234,10 @@ function ScheduleRow({
               className="underline-offset-2 hover:underline"
               href={lastRunHref}
             >
-              {schedule.lastRunStatus ?? t("schedules.openLastRun")}
+              {localizedLastRunStatus ?? t("schedules.openLastRun")}
             </StatusChip>
-          ) : schedule.lastRunStatus ? (
-            <StatusChip tone="neutral">{schedule.lastRunStatus}</StatusChip>
+          ) : localizedLastRunStatus ? (
+            <StatusChip tone="neutral">{localizedLastRunStatus}</StatusChip>
           ) : null}
         </div>
         {schedule.lastFireError ? (
@@ -216,7 +250,7 @@ function ScheduleRow({
         ) : null}
         {schedule.lastFiredAt ? (
           <div className="mt-1 font-mono text-[10px] tabular-nums text-mute">
-            {formatInTimezone(schedule.lastFiredAt, schedule.timezone)}
+            {formatInTimezone(schedule.lastFiredAt, schedule.timezone, locale)}
           </div>
         ) : null}
       </td>

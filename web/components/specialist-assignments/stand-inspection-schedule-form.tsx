@@ -60,6 +60,7 @@ export function StandInspectionScheduleForm({
         companyId,
         state: "invalid_cron",
       });
+      setErrorCode(null);
       setState("refused");
 
       return;
@@ -179,13 +180,19 @@ export function StandInspectionScheduleForm({
       </div>
       <TextareaField
         required
+        disabled={state === "pending"}
         label={t("inspectionRequest")}
         maxLength={8000}
         name="request"
         rows={3}
         size="sm"
       />
-      <Button isPending={state === "pending"} type="submit" variant="primary">
+      <Button
+        disabled={!cronValid}
+        isPending={state === "pending"}
+        type="submit"
+        variant="primary"
+      >
         {t("enableInspection")}
       </Button>
       {state === "saved" ? (

@@ -9547,10 +9547,12 @@
         "monthly": "Ежемесячно",
         "cron": "Cron"
       },
-      "intervalEvery": "Каждые",
-      "unitMinutes": "минут",
-      "unitHours": "часов",
-      "minuteOffset": "В минуту",
+      "intervalEvery": "Интервал",
+      "intervalUnitLabel": "Единица",
+      "modesAriaLabel": "Периодичность расписания",
+      "unitMinutes": "мин",
+      "unitHours": "ч",
+      "minuteOffset": "На минуте",
       "atTime": "Время запуска",
       "daysOfWeek": "Дни недели",
       "dayOfMonth": "День месяца",
@@ -9566,7 +9568,7 @@
         "5": "Пт",
         "6": "Сб"
       },
-      "rawLabel": "5-польное выражение cron",
+      "rawLabel": "Cron-выражение (5 полей)",
       "rawPlaceholder": "0 9 * * 1-5",
       "fieldsHint": "минута · час · день · месяц · день недели",
       "fieldNames": {
@@ -9585,6 +9587,7 @@
         "midnightDaily": "Ежедневно в полночь"
       },
       "previewHeading": "Ближайшие запуски",
+      "serverValidatedNotice": "Используется расширенный синтаксис cron (L, #, ?). Локальный предпросмотр недоступен; выражение проверяется при сохранении.",
       "highFrequencyWarning": "Запуск чаще раза в 5 минут — убедитесь, что такая частота действительно нужна.",
       "summary": {
         "everyMinute": "Каждую минуту",
@@ -9599,7 +9602,7 @@
         "customCron": "Своё cron-выражение ({expr})"
       },
       "errors": {
-        "empty": "Введите 5-польное выражение cron.",
+        "empty": "Введите cron-выражение (5 полей).",
         "field_count": "Нужно ровно 5 полей через пробел (минута час день месяц день_недели).",
         "invalid_field": "Некорректное значение в поле «{field}».",
         "invalid_timezone": "Выберите корректный часовой пояс IANA.",
@@ -9633,6 +9636,9 @@
     },
     "events": {
       "searchPlaceholder": "Поиск событий по названию или токену…",
+      "clearSearch": "Очистить поиск",
+      "noMatches": "Подходящие события не найдены",
+      "removeEventAria": "Убрать {event}",
       "bundlesLabel": "Быстрые наборы",
       "bundles": {
         "tasks_triage": "Задачи и триаж",
@@ -9656,13 +9662,13 @@
       "filtersHint": "И между группами фильтров, ИЛИ внутри группы. События без отфильтрованного атрибута не подходят.",
       "clearFilters": "Сбросить фильтры",
       "axes": {
-        "flowIds": "Потоки (Flow)",
+        "flowIds": "Флоу",
         "actorTypes": "Тип актора",
-        "causes": "Причина (cause)",
+        "causes": "Причина",
         "taskStatuses": "Статус задачи",
         "runKinds": "Тип запуска"
       },
-      "customFlowPlaceholder": "Добавить flow ref (Enter)…",
+      "customFlowPlaceholder": "Добавить идентификатор флоу (Enter)…",
       "customCausePlaceholder": "Добавить токен причины (Enter)…",
       "addToken": "Добавить",
       "actorTypes": {
@@ -9671,15 +9677,37 @@
         "agent": "Агент"
       },
       "runKinds": {
-        "flow": "Запуск Flow",
+        "flow": "Запуск флоу",
         "agent": "Запуск агента",
-        "scratch": "Scratch-запуск"
+        "scratch": "Свободный запуск"
       },
       "taskStatuses": {
         "Backlog": "Бэклог",
         "InFlight": "В работе",
         "Done": "Готово",
         "Abandoned": "Отменено"
+      },
+      "causes": {
+        "budget_breach": "Превышение бюджета",
+        "budget_exceeded": "Бюджет исчерпан",
+        "rework_exhausted": "Лимит доработок исчерпан",
+        "max_duration": "Превышено время работы",
+        "result_invalid": "Некорректный результат",
+        "prompt_failed": "Ошибка шага промпта",
+        "session_crashed": "Аварийное завершение сессии",
+        "stream_lost": "Потерян поток событий",
+        "worktree_gone": "Рабочая копия удалена",
+        "owner_poisoned": "Владелец недоступен",
+        "user": "Отменено пользователем",
+        "stop": "Остановлено",
+        "discard": "Отброшено",
+        "budget_abandoned": "Отменено по бюджету",
+        "graph_completed": "Граф завершён",
+        "agent_exit": "Агент завершил работу",
+        "operator_stop": "Остановка оператором",
+        "classified_failure_review": "Ошибка передана на ревью",
+        "node_interrupt": "Прерывание узла",
+        "hook_trip": "Срабатывание хука"
       },
       "catalog": {
         "task.created": {
@@ -9708,15 +9736,15 @@
         },
         "run.done": {
           "title": "Запуск завершён",
-          "description": "Запуск успешно завершился со статусом Done."
+          "description": "Запуск успешно завершился."
         },
         "run.failed": {
           "title": "Запуск завершился ошибкой",
-          "description": "Запуск перешёл в статус Failed."
+          "description": "Запуск завершился с ошибкой."
         },
         "run.crashed": {
           "title": "Аварийное завершение запуска",
-          "description": "Запуск неожиданно прервался в статусе Crashed."
+          "description": "Запуск неожиданно прервался из-за сбоя."
         },
         "run.abandoned": {
           "title": "Запуск отменён",
@@ -9724,31 +9752,31 @@
         },
         "run.review": {
           "title": "Дочерний запуск на ревью",
-          "description": "Делегированный дочерний запуск перешёл в Review."
+          "description": "Делегированный дочерний запуск перешёл на ревью."
         },
         "run.review_opened": {
           "title": "Запуск открыт на ревью",
-          "description": "Основной запуск перешёл в Review и ожидает проверки."
+          "description": "Основной запуск перешёл на ревью и ожидает проверки."
         },
         "run.needs_input": {
           "title": "Запуск ждёт решения человека",
-          "description": "Запуск приостановлен на HITL-запросе."
+          "description": "Запуск приостановлен и ожидает ответа оператора."
         },
         "run.escalated": {
           "title": "Запуск эскалирован",
-          "description": "Запуск эскалирован из-за бюджета или прерывания оператором."
+          "description": "Запуск эскалирован из-за бюджета, хука или прерывания."
         },
         "run.rework_claimed": {
           "title": "Взято на доработку",
-          "description": "Запуск из Review возвращён в работу."
+          "description": "Запуск возвращён с ревью в работу."
         },
         "run.rework_returned": {
           "title": "Доработка завершена",
-          "description": "Запуск вернулся в Review после доработки."
+          "description": "Запуск вернулся на ревью после доработки."
         },
         "gate.failed": {
-          "title": "Гейт не пройден",
-          "description": "Блокирующая проверка (gate) внутри Flow завершилась с ошибкой."
+          "title": "Проверка не пройдена",
+          "description": "Блокирующая проверка внутри флоу завершилась с ошибкой."
         },
         "run.operational_attention_acknowledged": {
           "title": "Операционное внимание подтверждено",
@@ -9764,10 +9792,11 @@
       "createTitle": "Новое расписание автоматизации",
       "editRecurringTitle": "Редактировать регулярное расписание",
       "editOneTimeTitle": "Редактировать разовый запуск",
+      "closeLabel": "Закрыть",
       "modeLabel": "Тип запуска",
       "modeOneTime": "Разовый",
       "modeRecurring": "Регулярный",
-      "oneTimeDisabledReason": "Для планирования разового запуска требуется право launchRun.",
+      "oneTimeDisabledReason": "Недостаточно прав для планирования разового запуска.",
       "taskLabel": "Задача",
       "taskPlaceholder": "Выберите задачу…",
       "noTasksAvailable": "Нет активных задач для планирования.",
@@ -9775,19 +9804,34 @@
       "namePlaceholder": "Оставьте пустым — подставится название задачи",
       "nameHint": "Если поле пустое, автоматически используется название задачи.",
       "advancedToggle": "Дополнительные параметры",
-      "overlapLabel": "Политика наложения",
+      "overlapLabel": "Политика пересечений",
       "runnerLabel": "Переопределение раннера",
       "runnerDefault": "По умолчанию для проекта / платформы",
       "enabledLabel": "Включено",
       "loadingLaunchOptions": "Проверка конфигурации запуска задачи…",
       "launchNotReady": "Задача пока не готова к разовому запуску: {reason}",
-      "flowPublicationRequired": "Опубликуйте черновик Flow перед планированием разового запуска.",
+      "launchReasons": {
+        "unconfigured": "Для задачи не настроены флоу или раннер",
+        "flow_missing": "Выбранный флоу не найден",
+        "flow_not_enabled": "Выбранный флоу отключён в этом проекте",
+        "flow_untrusted": "Пакет выбранного флоу не отмечен как доверенный",
+        "runner_unresolved": "Не удалось подобрать совместимый раннер",
+        "target_terminal": "Задача уже находится в финальном статусе",
+        "active_run_exists": "У задачи уже есть активный запуск",
+        "project_archived": "Проект находится в архиве",
+        "task_blocked": "Задача заблокирована незавершёнными зависимостями",
+        "no_launchable_flow": "Для задачи нет доступного флоу для запуска",
+        "unknown": "Условия запуска задачи не выполнены"
+      },
+      "flowPublicationRequired": "Опубликуйте черновик флоу перед планированием разового запуска.",
       "submitCreateOneTime": "Запланировать запуск",
       "submitCreateRecurring": "Создать расписание",
       "submitSave": "Сохранить изменения",
       "submitting": "Сохранение…",
       "deleteAction": "Удалить расписание",
-      "staleConflict": "Этот разовый запуск изменили в другой вкладке. Отображено актуальное состояние."
+      "staleConflict": "Этот разовый запуск изменили в другой вкладке. Отображено актуальное состояние.",
+      "staleConflictRefreshFailed": "Этот разовый запуск изменили в другой вкладке, но обновить актуальные данные не удалось. Закройте и откройте окно снова.",
+      "staleConflictTerminal": "Этот разовый запуск изменили в другой вкладке — теперь он в статусе «{state}». Редактирование недоступно."
     },
     "panel": {
       "createCta": "Новое расписание",
@@ -9795,13 +9839,31 @@
       "resume": "Возобновить",
       "triggerNow": "Запустить сейчас",
       "triggering": "Запуск…",
-      "queuedCatchUp": "В очереди догона",
+      "queuedCatchUp": "Догон в очереди",
       "overlapSkip": "Пропускать",
-      "overlapQueueOne": "Отложить один",
+      "overlapQueueOne": "Очередь (один)",
       "overlapStartAnyway": "Запускать всегда",
       "filtersBadge": "{count, plural, one {# фильтр} few {# фильтра} many {# фильтров} other {# фильтра}}",
       "editLoading": "Загрузка…",
-      "editLoadFailed": "Не удалось загрузить актуальные данные расписания."
+      "editLoadFailed": "Не удалось загрузить актуальные данные расписания.",
+      "nextFirePrefix": "Следующий:",
+      "triggerKind": {
+        "cron": "По расписанию",
+        "event": "По событиям",
+        "mention": "По упоминанию"
+      },
+      "runStatuses": {
+        "Pending": "В очереди",
+        "Running": "Выполняется",
+        "NeedsInput": "Ждёт ответа",
+        "NeedsInputIdle": "Простой (ждёт ответа)",
+        "HumanWorking": "В работе у человека",
+        "Review": "На ревью",
+        "Done": "Готово",
+        "Abandoned": "Отменён",
+        "Crashed": "Сбой",
+        "Failed": "Ошибка"
+      }
     }
   }
 }

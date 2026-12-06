@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   agentEventMatchFiltersSchema,
+  areAgentEventFiltersEqual,
   countActiveEventFilters,
   extractEventCauseToken,
+  extractEventCauseTokens,
   matchesAgentEventFilter,
   normalizeAgentEventFilters,
   normalizeAgentEventMatch,
@@ -143,18 +145,63 @@ describe("matchesAgentEventFilter", () => {
     ).toBe(false);
   });
 
-  it("extracts cause tokens from TerminalCause objects, string causes, and reason fields", () => {
+  it("extracts all cause/reason candidate tokens including real run.escalated payloads and TerminalCause code fallback", () => {
     expect(
-      extractEventCauseToken({
+      extractEventCauseTokens({
         cause: { code: "BUDGET_EXCEEDED", reason: "budget_breach", source: "sweeper" },
       }),
-    ).toBe("budget_breach");
+    ).toEqual(["budget_breach", "BUDGET_EXCEEDED"]);
+    expect(
+      extractEventCauseTokens({
+        cause: { code: "CONFIG" },
+      }),
+    ).toEqual(["CONFIG"]);
     expect(extractEventCauseToken({ cause: "graph_completed" })).toBe(
       "graph_completed",
     );
-    expect(extractEventCauseToken({ reason: "node_interrupt" })).toBe(
-      "node_interrupt",
-    );
+    expect(
+      extractEventCauseTokens({
+        reason: "node_interrupt",
+        cause: "operator",
+      }),
+    ).toEqual(["node_interrupt", "operator"]);
+    expect(
+      extractEventCauseTokens({
+        reason: "budget_exceeded",
+      }),
+    ).toEqual(["budget_exceeded"]);
     expect(extractEventCauseToken({})).toBeNull();
+    expect(extractEventCauseTokens({})).toEqual([]);
+  });
+
+  it("matches causeAliases, flowAliases, codepoint-sorted normalization, and filter equality", () => {
+    expect(
+      normalizeAgentEventFilters({ flowIds: ["a-flow", "B-flow", "Z-flow"] })
+        ?.flowIds,
+    ).toEqual(["B-flow", "Z-flow", "a-flow"]);
+
+    expect(
+      matchesAgentEventFilter(
+        { causes: ["node_interrupt"], flowIds: ["aif-dev"] },
+        {
+          kind: "run.escalated",
+          cause: "operator",
+          causeAliases: ["node_interrupt"],
+          flowId: "uuid-1",
+          flowAliases: ["aif-dev"],
+        },
+      ),
+    ).toBe(true);
+
+    expect(
+      areAgentEventFiltersEqual(
+        { flowIds: ["b", "a"], actorTypes: ["user"] },
+        { actorTypes: ["user", "user"], flowIds: ["a", "b"] },
+      ),
+    ).toBe(true);
+    expect(areAgentEventFiltersEqual({}, null)).toBe(true);
+    expect(
+      areAgentEventFiltersEqual({ actorTypes: ["user"] }, { actorTypes: ["agent"] }),
+    ).toBe(false);
   });
 });

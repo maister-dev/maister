@@ -55,7 +55,7 @@ test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outc
 
     await expect(panel).toBeVisible();
     // Single unified Automations list — zero legacy duplicate Schedules table
-    await expect(page.getByRole("table")).toHaveCount(0);
+    await expect(panel.getByRole("table")).toHaveCount(0);
 
     // 1) Create recurring schedule via visual builder with BLANK optional Name
     await panel.getByTestId("automations-create-cta").click();
@@ -172,8 +172,30 @@ test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outc
         .getByText("Skipped: task already has an active run"),
     ).toBeVisible();
 
-    // Edit via unified modal → Delete via ConfirmDeleteDialog
+    // Edit via unified modal → save PATCH edit → reopen and Delete via ConfirmDeleteDialog
     await row.getByRole("button", { name: /Edit/ }).click();
+    await expect(dialog).toBeVisible();
+    const updatedName = `${scheduleName} updated`;
+
+    await dialog
+      .locator('[data-testid="automation-name-input"] input')
+      .fill(updatedName);
+    const editPatch = page.waitForResponse(
+      (response) =>
+        response.url().includes("/schedules/") &&
+        response.request().method() === "PATCH",
+    );
+
+    await dialog.getByTestId("automation-submit").click();
+    expect((await editPatch).status()).toBe(200);
+
+    const editedRow = panel
+      .getByRole("listitem")
+      .filter({ hasText: updatedName });
+
+    await expect(editedRow).toBeVisible();
+
+    await editedRow.getByRole("button", { name: /Edit/ }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByTestId("automation-delete-trigger").click();
     const deleteConfirm = page.getByTestId("run-schedule-delete-confirm");
@@ -189,7 +211,7 @@ test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outc
     await deleteConfirm.getByRole("button", { name: "Delete" }).click();
     expect((await deleteResponse).status()).toBe(200);
     await expect(
-      panel.getByRole("listitem").filter({ hasText: scheduleName }),
+      panel.getByRole("listitem").filter({ hasText: updatedName }),
     ).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);

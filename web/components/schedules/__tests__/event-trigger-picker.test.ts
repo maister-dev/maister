@@ -68,6 +68,34 @@ describe("EventTriggerPicker", () => {
       expect.arrayContaining(["run.failed", "run.crashed", "gate.failed"]),
     );
 
+    // Search filter narrows categories and shows empty state when nothing matches
+    const searchInput = host.querySelector<HTMLInputElement>(
+      '[data-testid="event-search-input"] input',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    act(() => {
+      setter.call(searchInput, "gate.failed");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      host.querySelector('[data-testid="event-option-gate.failed"]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="event-option-task.created"]'),
+    ).toBeNull();
+
+    act(() => {
+      setter.call(searchInput, "definitely-no-event-matches");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      host.querySelector('[data-testid="event-search-empty"]'),
+    ).not.toBeNull();
+
     // Restore recommended button
     const restoreBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="event-restore-recommended"]',

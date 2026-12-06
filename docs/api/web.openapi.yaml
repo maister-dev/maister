@@ -19695,7 +19695,7 @@ paths:
       tags: [run-schedules]
       summary: (ADR-239) Get a single run schedule for a project
       description: |
-        (ADR-239 — Designed.) Authenticates, resolves the project, and enforces
+        (ADR-239 — Implemented.) Authenticates, resolves the project, and enforces
         `requireProjectAction("readBoard")` (`viewer` or above) before lookup.
         Returns the project-scoped `ScheduleDTO`. A missing schedule or one
         belonging to a different project than `slug` returns a bare `404`.
@@ -40292,6 +40292,10 @@ components:
               type: array
               items:
                 type: string
+            eventFilters:
+              $ref: "#/components/schemas/AgentEventMatchFilters"
+            mention:
+              type: boolean
             executionPolicy:
               $ref: "#/components/schemas/AgentRunnerPolicy"
         flowRef:
@@ -40475,10 +40479,10 @@ components:
           maxItems: 32
           items: { type: string, minLength: 1 }
         eventFilters:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/AgentEventMatchFilters"
-          nullable: true
-          description: Optional structured filters valid only for `triggerType = 'event'` (refused with `CONFIG` on `cron` and `mention`).
+            - { type: object, nullable: true, enum: [null] }
+          description: Optional structured filters valid only for `triggerType = 'event'` (refused with `422 CONFIG` on `cron` and `mention`, including explicit `null`).
         enabled: { type: boolean, default: true }
         requestAtLaunch:
           type: string
@@ -40597,9 +40601,9 @@ components:
             type: string
             minLength: 1
         eventFilters:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/AgentEventMatchFilters"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
         enabled:
           type: boolean
           default: true
@@ -41868,6 +41872,7 @@ components:
         taskId: { type: string }
         taskTitle:
           type: string
+          nullable: true
           description: Joined from `tasks` at read time.
         cronExpr: { type: string }
         timezone: { type: string }
@@ -41940,11 +41945,13 @@ components:
         timezone:
           type: string
           minLength: 1
+          maxLength: 64
           description: IANA timezone name (e.g. `Europe/Moscow`).
         overlapPolicy:
           $ref: "#/components/schemas/ScheduleOverlapPolicy"
         runnerId:
           type: string
+          minLength: 1
           nullable: true
           description: Optional `platform_acp_runners` launch override.
         enabled: { type: boolean, default: true }
@@ -41959,11 +41966,12 @@ components:
           maxLength: 120
           description: Custom display name; `null` or blank clears any custom label and re-derives the default from `tasks.title` (SET/CLEAR/RE-SET symmetry).
         cronExpr: { type: string, minLength: 1, maxLength: 100 }
-        timezone: { type: string, minLength: 1 }
+        timezone: { type: string, minLength: 1, maxLength: 64 }
         overlapPolicy:
           $ref: "#/components/schemas/ScheduleOverlapPolicy"
         runnerId:
           type: string
+          minLength: 1
           nullable: true
           description: "`null` clears the override (SET/CLEAR/RE-SET symmetry)."
         enabled: { type: boolean }
@@ -42308,7 +42316,10 @@ components:
         queueOnePending: { type: boolean }
         queuedFireAt: { type: string, format: date-time, nullable: true }
         nextActionAt: { type: string, format: date-time, nullable: true }
-        latestOutcome: { $ref: "#/components/schemas/ScheduleFireOutcome" }
+        latestOutcome:
+          anyOf:
+            - $ref: "#/components/schemas/ScheduleFireOutcome"
+            - { type: string, nullable: true, enum: [null] }
         errorCode: { type: string, nullable: true }
         errorMessage: { type: string, nullable: true, maxLength: 500 }
         lateByMs: { type: integer, format: int64, minimum: 0, nullable: true }
@@ -42383,9 +42394,9 @@ components:
             description: Effective subscribed domain-event kinds.,
           }
         eventFilters:
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/AgentEventMatchFilters"
-          nullable: true
+            - { type: object, nullable: true, enum: [null] }
           description: Optional structured event match filters when configured on the binding (ADR-239).
         timezone: { type: string, nullable: true }
         nextActionAt: { type: string, format: date-time, nullable: true }
@@ -57552,6 +57563,11 @@ components:
               - run.escalated
               - run.operational_attention_acknowledged
               - run.operational_cleanup_changed
+        eventFilters:
+          anyOf:
+            - $ref: "#/components/schemas/AgentEventMatchFilters"
+            - { type: object, nullable: true, enum: [null] }
+          description: Optional structured event match filters (ADR-239). Normalized and omitted from receipt digest when empty/null.
         enabled:
           type: boolean
           default: false

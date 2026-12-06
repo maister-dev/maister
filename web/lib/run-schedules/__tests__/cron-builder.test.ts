@@ -252,21 +252,57 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
     });
   }
 
-  it("flags high-frequency schedules (< 5 min interval)", () => {
-    const fast = previewCronSchedule("* * * * *", "UTC", {
-      count: 3,
-      from: new Date("2026-06-10T08:00:00.000Z"),
-    });
-    const slow = previewCronSchedule("*/15 * * * *", "UTC", {
-      count: 3,
-      from: new Date("2026-06-10T08:00:00.000Z"),
-    });
+  it("flags high-frequency schedules (< 5 min interval) even when count=1", () => {
+    const from = new Date("2026-06-10T08:00:00.000Z");
+    const fast = previewCronSchedule("*/4 * * * *", "UTC", { count: 1, from });
+    const boundary = previewCronSchedule("*/5 * * * *", "UTC", { count: 1, from });
+    const slow = previewCronSchedule("*/15 * * * *", "UTC", { count: 3, from });
 
     expect(fast.ok && fast.isHighFrequency).toBe(true);
+    expect(fast.ok && fast.runs).toHaveLength(1);
+    expect(boundary.ok && boundary.isHighFrequency).toBe(false);
     expect(slow.ok && slow.isHighFrequency).toBe(false);
   });
 
-  it("reports field-level errors, invalid timezone, and bounded impossible-date refusal", () => {
+  it("rejects syntax that croner@10 refuses (numeric-prefix step, numeric 5-0 DOW, step > max)", () => {
+    const invalidForCroner = [
+      "5/10 * * * *",
+      "0/15 * * * *",
+      "0 9 * * 5-0",
+      "*/100 * * * *",
+      "0 0 1-31/40 * *",
+      "0 0 * * 0-6/10",
+    ];
+
+    const from = new Date("2026-06-10T00:00:00.000Z");
+
+    for (const expr of invalidForCroner) {
+      expect(() => nextFireAt(expr, "UTC", from)).toThrow();
+      const preview = previewCronSchedule(expr, "UTC");
+
+      expect(preview.ok, `expected previewCronSchedule to reject ${expr}`).toBe(
+        false,
+      );
+    }
+  });
+
+  it("allows server-validated passthrough for croner extended tokens (L, #, ?)", () => {
+    const from = new Date("2026-06-10T00:00:00.000Z");
+
+    for (const expr of ["0 9 L * *", "0 9 * * 1#1", "0 9 ? * 1"]) {
+      // Server-side croner accepts these expressions
+      expect(nextFireAt(expr, "UTC", from)).toBeInstanceOf(Date);
+      const preview = previewCronSchedule(expr, "UTC");
+
+      expect(preview.ok).toBe(true);
+      if (preview.ok) {
+        expect(preview.serverValidatedOnly).toBe(true);
+        expect(preview.runs).toEqual([]);
+      }
+    }
+  });
+
+  it("reports field-level errors, invalid timezone, invalid reference Date, and impossible-date refusal", () => {
     const badCount = previewCronSchedule("0 0 3 * * *", "UTC");
 
     expect(badCount.ok).toBe(false);
@@ -284,6 +320,12 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
 
     expect(badTz.ok).toBe(false);
     if (!badTz.ok) expect(badTz.errorCode).toBe("invalid_timezone");
+
+    const badFrom = previewCronSchedule("0 9 * * *", "UTC", {
+      from: new Date(Number.NaN),
+    });
+
+    expect(badFrom.ok).toBe(false);
 
     const impossible = previewCronSchedule("0 0 31 2 *", "UTC", {
       from: new Date("2026-06-10T00:00:00.000Z"),

@@ -29,7 +29,7 @@ import { launchAgentRun, type LaunchAgentRunResult } from "@/lib/agents/launch";
 import {
   agentEventMatchFiltersSchema,
   evaluateAgentEventFilter,
-  extractEventCauseToken,
+  extractEventCauseTokens,
   type AgentEventFilterContext,
   type AgentEventMatchFilters,
 } from "@/lib/agents/event-match";
@@ -934,6 +934,7 @@ export function buildAgentTriggersConsumer(
                 .select({
                   sourceAgentId: runs.sourceAgentId,
                   agentId: runs.agentId,
+                  taskId: runs.taskId,
                   runKind: runs.runKind,
                   flowId: runs.flowId,
                   flowRefId: flows.flowRefId,
@@ -947,40 +948,57 @@ export function buildAgentTriggersConsumer(
                     sql`${runs.companyId} IS NULL`,
                   ),
                 );
-        const [eventTask] =
-          event.taskId === null
-            ? []
-            : await _db
-                .select({
-                  status: tasks.status,
-                  flowId: tasks.flowId,
-                  flowRefId: flows.flowRefId,
-                })
-                .from(tasks)
-                .leftJoin(flows, eq(flows.id, tasks.flowId))
-                .where(
-                  and(
-                    eq(tasks.id, event.taskId),
-                    eq(tasks.projectId, event.projectId),
-                  ),
-                );
-        const flowCandidates = [
-          producing?.flowRefId,
-          producing?.flowId,
-          eventTask?.flowRefId,
-          eventTask?.flowId,
-        ].filter((v): v is string => typeof v === "string" && v.length > 0);
-        const eventFilterContext: AgentEventFilterContext = {
-          kind: event.kind,
-          actorType: event.actorType,
-          flowId: flowCandidates[0] ?? null,
-          flowAliases: flowCandidates.slice(1),
-          cause: extractEventCauseToken(
-            event.payload as Record<string, unknown> | null | undefined,
-          ),
-          taskStatus: eventTask?.status ?? null,
-          runKind: producing?.runKind ?? null,
-        };
+        const effectiveTaskId = event.taskId ?? producing?.taskId ?? null;
+        let cachedEventFilterContext: AgentEventFilterContext | null = null;
+        const resolveEventFilterContext =
+          async (): Promise<AgentEventFilterContext> => {
+            if (cachedEventFilterContext !== null) {
+              return cachedEventFilterContext;
+            }
+            const [eventTask] =
+              effectiveTaskId === null
+                ? []
+                : await _db
+                    .select({
+                      status: tasks.status,
+                      flowId: tasks.flowId,
+                      flowRefId: flows.flowRefId,
+                    })
+                    .from(tasks)
+                    .leftJoin(flows, eq(flows.id, tasks.flowId))
+                    .where(
+                      and(
+                        eq(tasks.id, effectiveTaskId),
+                        eq(tasks.projectId, event.projectId),
+                      ),
+                    );
+            const flowCandidates = [
+              ...new Set(
+                [
+                  producing?.flowRefId,
+                  producing?.flowId,
+                  eventTask?.flowRefId,
+                  eventTask?.flowId,
+                ].filter((v): v is string => typeof v === "string" && v.length > 0),
+              ),
+            ];
+            const causeTokens = extractEventCauseTokens(
+              event.payload as Record<string, unknown> | null | undefined,
+            );
+
+            cachedEventFilterContext = {
+              kind: event.kind,
+              actorType: event.actorType,
+              flowId: flowCandidates[0] ?? null,
+              flowAliases: flowCandidates.slice(1),
+              cause: causeTokens[0] ?? null,
+              causeAliases: causeTokens.slice(1),
+              taskStatus: eventTask?.status ?? null,
+              runKind: producing?.runKind ?? null,
+            };
+
+            return cachedEventFilterContext;
+          };
 
         while (true) {
           const rows: EventMatchRow[] = await _db
@@ -1051,7 +1069,7 @@ export function buildAgentTriggersConsumer(
                   );
                 const filterEval = evaluateAgentEventFilter(
                   parsedFilters.data,
-                  eventFilterContext,
+                  await resolveEventFilterContext(),
                 );
 
                 log.debug(
@@ -1134,7 +1152,7 @@ export function buildAgentTriggersConsumer(
                     eq(agentSchedules.id, row.scheduleId),
                     eq(agentSchedules.enabled, true),
                     sql`${agentSchedules.projectSourceReview} IS NOT DISTINCT FROM ${row.projectSourceReview === null ? null : JSON.stringify(row.projectSourceReview)}::jsonb`,
-                    sql`${agentSchedules.eventMatch} IS NOT DISTINCT FROM ${JSON.stringify(row.eventMatch)}::jsonb`,
+                    sql`${agentSchedules.eventMatch} IS NOT DISTINCT FROM ${row.eventMatch === null ? null : JSON.stringify(row.eventMatch)}::jsonb`,
                     sql`EXISTS(SELECT 1 FROM agent_project_links WHERE project_id=${row.projectId} AND agent_id=${row.agentId} AND schedules_revision=${row.bindingRevision})`,
                   ),
                 );

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import { standInspectionSelectorSchema } from "@/lib/stand-operations/scheduled-inspection-types";
 import { knowledgeDeliveryKeySchema } from "@/lib/brain/knowledge-types";
 import { ownerSchema } from "@/lib/company/types";
@@ -38,6 +39,7 @@ export const companyEventScheduleInputSchema = z
         (kinds) => new Set(kinds).size === kinds.length,
         "Company event kinds must be distinct",
       ),
+    eventFilters: agentEventMatchFiltersSchema.nullable().optional(),
     enabled: z.boolean().default(false),
     idempotencyKey: knowledgeDeliveryKeySchema,
   })

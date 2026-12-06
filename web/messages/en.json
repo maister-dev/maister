@@ -9548,6 +9548,8 @@
         "cron": "Cron"
       },
       "intervalEvery": "Every",
+      "intervalUnitLabel": "Unit",
+      "modesAriaLabel": "Schedule frequency",
       "unitMinutes": "minutes",
       "unitHours": "hours",
       "minuteOffset": "At minute",
@@ -9585,6 +9587,7 @@
         "midnightDaily": "Daily at midnight"
       },
       "previewHeading": "Next scheduled fires",
+      "serverValidatedNotice": "Uses extended cron syntax (L, #, ?). Local preview is unavailable; validated on save.",
       "highFrequencyWarning": "Runs more often than every 5 minutes — confirm this cadence is intentional.",
       "summary": {
         "everyMinute": "Every minute",
@@ -9633,6 +9636,9 @@
     },
     "events": {
       "searchPlaceholder": "Search events by name or token…",
+      "clearSearch": "Clear search",
+      "noMatches": "No matching events",
+      "removeEventAria": "Remove {event}",
       "bundlesLabel": "Quick bundles",
       "bundles": {
         "tasks_triage": "Tasks & triage",
@@ -9680,6 +9686,28 @@
         "InFlight": "In Flight",
         "Done": "Done",
         "Abandoned": "Abandoned"
+      },
+      "causes": {
+        "budget_breach": "Budget breach",
+        "budget_exceeded": "Budget exceeded",
+        "rework_exhausted": "Rework limit reached",
+        "max_duration": "Max duration reached",
+        "result_invalid": "Invalid result",
+        "prompt_failed": "Prompt failed",
+        "session_crashed": "Session crashed",
+        "stream_lost": "Stream lost",
+        "worktree_gone": "Worktree removed",
+        "owner_poisoned": "Owner unavailable",
+        "user": "User cancelled",
+        "stop": "Stopped",
+        "discard": "Discarded",
+        "budget_abandoned": "Abandoned on budget",
+        "graph_completed": "Graph completed",
+        "agent_exit": "Agent exited",
+        "operator_stop": "Operator stop",
+        "classified_failure_review": "Failure routed to review",
+        "node_interrupt": "Node interrupted",
+        "hook_trip": "Hook tripped"
       },
       "catalog": {
         "task.created": {
@@ -9764,10 +9792,11 @@
       "createTitle": "New scheduled automation",
       "editRecurringTitle": "Edit recurring schedule",
       "editOneTimeTitle": "Edit one-time launch",
+      "closeLabel": "Close",
       "modeLabel": "Schedule type",
       "modeOneTime": "One-time",
       "modeRecurring": "Recurring",
-      "oneTimeDisabledReason": "You need launchRun permission to schedule a one-time task launch.",
+      "oneTimeDisabledReason": "You do not have permission to schedule a one-time task launch.",
       "taskLabel": "Task",
       "taskPlaceholder": "Choose a task…",
       "noTasksAvailable": "No active tasks are available to schedule.",
@@ -9781,13 +9810,28 @@
       "enabledLabel": "Enabled",
       "loadingLaunchOptions": "Checking task launch configuration…",
       "launchNotReady": "This task is not ready to schedule a one-time launch: {reason}",
+      "launchReasons": {
+        "unconfigured": "No Flow or runner is configured for this task",
+        "flow_missing": "Selected Flow is missing",
+        "flow_not_enabled": "Selected Flow is not enabled in this project",
+        "flow_untrusted": "Selected Flow package is not trusted",
+        "runner_unresolved": "No compatible runner is available",
+        "target_terminal": "Task is already in a terminal status",
+        "active_run_exists": "Task already has an active run",
+        "project_archived": "Project is archived",
+        "task_blocked": "Task is blocked by unresolved dependencies",
+        "no_launchable_flow": "No launchable Flow is available for this task",
+        "unknown": "Launch preconditions are not met"
+      },
       "flowPublicationRequired": "Publish the selected Flow draft before scheduling a one-time launch.",
       "submitCreateOneTime": "Schedule run",
       "submitCreateRecurring": "Create schedule",
       "submitSave": "Save changes",
       "submitting": "Saving…",
       "deleteAction": "Delete schedule",
-      "staleConflict": "This one-time launch was modified elsewhere. The latest state has been refreshed."
+      "staleConflict": "This one-time launch was modified elsewhere. The latest state has been refreshed.",
+      "staleConflictRefreshFailed": "This one-time launch was modified elsewhere, and refreshing its latest state failed. Close and reopen to reload.",
+      "staleConflictTerminal": "This one-time launch was modified elsewhere and is now {state}. No further edits can be saved."
     },
     "panel": {
       "createCta": "New schedule",
@@ -9801,7 +9845,25 @@
       "overlapStartAnyway": "Start anyway",
       "filtersBadge": "{count, plural, one {# filter} other {# filters}}",
       "editLoading": "Loading…",
-      "editLoadFailed": "Could not load the latest schedule details."
+      "editLoadFailed": "Could not load the latest schedule details.",
+      "nextFirePrefix": "Next:",
+      "triggerKind": {
+        "cron": "Cron",
+        "event": "Events",
+        "mention": "Mention"
+      },
+      "runStatuses": {
+        "Pending": "Pending",
+        "Running": "Running",
+        "NeedsInput": "Needs input",
+        "NeedsInputIdle": "Idle (needs input)",
+        "HumanWorking": "Human working",
+        "Review": "In review",
+        "Done": "Done",
+        "Abandoned": "Abandoned",
+        "Crashed": "Crashed",
+        "Failed": "Failed"
+      }
     }
   }
 }

@@ -6,9 +6,10 @@ import type { ScheduledLaunchDisambiguation } from "@/lib/scheduled-launches/typ
 import { Temporal } from "@js-temporal/polyfill";
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
-import { useEffect, useMemo } from "react";
+import { useEffect, useId, useMemo, useRef } from "react";
 import { useTranslations } from "next-intl";
 
+import { pad2 } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { TimezoneCombobox } from "@/components/schedules/timezone-combobox";
 import { NATIVE_RADIO_CLASS } from "@/components/ui/primitives";
@@ -29,10 +30,6 @@ export interface OneTimeScheduleFieldsProps {
   disabled?: boolean;
   readOnly?: boolean;
   className?: string;
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
 }
 
 function formatZdtLocalInput(zdt: Temporal.ZonedDateTime): string {
@@ -105,7 +102,11 @@ export function OneTimeScheduleFields({
   className,
 }: OneTimeScheduleFieldsProps): ReactElement {
   const t = useTranslations("scheduleBuilder");
+  const radioName = useId();
   const isInert = disabled || readOnly;
+  const onAmbiguityChangeRef = useRef(onAmbiguityChange);
+
+  onAmbiguityChangeRef.current = onAmbiguityChange;
   const { date: datePart, time: timePart } = useMemo(
     () => splitLocalDateTime(scheduledLocalTime),
     [scheduledLocalTime],
@@ -139,14 +140,14 @@ export function OneTimeScheduleFields({
     previewState.status === "ok" && previewState.description.isAmbiguous;
 
   useEffect(() => {
-    onAmbiguityChange?.(isAmbiguous);
+    onAmbiguityChangeRef.current?.(isAmbiguous);
     if (isAmbiguous) {
       scheduleUiDebug("one-time-fields", "dstAmbiguity", {
         timezone,
         isAmbiguous: true,
       });
     }
-  }, [isAmbiguous, onAmbiguityChange, timezone]);
+  }, [isAmbiguous, timezone]);
 
   const handleChipClick = (
     chip: "plus15m" | "plus1h" | "today18" | "tomorrow09",
@@ -199,7 +200,7 @@ export function OneTimeScheduleFields({
           {chips.map((chip) => (
             <button
               key={chip.id}
-              className="rounded-md border border-line bg-ivory px-2.5 py-1 font-mono text-[11px] text-ink-2 transition-colors hover:border-amber disabled:opacity-50"
+              className="rounded-md border border-line bg-ivory px-2.5 py-1 font-mono text-[11px] text-ink-2 transition-colors hover:border-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35 disabled:opacity-50"
               data-testid={`one-time-chip-${chip.id}`}
               disabled={isInert}
               type="button"
@@ -276,7 +277,7 @@ export function OneTimeScheduleFields({
                 checked={disambiguation === "earlier"}
                 className={NATIVE_RADIO_CLASS}
                 disabled={isInert}
-                name="scheduled-launch-dst-disambiguation"
+                name={radioName}
                 type="radio"
                 value="earlier"
                 onChange={() => onDisambiguationChange("earlier")}
@@ -292,7 +293,7 @@ export function OneTimeScheduleFields({
                 checked={disambiguation === "later"}
                 className={NATIVE_RADIO_CLASS}
                 disabled={isInert}
-                name="scheduled-launch-dst-disambiguation"
+                name={radioName}
                 type="radio"
                 value="later"
                 onChange={() => onDisambiguationChange("later")}

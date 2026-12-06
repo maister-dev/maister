@@ -60,7 +60,7 @@ describe("agent definition recommended.eventFilters", () => {
     });
   });
 
-  it("refuses recommended.eventFilters when recommended.events is omitted", () => {
+  it("refuses recommended.eventFilters (including empty {}) when recommended.events is omitted or empty", () => {
     const parsed = agentDefinitionFrontmatterSchema.safeParse({
       ...BASE_FM,
       recommended: {
@@ -69,6 +69,25 @@ describe("agent definition recommended.eventFilters", () => {
     });
 
     expect(parsed.success).toBe(false);
+
+    const emptyWithoutEvents = agentDefinitionFrontmatterSchema.safeParse({
+      ...BASE_FM,
+      recommended: {
+        eventFilters: {},
+      },
+    });
+
+    expect(emptyWithoutEvents.success).toBe(false);
+
+    const withEmptyEvents = agentDefinitionFrontmatterSchema.safeParse({
+      ...BASE_FM,
+      recommended: {
+        events: [],
+        eventFilters: { actorTypes: ["user"] },
+      },
+    });
+
+    expect(withEmptyEvents.success).toBe(false);
   });
 
   it("refuses unknown filter keys or invalid enum values in recommended.eventFilters", () => {

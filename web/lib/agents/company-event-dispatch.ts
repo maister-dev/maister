@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { DomainEventRow } from "@/lib/db/schema";
+import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
 import type { ChainDepth } from "./chain-depth";
 
@@ -10,7 +11,7 @@ import pino from "pino";
 import {
   agentEventMatchFiltersSchema,
   evaluateAgentEventFilter,
-  extractEventCauseToken,
+  extractEventCauseTokens,
   type AgentEventFilterContext,
 } from "./event-match";
 import {
@@ -20,7 +21,7 @@ import {
 import { resolveCompanyEventChainDepth } from "./chain-depth";
 import { companyTriggerBindingSnapshotSchema } from "./trigger-attempt-types";
 
-import { agentSchedules, flows, runs } from "@/lib/db/schema";
+import { agentSchedules, flowRevisions, flows, runs } from "@/lib/db/schema";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -36,6 +37,7 @@ const log = pino({
 export async function dispatchCompanyAgentEvents(
   db: Db,
   events: readonly DomainEventRow[],
+  hosts?: ExecutionHosts,
 ): Promise<void> {
   for (const event of events) {
     if (
@@ -52,28 +54,48 @@ export async function dispatchCompanyAgentEvents(
               sourceAgentId: runs.sourceAgentId,
               runKind: runs.runKind,
               flowId: runs.flowId,
+              flowRevisionId: runs.flowRevisionId,
+              companyExecutionSnapshot: runs.companyExecutionSnapshot,
               flowRefId: flows.flowRefId,
+              flowRevisionRefId: flowRevisions.flowRefId,
             })
             .from(runs)
             .leftJoin(flows, eq(flows.id, runs.flowId))
+            .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
             .where(
               and(
                 eq(runs.id, event.runId),
                 eq(runs.companyId, event.companyId),
               ),
             );
+    const snapshot = producing?.companyExecutionSnapshot;
+    const coordinatorBindingId =
+      snapshot &&
+      "coordinatorFlowBinding" in snapshot &&
+      snapshot.coordinatorFlowBinding
+        ? snapshot.coordinatorFlowBinding.id
+        : null;
     const companyFlowCandidates = [
-      producing?.flowRefId,
-      producing?.flowId,
-    ].filter((v): v is string => typeof v === "string" && v.length > 0);
+      ...new Set(
+        [
+          coordinatorBindingId,
+          producing?.flowRevisionRefId,
+          producing?.flowRevisionId,
+          producing?.flowRefId,
+          producing?.flowId,
+        ].filter((v): v is string => typeof v === "string" && v.length > 0),
+      ),
+    ];
+    const causeTokens = extractEventCauseTokens(
+      event.payload as Record<string, unknown> | null | undefined,
+    );
     const companyFilterContext: AgentEventFilterContext = {
       kind: event.kind,
       actorType: event.actorType,
       flowId: companyFlowCandidates[0] ?? null,
       flowAliases: companyFlowCandidates.slice(1),
-      cause: extractEventCauseToken(
-        event.payload as Record<string, unknown> | null | undefined,
-      ),
+      cause: causeTokens[0] ?? null,
+      causeAliases: causeTokens.slice(1),
       runKind: producing?.runKind ?? null,
     };
     let cursor: string | null = null;
@@ -202,10 +224,14 @@ export async function dispatchCompanyAgentEvents(
         let receipt: Awaited<ReturnType<typeof reserveCompanyEventAssignment>>;
 
         try {
-          receipt = await reserveCompanyEventAssignment(db, {
-            attemptId: claim.id,
-            runId: claim.reservedRunId,
-          });
+          receipt = await reserveCompanyEventAssignment(
+            db,
+            {
+              attemptId: claim.id,
+              runId: claim.reservedRunId,
+            },
+            hosts,
+          );
           await settleCompanyAgentTriggerAttempt(db, claim, {
             outcome: receipt.duplicate ? "deduplicated" : "queued",
             runId: claim.reservedRunId,

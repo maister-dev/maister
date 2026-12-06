@@ -128,7 +128,7 @@ describe("ScheduleEditModal", () => {
 
     expect(markup).toContain("modal.createTitle");
     expect(markup).toContain("modal.nameLabel");
-    expect(markup).toContain("Fix flaky tests (Backlog)");
+    expect(markup).toContain("Fix flaky tests (events.taskStatuses.Backlog)");
     expect(markup).not.toContain("Shipped feature");
     expect(markup).not.toContain("Dropped idea");
     expect(

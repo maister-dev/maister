@@ -1,17 +1,35 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 
-import { renderAgentDefinition } from "@/lib/agents/definition";
-
+import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
+import { createCompanySpecialistBinding } from "@/lib/agents/company-bindings";
+import { dispatchCompanyAgentEvents } from "@/lib/agents/company-event-dispatch";
+import { createCompanyEventSchedule } from "@/lib/agents/company-event-schedules";
+import { createCompanyFlowBinding } from "@/lib/agents/company-flow-bindings";
+import { reserveCompanyFlowRun } from "@/lib/agents/company-flow-launch";
+import {
+  parseAgentDefinition,
+  renderAgentDefinition,
+} from "@/lib/agents/definition";
+import {
+  getProjectAgentsView,
+  updateAgentLink,
+} from "@/lib/agents/project-links";
 import { projectSourceContentDigest } from "@/lib/agents/project-source-review";
 import { buildAgentTriggersConsumer } from "@/lib/agents/triggers";
-import { dispatchCompanyAgentEvents } from "@/lib/agents/company-event-dispatch";
+import { createCompanyGrants } from "@/lib/company/grants";
+import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import * as schema from "@/lib/db/schema";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { installPackageRevision } from "@/lib/packages/attach";
+import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
+import { createSpecialistAssignment } from "@/lib/specialist-assignments/store";
+import { git, initRepo } from "@/test-support/git-fixture";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   startMainPostgresTestDb,
@@ -109,7 +127,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
 
       expect(filteredDigest).not.toBe(legacyDigest);
 
-      // CHECK rejects malformed event_match.filters (non-object)
+      // CHECK rejects malformed event_match.filters (non-object or empty {})
       await expect(
         pool.query(
           `UPDATE agent_schedules SET event_match = '{"kinds":["task.created"],"filters":"bad"}'::jsonb WHERE id = $1`,
@@ -117,11 +135,166 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         ),
       ).rejects.toThrow(/agent_schedules_event_shape_check/);
 
-      // Valid structured filters persist cleanly
+      await expect(
+        pool.query(
+          `UPDATE agent_schedules SET event_match = '{"kinds":["task.created"],"filters":{}}'::jsonb WHERE id = $1`,
+          [scheduleId],
+        ),
+      ).rejects.toThrow(/agent_schedules_event_shape_check/);
+
+      // Valid structured filters persist cleanly + exercise reviewed trigger guard & retry SQL
+      const reviewedAt = "2026-12-06T00:00:00Z";
+      const filteredReview = {
+        schemaVersion: 2,
+        reviewerUserId: userId,
+        reviewedAt,
+        sourceRevision: 2,
+        sourceSha256: filteredDigest,
+        eventCursor: "0",
+        sourceSharing: "none",
+      };
+
       await pool.query(
-        `UPDATE agent_schedules SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["user"]}}'::jsonb WHERE id = $1`,
+        `UPDATE agent_schedules
+         SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["user"]}}'::jsonb,
+             project_source_review = $2::jsonb,
+             last_attempt_fence = 1
+         WHERE id = $1`,
+        [scheduleId, JSON.stringify(filteredReview)],
+      );
+
+      const [ev] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "task.created",
+          projectId,
+          actorType: "user",
+          actorId: userId,
+          occurredAt: new Date(),
+          payload: {},
+        })
+        .returning();
+
+      const validAttemptId = randomUUID();
+      const reservedRunId = randomUUID();
+      const baseSnapshot = {
+        version: 3,
+        scheduleId,
+        triggerType: "event",
+        cronExpr: null,
+        timezone: null,
+        eventKinds: ["task.created"],
+        owner: { kind: "project", projectId },
+        review: filteredReview,
+      };
+
+      // Empty eventFilters {} in binding_snapshot is forbidden by BOTH
+      // agent_trigger_attempt_shape_check AND guard_project_reviewed_trigger_insert()
+      const shapeDefRes = await pool.query<{ def: string }>(
+        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'agent_trigger_attempt_shape_check'`,
+      );
+
+      expect(shapeDefRes.rows[0]?.def).toContain("'{}'::jsonb");
+
+      await expect(
+        pool.query(
+          `INSERT INTO agent_trigger_attempts
+             (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id)
+           VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8)`,
+          [
+            randomUUID(),
+            scheduleId,
+            agentId,
+            projectId,
+            ev.id,
+            `event:${ev.id}`,
+            JSON.stringify({ ...baseSnapshot, eventFilters: {} }),
+            randomUUID(),
+          ],
+        ),
+      ).rejects.toThrow(
+        /agent_trigger_attempt_shape_check|Reviewed project invocation must match/,
+      );
+
+      // Mismatched eventFilters rejected by guard_project_reviewed_trigger_insert()
+      await expect(
+        pool.query(
+          `INSERT INTO agent_trigger_attempts
+             (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id)
+           VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8)`,
+          [
+            randomUUID(),
+            scheduleId,
+            agentId,
+            projectId,
+            ev.id,
+            `event:${ev.id}`,
+            JSON.stringify({
+              ...baseSnapshot,
+              eventFilters: { actorTypes: ["agent"] },
+            }),
+            randomUUID(),
+          ],
+        ),
+      ).rejects.toThrow(/Reviewed project invocation must match/);
+
+      // Matching eventFilters succeeds through BOTH CHECK and trigger guard
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT set_config('maister.task_launch_writer', 'v3', true)`,
+        );
+        await tx.execute(sql`
+          INSERT INTO runs (id, project_id, status, run_kind, flow_version, flow_revision, agent_id, source_agent_id, activity_sort_at, activity_timestamp_provenance, agent_schedule_id, trigger_source, trigger_event_id)
+          VALUES (${reservedRunId}, ${projectId}, 'Failed', 'agent', 'agent', 'manual', ${agentId}, ${agentId}, now(), 'verified_creation', ${scheduleId}, 'domain_event', ${ev.id})
+        `);
+      });
+      await pool.query(
+        `INSERT INTO agent_trigger_attempts
+           (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, run_id, outcome, claimed_at, due_at, settled_at)
+         VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8, $8, 'launched', now(), now(), now())`,
+        [
+          validAttemptId,
+          scheduleId,
+          agentId,
+          projectId,
+          ev.id,
+          `event:${ev.id}`,
+          JSON.stringify({
+            ...baseSnapshot,
+            eventFilters: { actorTypes: ["user"] },
+          }),
+          reservedRunId,
+        ],
+      );
+
+      const appointment = JSON.stringify({
+        schemaVersion: 1,
+        kind: "event",
+        runId: reservedRunId,
+        attemptId: validAttemptId,
+        scheduleId,
+        eventId: ev.id,
+      });
+      const retryBefore = await pool.query<{ ok: boolean }>(
+        `SELECT public.project_event_retry_source_matches($1, $2, $3::jsonb) AS ok`,
+        [reservedRunId, userId, appointment],
+      );
+
+      expect(retryBefore.rows[0]?.ok).toBe(true);
+
+      // Mutating stored event_match.filters invalidates retry eligibility in SQL
+      await pool.query(
+        `UPDATE agent_schedules
+         SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["system"]}}'::jsonb
+         WHERE id = $1`,
         [scheduleId],
       );
+      const retryAfter = await pool.query<{ ok: boolean }>(
+        `SELECT public.project_event_retry_source_matches($1, $2, $3::jsonb) AS ok`,
+        [reservedRunId, userId, appointment],
+      );
+
+      expect(retryAfter.rows[0]?.ok).toBe(false);
     } finally {
       await database.stop();
     }
@@ -337,11 +510,627 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
 
       expect(matchingRow.lastOutcome).toBe("launched");
 
-      // Sanity check company dispatcher skips non-matching filters cleanly (zero claims)
-      await dispatchCompanyAgentEvents(db, []);
+      // Exercise real run.escalated (reason + cause shadow fix), gate.failed (event.taskId=NULL -> runs.taskId fallback),
+      // runKinds + actorTypes axes, and malformed stored filters refusal!
+      const escalatedScheduleId = randomUUID();
+      const gateScheduleId = randomUUID();
+      const malformedScheduleId = randomUUID();
+
+      await pool.query(
+        `INSERT INTO agent_schedules (id, agent_id, project_id, trigger_type, event_match, enabled)
+         VALUES
+           ($1, $4, $6, 'event', $7::jsonb, true),
+           ($2, $5, $6, 'event', $8::jsonb, true),
+           ($3, $4, $6, 'event', $9::jsonb, true)`,
+        [
+          escalatedScheduleId,
+          gateScheduleId,
+          malformedScheduleId,
+          agentIdA,
+          agentIdB,
+          projectId,
+          JSON.stringify({
+            kinds: ["run.escalated"],
+            filters: {
+              causes: ["node_interrupt"],
+              actorTypes: ["user"],
+              runKinds: ["flow"],
+            },
+          }),
+          JSON.stringify({
+            kinds: ["gate.failed"],
+            filters: { taskStatuses: ["InFlight"], flowIds: ["flow-a"] },
+          }),
+          JSON.stringify({
+            kinds: ["gate.failed"],
+            filters: { unknownAxis: ["bad"] },
+          }),
+        ],
+      );
+
+      const [escalatedEvent] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "run.escalated",
+          projectId,
+          taskId,
+          runId,
+          actorType: "user",
+          actorId: "operator-1",
+          occurredAt: new Date(),
+          payload: {
+            runId,
+            reason: "node_interrupt",
+            nodeId: "implement",
+            cause: "operator",
+          },
+        })
+        .returning();
+
+      const [gateFailedEvent] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "gate.failed",
+          projectId,
+          taskId: null, // Production gate-store omits taskId!
+          runId,
+          actorType: "system",
+          actorId: null,
+          occurredAt: new Date(),
+          payload: { runId, gateId: "lint", gateKind: "command_check", blocking: true },
+        })
+        .returning();
+
+      launchSpy.mockClear();
+      await consumer.handle([escalatedEvent, gateFailedEvent]);
+
+      expect(launchSpy).toHaveBeenCalledTimes(2);
+      expect(launchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ agentScheduleId: escalatedScheduleId }),
+      );
+      expect(launchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ agentScheduleId: gateScheduleId }),
+      );
+
+      const [malformedRow] = await db
+        .select()
+        .from(schema.agentSchedules)
+        .where(eq(schema.agentSchedules.id, malformedScheduleId));
+
+      expect(malformedRow.lastOutcome).toBe("refused");
+
+      // Exercise project-links.ts persistence of >16 eventKinds + eventFilters + clearing + refusal on cron
+      await updateAgentLink(
+        {
+          projectId,
+          agentId: agentIdA,
+          actorUserId: "admin-1",
+          patch: {
+            schedulesRevision: 1,
+            schedules: [
+              {
+                triggerType: "event",
+                eventKinds: [...AGENT_TRIGGER_EVENT_KINDS],
+                eventFilters: { flowIds: ["flow-a"], actorTypes: ["user"] },
+                enabled: true,
+              },
+            ],
+          },
+        },
+        db,
+      );
+
+      const viewAfterSave = await getProjectAgentsView(projectId, db);
+      const savedAgent = viewAfterSave.attached.find(
+        (a) => a.agent.id === agentIdA,
+      );
+
+      expect(savedAgent?.schedules).toHaveLength(1);
+      expect(savedAgent?.schedules[0]?.eventKinds).toHaveLength(
+        AGENT_TRIGGER_EVENT_KINDS.length,
+      );
+      expect(savedAgent?.schedules[0]?.eventFilters).toEqual({
+        actorTypes: ["user"],
+        flowIds: ["flow-a"],
+      });
+
+      await expect(
+        updateAgentLink(
+          {
+            projectId,
+            agentId: agentIdA,
+            actorUserId: "admin-1",
+            patch: {
+              schedulesRevision: savedAgent!.schedulesRevision,
+              schedules: [
+                {
+                  triggerType: "cron",
+                  cronExpr: "0 9 * * *",
+                  timezone: "UTC",
+                  eventFilters: null,
+                },
+              ],
+            },
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "CONFIG" });
     } finally {
       await database.stop();
       await rm(pkgRoot, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  it("evaluates company event_match.filters against coordinatorFlowBinding / causes and enforces company SQL guards", async () => {
+    const database = await startMainPostgresTestDb({
+      databaseName: "event_match_company_0484",
+    });
+    const tmpRoot = await mkdtemp(
+      path.join(os.tmpdir(), "event-match-company-0484-"),
+    );
+    const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(tmpRoot);
+
+    try {
+      const { db, pool } = database;
+      const administratorId = randomUUID();
+      const requesterId = randomUUID();
+
+      await pool.query(
+        `INSERT INTO users (id, email, role, account_status)
+         VALUES ($1, $2, 'admin', 'active'), ($3, $4, 'member', 'active')`,
+        [
+          administratorId,
+          `${administratorId}@example.test`,
+          requesterId,
+          `${requesterId}@example.test`,
+        ],
+      );
+
+      const authority = await createCompanyGrants(db, administratorId, {
+        principalKind: "user",
+        principalId: requesterId,
+        actions: [
+          "specialists:read",
+          "specialists:manage",
+          "assignments:read",
+          "assignments:submit",
+          "assignments:update",
+        ],
+        idempotencyKey: randomUUID(),
+      });
+      const companyId = authority.page.companyId;
+
+      const runnerId = randomUUID();
+
+      await db.insert(schema.platformAcpRunners).values({
+        id: runnerId,
+        adapter: "claude",
+        capabilityAgent: "claude",
+        model: "company-event-filters-fixture",
+        provider: { kind: "anthropic" },
+        readinessStatus: "Ready",
+      });
+
+      const sourceDir = path.join(tmpRoot, "source");
+
+      await cp(path.resolve("test-fixtures/rah-native"), sourceDir, {
+        recursive: true,
+        filter: (entryPath) => !entryPath.split(path.sep).includes(".git"),
+      });
+
+      const rolePath = path.join(
+        sourceDir,
+        "maister-agents/evidence-researcher.md",
+      );
+
+      await writeFile(
+        rolePath,
+        (await readFile(rolePath, "utf8"))
+          .replace(
+            "workspace: none",
+            "specialist:\n  responsibilities: [Coordinate authorized evidence review]\n  targetClasses: [stand]\nflow: rah-control\nworkspace: none",
+          )
+          .replace("  - flow", "  - flow\n  - domain_event"),
+      );
+      const watcherRolePath = path.join(
+        sourceDir,
+        "maister-agents/contradiction-researcher.md",
+      );
+
+      await writeFile(
+        watcherRolePath,
+        (await readFile(watcherRolePath, "utf8"))
+          .replace(
+            "workspace: none",
+            "kind: operational\ncompletion:\n  contract: operational_v1\nspecialist:\n  responsibilities: [Watch escalated company runs]\n  targetClasses: [stand]\nworkspace: none",
+          )
+          .replace("  - flow", "  - flow\n  - domain_event"),
+      );
+      const flowYamlPath = path.join(sourceDir, "flows/rah-control/flow.yaml");
+
+      await writeFile(
+        flowYamlPath,
+        [
+          "schemaVersion: 1",
+          "name: rah-control",
+          "compat:",
+          "  engine_min: 3.12.0",
+          "execution:",
+          "  workspace: none",
+          "  completion: result",
+          "result:",
+          "  export:",
+          "    schema: ./schemas/evidence-findings.v1.json",
+          "    native_contract: evidence_findings_v1",
+          "    from:",
+          "      - diagnose",
+          "    required: true",
+          "nodes:",
+          "  - id: diagnose",
+          "    type: ai_coding",
+          "    action:",
+          '      prompt: "Investigate {{ assignment.objective }} using {{ assignment.input }}."',
+          "    output:",
+          "      result:",
+          "        schema: ./schemas/evidence-findings.v1.json",
+          "        required: true",
+          "    transitions:",
+          "      success: done",
+          "",
+        ].join("\n"),
+      );
+
+      await initRepo(sourceDir);
+      await git(
+        sourceDir,
+        "tag",
+        "-a",
+        "rah/company-event-filters-v1",
+        "-m",
+        "Company event filter integration test",
+      );
+
+      const installed = await installPackageRevision({
+        source: sourceDir,
+        version: "rah/company-event-filters-v1",
+        db,
+      });
+
+      await pool.query(
+        `UPDATE package_installs SET trust_status = 'trusted' WHERE id = $1`,
+        [installed.id],
+      );
+      await pool.query(
+        `UPDATE flows SET trust_status = 'trusted' WHERE package_install_id = $1`,
+        [installed.id],
+      );
+
+      const pin = (
+        await pool.query<{
+          name: string;
+          installed_path: string;
+          resolved_revision: string;
+        }>(
+          `SELECT name, installed_path, resolved_revision FROM package_installs WHERE id = $1`,
+          [installed.id],
+        )
+      ).rows[0]!;
+      const agentId = "rah:evidence-researcher";
+      const watcherAgentId = "rah:contradiction-researcher";
+      const role = parseAgentDefinition(
+        agentId,
+        await readFile(
+          path.join(pin.installed_path, "maister-agents/evidence-researcher.md"),
+          "utf8",
+        ),
+      );
+      const watcherRole = parseAgentDefinition(
+        watcherAgentId,
+        await readFile(
+          path.join(
+            pin.installed_path,
+            "maister-agents/contradiction-researcher.md",
+          ),
+          "utf8",
+        ),
+      );
+      const flow = (
+        await pool.query<{
+          id: string;
+          manifest_digest: string;
+          installed_path: string;
+          manifest: unknown;
+        }>(
+          `SELECT id, manifest_digest, installed_path, manifest FROM flow_revisions WHERE flow_ref_id = 'rah-control' AND resolved_revision = $1`,
+          [pin.resolved_revision],
+        )
+      ).rows[0]!;
+
+      await pool.query(
+        `UPDATE flow_revisions SET exec_trust = 'trusted' WHERE id = $1`,
+        [flow.id],
+      );
+
+      const specialist = await createCompanySpecialistBinding(
+        db,
+        requesterId,
+        role.id,
+        {
+          owner: { kind: "company", companyId },
+          packageInstallId: installed.id,
+          packageRevision: pin.resolved_revision,
+          definitionSha256: agentDefinitionSha256(role),
+          coordinatorFlowRevisionId: flow.id,
+          runnerId,
+          enabled: true,
+          configuration: {},
+          grantActions: ["assignments:read"],
+          idempotencyKey: randomUUID(),
+        },
+      );
+      const coordinator = await createCompanyFlowBinding(db, requesterId, {
+        owner: specialist.specialist.owner,
+        specialistBindingId: specialist.specialist.bindingId,
+        specialistRevision: specialist.specialist.configRevision,
+        flowRevisionId: flow.id,
+        manifestSha256: flow.manifest_digest,
+        execution: { workspace: "none", completion: "result" },
+        enabled: true,
+        roleMappings: {},
+        idempotencyKey: randomUUID(),
+      });
+
+      const watcherSpecialist = await createCompanySpecialistBinding(
+        db,
+        requesterId,
+        watcherRole.id,
+        {
+          owner: { kind: "company", companyId },
+          packageInstallId: installed.id,
+          packageRevision: pin.resolved_revision,
+          definitionSha256: agentDefinitionSha256(watcherRole),
+          runnerId,
+          enabled: true,
+          configuration: {},
+          grantActions: ["assignments:read"],
+          idempotencyKey: randomUUID(),
+        },
+      );
+
+      await createCompanyGrants(db, administratorId, {
+        principalKind: "agent",
+        principalId: agentId,
+        actions: ["assignments:read"],
+        idempotencyKey: randomUUID(),
+      });
+      await createCompanyGrants(db, administratorId, {
+        principalKind: "agent",
+        principalId: watcherAgentId,
+        actions: ["assignments:read"],
+        idempotencyKey: randomUUID(),
+      });
+
+      const specialistBindingId = specialist.specialist.bindingId;
+      const watcherBindingId = watcherSpecialist.specialist.bindingId;
+      const coordinatorBindingId = coordinator.binding.id;
+
+      // Reserve a real company coordinator run (runs.flow_id IS NULL; coordinatorFlowBinding lives in company_execution_snapshot!)
+      const exportContract = await resolveFlowExportContract({
+        flowRefId: "rah-control",
+        manifest: flow.manifest as Parameters<
+          typeof resolveFlowExportContract
+        >[0]["manifest"],
+        revision: {
+          id: flow.id,
+          installedPath: flow.installed_path,
+          resolvedRevision: pin.resolved_revision,
+        },
+      });
+
+      if (!exportContract) {
+        throw new Error("Missing flow export contract in test fixture");
+      }
+
+      const assignment = await createSpecialistAssignment(db, requesterId, {
+        owner: specialist.specialist.owner,
+        specialistBindingId,
+        responsibleAgentId: role.id,
+        objectiveInput: {
+          objective: "Diagnose configured stand",
+          expectedOutcome: "Evidence-linked diagnosis",
+          input: "Inspect only",
+          targetIds: ["stand:configured"],
+          inputRefs: [],
+          constraints: [],
+          expectedResult: {
+            schemaRef: exportContract.schemaRef,
+            schemaVersion: exportContract.schemaVersion,
+            sha256: exportContract.sha256,
+            required: true,
+          },
+          verification: [{ kind: "result", referenceId: null, required: true }],
+        },
+        standingDefinition: {
+          schemaVersion: 1,
+          agentId: role.id,
+          packageInstallId: installed.id,
+          packageName: pin.name,
+          packageRevision: pin.resolved_revision,
+          definitionSha256: agentDefinitionSha256(role),
+          definition: role,
+          configuration: {},
+        },
+        sourceRestrictions: [],
+        scheduledRequest: null,
+        executionPolicy: specialist.specialist.executionPolicy,
+        origin: { kind: "manual", interactionId: randomUUID() },
+        destination: { kind: "inbox", userId: requesterId },
+      });
+      const { hosts } = await fakeExecutionHosts(db);
+      const producingReservation = await reserveCompanyFlowRun(
+        db,
+        requesterId,
+        {
+          companyId,
+          assignmentId: assignment.id,
+          assignmentRevision: assignment.revision,
+          inputRevision: assignment.inputRevision,
+          bindingId: specialistBindingId,
+          bindingRevision: specialist.specialist.configRevision,
+          coordinatorBindingId,
+          coordinatorBindingRevision: coordinator.binding.revision,
+          triggerSource: "manual",
+        },
+        hosts,
+      );
+      const producingRunId = producingReservation.runId;
+
+      await pool.query(
+        `UPDATE runs
+           SET knowledge_access = jsonb_set(knowledge_access, '{state}', '"complete"'::jsonb)
+         WHERE id = $1`,
+        [producingRunId],
+      );
+
+      // Create company event schedules via createCompanyEventSchedule with eventFilters
+      // (distinct watcher specialist so dispatch is not suppressed as self-authored)
+      const nonMatchingSchedule = await createCompanyEventSchedule(
+        db,
+        requesterId,
+        {
+          owner: { kind: "company", companyId },
+          specialistBindingId: watcherBindingId,
+          eventKinds: ["run.escalated"],
+          eventFilters: { flowIds: ["other-coordinator"] },
+          enabled: true,
+          idempotencyKey: randomUUID(),
+        },
+      );
+      const matchingSchedule = await createCompanyEventSchedule(
+        db,
+        requesterId,
+        {
+          owner: { kind: "company", companyId },
+          specialistBindingId: watcherBindingId,
+          eventKinds: ["run.escalated"],
+          eventFilters: {
+            flowIds: [coordinatorBindingId],
+            causes: ["budget_exceeded"],
+          },
+          enabled: true,
+          idempotencyKey: randomUUID(),
+        },
+      );
+      const nonMatchingCompanySchedId = nonMatchingSchedule.scheduleId;
+      const matchingCompanySchedId = matchingSchedule.scheduleId;
+
+      const [companyEvent] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "run.escalated",
+          projectId: null,
+          companyId,
+          runId: producingRunId,
+          actorType: "system",
+          actorId: null,
+          occurredAt: new Date(Date.now() + 5000),
+          payload: { runId: producingRunId, reason: "budget_exceeded" },
+        })
+        .returning();
+
+      await dispatchCompanyAgentEvents(db, [companyEvent], hosts);
+
+      // Non-matching company schedule skipped BEFORE claim -> 0 trigger attempts!
+      const nonMatchAttempts = await pool.query(
+        `SELECT id FROM agent_trigger_attempts WHERE schedule_id = $1`,
+        [nonMatchingCompanySchedId],
+      );
+
+      expect(nonMatchAttempts.rows).toHaveLength(0);
+
+      // Matching company schedule claimed a v2 attempt with exact eventFilters!
+      const matchAttempts = await pool.query<{
+        id: string;
+        binding_snapshot: Record<string, unknown>;
+        reserved_run_id: string;
+      }>(
+        `SELECT id, binding_snapshot, reserved_run_id FROM agent_trigger_attempts WHERE schedule_id = $1`,
+        [matchingCompanySchedId],
+      );
+
+      expect(matchAttempts.rows).toHaveLength(1);
+      expect(matchAttempts.rows[0]!.binding_snapshot.eventFilters).toEqual({
+        causes: ["budget_exceeded"],
+        flowIds: [coordinatorBindingId],
+      });
+
+      // check_company_trigger_attempt_scope() rejects mismatched eventFilters on company v2 attempt
+      await pool.query(
+        `UPDATE agent_schedules SET last_attempt_fence = 99 WHERE id = $1`,
+        [matchingCompanySchedId],
+      );
+      await expect(
+        pool.query(
+          `INSERT INTO agent_trigger_attempts
+             (id, schedule_id, source_agent_id, project_id, company_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id)
+           VALUES ($1, $2, $3, NULL, $4, 'domain_event', $5, $6, 99, 'claim', $7::jsonb, $8, $8)`,
+          [
+            randomUUID(),
+            matchingCompanySchedId,
+            watcherAgentId,
+            companyId,
+            companyEvent.id,
+            `event:${companyEvent.id}:mismatch`,
+            JSON.stringify({
+              ...matchAttempts.rows[0]!.binding_snapshot,
+              eventFilters: { causes: ["hook_trip"] },
+            }),
+            randomUUID(),
+          ],
+        ),
+      ).rejects.toThrow(/Company invocation must preserve/);
+
+      // company_event_retry_source() enforces eventFilters equality in SQL
+      // (dispatchCompanyAgentEvents already reserved the real company run via reserveCompanyEventAssignment!)
+      const retryRunId = matchAttempts.rows[0]!.reserved_run_id;
+
+      const companyRetryMatch = await db.execute(
+        sql`SELECT * FROM public.company_event_retry_source(${retryRunId}, ${requesterId})`,
+      );
+
+      expect(companyRetryMatch.rows).toHaveLength(1);
+
+      // Confirm company_event_retry_source() SQL explicitly checks eventFilters equality,
+      // and mutating event_match.filters (+ revision) causes retry source SQL to reject!
+      const fnDefRes = await pool.query<{ def: string }>(
+        `SELECT pg_get_functiondef('public.company_event_retry_source(text,text)'::regprocedure) AS def`,
+      );
+
+      expect(fnDefRes.rows[0]?.def).toContain("eventFilters");
+      expect(fnDefRes.rows[0]?.def).toContain("filters");
+
+      await pool.query(
+        `UPDATE agent_schedules
+           SET event_match = $2::jsonb,
+               company_config_revision = company_config_revision + 1
+         WHERE id = $1`,
+        [
+          matchingCompanySchedId,
+          JSON.stringify({
+            kinds: ["run.escalated"],
+            filters: { flowIds: [coordinatorBindingId], causes: ["hook_trip"] },
+          }),
+        ],
+      );
+      const companyRetryMismatch = await db.execute(
+        sql`SELECT * FROM public.company_event_retry_source(${retryRunId}, ${requesterId})`,
+      );
+
+      expect(companyRetryMismatch.rows).toHaveLength(0);
+    } finally {
+      homedirSpy.mockRestore();
+      await database.stop();
+      await rm(tmpRoot, { recursive: true, force: true });
     }
   }, 180_000);
 });

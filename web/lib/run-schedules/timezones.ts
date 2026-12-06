@@ -125,12 +125,26 @@ function buildOption(
   };
 }
 
+const TIMEZONE_CATALOG_CACHE = new Map<string, readonly TimezoneOption[]>();
+const MAX_TIMEZONE_CACHE_ENTRIES = 16;
+
 export function listTimezoneOptions(options?: {
   browserTimezone?: string;
   at?: Date;
 }): TimezoneOption[] {
+  const hasExplicitAt = options?.at !== undefined;
   const at = options?.at ?? new Date();
   const browserTz = options?.browserTimezone ?? getBrowserTimezone();
+  const cacheKey = hasExplicitAt
+    ? null
+    : `${browserTz}|${Math.floor(at.getTime() / 3_600_000)}`;
+
+  if (cacheKey !== null) {
+    const cached = TIMEZONE_CATALOG_CACHE.get(cacheKey);
+
+    if (cached) return [...cached];
+  }
+
   const seen = new Set<string>();
   const result: TimezoneOption[] = [];
 
@@ -147,7 +161,16 @@ export function listTimezoneOptions(options?: {
     pushUnique(zone, false);
   }
 
-  return result;
+  if (cacheKey !== null) {
+    if (TIMEZONE_CATALOG_CACHE.size >= MAX_TIMEZONE_CACHE_ENTRIES) {
+      const oldestKey = TIMEZONE_CATALOG_CACHE.keys().next().value;
+
+      if (oldestKey !== undefined) TIMEZONE_CATALOG_CACHE.delete(oldestKey);
+    }
+    TIMEZONE_CATALOG_CACHE.set(cacheKey, result);
+  }
+
+  return [...result];
 }
 
 export function filterTimezoneOptions(

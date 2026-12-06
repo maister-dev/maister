@@ -148,7 +148,8 @@ export async function updateSchedule(
           eq(runSchedules.id, scheduleId),
           eq(runSchedules.projectId, projectId),
         ),
-      );
+      )
+      .for("update");
     const current = rows[0];
 
     if (!current) return null;

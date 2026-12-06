@@ -4,10 +4,11 @@ import type { ReactElement } from "react";
 
 import { ComboBox, Input, Label, ListBox } from "@heroui/react";
 import clsx from "clsx";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
+import { useIsClient } from "@/lib/use-is-client";
 import {
   filterTimezoneOptions,
   getBrowserTimezone,
@@ -47,9 +48,11 @@ export function TimezoneCombobox({
   testId,
 }: TimezoneComboboxProps): ReactElement {
   const t = useTranslations("scheduleBuilder");
+  const isClient = useIsClient();
+  const errorId = useId();
   const resolvedBrowserTz = useMemo(
-    () => browserTimezone ?? getBrowserTimezone(),
-    [browserTimezone],
+    () => browserTimezone ?? (isClient ? getBrowserTimezone() : "UTC"),
+    [browserTimezone, isClient],
   );
   const allOptions = useMemo(
     () => listTimezoneOptions({ browserTimezone: resolvedBrowserTz }),
@@ -113,6 +116,7 @@ export function TimezoneCombobox({
         </Label>
         <ComboBox.InputGroup className="relative flex items-center">
           <Input
+            aria-describedby={invalid ? errorId : undefined}
             autoComplete="off"
             className={clsx(fieldClass, "w-full pr-8")}
             id={id}
@@ -132,7 +136,7 @@ export function TimezoneCombobox({
           >
             {(item: TimezoneOption) => (
               <ListBox.Item
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 font-mono text-[11.5px] text-ink outline-none data-[focused]:bg-ivory data-[hovered]:bg-ivory data-[selected]:bg-amber-soft data-[selected]:text-amber"
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 font-mono text-[11.5px] text-ink outline-none data-[focused=true]:bg-ivory data-[hovered=true]:bg-ivory data-[selected=true]:bg-amber-soft data-[selected=true]:text-amber"
                 id={item.id}
                 textValue={item.label}
               >
@@ -148,7 +152,11 @@ export function TimezoneCombobox({
         </ComboBox.Popover>
       </ComboBox>
       {errorMessage ? (
-        <p className="font-mono text-[10.5px] text-danger" role="alert">
+        <p
+          className="font-mono text-[10.5px] text-danger"
+          id={errorId}
+          role="alert"
+        >
           {errorMessage}
         </p>
       ) : null}

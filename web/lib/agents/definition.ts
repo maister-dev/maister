@@ -32,6 +32,7 @@ import {
 import {
   agentEventMatchFiltersSchema,
   normalizeAgentEventFilters,
+  type AgentEventMatchFilters,
 } from "@/lib/agents/event-match";
 import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import {
@@ -206,9 +207,7 @@ const recommendedSchema = z
         "recommended events must not repeat",
       )
       .optional(),
-    eventFilters: agentEventMatchFiltersSchema
-      .transform((filters) => normalizeAgentEventFilters(filters))
-      .optional(),
+    eventFilters: agentEventMatchFiltersSchema.optional(),
     // ADR-151: prefills a `trigger_type='mention'` binding row in the attach
     // modal. Adding any sub-field here also obliges `editRecommended` in
     // components/flows/artifact-editors/frontmatter-artifact-editor.tsx — it
@@ -229,6 +228,22 @@ const recommendedSchema = z
         message: "recommended.eventFilters requires non-empty recommended.events",
       });
     }
+  })
+  .transform((value) => {
+    const normalized = normalizeAgentEventFilters(value.eventFilters);
+
+    if (normalized === undefined) {
+      const { eventFilters: _empty, ...rest } = value;
+
+      return rest as Omit<typeof value, "eventFilters"> & {
+        eventFilters?: AgentEventMatchFilters;
+      };
+    }
+
+    return {
+      ...value,
+      eventFilters: normalized as AgentEventMatchFilters,
+    };
   });
 
 // ADR-111: re-export the canonical type (declared in schema.ts, the base

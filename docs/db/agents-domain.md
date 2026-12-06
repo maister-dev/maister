@@ -135,7 +135,7 @@ erDiagram
         text timezone "cron rows: NOT NULL, IANA"
         timestamptz next_fire_at "cron rows: NOT NULL — atomic-claim key"
         timestamptz last_fired_at "NULL"
-        jsonb event_match "event rows: NOT NULL — kinds subset of ADR-086 taxonomy"
+        jsonb event_match "event rows: NOT NULL object — kinds subset of ADR-086 taxonomy + optional non-empty filters object (ADR-239, migration 0484)"
         boolean enabled "NOT NULL DEFAULT true"
         timestamptz last_attempt_at "ADR-139 telemetry"
         integer last_attempt_fence "ADR-139 fenced telemetry write"
@@ -187,7 +187,7 @@ not trust a request body for an agent identifier.
 | Table | Constraint | Columns | Purpose |
 | ----- | ---------- | ------- | ------- |
 | `agent_project_links` | `UNIQUE` | `(agent_id, project_id)` | One attachment per pair. |
-| `agent_schedules` | `CHECK` | cron rows: `cron_expr/timezone/next_fire_at NOT NULL`; event rows: `event_match NOT NULL` | Row shape per `trigger_type`. Both CHECKs are `<>`-guarded, so **(ADR-151 — Implemented)** `trigger_type='mention'` rows (all-null cron/event columns) pass unchanged and need NO migration; `trigger_type` itself carries no value CHECK. At most one ENABLED mention row per `(agent_id, project_id)` is enforced in `updateAgentLink`, not by a constraint. |
+| `agent_schedules` | `CHECK` | cron rows: `cron_expr/timezone/next_fire_at NOT NULL`; event rows: `event_match` object with optional non-empty object `filters` (ADR-239, migration `0484`) | Row shape per `trigger_type`. Both CHECKs are `<>`-guarded, so **(ADR-151 — Implemented)** `trigger_type='mention'` rows (all-null cron/event columns) pass unchanged and need NO migration; `trigger_type` itself carries no value CHECK. Migration `0484` also updates `agent_trigger_attempt_shape_check` and project/company trigger guard functions (`guard_project_reviewed_trigger_insert`, `project_event_retry_source_matches`, `check_company_trigger_attempt_scope`, `company_event_retry_source`) for `eventFilters` parity while keeping `kinds` array validation in runtime dispatchers for `IT-CBS-04` corruption qualification. At most one ENABLED mention row per `(agent_id, project_id)` is enforced in `updateAgentLink`, not by a constraint. |
 | `runs` | partial `UNIQUE` | `(agent_id, trigger_event_id) WHERE trigger_event_id IS NOT NULL AND company_id IS NULL` | Existing project outbox→spawn claim. Company event claims use company/professional/subscription/event under [native source guards](specialist-assignments-domain.md#canonical-intake-receipts). |
 | `project_tokens` | `CHECK` | `(token_kind='agent') = (agent_id IS NOT NULL)` | Agent tokens always carry the agent identity. |
 

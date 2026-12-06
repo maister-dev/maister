@@ -228,17 +228,12 @@ export type AutomationKind =
   | "agent_cron"
   | "agent_event";
 
-export type AutomationRow = {
+type AutomationRowBase = {
   id: string;
-  type: AutomationKind;
   name: string;
   target: string;
   trigger: string;
   timezone: string | null;
-  overlapPolicy?: RunScheduleOverlapPolicy;
-  queueOnePending?: boolean;
-  queuedFireAt?: string | null;
-  eventFilters?: AgentEventMatchFilters | null;
   nextActionAt: string | null;
   state: string;
   latestOutcome: string | null;
@@ -254,6 +249,34 @@ export type AutomationRow = {
   detailHref: string;
   updatedAt: string;
 };
+
+export type OneTimeTaskLaunchAutomationRow = AutomationRowBase & {
+  type: "one_time_task_launch";
+  timezone: string;
+};
+
+export type RecurringTaskScheduleAutomationRow = AutomationRowBase & {
+  type: "recurring_task_schedule";
+  timezone: string;
+  overlapPolicy: RunScheduleOverlapPolicy;
+  queueOnePending: boolean;
+  queuedFireAt: string | null;
+};
+
+export type AgentCronAutomationRow = AutomationRowBase & {
+  type: "agent_cron";
+};
+
+export type AgentEventAutomationRow = AutomationRowBase & {
+  type: "agent_event";
+  eventFilters: AgentEventMatchFilters | null;
+};
+
+export type AutomationRow =
+  | OneTimeTaskLaunchAutomationRow
+  | RecurringTaskScheduleAutomationRow
+  | AgentCronAutomationRow
+  | AgentEventAutomationRow;
 
 type AutomationPageRow = AutomationRow & { boundaryAt: string };
 
@@ -654,42 +677,49 @@ async function listProjectAutomationRows(input: {
       detailHref: `/api/projects/${projectIdentifier}/automations/recurring_task_schedule/${row.id}`,
       updatedAt: iso(row.updatedAt)!,
     })),
-    ...bindings.map((row) => ({
-      id: row.id,
-      boundaryAt: row.boundaryAt,
-      type:
-        row.triggerType === "cron"
-          ? ("agent_cron" as const)
-          : ("agent_event" as const),
-      name: row.agentName,
-      target: row.agentName,
-      trigger:
-        row.triggerType === "cron"
-          ? (row.cronExpr ?? "")
-          : (row.eventMatch?.kinds.join(", ") ?? ""),
-      ...(row.triggerType === "event"
-        ? { eventFilters: row.eventMatch?.filters ?? null }
-        : {}),
-      timezone: row.timezone,
-      nextActionAt:
-        row.triggerType === "cron" && row.enabled ? iso(row.nextFireAt) : null,
-      state: row.enabled ? "Enabled" : "Disabled",
-      latestOutcome: row.lastOutcome,
-      errorCode: row.lastErrorCode,
-      errorMessage: row.lastErrorMessage,
-      lateByMs: null,
-      resultingRun:
-        row.lastRunId && row.runStatus
-          ? {
-              id: row.lastRunId,
-              status: row.runStatus,
-              agentKind: row.agentKind,
-              operationalOutcome: null,
-            }
-          : null,
-      detailHref: `/api/projects/${projectIdentifier}/automations/${row.triggerType === "cron" ? "agent_cron" : "agent_event"}/${row.id}`,
-      updatedAt: iso(row.updatedAt)!,
-    })),
+    ...bindings.map((row): AutomationPageRow => {
+      const common = {
+        id: row.id,
+        boundaryAt: row.boundaryAt,
+        name: row.agentName,
+        target: row.agentName,
+        timezone: row.timezone,
+        nextActionAt:
+          row.triggerType === "cron" && row.enabled ? iso(row.nextFireAt) : null,
+        state: row.enabled ? "Enabled" : "Disabled",
+        latestOutcome: row.lastOutcome,
+        errorCode: row.lastErrorCode,
+        errorMessage: row.lastErrorMessage,
+        lateByMs: null,
+        resultingRun:
+          row.lastRunId && row.runStatus
+            ? {
+                id: row.lastRunId,
+                status: row.runStatus,
+                agentKind: row.agentKind,
+                operationalOutcome: null,
+              }
+            : null,
+        updatedAt: iso(row.updatedAt)!,
+      };
+
+      if (row.triggerType === "cron") {
+        return {
+          ...common,
+          type: "agent_cron",
+          trigger: row.cronExpr ?? "",
+          detailHref: `/api/projects/${projectIdentifier}/automations/agent_cron/${row.id}`,
+        };
+      }
+
+      return {
+        ...common,
+        type: "agent_event",
+        trigger: row.eventMatch?.kinds.join(", ") ?? "",
+        eventFilters: row.eventMatch?.filters ?? null,
+        detailHref: `/api/projects/${projectIdentifier}/automations/agent_event/${row.id}`,
+      };
+    }),
   ];
 
   return rows.sort(compareAutomationRows);

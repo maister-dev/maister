@@ -165,5 +165,75 @@ describe("CronScheduleBuilder", () => {
       clearBtn!.click();
     });
     expect(onClear).toHaveBeenCalled();
+
+    // readOnly=true hides clear/restore mutation controls and keeps presets inert
+    act(() => {
+      root.render(
+        createElement(CronScheduleBuilder, {
+          variant: "compact",
+          cronExpr: "0 10 * * *",
+          timezone: "UTC",
+          recommendedCron: { expr: "0 9 * * 1-5", timezone: "UTC" },
+          onCronChange,
+          allowClear: true,
+          onClear,
+          readOnly: true,
+        }),
+      );
+    });
+    expect(host.querySelector('[data-testid="cron-clear"]')).toBeNull();
+    expect(
+      host.querySelector('[data-testid="cron-restore-recommended"]'),
+    ).toBeNull();
+  });
+
+  it("allows clearing and retyping controlled numeric inputs and shows server-validated notice for croner L/#/? tokens", () => {
+    const onCronChange = vi.fn();
+    const host = mount(
+      createElement(CronScheduleBuilder, {
+        variant: "full",
+        cronExpr: "*/5 * * * *",
+        timezone: "UTC",
+        onCronChange,
+      }),
+    );
+
+    const everyInput = host.querySelector<HTMLInputElement>(
+      '[data-testid="cron-interval-every"] input',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    // Backspace to empty string is allowed without trapping the user
+    act(() => {
+      setter.call(everyInput, "");
+      everyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(everyInput.value).toBe("");
+
+    // Retyping a valid value commits cleanly
+    act(() => {
+      setter.call(everyInput, "10");
+      everyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(onCronChange).toHaveBeenCalledWith("*/10 * * * *");
+
+    // Server-validated L token renders notice instead of error alert
+    act(() => {
+      root.render(
+        createElement(CronScheduleBuilder, {
+          variant: "full",
+          cronExpr: "0 9 L * *",
+          timezone: "UTC",
+          onCronChange,
+        }),
+      );
+    });
+    expect(
+      host.querySelector('[data-testid="cron-server-validated-notice"]'),
+    ).not.toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 });

@@ -74,15 +74,18 @@ async function scheduleFromLaunchDialog(input: {
   // DST disambiguation stays hidden for unambiguous wall-clock times
   await expect(dialog.getByTestId("one-time-dst-selector")).toHaveCount(0);
 
+  const futureYear = new Date().getUTCFullYear() + 2;
+  const futureDate = `${futureYear}-01-02`;
+
   await dialog
     .locator('[data-testid="one-time-date-input"] input')
-    .fill("2030-01-02");
+    .fill(futureDate);
   await dialog
     .locator('[data-testid="one-time-time-input"] input')
     .fill("03:04");
   await selectTimezone(input.page, dialog, "UTC");
   await expect(dialog.getByTestId("one-time-utc-preview")).toContainText(
-    "2030-01-02T03:04:00.000Z",
+    `${futureDate}T03:04:00.000Z`,
   );
 
   const confirmBtn = dialog.getByTestId("launch-confirm-schedule");
@@ -189,7 +192,8 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   await page.goForward();
   await expect(oneTime).toHaveAttribute("aria-current", "page");
   const scheduleName = `Schedule ${task.taskKey}-${task.number}`;
-  const overdueRow = page
+  const panel = page.getByRole("region", { name: "Automations", exact: true });
+  const overdueRow = panel
     .getByRole("listitem")
     .filter({ hasText: scheduleName });
 
@@ -200,8 +204,6 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   ).toHaveAttribute("href", `/runs/${overdueRunId}`);
 
   // Create a one-time launch directly from the unified Automations modal (One-time tab -> defaults to One-time mode)
-  const panel = page.getByRole("region", { name: "Automations", exact: true });
-
   await panel.getByTestId("automations-create-cta").click();
   const modal = page.getByRole("dialog");
 
@@ -210,10 +212,12 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
     "aria-pressed",
     "true",
   );
+  const modalFutureDate = `${new Date().getUTCFullYear() + 2}-01-03`;
+
   await chooseSelectOption(modal, /\bTask$/, { value: taskId });
   await modal
     .locator('[data-testid="one-time-date-input"] input')
-    .fill("2030-01-03");
+    .fill(modalFutureDate);
   await modal
     .locator('[data-testid="one-time-time-input"] input')
     .fill("04:05");
@@ -238,7 +242,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
 
   created.scheduledLaunchIds.push(cancellableIntentId);
 
-  const cancellableRow = page
+  const cancellableRow = panel
     .getByRole("listitem")
     .filter({ hasText: scheduleName })
     .filter({ hasText: "Scheduled" });
@@ -259,7 +263,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
 
   await modal.getByTestId("automation-submit").click();
   expect((await editResponse).status()).toBe(200);
-  await expect(cancellableRow).toContainText("2030-01-03T05:15");
+  await expect(cancellableRow).toContainText(`${modalFutureDate}T05:15`);
 
   // Cancel via portaled ConfirmDialog
   const cancelResponse = page.waitForResponse(
@@ -274,7 +278,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   await page.getByTestId("automation-cancel-confirm-submit").click();
   expect((await cancelResponse).status()).toBe(200);
   await expect(
-    page
+    panel
       .getByRole("listitem")
       .filter({ hasText: scheduleName })
       .filter({ hasText: "Cancelled" }),

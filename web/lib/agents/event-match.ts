@@ -61,6 +61,7 @@ export type AgentEventFilterContext = Readonly<{
   flowId?: string | null;
   flowAliases?: readonly string[];
   cause?: string | null;
+  causeAliases?: readonly string[];
   taskStatus?: string | null;
   runKind?: string | null;
 }>;
@@ -68,7 +69,7 @@ export type AgentEventFilterContext = Readonly<{
 function dedupeSorted<T extends string>(values: readonly T[] | undefined): T[] | undefined {
   if (!values || values.length === 0) return undefined;
   const cleaned = [...new Set(values.map((v) => v.trim() as T).filter((v) => v.length > 0))].sort(
-    (a, b) => a.localeCompare(b),
+    (a, b) => (a < b ? -1 : a > b ? 1 : 0),
   );
 
   return cleaned.length > 0 ? cleaned : undefined;
@@ -180,7 +181,15 @@ export function evaluateAgentEventFilter(
   }
 
   if (normalized.causes) {
-    if (!context.cause || !normalized.causes.includes(context.cause)) {
+    const causeCandidates = [
+      ...(context.cause ? [context.cause] : []),
+      ...(context.causeAliases ?? []),
+    ];
+    const matchedCause = causeCandidates.some((c) =>
+      normalized.causes!.includes(c),
+    );
+
+    if (!matchedCause) {
       logFilterRejection(context.kind, "causes");
 
       return { matched: false, failedAxis: "causes" };
@@ -220,38 +229,48 @@ export function matchesAgentEventFilter(
 }
 
 /**
- * Extracts a normalized token-only cause/reason from a domain event payload.
- * Supports `TerminalCause` objects (`payload.cause.reason`), string causes
- * (`run.review` `payload.cause`), and `payload.reason` (`run.escalated`).
+ * Extracts all normalized token-only cause/reason candidates from a domain
+ * event payload. Checks `payload.reason` (e.g. `run.escalated`:
+ * `"budget_exceeded"`, `"node_interrupt"`, `"hook_trip"`), string
+ * `payload.cause` (e.g. `run.review` or `node_interrupt` sub-cause), and
+ * structured `TerminalCause` objects (`payload.cause.reason` / `.code`).
+ */
+export function extractEventCauseTokens(
+  payload: Record<string, unknown> | null | undefined,
+): string[] {
+  if (!payload || typeof payload !== "object") return [];
+
+  const tokens: string[] = [];
+  const push = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+
+    if (trimmed.length > 0 && !tokens.includes(trimmed)) {
+      tokens.push(trimmed);
+    }
+  };
+
+  push(payload.reason);
+
+  const rawCause = payload.cause;
+
+  if (typeof rawCause === "string") {
+    push(rawCause);
+  } else if (rawCause && typeof rawCause === "object") {
+    const causeObj = rawCause as Record<string, unknown>;
+
+    push(causeObj.reason);
+    push(causeObj.code);
+  }
+
+  return tokens;
+}
+
+/**
+ * Extracts the primary normalized cause/reason token from a domain event payload.
  */
 export function extractEventCauseToken(
   payload: Record<string, unknown> | null | undefined,
 ): string | null {
-  if (!payload || typeof payload !== "object") return null;
-
-  const rawCause = payload.cause;
-
-  if (typeof rawCause === "string" && rawCause.trim().length > 0) {
-    return rawCause.trim();
-  }
-  if (rawCause && typeof rawCause === "object") {
-    const reason = (rawCause as Record<string, unknown>).reason;
-
-    if (typeof reason === "string" && reason.trim().length > 0) {
-      return reason.trim();
-    }
-    const code = (rawCause as Record<string, unknown>).code;
-
-    if (typeof code === "string" && code.trim().length > 0) {
-      return code.trim();
-    }
-  }
-
-  const rawReason = payload.reason;
-
-  if (typeof rawReason === "string" && rawReason.trim().length > 0) {
-    return rawReason.trim();
-  }
-
-  return null;
+  return extractEventCauseTokens(payload)[0] ?? null;
 }

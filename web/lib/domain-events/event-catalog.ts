@@ -101,7 +101,7 @@ export const AGENT_EVENT_CATALOG: readonly AgentEventCatalogEntry[] = [
   {
     kind: "gate.failed",
     category: "run_outcomes",
-    filterAxes: ["flowIds", "causes", "runKinds", "taskStatuses"],
+    filterAxes: ["flowIds", "runKinds", "taskStatuses"],
   },
 
   // Review & rework
@@ -147,7 +147,7 @@ export const AGENT_EVENT_CATALOG: readonly AgentEventCatalogEntry[] = [
     kind: "run.escalated",
     category: "attention_ops",
     filterAxes: ["flowIds", "causes", "runKinds", "taskStatuses"],
-    suggestedCauses: ["budget_breach", "node_interrupt"],
+    suggestedCauses: ["budget_exceeded", "node_interrupt", "hook_trip"],
   },
   {
     kind: "run.operational_attention_acknowledged",

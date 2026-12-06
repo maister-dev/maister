@@ -390,14 +390,26 @@ the single Settings editor.
 **Structured event filters, fan-out ownership, and review digest (ADR-239).**
 When an event binding carries `event_match.filters`, both project (`triggers.ts`)
 and company (`company-event-dispatch.ts`) dispatchers evaluate
-`matchesAgentEventFilter` using **AND across axes, OR within each axis, and
-fail-closed** when the event context lacks a filtered attribute. Non-matching
-bindings skip **before** claiming telemetry or taking deterministic fan-out
-ownership so matching sibling bindings still fire. `projectSourceContentDigest`,
-`captureTriggerBindingSnapshot`, `guard_project_reviewed_trigger_insert()`, and
-`project_event_retry_source_matches()` include `eventFilters` only when present,
-preserving byte-identical SHA-256 digests and DB guard compatibility for all
-existing filterless `{ kinds }` rows.
+`evaluateAgentEventFilter` using **AND across axes, OR within each axis, and
+fail-closed** when the event context lacks a filtered attribute. Project
+dispatch lazily resolves `tasks.status` via `event.taskId ?? producing.taskId`
+(covering `gate.failed` and `run.operational_cleanup_changed` where `event.taskId`
+is `NULL`), company dispatch resolves coordinator flow identity from
+`runs.companyExecutionSnapshot` / `runs.flowRevisionId` (with `flows` fallback),
+and cause matching inspects candidate tokens from both `payload.reason` and
+`payload.cause` (covering `run.escalated` `budget_exceeded`, `node_interrupt`,
+and `hook_trip`). Non-matching bindings skip **before** claiming telemetry or
+taking deterministic fan-out ownership so matching sibling bindings still fire.
+`PATCH /api/projects/{slug}/agents/{agentId}` refuses any `eventFilters` property
+(including explicit `null`) on `cron`/`mention` bindings with `422 CONFIG`, and
+preserves the existing single-enabled-owner-per-`eventKind` rule per `(agent, project)`.
+`projectSourceContentDigest`, `captureTriggerBindingSnapshot`,
+`guard_project_reviewed_trigger_insert()`, `project_event_retry_source_matches()`,
+`check_company_trigger_attempt_scope()`, and `company_event_retry_source()`
+include canonical codepoint-sorted `eventFilters` only when present, preserving
+byte-identical SHA-256 digests and DB guard compatibility for all existing
+filterless `{ kinds }` rows. Malformed stored `event_match.filters` refuse with
+`CONFIG` without throwing.
 
 ### (e) Triage Q&A loop (Implemented)
 
@@ -928,7 +940,7 @@ single-active-run guards.
   ADR-041/043 (materialize-only); policy axes ADR-095/101/102.
 - **DB:** [`db/agents-domain.md`](../db/agents-domain.md),
   [`db/runs-domain.md`](../db/runs-domain.md),
-  [`database-schema.md`](../database-schema.md) (migrations `0049`/`0050`/`0068`).
+  [`database-schema.md`](../database-schema.md) (migrations `0049`/`0050`/`0068`/`0484`).
 - **Execution policy:** [`execution-policy.md`](execution-policy.md) (preset + axis
   model, budget terminal path, `*FromSnapshot` resolvers).
 - **Triggers:** [`scheduler.md`](scheduler.md) (`agent_tick.dispatcher`),
@@ -964,7 +976,9 @@ single-active-run guards.
   autoApply/onBudgetBreach, branch base).
 - **Source (Implemented):** `web/lib/agents/*` (`definition.ts`, `registry.ts`,
   `effective.ts`, `launch.ts`, `flow-binding.ts`, `project-links.ts`,
-  `triggers.ts`, `dirty-watchdog.ts`, `tokens.ts`),
+  `triggers.ts`, `company-event-dispatch.ts`, `company-event-schedules.ts`,
+  `event-match.ts`, `dirty-watchdog.ts`, `tokens.ts`),
+  `web/lib/domain-events/event-catalog.ts`,
   `web/lib/packages/attach.ts` (registration wiring, Implemented — ADR-106),
   `web/lib/runs/keepalive-sweeper.ts` (budget terminal),
   `web/lib/scheduler/handlers/agent-tick.ts`, `web/lib/domain-events/consumers.ts`.

@@ -66,7 +66,7 @@ export async function ProjectAgentsPanel({
 }): Promise<ReactElement> {
   const view = await getProjectAgentsView(projectId);
   const projectFlows = await getDb()
-    .select({ id: flows.id, label: flows.flowRefId })
+    .select({ id: flows.flowRefId, label: flows.flowRefId })
     .from(flows)
     .where(eq(flows.projectId, projectId));
   const visibleRows = view.attached.filter(

@@ -28,7 +28,7 @@ export function triggerBindingScopeShape(
       ${snapshot}->'version'='3'::jsonb
       AND ${snapshot} ?& ARRAY['version','scheduleId','triggerType','cronExpr','timezone','eventKinds','owner','review']
       AND ${snapshot}-ARRAY['version','scheduleId','triggerType','cronExpr','timezone','eventKinds','eventFilters','owner','review']='{}'::jsonb
-      AND (NOT (${snapshot} ? 'eventFilters') OR (${snapshot}->>'triggerType'='event' AND jsonb_typeof(${snapshot}->'eventFilters')='object'))
+      AND (NOT (${snapshot} ? 'eventFilters') OR (${snapshot}->>'triggerType'='event' AND jsonb_typeof(${snapshot}->'eventFilters')='object' AND ${snapshot}->'eventFilters'<>'{}'::jsonb))
       AND ${snapshot}->'owner'=jsonb_build_object('kind','project','projectId',${projectId})
       AND ${snapshot}->>'triggerType' IN ('cron','event')
       AND ${projectSourceReviewShape(sql`(${snapshot}->'review')`)}
@@ -38,7 +38,7 @@ export function triggerBindingScopeShape(
       ${snapshot}->'version'='2'::jsonb
       AND ${snapshot} ?& ARRAY['version','scheduleId','triggerType','cronExpr','timezone','eventKinds','owner','sourceRevision','specialistBinding','coordinatorFlowBinding']
       AND ${snapshot}-ARRAY['version','scheduleId','triggerType','cronExpr','timezone','eventKinds','eventFilters','owner','sourceRevision','specialistBinding','coordinatorFlowBinding']='{}'::jsonb
-      AND (NOT (${snapshot} ? 'eventFilters') OR (${snapshot}->>'triggerType'='event' AND jsonb_typeof(${snapshot}->'eventFilters')='object'))
+      AND (NOT (${snapshot} ? 'eventFilters') OR (${snapshot}->>'triggerType'='event' AND jsonb_typeof(${snapshot}->'eventFilters')='object' AND ${snapshot}->'eventFilters'<>'{}'::jsonb))
       AND ${snapshot}->'owner'=jsonb_build_object('kind','company','companyId',${companyId})
       AND ${snapshot}->>'triggerType' IN ('cron','event')
       AND (${snapshot}->>'sourceRevision')::numeric BETWEEN 1 AND 2147483647 AND mod((${snapshot}->>'sourceRevision')::numeric,1)=0

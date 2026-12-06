@@ -344,8 +344,14 @@ Shared schedule and event authoring primitives live under
   `runs/run-inspector.tsx`, `runs/run-peek-content.tsx`,
   `observatory/observatory-views.tsx`, `chrome/home-switch.tsx` (`nav`, `sans`,
   `sm`), `inbox/proposal-reviews.tsx` (`nav`), `automations/automations-panel.tsx`
-  (`group`), `auth/auth-card.tsx` (`tabs`), `projects/new-project-form.tsx`
+  (`nav`), `schedules/cron-schedule-builder.tsx` (`tabs`), `auth/auth-card.tsx` (`tabs`), `projects/new-project-form.tsx`
   (`radio`, `fill`), `portfolio/density-toggle.tsx` (`radio`).
+- Schedule & event primitives — `schedules/timezone-combobox.tsx`,
+  `schedules/cron-schedule-builder.tsx`, `schedules/one-time-schedule-fields.tsx`,
+  `schedules/event-trigger-picker.tsx` (used in `schedules/automation-schedule-modal.tsx`,
+  `board/launch-popover.tsx`, `board/panels/agents-attach-edit-modal.tsx`,
+  `flows/artifact-editors/frontmatter-artifact-editor.tsx`, and
+  `specialist-assignments/stand-inspection-schedule-form.tsx`).
 - Auto-apply filter bar — Observatory portfolio and project routes
   (`observatory/observatory-filter-bar.tsx`: period presets + custom range, run
   kind, project, flow-ledger drill-down keys). Admin Users, Work, Runs, and

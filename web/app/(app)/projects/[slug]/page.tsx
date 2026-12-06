@@ -937,9 +937,7 @@ export default async function ProjectBoardPage({
             cancel: tAutomations("cancel"),
             cancelConfirm: tAutomations("cancelConfirm"),
             cancelEdit: tAutomations("cancelEdit"),
-            disambiguation: tAutomations("disambiguation"),
             edit: tAutomations("edit"),
-            earlier: tAutomations("earlier"),
             empty: tAutomations("empty"),
             error: tAutomations("error"),
             errorLabels: {
@@ -951,7 +949,6 @@ export default async function ProjectBoardPage({
               CRASH: tAutomations("errors.CRASH"),
             },
             manageAgent: tAutomations("manageAgent"),
-            later: tAutomations("later"),
             lateByOne: tAutomations("lateByOne"),
             lateByOther: tAutomations("lateByOther"),
             loadMore: tAutomations("loadMore"),
@@ -990,9 +987,6 @@ export default async function ProjectBoardPage({
             },
             recurring: tAutomations("recurring"),
             runNow: tAutomations("runNow"),
-            save: tAutomations("save"),
-            saving: tAutomations("saving"),
-            scheduledLocalTime: tAutomations("scheduledLocalTime"),
             stateLabels: {
               Scheduled: tAutomations("states.Scheduled"),
               Dispatching: tAutomations("states.Dispatching"),
@@ -1003,7 +997,6 @@ export default async function ProjectBoardPage({
               Enabled: tAutomations("states.Enabled"),
               Disabled: tAutomations("states.Disabled"),
             },
-            timezone: tAutomations("timezone"),
             title: tAutomations("title"),
             viewRun: tAutomations("viewRun"),
           }}

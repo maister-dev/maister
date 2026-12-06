@@ -199,7 +199,8 @@ stateDiagram-v2
   attached+trusted.
 - **Edit (one aggregating endpoint):** `PATCH /api/projects/{slug}/agents/{agentId}`
   — partial `{ enabled?, runnerOverrideId?, branchBase?, executionPolicyOverride?,
-  schedules?, canReadBrain?, canWriteBrain? }` in one transaction.
+  schedulesRevision?, schedules? (with optional eventFilters on event rows),
+  canReadBrain?, canWriteBrain? }` in one transaction.
 - **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` (revokes tokens).
 - **Launch:** `POST /api/projects/{slug}/agents/{agentId}/launch` `{ taskId?,
   runnerId?, workspace? }` (launchRun). The launch dialog may override the
@@ -229,9 +230,11 @@ a partial run.
 
 ## i18n
 
-`web/messages/{en,ru}.json` namespace **`agentsAttach`** (table headers, the
+`web/messages/{en,ru}.json` namespaces **`agentsAttach`** (table headers, the
 3-way control labels incl. the **с чел / без чел** captions, trigger editor,
-empty states, action `aria-label`s, modal). EN + RU parity required — verified
+empty states, action `aria-label`s, modal) and **`scheduleBuilder`** (ADR-239
+shared `CronScheduleBuilder`, `TimezoneCombobox`, and `EventTriggerPicker`
+labels, event catalog descriptions, and filter axes). EN + RU parity required — verified
 52 ≡ 52 keys on 2026-07-27. (Corrected: this doc previously named
 `projectSettings.agents`; no `projectSettings` namespace exists in either
 catalog, and code wins over docs.) The ADR-152 memory strings — `mem` chip, the

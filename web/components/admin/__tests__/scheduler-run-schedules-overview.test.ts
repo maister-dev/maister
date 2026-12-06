@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: () => (key: string) => key,
 }));
 
@@ -52,7 +53,7 @@ describe("SchedulerRunSchedulesOverview", () => {
     expect(markup).toContain("Nightly bugfix sweep");
     expect(markup).toContain("cron.summary.dailyAt");
     expect(markup).toContain("0 3 * * *");
-    expect(markup).toContain("Running");
+    expect(markup).toContain("panel.runStatuses.Running");
     expect(markup).toContain('href="/runs/run-9"');
     expect(markup).toContain('href="/projects/maister?tab=automations"');
   });
@@ -64,7 +65,7 @@ describe("SchedulerRunSchedulesOverview", () => {
       }),
     );
 
-    expect(markup).toContain("Running");
+    expect(markup).toContain("panel.runStatuses.Running");
     expect(markup).not.toContain('href="/runs/run-9"');
   });
 
@@ -86,5 +87,16 @@ describe("SchedulerRunSchedulesOverview", () => {
     expect(markup).toContain("schedules.outcome.incompatible_disabled");
     expect(markup).toContain("CONFIG: flow manifest is incompatible");
     expect(markup).toContain("state.disabled");
+  });
+
+  it("survives an invalid timezone string without throwing", () => {
+    const markup = renderToStaticMarkup(
+      createElement(SchedulerRunSchedulesOverview, {
+        schedules: [schedule({ timezone: "Not/A_Zone" })],
+      }),
+    );
+
+    expect(markup).toContain("Nightly bugfix sweep");
+    expect(markup).toContain("2026-06-11T01:00:00.000Z");
   });
 });

@@ -73,6 +73,12 @@ export type CronPreviewResult =
       runs: string[];
       isHighFrequency: boolean;
       normalizedExpr: string;
+      /**
+       * True when the 5-field expression uses croner extended tokens (`L`, `#`,
+       * `?`, `W`) that are accepted server-side by `croner` but are not expanded
+       * in the lightweight client preview. UI shows a notice without blocking Save.
+       */
+      serverValidatedOnly?: boolean;
     }
   | {
       ok: false;
@@ -111,23 +117,16 @@ const MAX_SCHEDULE_NAME_LENGTH = 120;
 const HIGH_FREQUENCY_THRESHOLD_MS = 5 * 60 * 1000;
 const MAX_SEARCH_YEARS = 16;
 
-function isDebugEnabled(): boolean {
-  return (
-    typeof process !== "undefined" &&
-    (process.env.NODE_ENV !== "production" || Boolean(process.env.DEBUG))
-  );
-}
-
 function debugLog(
   level: "debug" | "warn",
   scope: string,
   meta: Record<string, unknown>,
 ): void {
-  if (!isDebugEnabled()) return;
-  // eslint-disable-next-line no-console -- dev/debug-gated pure client helper
+  if (typeof process === "undefined" || !process.env.DEBUG) return;
+  // eslint-disable-next-line no-console -- DEBUG-gated pure client helper
   const writer = level === "warn" ? console.warn : console.debug;
 
-  if (typeof writer === "function" && process.env.DEBUG) {
+  if (typeof writer === "function") {
     writer(`[${scope}]`, meta);
   }
 }
@@ -280,7 +279,7 @@ function parseCronField(
 
       if (!/^\d+$/.test(stepStr)) return null;
       step = Number(stepStr);
-      if (!Number.isInteger(step) || step <= 0) return null;
+      if (!Number.isInteger(step) || step <= 0 || step > max) return null;
     }
 
     let start: number;
@@ -297,8 +296,9 @@ function parseCronField(
       const e = parseFieldAtom(dashParts[1]!, min, max, names, isDow);
 
       if (s === null || e === null) return null;
-      // For DOW, allow ranges like FRI-SUN (5-7) or MON-FRI (1-5)
-      if (isDow && e === 0 && s > 0) {
+      // Match croner@10: allow named FRI-SUN wrapping to 7, but reject numeric
+      // inverted ranges like 5-0 (croner throws "From value is larger than to value").
+      if (isDow && dashParts[1]!.toUpperCase() === "SUN" && s > 0) {
         start = s;
         end = 7;
       } else {
@@ -307,11 +307,13 @@ function parseCronField(
       }
       if (start > end) return null;
     } else {
+      // Match croner@10: stepping with a numeric prefix (e.g. "5/10", "0/15") is rejected.
+      if (slashParts.length === 2) return null;
       const single = parseFieldAtom(rangeExpr, min, max, names, isDow);
 
       if (single === null) return null;
       start = single;
-      end = slashParts.length === 2 ? max : single;
+      end = single;
     }
 
     for (let v = start; v <= end; v += step) {
@@ -544,10 +546,12 @@ export function previewCronSchedule(
   ];
 
   const parsedFields: ParsedCronField[] = [];
+  let usesExtendedCronerSyntax = false;
 
   for (const spec of fieldSpecs) {
+    const rawToken = fields[spec.index]!;
     const parsed = parseCronField(
-      fields[spec.index]!,
+      rawToken,
       spec.min,
       spec.max,
       spec.names,
@@ -555,6 +559,29 @@ export function previewCronSchedule(
     );
 
     if (!parsed) {
+      const parts = rawToken.split(",");
+      const isExtendedDom =
+        spec.index === 2 &&
+        parts.length > 0 &&
+        parts.every(
+          (part) =>
+            /^(\?|L|LW|L-\d+|\d+W)$/i.test(part) ||
+            parseCronField(part, spec.min, spec.max, spec.names, false) !== null,
+        );
+      const isExtendedDow =
+        spec.index === 4 &&
+        parts.length > 0 &&
+        parts.every(
+          (part) =>
+            /^(\?|([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(L|#[1-5]))$/i.test(part) ||
+            parseCronField(part, spec.min, spec.max, spec.names, true) !== null,
+        );
+
+      if (isExtendedDom || isExtendedDow) {
+        usesExtendedCronerSyntax = true;
+        continue;
+      }
+
       debugLog("debug", "cron-builder.preview", {
         errorCode: "invalid_field",
         fieldIndex: spec.index,
@@ -570,6 +597,16 @@ export function previewCronSchedule(
     parsedFields.push(parsed);
   }
 
+  if (usesExtendedCronerSyntax) {
+    return {
+      ok: true,
+      runs: [],
+      isHighFrequency: false,
+      normalizedExpr: fields.join(" "),
+      serverValidatedOnly: true,
+    };
+  }
+
   const [minuteField, hourField, domField, monthField, dowField] = parsedFields as [
     ParsedCronField,
     ParsedCronField,
@@ -579,8 +616,17 @@ export function previewCronSchedule(
   ];
 
   const desiredCount = Math.max(1, Math.min(10, options?.count ?? 3));
+  const searchCount = Math.max(desiredCount, 2);
   const fromDate = options?.from ?? new Date();
   const fromMs = fromDate.getTime();
+
+  if (Number.isNaN(fromMs)) {
+    return {
+      ok: false,
+      errorCode: "never_matches",
+      message: "Invalid preview reference time",
+    };
+  }
   const startZdt = Temporal.Instant.fromEpochMilliseconds(fromMs).toZonedDateTimeISO(
     timezone,
   );
@@ -634,7 +680,7 @@ export function previewCronSchedule(
             seenInstants.add(candidateMs);
             runs.push(new Date(candidateMs).toISOString());
 
-            if (runs.length >= desiredCount) {
+            if (runs.length >= searchCount) {
               break outer;
             }
           }
@@ -671,7 +717,7 @@ export function previewCronSchedule(
 
   return {
     ok: true,
-    runs,
+    runs: runs.slice(0, desiredCount),
     isHighFrequency,
     normalizedExpr: fields.join(" "),
   };

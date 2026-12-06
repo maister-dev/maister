@@ -1,7 +1,5 @@
 "use client";
 
-import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
-import type { RunScheduleOverlapPolicy } from "@/lib/db/schema";
 import type { ScheduleDTO } from "@/lib/run-schedules/queries";
 import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
 import type {
@@ -11,11 +9,17 @@ import type {
 import type { ReactElement, ReactNode } from "react";
 
 import { PlusIcon } from "@heroicons/react/24/outline";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState, useTransition } from "react";
 
+import {
+  AgentAutomationRow,
+  OneTimeAutomationRow,
+  RecurringAutomationRow,
+  type AutomationPanelLabels,
+  type AutomationPanelRow,
+} from "@/components/automations/automation-rows";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Tabs } from "@/components/navigation/tabs";
 import {
@@ -23,19 +27,11 @@ import {
   type OneTimeLaunchEditSeed,
   type ScheduleTaskOption,
 } from "@/components/schedules/automation-schedule-modal";
-import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { Button } from "@/components/ui/button";
-import { StatusChip } from "@/components/ui/status-chip";
-import { countActiveEventFilters } from "@/lib/agents/event-match";
 import { readApiError } from "@/lib/api-error";
-import { getEventCatalogEntry } from "@/lib/domain-events/event-catalog";
 
-type AutomationType =
-  | "one_time_task_launch"
-  | "recurring_task_schedule"
-  | "agent_cron"
-  | "agent_event";
+export type { AutomationPanelRow };
 
 function automationListHref(slug: string, kind?: AutomationListKind): string {
   const query = new URLSearchParams({ tab: "automations" });
@@ -45,64 +41,12 @@ function automationListHref(slug: string, kind?: AutomationListKind): string {
   return `/projects/${encodeURIComponent(slug)}?${query}`;
 }
 
-export type AutomationPanelRow = {
-  id: string;
-  type: AutomationType;
-  name: string;
-  target: string;
-  trigger: string;
-  timezone: string | null;
-  overlapPolicy?: RunScheduleOverlapPolicy;
-  queueOnePending?: boolean;
-  queuedFireAt?: string | null;
-  eventFilters?: AgentEventMatchFilters | null;
-  nextActionAt: string | null;
-  state: string;
-  latestOutcome: string | null;
-  errorCode: string | null;
-  errorMessage: string | null;
-  lateByMs: number | null;
-  resultingRun: { id: string; status: string } | null;
-  detailHref: string;
-  updatedAt: string;
-};
-
 type AutomationPage = {
   nextCursor: string | null;
   rows: AutomationPanelRow[];
 };
 
-type Labels = {
-  all: string;
-  agent: string;
-  attention: string;
-  cancel: string;
-  cancelConfirm: string;
-  cancelEdit: string;
-  disambiguation: string;
-  edit: string;
-  earlier: string;
-  empty: string;
-  error: string;
-  errorLabels: Record<string, string>;
-  manageAgent: string;
-  later: string;
-  lateByOne: string;
-  lateByOther: string;
-  loadMore: string;
-  loadingMore: string;
-  oneTime: string;
-  outcomeLabels: Record<string, string>;
-  recurring: string;
-  runNow: string;
-  save: string;
-  saving: string;
-  scheduledLocalTime: string;
-  stateLabels: Record<string, string>;
-  timezone: string;
-  title: string;
-  viewRun: string;
-};
+type Labels = AutomationPanelLabels;
 
 type ScheduledLaunchDetail = {
   intent: {
@@ -122,64 +66,6 @@ type TriggerOutcome = {
   queuePosition?: number;
   errorCode?: string;
 };
-
-function isMutableOneTimeLaunch(row: AutomationPanelRow): boolean {
-  return (
-    row.type === "one_time_task_launch" &&
-    (row.state === "Scheduled" || row.state === "RetryWaiting")
-  );
-}
-
-function localizedValue(
-  labels: Record<string, string>,
-  value: string | null,
-): string | null {
-  if (value === null) return null;
-
-  return labels[value] ?? value;
-}
-
-function lateMinutes(lateByMs: number): number {
-  return Math.max(1, Math.ceil(lateByMs / 60_000));
-}
-
-function formatLateBy(input: {
-  one: string;
-  other: string;
-  minutes: number;
-}): string {
-  const template = input.minutes === 1 ? input.one : input.other;
-
-  return template.replace("__MINUTES__", String(input.minutes));
-}
-
-function formatDateTime(
-  iso: string | null,
-  timezone: string | null,
-  locale: string,
-): string | null {
-  if (!iso) return null;
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      ...(timezone ? { timeZone: timezone } : {}),
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
-}
-
-function overlapLabelKey(policy: RunScheduleOverlapPolicy): string {
-  switch (policy) {
-    case "queue_one":
-      return "panel.overlapQueueOne";
-    case "start_anyway":
-      return "panel.overlapStartAnyway";
-    default:
-      return "panel.overlapSkip";
-  }
-}
 
 export function AutomationsPanel(props: {
   canManage: boolean;
@@ -301,7 +187,29 @@ function AutomationList(props: {
   const tApiErrors = useTranslations("apiErrors");
   const locale = useLocale();
   const router = useRouter();
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const addBusy = (id: string): void => {
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+
+      next.add(id);
+
+      return next;
+    });
+  };
+  const removeBusy = (id: string): void => {
+    setBusyIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+
+      next.delete(id);
+
+      return next;
+    });
+  };
+  const hasAnyBusy = busyIds.size > 0;
   const [cancelling, setCancelling] = useState<AutomationPanelRow | null>(null);
   const [editingOneTime, setEditingOneTime] =
     useState<OneTimeLaunchEditSeed | null>(null);
@@ -366,7 +274,7 @@ function AutomationList(props: {
   }
 
   async function loadMore(): Promise<void> {
-    if (!nextCursor || listRequest.current || busyId !== null || isRefreshing)
+    if (!nextCursor || listRequest.current || hasAnyBusy || isRefreshing)
       return;
 
     const controller = new AbortController();
@@ -405,7 +313,7 @@ function AutomationList(props: {
     row: AutomationPanelRow,
     action: "cancel" | "run-now",
   ): Promise<boolean> {
-    setBusyId(row.id);
+    addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
     scheduleUiDebug(
@@ -439,7 +347,7 @@ function AutomationList(props: {
 
       return false;
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
     }
   }
 
@@ -452,14 +360,14 @@ function AutomationList(props: {
   }
 
   function closeCancellation(): void {
-    if (busyId === cancelling?.id) return;
+    if (cancelling && busyIds.has(cancelling.id)) return;
 
     setCancelling(null);
     setError(null);
   }
 
   async function beginEditOneTime(row: AutomationPanelRow): Promise<void> {
-    setBusyId(row.id);
+    addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
     scheduleUiDebug("automations-panel", "editHydrate", {
@@ -497,12 +405,12 @@ function AutomationList(props: {
     } catch {
       setError(tBuilder("panel.editLoadFailed"));
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
     }
   }
 
   async function beginEditRecurring(row: AutomationPanelRow): Promise<void> {
-    setBusyId(row.id);
+    addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
     scheduleUiDebug("automations-panel", "editHydrate", {
@@ -529,7 +437,7 @@ function AutomationList(props: {
     } catch {
       setError(tBuilder("panel.editLoadFailed"));
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
     }
   }
 
@@ -538,7 +446,7 @@ function AutomationList(props: {
   ): Promise<void> {
     const currentlyEnabled = row.state === "Enabled";
 
-    setBusyId(row.id);
+    addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
     scheduleUiDebug("automations-panel", "toggleEnabled", {
@@ -568,12 +476,12 @@ function AutomationList(props: {
     } catch {
       setError(tApiErrors("requestFailed"));
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
     }
   }
 
   async function triggerRecurringNow(row: AutomationPanelRow): Promise<void> {
-    setBusyId(row.id);
+    addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
     scheduleUiDebug("automations-panel", "triggerNow", {
@@ -609,7 +517,7 @@ function AutomationList(props: {
     } catch {
       setError(tApiErrors("requestFailed"));
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
     }
   }
 
@@ -649,7 +557,7 @@ function AutomationList(props: {
               return (
                 <RecurringAutomationRow
                   key={`${row.type}:${row.id}`}
-                  busy={busyId === row.id || isRefreshing}
+                  busy={busyIds.has(row.id) || isRefreshing}
                   canManage={props.canManage}
                   labels={props.labels}
                   locale={locale}
@@ -676,8 +584,8 @@ function AutomationList(props: {
             return (
               <OneTimeAutomationRow
                 key={`${row.type}:${row.id}`}
-                busy={busyId === row.id || isRefreshing}
-                canManage={props.canManage}
+                busy={busyIds.has(row.id) || isRefreshing}
+                canLaunchRun={props.canLaunchRun}
                 labels={props.labels}
                 row={row}
                 onCancel={() => {
@@ -695,7 +603,7 @@ function AutomationList(props: {
       {nextCursor ? (
         <div className="mt-4 flex justify-end">
           <Button
-            disabled={isLoadingMore || busyId !== null || isRefreshing}
+            disabled={isLoadingMore || hasAnyBusy || isRefreshing}
             size="sm"
             type="button"
             variant="secondary"
@@ -731,7 +639,7 @@ function AutomationList(props: {
       {cancelling ? (
         <ConfirmDialog
           body={props.labels.cancelConfirm}
-          busy={busyId === cancelling.id}
+          busy={busyIds.has(cancelling.id)}
           cancelLabel={props.labels.cancelEdit}
           testId="automation-cancel-confirm"
           title={props.labels.cancel}
@@ -749,7 +657,7 @@ function AutomationList(props: {
           ) : null}
           <div className="flex items-center justify-end gap-2">
             <Button
-              disabled={busyId === cancelling.id}
+              disabled={busyIds.has(cancelling.id)}
               size="sm"
               type="button"
               variant="secondary"
@@ -759,7 +667,7 @@ function AutomationList(props: {
             </Button>
             <Button
               data-testid="automation-cancel-confirm-submit"
-              disabled={busyId === cancelling.id}
+              disabled={busyIds.has(cancelling.id)}
               size="sm"
               type="button"
               variant="danger-soft"
@@ -771,339 +679,5 @@ function AutomationList(props: {
         </ConfirmDialog>
       ) : null}
     </>
-  );
-}
-
-function OneTimeAutomationRow({
-  row,
-  labels,
-  canManage,
-  busy,
-  onRunNow,
-  onEdit,
-  onCancel,
-}: {
-  row: AutomationPanelRow;
-  labels: Labels;
-  canManage: boolean;
-  busy: boolean;
-  onRunNow: () => void;
-  onEdit: () => void;
-  onCancel: () => void;
-}): ReactElement {
-  return (
-    <li className="flex flex-wrap items-center justify-between gap-3 py-3">
-      <div className="min-w-0">
-        <p className="truncate text-sm font-semibold text-ink">{row.name}</p>
-        <p className="font-mono text-[11px] text-mute">
-          {row.target} · {row.trigger}
-          {row.timezone ? ` · ${row.timezone}` : ""}
-        </p>
-        <p className="font-mono text-[10px] text-mute">
-          {localizedValue(labels.stateLabels, row.state)}
-          {row.latestOutcome
-            ? ` · ${localizedValue(labels.outcomeLabels, row.latestOutcome)}`
-            : ""}
-          {row.errorCode
-            ? ` · ${localizedValue(labels.errorLabels, row.errorCode)}`
-            : row.errorMessage
-              ? ` · ${labels.attention}`
-              : ""}
-        </p>
-        {row.lateByMs !== null && row.lateByMs > 0 ? (
-          <p className="font-mono text-[10px] text-amber">
-            {formatLateBy({
-              one: labels.lateByOne,
-              other: labels.lateByOther,
-              minutes: lateMinutes(row.lateByMs),
-            })}
-          </p>
-        ) : null}
-      </div>
-      <div className="flex items-center gap-2">
-        {isMutableOneTimeLaunch(row) && canManage ? (
-          <>
-            <Button
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={onRunNow}
-            >
-              {labels.runNow}
-            </Button>
-            <Button
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={onEdit}
-            >
-              {labels.edit}
-            </Button>
-            <Button
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="danger-soft"
-              onClick={onCancel}
-            >
-              {labels.cancel}
-            </Button>
-          </>
-        ) : null}
-        {row.resultingRun ? (
-          <Link
-            className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-            href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
-          >
-            {labels.viewRun}
-          </Link>
-        ) : null}
-      </div>
-    </li>
-  );
-}
-
-function RecurringAutomationRow({
-  row,
-  labels,
-  locale,
-  canManage,
-  busy,
-  onToggleEnabled,
-  onTriggerNow,
-  onEdit,
-}: {
-  row: AutomationPanelRow;
-  labels: Labels;
-  locale: string;
-  canManage: boolean;
-  busy: boolean;
-  onToggleEnabled: () => void;
-  onTriggerNow: () => void;
-  onEdit: () => void;
-}): ReactElement {
-  const tBuilder = useTranslations("scheduleBuilder");
-  const isEnabled = row.state === "Enabled";
-  const cronSummary = formatCronSummary(row.trigger, (k, v) => tBuilder(k, v));
-  const nextFireLabel = formatDateTime(row.nextActionAt, row.timezone, locale);
-
-  return (
-    <li className="flex flex-wrap items-center justify-between gap-3 py-3">
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="truncate text-sm font-semibold text-ink">{row.name}</p>
-          <StatusChip size="sm" tone={isEnabled ? "good" : "muted"}>
-            {localizedValue(labels.stateLabels, row.state)}
-          </StatusChip>
-          {row.overlapPolicy ? (
-            <StatusChip size="sm" tone="muted">
-              {tBuilder(overlapLabelKey(row.overlapPolicy))}
-            </StatusChip>
-          ) : null}
-          {row.queueOnePending ? (
-            <StatusChip size="sm" tone="attention">
-              {tBuilder("panel.queuedCatchUp")}
-            </StatusChip>
-          ) : null}
-        </div>
-
-        <p className="text-[12px] text-ink-2">
-          {row.target} ·{" "}
-          <span className="font-medium text-ink">{cronSummary}</span>{" "}
-          <code className="rounded border border-line bg-ivory px-1 py-0.5 font-mono text-[10.5px] text-ink-2">
-            {row.trigger}
-          </code>
-          {row.timezone ? (
-            <span className="font-mono text-[10.5px] text-mute">
-              {" "}
-              · {row.timezone}
-            </span>
-          ) : null}
-        </p>
-
-        <p
-          suppressHydrationWarning
-          className="font-mono text-[10.5px] text-mute"
-        >
-          {nextFireLabel ? `${nextFireLabel}` : "—"}
-          {row.latestOutcome
-            ? ` · ${localizedValue(labels.outcomeLabels, row.latestOutcome)}`
-            : ""}
-          {row.resultingRun ? ` · ${row.resultingRun.status}` : ""}
-        </p>
-
-        {row.errorMessage ? (
-          <p
-            className="max-w-[420px] truncate font-mono text-[10.5px] text-danger"
-            title={row.errorMessage}
-          >
-            {row.errorMessage}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        {canManage ? (
-          <>
-            <Button
-              aria-label={`${isEnabled ? tBuilder("panel.pause") : tBuilder("panel.resume")} · ${row.name}`}
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={onToggleEnabled}
-            >
-              {isEnabled ? tBuilder("panel.pause") : tBuilder("panel.resume")}
-            </Button>
-            <Button
-              aria-label={`${tBuilder("panel.triggerNow")} · ${row.name}`}
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={onTriggerNow}
-            >
-              {tBuilder("panel.triggerNow")}
-            </Button>
-            <Button
-              aria-label={`${labels.edit} · ${row.name}`}
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={onEdit}
-            >
-              {labels.edit}
-            </Button>
-          </>
-        ) : null}
-        {row.resultingRun ? (
-          <Link
-            className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-            href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
-          >
-            {labels.viewRun}
-          </Link>
-        ) : null}
-      </div>
-    </li>
-  );
-}
-
-function AgentAutomationRow({
-  row,
-  labels,
-  locale,
-  slug,
-}: {
-  row: AutomationPanelRow;
-  labels: Labels;
-  locale: string;
-  slug: string;
-}): ReactElement {
-  const tBuilder = useTranslations("scheduleBuilder");
-  const isCron = row.type === "agent_cron";
-  const cronSummary = isCron
-    ? formatCronSummary(row.trigger, (k, v) => tBuilder(k, v))
-    : null;
-  const eventKinds = !isCron
-    ? row.trigger
-        .split(",")
-        .map((token) => token.trim())
-        .filter(Boolean)
-    : [];
-  const activeFilterCount = !isCron
-    ? countActiveEventFilters(row.eventFilters)
-    : 0;
-  const nextFireLabel = formatDateTime(row.nextActionAt, row.timezone, locale);
-
-  return (
-    <li className="flex flex-wrap items-center justify-between gap-3 py-3">
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="truncate text-sm font-semibold text-ink">{row.name}</p>
-          <StatusChip
-            size="sm"
-            tone={row.state === "Enabled" ? "good" : "muted"}
-          >
-            {localizedValue(labels.stateLabels, row.state)}
-          </StatusChip>
-          {activeFilterCount > 0 ? (
-            <StatusChip size="sm" tone="neutral">
-              {tBuilder("panel.filtersBadge", { count: activeFilterCount })}
-            </StatusChip>
-          ) : null}
-        </div>
-
-        {isCron ? (
-          <p className="text-[12px] text-ink-2">
-            <span className="font-medium text-ink">{cronSummary}</span>{" "}
-            <code className="rounded border border-line bg-ivory px-1 py-0.5 font-mono text-[10.5px] text-ink-2">
-              {row.trigger}
-            </code>
-            {row.timezone ? (
-              <span className="font-mono text-[10.5px] text-mute">
-                {" "}
-                · {row.timezone}
-              </span>
-            ) : null}
-          </p>
-        ) : (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-2">
-            {eventKinds.map((kind) => {
-              const entry = getEventCatalogEntry(kind);
-
-              return (
-                <span
-                  key={kind}
-                  className="inline-flex items-center gap-1 rounded-md border border-line bg-ivory px-2 py-0.5"
-                >
-                  <span className="font-medium text-ink">
-                    {entry
-                      ? tBuilder(`events.catalog.${entry.kind}.title`)
-                      : kind}
-                  </span>
-                  <code className="font-mono text-[10px] text-mute">
-                    {kind}
-                  </code>
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        <p suppressHydrationWarning className="font-mono text-[10px] text-mute">
-          {nextFireLabel ? `${nextFireLabel} · ` : ""}
-          {localizedValue(labels.stateLabels, row.state)}
-          {row.latestOutcome
-            ? ` · ${localizedValue(labels.outcomeLabels, row.latestOutcome)}`
-            : ""}
-          {row.errorCode
-            ? ` · ${localizedValue(labels.errorLabels, row.errorCode)}`
-            : row.errorMessage
-              ? ` · ${labels.attention}`
-              : ""}
-        </p>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <Link
-          className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-          href={`/projects/${slug}?tab=agents`}
-        >
-          {labels.manageAgent}
-        </Link>
-        {row.resultingRun ? (
-          <Link
-            className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-            href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
-          >
-            {labels.viewRun}
-          </Link>
-        ) : null}
-      </div>
-    </li>
   );
 }

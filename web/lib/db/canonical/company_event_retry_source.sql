@@ -21,6 +21,7 @@ AS $function$
     AND invocation.binding_snapshot->'coordinatorFlowBinding' IS NOT DISTINCT FROM
       coalesce(source.company_execution_snapshot->'coordinatorFlowBinding','null'::jsonb)
     AND invocation.binding_snapshot->'eventKinds' ? event.kind
+    AND COALESCE(invocation.binding_snapshot->'eventFilters','null'::jsonb) IS NOT DISTINCT FROM COALESCE(schedule.event_match->'filters','null'::jsonb)
     AND event.company_id=source.company_id AND event.project_id IS NULL
     AND producing.knowledge_access->>'state'='complete'
   FOR SHARE OF invocation,schedule,event,producing,sharing

@@ -159,7 +159,7 @@ function normalizeSchedule(
       "Request at launch is supported only for cron schedules",
     );
   }
-  if (input.triggerType !== "event" && input.eventFilters != null) {
+  if (input.triggerType !== "event" && input.eventFilters !== undefined) {
     throw new MaisterError(
       "CONFIG",
       "eventFilters is only supported on event schedules",

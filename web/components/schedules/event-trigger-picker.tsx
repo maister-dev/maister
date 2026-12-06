@@ -15,6 +15,116 @@ import clsx from "clsx";
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
+const CHIP_FOCUS_CLASS =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35";
+
+const KNOWN_CAUSE_KEYS = new Set<string>([
+  "budget_breach",
+  "budget_exceeded",
+  "rework_exhausted",
+  "max_duration",
+  "result_invalid",
+  "prompt_failed",
+  "session_crashed",
+  "stream_lost",
+  "worktree_gone",
+  "owner_poisoned",
+  "user",
+  "stop",
+  "discard",
+  "budget_abandoned",
+  "graph_completed",
+  "agent_exit",
+  "operator_stop",
+  "classified_failure_review",
+  "node_interrupt",
+  "hook_trip",
+]);
+
+function FilterToggleChip({
+  active,
+  disabled,
+  label,
+  testId,
+  onClick,
+}: {
+  active: boolean;
+  disabled: boolean;
+  label: string;
+  testId?: string;
+  onClick: () => void;
+}): ReactElement {
+  return (
+    <button
+      aria-pressed={active}
+      className={clsx(
+        "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
+        CHIP_FOCUS_CLASS,
+        active
+          ? "border-amber-line bg-amber-soft text-amber"
+          : "border-line bg-paper text-ink-2 hover:border-amber",
+      )}
+      data-testid={testId}
+      disabled={disabled}
+      type="button"
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  );
+}
+
+function TokenAxisInput({
+  ariaLabel,
+  placeholder,
+  addLabel,
+  value,
+  onChange,
+  onAdd,
+}: {
+  ariaLabel: string;
+  placeholder: string;
+  addLabel: string;
+  value: string;
+  onChange: (next: string) => void;
+  onAdd: (token: string) => void;
+}): ReactElement {
+  const commit = (): void => {
+    const trimmed = value.trim();
+
+    if (!trimmed) return;
+    onAdd(trimmed);
+    onChange("");
+  };
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <TextField
+        aria-label={ariaLabel}
+        className="flex-1"
+        placeholder={placeholder}
+        size="sm"
+        value={value}
+        onChange={onChange}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          }
+        }}
+      />
+      <Button
+        isDisabled={value.trim().length === 0}
+        size="sm"
+        variant="secondary"
+        onClick={commit}
+      >
+        {addLabel}
+      </Button>
+    </div>
+  );
+}
+
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { Button } from "@/components/ui/button";
 import { StatusChip } from "@/components/ui/status-chip";
@@ -314,8 +424,12 @@ export function EventTriggerPicker({
                 </span>
                 {!isInert ? (
                   <button
-                    aria-label={kind}
-                    className="ml-0.5 rounded-full hover:opacity-75"
+                    aria-label={t("events.removeEventAria", { event: kind })}
+                    className={clsx(
+                      "ml-0.5 rounded-full p-0.5 hover:opacity-75",
+                      CHIP_FOCUS_CLASS,
+                    )}
+                    data-testid={`event-remove-chip-${kind}`}
                     type="button"
                     onClick={() => toggleEvent(kind)}
                   >
@@ -326,7 +440,11 @@ export function EventTriggerPicker({
             );
           })}
         </div>
-      ) : null}
+      ) : (
+        <p className="text-[11.5px] text-mute" data-testid="event-none-selected">
+          {t("events.noEventsSelected")}
+        </p>
+      )}
 
       {/* Quick bundles + Search */}
       {visibleBundles.length > 0 && !readOnly ? (
@@ -345,6 +463,7 @@ export function EventTriggerPicker({
                 aria-pressed={allSelected}
                 className={clsx(
                   "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
+                  CHIP_FOCUS_CLASS,
                   allSelected
                     ? "border-amber-line bg-amber-soft text-amber"
                     : "border-line bg-ivory text-ink-2 hover:border-amber",
@@ -364,6 +483,7 @@ export function EventTriggerPicker({
       {!readOnly ? (
         <SearchField
           aria-label={t("events.searchPlaceholder")}
+          clearLabel={t("events.clearSearch")}
           disabled={disabled}
           placeholder={t("events.searchPlaceholder")}
           size="sm"
@@ -375,56 +495,66 @@ export function EventTriggerPicker({
 
       {/* Grouped event categories */}
       <div className="flex max-h-72 flex-col gap-3 overflow-y-auto rounded-[10px] border border-line bg-paper p-3">
-        {filteredByCategory.map(({ category, entries }) => (
-          <div
-            key={category}
-            className="flex flex-col gap-1.5"
-            data-testid={`event-category-${category}`}
+        {filteredByCategory.length === 0 ? (
+          <p
+            className="py-4 text-center font-mono text-[11.5px] text-mute"
+            data-testid="event-search-empty"
           >
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-              {t(`events.categories.${category}`)}
-            </span>
-            <div className="grid gap-1.5 sm:grid-cols-2">
-              {entries.map((entry) => {
-                const selected = selectedEvents.includes(entry.kind);
+            {t("events.noMatches")}
+          </p>
+        ) : (
+          filteredByCategory.map(({ category, entries }) => (
+            <div
+              key={category}
+              className="flex flex-col gap-1.5"
+              data-testid={`event-category-${category}`}
+            >
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+                {t(`events.categories.${category}`)}
+              </span>
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {entries.map((entry) => {
+                  const selected = selectedEvents.includes(entry.kind);
 
-                return (
-                  <button
-                    key={entry.kind}
-                    aria-pressed={selected}
-                    className={clsx(
-                      "flex flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:opacity-60",
-                      selected
-                        ? "border-amber-line bg-amber-soft"
-                        : "border-line bg-ivory hover:border-amber",
-                    )}
-                    data-testid={`event-option-${entry.kind}`}
-                    disabled={isInert}
-                    type="button"
-                    onClick={() => toggleEvent(entry.kind)}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span
-                        className={clsx(
-                          "text-[12px] font-medium",
-                          selected ? "text-amber" : "text-ink",
-                        )}
-                      >
-                        {t(`events.catalog.${entry.kind}.title`)}
+                  return (
+                    <button
+                      key={entry.kind}
+                      aria-pressed={selected}
+                      className={clsx(
+                        "flex flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:opacity-60",
+                        CHIP_FOCUS_CLASS,
+                        selected
+                          ? "border-amber-line bg-amber-soft"
+                          : "border-line bg-ivory hover:border-amber",
+                      )}
+                      data-testid={`event-option-${entry.kind}`}
+                      disabled={isInert}
+                      type="button"
+                      onClick={() => toggleEvent(entry.kind)}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span
+                          className={clsx(
+                            "text-[12px] font-medium",
+                            selected ? "text-amber" : "text-ink",
+                          )}
+                        >
+                          {t(`events.catalog.${entry.kind}.title`)}
+                        </span>
+                        <code className="shrink-0 font-mono text-[10px] text-mute">
+                          {entry.kind}
+                        </code>
+                      </div>
+                      <span className="text-[11px] leading-snug text-mute">
+                        {t(`events.catalog.${entry.kind}.description`)}
                       </span>
-                      <code className="shrink-0 font-mono text-[10px] text-mute">
-                        {entry.kind}
-                      </code>
-                    </div>
-                    <span className="text-[11px] leading-snug text-mute">
-                      {t(`events.catalog.${entry.kind}.description`)}
-                    </span>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
+          ))
+        )}
       </div>
 
       {/* Collapsible structured filter editor */}
@@ -433,7 +563,10 @@ export function EventTriggerPicker({
           <div className="flex items-center justify-between gap-2">
             <button
               aria-expanded={filtersOpen}
-              className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-ink-2 transition-colors hover:text-ink"
+              className={clsx(
+                "flex items-center gap-1.5 rounded font-mono text-[11px] font-semibold text-ink-2 transition-colors hover:text-ink",
+                CHIP_FOCUS_CLASS,
+              )}
               data-testid="event-filters-toggle"
               type="button"
               onClick={() => setFiltersOpen((open) => !open)}
@@ -453,7 +586,10 @@ export function EventTriggerPicker({
             </button>
             {activeFilterCount > 0 && !isInert ? (
               <button
-                className="font-mono text-[10.5px] text-mute underline-offset-2 hover:text-ink hover:underline"
+                className={clsx(
+                  "rounded font-mono text-[10.5px] text-mute underline-offset-2 hover:text-ink hover:underline",
+                  CHIP_FOCUS_CLASS,
+                )}
                 data-testid="event-clear-filters"
                 type="button"
                 onClick={() => onFiltersChange(undefined)}
@@ -479,34 +615,21 @@ export function EventTriggerPicker({
                     {t("events.axes.actorTypes")}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {AGENT_EVENT_FILTER_ACTOR_TYPES.map((actor) => {
-                      const active =
-                        filters?.actorTypes?.includes(actor) ?? false;
-
-                      return (
-                        <button
-                          key={actor}
-                          aria-pressed={active}
-                          className={clsx(
-                            "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
-                            active
-                              ? "border-amber-line bg-amber-soft text-amber"
-                              : "border-line bg-paper text-ink-2 hover:border-amber",
-                          )}
-                          data-testid={`event-filter-actor-${actor}`}
-                          disabled={isInert}
-                          type="button"
-                          onClick={() =>
-                            toggleAxisValue(
-                              "actorTypes",
-                              actor as AgentEventFilterActorType,
-                            )
-                          }
-                        >
-                          {t(`events.actorTypes.${actor}`)}
-                        </button>
-                      );
-                    })}
+                    {AGENT_EVENT_FILTER_ACTOR_TYPES.map((actor) => (
+                      <FilterToggleChip
+                        key={actor}
+                        active={filters?.actorTypes?.includes(actor) ?? false}
+                        disabled={isInert}
+                        label={t(`events.actorTypes.${actor}`)}
+                        testId={`event-filter-actor-${actor}`}
+                        onClick={() =>
+                          toggleAxisValue(
+                            "actorTypes",
+                            actor as AgentEventFilterActorType,
+                          )
+                        }
+                      />
+                    ))}
                   </div>
                 </div>
               ) : null}
@@ -519,33 +642,21 @@ export function EventTriggerPicker({
                     {t("events.axes.runKinds")}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {AGENT_EVENT_FILTER_RUN_KINDS.map((rk) => {
-                      const active = filters?.runKinds?.includes(rk) ?? false;
-
-                      return (
-                        <button
-                          key={rk}
-                          aria-pressed={active}
-                          className={clsx(
-                            "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
-                            active
-                              ? "border-amber-line bg-amber-soft text-amber"
-                              : "border-line bg-paper text-ink-2 hover:border-amber",
-                          )}
-                          data-testid={`event-filter-runkind-${rk}`}
-                          disabled={isInert}
-                          type="button"
-                          onClick={() =>
-                            toggleAxisValue(
-                              "runKinds",
-                              rk as AgentEventFilterRunKind,
-                            )
-                          }
-                        >
-                          {t(`events.runKinds.${rk}`)}
-                        </button>
-                      );
-                    })}
+                    {AGENT_EVENT_FILTER_RUN_KINDS.map((rk) => (
+                      <FilterToggleChip
+                        key={rk}
+                        active={filters?.runKinds?.includes(rk) ?? false}
+                        disabled={isInert}
+                        label={t(`events.runKinds.${rk}`)}
+                        testId={`event-filter-runkind-${rk}`}
+                        onClick={() =>
+                          toggleAxisValue(
+                            "runKinds",
+                            rk as AgentEventFilterRunKind,
+                          )
+                        }
+                      />
+                    ))}
                   </div>
                 </div>
               ) : null}
@@ -558,126 +669,72 @@ export function EventTriggerPicker({
                     {t("events.axes.taskStatuses")}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {AGENT_EVENT_FILTER_TASK_STATUSES.map((st) => {
-                      const active =
-                        filters?.taskStatuses?.includes(st) ?? false;
-
-                      return (
-                        <button
-                          key={st}
-                          aria-pressed={active}
-                          className={clsx(
-                            "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
-                            active
-                              ? "border-amber-line bg-amber-soft text-amber"
-                              : "border-line bg-paper text-ink-2 hover:border-amber",
-                          )}
-                          data-testid={`event-filter-status-${st}`}
-                          disabled={isInert}
-                          type="button"
-                          onClick={() =>
-                            toggleAxisValue(
-                              "taskStatuses",
-                              st as AgentEventFilterTaskStatus,
-                            )
-                          }
-                        >
-                          {t(`events.taskStatuses.${st}`)}
-                        </button>
-                      );
-                    })}
+                    {AGENT_EVENT_FILTER_TASK_STATUSES.map((st) => (
+                      <FilterToggleChip
+                        key={st}
+                        active={filters?.taskStatuses?.includes(st) ?? false}
+                        disabled={isInert}
+                        label={t(`events.taskStatuses.${st}`)}
+                        testId={`event-filter-status-${st}`}
+                        onClick={() =>
+                          toggleAxisValue(
+                            "taskStatuses",
+                            st as AgentEventFilterTaskStatus,
+                          )
+                        }
+                      />
+                    ))}
                   </div>
                 </div>
               ) : null}
 
               {/* Flow IDs */}
-              {relevantAxes.includes("flowIds") ||
-              Boolean(filters?.flowIds?.length) ? (
+              {(relevantAxes.includes("flowIds") ||
+                Boolean(filters?.flowIds?.length)) &&
+              (!isInert ||
+                availableFlows.length > 0 ||
+                Boolean(filters?.flowIds?.length)) ? (
                 <div className="flex flex-col gap-1.5">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
                     {t("events.axes.flowIds")}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {availableFlows.map((flow) => {
-                      const active =
-                        filters?.flowIds?.includes(flow.id) ?? false;
-
-                      return (
-                        <button
-                          key={flow.id}
-                          aria-pressed={active}
-                          className={clsx(
-                            "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
-                            active
-                              ? "border-amber-line bg-amber-soft text-amber"
-                              : "border-line bg-paper text-ink-2 hover:border-amber",
-                          )}
-                          data-testid={`event-filter-flow-${flow.id}`}
-                          disabled={isInert}
-                          type="button"
-                          onClick={() => toggleAxisValue("flowIds", flow.id)}
-                        >
-                          {flow.label}
-                        </button>
-                      );
-                    })}
+                    {availableFlows.map((flow) => (
+                      <FilterToggleChip
+                        key={flow.id}
+                        active={filters?.flowIds?.includes(flow.id) ?? false}
+                        disabled={isInert}
+                        label={flow.label}
+                        testId={`event-filter-flow-${flow.id}`}
+                        onClick={() => toggleAxisValue("flowIds", flow.id)}
+                      />
+                    ))}
                     {(filters?.flowIds ?? [])
                       .filter((id) => !availableFlows.some((f) => f.id === id))
                       .map((id) => (
-                        <button
+                        <FilterToggleChip
                           key={id}
-                          aria-pressed
-                          className="rounded-md border border-amber-line bg-amber-soft px-2 py-1 font-mono text-[10.5px] text-amber disabled:opacity-50"
+                          active
                           disabled={isInert}
-                          type="button"
+                          label={`${id} ×`}
                           onClick={() => toggleAxisValue("flowIds", id)}
-                        >
-                          {id} ×
-                        </button>
+                        />
                       ))}
                   </div>
                   {!isInert ? (
-                    <div className="flex items-center gap-1.5">
-                      <TextField
-                        aria-label={t("events.axes.flowIds")}
-                        className="flex-1"
-                        placeholder={t("events.customFlowPlaceholder")}
-                        size="sm"
-                        value={customFlowDraft}
-                        onChange={setCustomFlowDraft}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            const trimmed = customFlowDraft.trim();
-
-                            if (trimmed) {
-                              updateFilterAxis("flowIds", [
-                                ...(filters?.flowIds ?? []),
-                                trimmed,
-                              ]);
-                              setCustomFlowDraft("");
-                            }
-                          }
-                        }}
-                      />
-                      <Button
-                        isDisabled={customFlowDraft.trim().length === 0}
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          const trimmed = customFlowDraft.trim();
-
-                          if (!trimmed) return;
-                          updateFilterAxis("flowIds", [
-                            ...(filters?.flowIds ?? []),
-                            trimmed,
-                          ]);
-                          setCustomFlowDraft("");
-                        }}
-                      >
-                        {t("events.addToken")}
-                      </Button>
-                    </div>
+                    <TokenAxisInput
+                      addLabel={t("events.addToken")}
+                      ariaLabel={t("events.axes.flowIds")}
+                      placeholder={t("events.customFlowPlaceholder")}
+                      value={customFlowDraft}
+                      onAdd={(trimmed) =>
+                        updateFilterAxis("flowIds", [
+                          ...(filters?.flowIds ?? []),
+                          trimmed,
+                        ])
+                      }
+                      onChange={setCustomFlowDraft}
+                    />
                   ) : null}
                 </div>
               ) : null}
@@ -695,71 +752,35 @@ export function EventTriggerPicker({
                         ...suggestedCauses,
                         ...(filters?.causes ?? []),
                       ]),
-                    ].map((cause) => {
-                      const active = filters?.causes?.includes(cause) ?? false;
-
-                      return (
-                        <button
-                          key={cause}
-                          aria-pressed={active}
-                          className={clsx(
-                            "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
-                            active
-                              ? "border-amber-line bg-amber-soft text-amber"
-                              : "border-line bg-paper text-ink-2 hover:border-amber",
-                          )}
-                          data-testid={`event-filter-cause-${cause}`}
-                          disabled={isInert}
-                          type="button"
-                          onClick={() => toggleAxisValue("causes", cause)}
-                        >
-                          {cause}
-                        </button>
-                      );
-                    })}
+                    ].map((cause) => (
+                      <FilterToggleChip
+                        key={cause}
+                        active={filters?.causes?.includes(cause) ?? false}
+                        disabled={isInert}
+                        label={
+                          KNOWN_CAUSE_KEYS.has(cause)
+                            ? t(`events.causes.${cause}`)
+                            : cause
+                        }
+                        testId={`event-filter-cause-${cause}`}
+                        onClick={() => toggleAxisValue("causes", cause)}
+                      />
+                    ))}
                   </div>
                   {!isInert ? (
-                    <div className="flex items-center gap-1.5">
-                      <TextField
-                        aria-label={t("events.axes.causes")}
-                        className="flex-1"
-                        placeholder={t("events.customCausePlaceholder")}
-                        size="sm"
-                        value={customCauseDraft}
-                        onChange={setCustomCauseDraft}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            const trimmed = customCauseDraft.trim();
-
-                            if (trimmed) {
-                              updateFilterAxis("causes", [
-                                ...(filters?.causes ?? []),
-                                trimmed,
-                              ]);
-                              setCustomCauseDraft("");
-                            }
-                          }
-                        }}
-                      />
-                      <Button
-                        isDisabled={customCauseDraft.trim().length === 0}
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          const trimmed = customCauseDraft.trim();
-
-                          if (!trimmed) return;
-                          updateFilterAxis("causes", [
-                            ...(filters?.causes ?? []),
-                            trimmed,
-                          ]);
-                          setCustomCauseDraft("");
-                        }}
-                      >
-                        {t("events.addToken")}
-                      </Button>
-                    </div>
+                    <TokenAxisInput
+                      addLabel={t("events.addToken")}
+                      ariaLabel={t("events.axes.causes")}
+                      placeholder={t("events.customCausePlaceholder")}
+                      value={customCauseDraft}
+                      onAdd={(trimmed) =>
+                        updateFilterAxis("causes", [
+                          ...(filters?.causes ?? []),
+                          trimmed,
+                        ])
+                      }
+                      onChange={setCustomCauseDraft}
+                    />
                   ) : null}
                 </div>
               ) : null}
