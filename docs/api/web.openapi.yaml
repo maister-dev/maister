@@ -19602,7 +19602,7 @@ paths:
         `lastRunStatus` are joined at read time (`tasks` + `runs` on
         `last_run_id`), never denormalized.
 
-        Source: `web/app/api/projects/[slug]/schedules/route.ts` (Designed).
+        Source: `web/app/api/projects/[slug]/schedules/route.ts` (Implemented).
       operationId: getProjectSchedules
       parameters:
         - name: slug
@@ -19628,9 +19628,13 @@ paths:
       tags: [run-schedules]
       summary: (M28) Create a run schedule
       description: |
-        (M28 — Implemented.) Requires `requireProjectAction("manageSchedules")`
-        (`member` or above). The `projectId` is resolved from the URL `slug`
-        (server-state). `taskId` is a body-controlled cross-resource id and is
+        (M28 — Implemented; amended by ADR-239.) Authenticates, resolves the project,
+        and enforces `requireProjectAction("manageSchedules")` (`member` or above)
+        **before** JSON body parsing or validation. The `projectId` is resolved from
+        the URL `slug` (server-state). `name` is optional, nullable, or blank-tolerant;
+        when omitted or blank, the server deterministically derives a default from
+        the authoritative `tasks.title` (trimmed, ≤ 120 chars; fallback `"Scheduled run"`),
+        never embedding `cronExpr`. `taskId` is a body-controlled cross-resource id and is
         compared against server state: `task.projectId === project.id`,
         otherwise `409 PRECONDITION`. A task in a terminal status (`Done` or
         `Abandoned`) is refused (`409 PRECONDITION`). `runnerId`, when given,
@@ -19687,15 +19691,50 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/projects/{slug}/schedules/{scheduleId}:
+    get:
+      tags: [run-schedules]
+      summary: (ADR-239) Get a single run schedule for a project
+      description: |
+        (ADR-239 — Designed.) Authenticates, resolves the project, and enforces
+        `requireProjectAction("readBoard")` (`viewer` or above) before lookup.
+        Returns the project-scoped `ScheduleDTO`. A missing schedule or one
+        belonging to a different project than `slug` returns a bare `404`.
+      operationId: getProjectSchedule
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: scheduleId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Run schedule found.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedule]
+                properties:
+                  schedule: { $ref: "#/components/schemas/ScheduleDTO" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Precondition" }
     patch:
       tags: [run-schedules]
       summary: (M28) Update a run schedule (single aggregating PATCH)
       description: |
-        (M28 — Implemented.) Requires `manageSchedules` (`member` or above).
-        ONE aggregating transactional PATCH accepting any subset of `name`,
-        `cronExpr`, `timezone`, `overlapPolicy`, `runnerId`, `enabled` —
-        never a per-field route fan-out. `runnerId: null` clears the
-        override. Changing `cronExpr`/`timezone` or resuming
+        (M28 — Implemented; amended by ADR-239.) Authenticates, resolves the
+        project, and enforces `manageSchedules` (`member` or above) **before**
+        JSON body parsing or validation. ONE aggregating transactional PATCH
+        accepting any subset of `name`, `cronExpr`, `timezone`, `overlapPolicy`,
+        `runnerId`, `enabled` — never a per-field route fan-out. `name: null`
+        or blank `name: ""` clears any custom label and re-derives the default
+        from `tasks.title` (≤ 120 chars; fallback `"Scheduled run"`). `runnerId: null`
+        clears the override. Changing `cronExpr`/`timezone` or resuming
         (`enabled: true`) recomputes `next_fire_at` from now. Pausing
         (`enabled: false`) clears `queue_one_pending` and `queued_fire_at`.
         An empty body is `400 CONFIG`. A schedule belonging to a different
@@ -40376,12 +40415,43 @@ components:
         code: { type: string, enum: [CONFLICT] }
         message: { type: string }
         current: { $ref: "#/components/schemas/AgentMemoryState" }
+    AgentEventMatchFilters:
+      type: object
+      additionalProperties: false
+      description: |
+        (ADR-239 — Designed) Optional structured, bounded, secret-free attribute
+        filters for `triggerType = 'event'` bindings. Evaluated with AND across
+        axes, OR within each axis, and fail-closed when the event context lacks
+        a filtered attribute. Normalized by deduplicating, sorting, and omitting
+        empty axes so filterless bindings serialize without `filters`.
+      properties:
+        flowIds:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 128 }
+        actorTypes:
+          type: array
+          maxItems: 3
+          items: { type: string, enum: [user, system, agent] }
+        causes:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 128 }
+        taskStatuses:
+          type: array
+          maxItems: 8
+          items: { type: string, enum: [Backlog, InProgress, Review, Done, Abandoned] }
+        runKinds:
+          type: array
+          maxItems: 3
+          items: { type: string, enum: [flow, agent, scratch] }
     AgentScheduleBody:
       type: object
       additionalProperties: false
       description: |
-        Implemented — one trigger binding. Cron requires cronExpr/timezone; event
-        requires eventKinds; mention accepts neither. Request is cron-only.
+        Implemented (amended by ADR-239) — one trigger binding. Cron requires
+        cronExpr/timezone; event requires eventKinds (up to 32) and optionally
+        accepts eventFilters; mention accepts none of them. Request is cron-only.
         Normalize CRLF/CR to LF and trim outer whitespace; empty becomes null.
         Limit is 8000 Unicode code points AFTER normalization; reject NUL and
         unpaired surrogates without truncation. Omitted request preserves a
@@ -40402,8 +40472,13 @@ components:
         timezone: { type: string, minLength: 1, maxLength: 64 }
         eventKinds:
           type: array
-          maxItems: 16
+          maxItems: 32
           items: { type: string, minLength: 1 }
+        eventFilters:
+          allOf:
+            - $ref: "#/components/schemas/AgentEventMatchFilters"
+          nullable: true
+          description: Optional structured filters valid only for `triggerType = 'event'` (refused with `CONFIG` on `cron` and `mention`).
         enabled: { type: boolean, default: true }
         requestAtLaunch:
           type: string
@@ -40517,10 +40592,14 @@ components:
           maxLength: 64
         eventKinds:
           type: array
-          maxItems: 16
+          maxItems: 32
           items:
             type: string
             minLength: 1
+        eventFilters:
+          allOf:
+            - $ref: "#/components/schemas/AgentEventMatchFilters"
+          nullable: true
         enabled:
           type: boolean
           default: true
@@ -41845,9 +41924,13 @@ components:
     PostScheduleBody:
       type: object
       additionalProperties: false
-      required: [name, taskId, cronExpr, timezone]
+      required: [taskId, cronExpr, timezone]
       properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
+        name:
+          type: string
+          nullable: true
+          maxLength: 120
+          description: Optional display name. When omitted, `null`, or blank, the server derives a deterministic default from `tasks.title` (≤ 120 chars; fallback `"Scheduled run"`).
         taskId: { type: string, minLength: 1 }
         cronExpr:
           type: string
@@ -41870,7 +41953,11 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
+        name:
+          type: string
+          nullable: true
+          maxLength: 120
+          description: Custom display name; `null` or blank clears any custom label and re-derives the default from `tasks.title` (SET/CLEAR/RE-SET symmetry).
         cronExpr: { type: string, minLength: 1, maxLength: 100 }
         timezone: { type: string, minLength: 1 }
         overlapPolicy:
@@ -42196,6 +42283,9 @@ components:
           target,
           trigger,
           timezone,
+          overlapPolicy,
+          queueOnePending,
+          queuedFireAt,
           state,
           nextActionAt,
           latestOutcome,
@@ -42214,6 +42304,9 @@ components:
         state: { type: string, enum: [Enabled, Disabled] }
         timezone: { type: string }
         trigger: { type: string, description: 5-field cron expression. }
+        overlapPolicy: { $ref: "#/components/schemas/ScheduleOverlapPolicy" }
+        queueOnePending: { type: boolean }
+        queuedFireAt: { type: string, format: date-time, nullable: true }
         nextActionAt: { type: string, format: date-time, nullable: true }
         latestOutcome: { $ref: "#/components/schemas/ScheduleFireOutcome" }
         errorCode: { type: string, nullable: true }
@@ -42289,6 +42382,11 @@ components:
             type: string,
             description: Effective subscribed domain-event kinds.,
           }
+        eventFilters:
+          allOf:
+            - $ref: "#/components/schemas/AgentEventMatchFilters"
+          nullable: true
+          description: Optional structured event match filters when configured on the binding (ADR-239).
         timezone: { type: string, nullable: true }
         nextActionAt: { type: string, format: date-time, nullable: true }
         latestOutcome: { type: string, nullable: true }

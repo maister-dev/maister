@@ -98,8 +98,15 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   body, one transaction) on save — never a per-field fan-out. Fields, each seeded
   from `recommended` and overridable on the instance:
   - **Enabled** toggle (disabling cascades to the agent's triggers — see States).
-  - **Triggers** — add/remove cron rows (`cronExpr` + IANA `timezone`) and event
-    rows (kind multiselect over the ADR-086 taxonomy). Full-replacement on save.
+  - **Triggers** — add/remove cron rows (`CronScheduleBuilder` `variant="compact"`
+    + searchable `TimezoneCombobox`) and event rows (`EventTriggerPicker` with
+    grouped EN/RU categories, descriptions, quick bundles, search, and
+    collapsible structured `eventFilters` over `flowIds`, `actorTypes`, `causes`,
+    `taskStatuses`, and `runKinds`). Package-prefilled `recommended.cron` and
+    `recommended.events`/`eventFilters` display a *Package recommended* badge
+    and offer 1-click *Restore recommended* when customized. Complex cron
+    expressions open verbatim in the `Cron` mode without silent overwrite.
+    Full-replacement on save (up to 32 `eventKinds` per event binding).
     The Project Automations aggregate links here to manage a binding; it
     does not add another editor or a synthetic agent Run now action. The
     stable IDs and schedules revision make an unseen concurrent binding change a
@@ -234,7 +241,8 @@ and the flow-bound disabled-reason — all land in this namespace.
 
 ## Linked artifacts
 
-- ADR: [#adr-106](../../decisions.md#adr-106-package-based-platform-agents--package-identity-attachment-gating-optional-flow-enrichment-and-per-agent-runner-policy).
+- ADR: [#adr-106](../../decisions.md#adr-106-package-based-platform-agents--package-identity-attachment-gating-optional-flow-enrichment-and-per-agent-runner-policy),
+  [#adr-239](../../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Behavior: [`../../system-analytics/agents.md`](../../system-analytics/agents.md),
   [`../../system-analytics/execution-policy.md`](../../system-analytics/execution-policy.md).
 - API: [`../../api/web.openapi.yaml`](../../api/web.openapi.yaml)

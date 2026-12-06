@@ -297,6 +297,46 @@ wrapper. Do not introduce new corner radii or border colors for cards — pick t
 nearest of the three shells above. (A shared `Card` component is a future
 extraction; until then this convention is the contract.)
 
+## Schedule & Event Automation Primitives (ADR-239 — Designed)
+
+Shared schedule and event authoring primitives live under
+`web/components/schedules/` and read localized EN/RU copy from the client
+`"scheduleBuilder"` namespace (registered in `web/i18n/client-namespaces.ts`):
+
+- **`TimezoneCombobox`** (`web/components/schedules/timezone-combobox.tsx`):
+  Searchable HeroUI `ComboBox` pinning the browser local timezone and `UTC`
+  first, formatting UTC offsets (`Europe/Moscow (UTC+3)`), filtering by IANA
+  zone/region/offset, and supporting controlled, `readOnly`, and FormData
+  hidden-input modes.
+- **`CronScheduleBuilder`** (`web/components/schedules/cron-schedule-builder.tsx`):
+  Dual-density recurring schedule builder powered by pure client-safe
+  `web/lib/run-schedules/cron-builder.ts` (zero `croner` import).
+  - `variant="full"` (Variant A modal): `Tabs` for `Interval · Daily · Weekly ·
+    Monthly · Cron`, interactive day pills/time/interval/raw 5-field chips +
+    power-user templates, live EN/RU summary + next 3 fires + high-frequency
+    warning.
+  - `variant="compact"` (Agents attach modal, Flow Studio frontmatter editor,
+    Company Stand Inspections): dense inline controls + 1-click Cron editor
+    disclosure + live preview + optional `allowClear`, `showTimezone`,
+    `recommendedCron` badge/restore, and `readOnly`.
+  - Unknown or complex 5-field expressions open verbatim in `Cron` mode and are
+    never silently overwritten.
+- **`OneTimeScheduleFields`** (`web/components/schedules/one-time-schedule-fields.tsx`):
+  Shared one-time launch timing controls (standard and `compact` for
+  `LaunchPopover`): timezone-aware quick chips (`+15 min`, `+1 hour`,
+  `Today 18:00`, `Tomorrow 09:00`), accessible Date + Time inputs mapped to
+  `YYYY-MM-DDTHH:mm`, `TimezoneCombobox`, live local + UTC preview + 60s tick
+  note, and **conditional DST disambiguation** rendered **only** when
+  `preview?.isAmbiguous === true`.
+- **`EventTriggerPicker`** (`web/components/schedules/event-trigger-picker.tsx`):
+  Grouped event-subscription picker backed by `web/lib/domain-events/event-catalog.ts`
+  (100% coverage of `AGENT_TRIGGER_EVENT_KINDS` across 4 categories + quick
+  bundles), search filter, selected chips bar, optional *Use package
+  recommended* restore, lenient unknown-token warning badge, and collapsible
+  structured `AgentEventMatchFilters` editor (`flowIds`, `actorTypes`, `causes`,
+  `taskStatuses`, `runKinds`) showing only axes relevant to selected events.
+  Parameterized by `allowedKinds` for project vs company event forms.
+
 ## Where this is used
 
 - `Tabs` — `board/project-tabs.tsx`, `board/board-tools.tsx` (`group`),

@@ -141,13 +141,19 @@ They preserve this domain's existing code-delivery behavior.
   package slugs are not portable across installations, so a definition can never
   bind a real project by itself (the same convention as the ADR-089
   `recommended` bindings).
-- **`agent_schedules`** (Implemented) — trigger bindings per (agent, project):
+- **`agent_schedules`** (Implemented; amended by ADR-239) — trigger bindings per (agent, project):
   `trigger_type='cron'` rows carry `cron_expr + timezone + next_fire_at +
-  last_fired_at`; `trigger_type='event'` rows carry `event_match.kinds` (subset of
-  the ADR-086 taxonomy). Created/replaced only through the project-link
-  `schedules` patch (delete-all-then-reinsert), seeded in the UI from
-  `recommended`. (Implemented — ADR-106) An agent disable cascades `enabled=false`
-  onto these rows.
+  last_fired_at`; `trigger_type='event'` rows carry `event_match` JSONB with
+  `kinds` (up to 32 values from `AGENT_TRIGGER_EVENT_KINDS`) and optional
+  structured `filters` (`flowIds`, `actorTypes`, `causes`, `taskStatuses`,
+  `runKinds`, migration `0484_agent_event_match_filters.sql`). Filters are
+  normalized (deduplicated, sorted, empty axes omitted so filterless rows
+  serialize identically as `{ kinds }`) and refused on `cron`/`mention` bindings
+  with `CONFIG`. Package frontmatter `recommended` also supports optional
+  `eventFilters` when `recommended.events` is non-empty (prefill only).
+  Created/replaced only through the project-link `schedules` patch, seeded in
+  the UI from `recommended`. (Implemented — ADR-106) An agent disable cascades
+  `enabled=false` onto these rows.
   **(ADR-151 — Implemented)** a third value `trigger_type='mention'` carries NO
   cron and NO `event_match` columns and grants an agent summonability by
   `@<agentId>` in a task comment — at most ONE enabled mention row per
@@ -380,6 +386,18 @@ deterministic owner is the first enabled binding ordered by
 safe suppressed/deduplicated outcome instead of falsely reporting a separate
 Run. The project Automations aggregate is read-only for these rows and links to
 the single Settings editor.
+
+**Structured event filters, fan-out ownership, and review digest (ADR-239).**
+When an event binding carries `event_match.filters`, both project (`triggers.ts`)
+and company (`company-event-dispatch.ts`) dispatchers evaluate
+`matchesAgentEventFilter` using **AND across axes, OR within each axis, and
+fail-closed** when the event context lacks a filtered attribute. Non-matching
+bindings skip **before** claiming telemetry or taking deterministic fan-out
+ownership so matching sibling bindings still fire. `projectSourceContentDigest`,
+`captureTriggerBindingSnapshot`, `guard_project_reviewed_trigger_insert()`, and
+`project_event_retry_source_matches()` include `eventFilters` only when present,
+preserving byte-identical SHA-256 digests and DB guard compatibility for all
+existing filterless `{ kinds }` rows.
 
 ### (e) Triage Q&A loop (Implemented)
 
@@ -904,7 +922,9 @@ single-active-run guards.
   [ADR-156](../decisions.md#adr-156-cross-project-agent-facade-reach) (Implemented —
   cross-project facade reach, scope subset, agent chain depth),
   [ADR-157](../decisions.md#adr-157-read-only-sibling-repo-context-mounts)
-  (Implemented — read-only sibling context mounts); boundary kept from
+  (Implemented — read-only sibling context mounts);
+  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux)
+  (structured `event_match.filters`, package `recommended.eventFilters`, `eventKinds` cap 32); boundary kept from
   ADR-041/043 (materialize-only); policy axes ADR-095/101/102.
 - **DB:** [`db/agents-domain.md`](../db/agents-domain.md),
   [`db/runs-domain.md`](../db/runs-domain.md),

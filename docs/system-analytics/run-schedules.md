@@ -47,10 +47,13 @@ incompatible_disabled | dispatching`,
   task, and last run. It links to `/runs/{lastRunId}` when a last run exists,
   and to `/projects/{slug}?tab=automations` for edits instead of creating global
   schedule CRUD.
-- **Schedule presets** (project Automations tab, Implemented) — UI
-  affordance for common 5-field cron expressions (hourly, daily, weekdays,
-  weekly, custom). Presets write the same `cron_expr` string as manual input
-  and do not change dispatch semantics.
+- **Schedule builder & presets** (project Automations tab, Designed — ADR-239) —
+  guided Variant A visual builder (`Interval · Daily · Weekly · Monthly · Cron`)
+  backed by a pure client-safe preview helper (`web/lib/run-schedules/cron-builder.ts`)
+  tested for next-fire parity against `web/lib/run-schedules/cron.ts`. The builder
+  writes the same 5-field `cron_expr` string as manual input, preserves exotic
+  expressions verbatim in the `Cron` tab, and does not change dispatch semantics.
+  `croner` remains imported exclusively by `web/lib/run-schedules/cron.ts`.
 
 ## State machine
 
@@ -201,6 +204,23 @@ flowchart TD
     Preset -- custom --> Manual["Keep manual cronExpr"]
 ```
 
+### Optional name, auth-first ordering, and single-schedule read (ADR-239)
+
+- **Optional / clearable `name`:** `run_schedules.name` remains `NOT NULL` (zero
+  migration on `run_schedules`). On `POST /api/projects/{slug}/schedules`,
+  omitted, `null`, or blank `name` deterministically derives a default from the
+  authoritative `tasks.title` (trimmed, ≤ 120 chars; fallback `"Scheduled run"`),
+  never embedding `cron_expr` so later cron edits cannot leave stale text. On
+  `PATCH /api/projects/{slug}/schedules/{scheduleId}`, `name: null` or blank
+  `""` clears any custom label and re-derives from `tasks.title`
+  (SET/CLEAR/RE-SET symmetry).
+- **Auth-first & single-item read:** Every `/api/projects/{slug}/schedules*`
+  route authenticates (`requireActiveSession`), resolves the project, and
+  enforces `readBoard` or `manageSchedules` **before** JSON parsing or
+  validation. `GET /api/projects/{slug}/schedules/{scheduleId}` (`readBoard`)
+  returns `{ schedule: ScheduleDTO }` for project-owned rows and bare `404` for
+  missing or foreign schedules.
+
 ## Expectations
 
 - Every fire MUST create runs only through `launchRun` with its full
@@ -240,9 +260,15 @@ flowchart TD
   level: it records `incompatible_disabled`, clears `queue_one_pending`, and
   sets that schedule's `enabled=false`; it still does not disable the shared
   dispatcher.
-- Mutating routes MUST require `manageSchedules` (member); listing requires
-  `readBoard`; cron fires pass `actorUserId: null`, trigger-now passes the
+- Mutating routes MUST require `manageSchedules` (member); listing and single-item
+  `GET /api/projects/{slug}/schedules/{scheduleId}` require `readBoard` (bare `404`
+  for foreign/missing); all schedule routes MUST authenticate and authorize before
+  JSON parsing; cron fires pass `actorUserId: null`, trigger-now passes the
   clicking user's id.
+- Optional or blank `name` on create/patch MUST derive deterministically from
+  authoritative `tasks.title` (≤ 120 chars; fallback `"Scheduled run"`) without
+  embedding `cron_expr`, keeping `run_schedules.name` `NOT NULL` with no table
+  migration.
 - The admin Task schedules overview is read-only. It MUST NOT add a global
   schedule mutation route or bypass the project `manageSchedules` permission
   model; it links operators to the existing project Automations tab.
@@ -336,7 +362,8 @@ flowchart TD
   [`../db/erd.md`](../db/erd.md).
 - ADR: [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
-  [ADR-009](../decisions.md#adr-009-global-concurrency-cap--3).
+  [ADR-009](../decisions.md#adr-009-global-concurrency-cap--3),
+  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Engine domain: [`scheduler.md`](scheduler.md); board retry rules:
   [`tasks.md`](tasks.md).
 - Source seams: `web/lib/run-schedules/{cron,service,queries,dispatch}.ts`,

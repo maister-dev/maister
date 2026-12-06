@@ -3,8 +3,10 @@
 - **Type:** project board tab.
 - **Route:** `/projects/{slug}?tab=automations`; legacy
   `?tab=schedules` renders this tab.
-- **Status:** Implemented (ADR-139, migration 0104).
-- **Source:** `web/components/automations/*`,
+- **Status:** Implemented (ADR-139, migration 0104; unified Variant A UX amended by ADR-239).
+- **Source:** `web/components/automations/automations-panel.tsx`,
+  `web/components/schedules/automation-schedule-modal.tsx`,
+  `web/components/schedules/{cron-schedule-builder,one-time-schedule-fields,timezone-combobox}.tsx`,
   `web/components/board/launch-popover.tsx`, and
   `web/components/board/project-tabs.tsx`.
 
@@ -50,33 +52,54 @@ documented future retirement, not a second surface.
 ## Layout and regions
 
 - **Schedule run** is a sibling submit mode in the existing task launch
-  popover. It preserves the exact validated Flow/runner/branch/policy selection
-  that normal launch uses, forces `allowConcurrent=false`, and creates only an
-  intent. It does not reserve capacity or create a Run before the due claim.
-- **Time controls** show local date-time, IANA timezone, selected DST
-  disambiguation, resolved UTC preview, and the normal 60-second scheduler-tick
-  expectation. A nonexistent time shows field remediation; an ambiguous time
-  requires an explicit earlier/later choice.
-- **Automation list** filters rows from the aggregate reader:
+  popover (`OneTimeScheduleFields` compact mode + shared `draft.ts`). It
+  preserves the exact validated Flow/runner/branch/policy selection that normal
+  launch uses, forces `allowConcurrent=false`, uses `Confirm schedule` as the
+  primary action and `Back to immediate launch` as secondary, and creates only
+  an intent. It does not reserve capacity or create a Run before the due claim.
+- **Unified Automation Schedule modal (Variant A, ADR-239)** (`AutomationScheduleModal`,
+  `ModalSurface` `size="lg"`) is opened from the single primary CTA in the
+  Automations header (pre-selecting `One-time` when on the One-time tab, else
+  `Recurring`) as well as row Edit actions. In create mode it offers a segmented
+  `One-time | Recurring` switch (disabling `One-time` with a localized reason
+  when `canLaunchRun` is false). Recurring mode uses `CronScheduleBuilder`
+  (`variant="full"`), an optional Name field (server derives from task title when
+  blank), live EN/RU summary + next 3 fires, and collapsible Advanced options
+  (auto-expanded on edit when non-default values exist). One-time mode reuses
+  `OneTimeScheduleFields`, preflights `/api/runs/launch-options`, sends a stable
+  per-draft `Idempotency-Key`, and edits via `If-Match` revision CAS.
+- **Time controls** (`OneTimeScheduleFields` + `TimezoneCombobox`) show quick
+  time chips in the selected zone, accessible Date + Time inputs, searchable
+  IANA timezone combobox, live local + resolved UTC preview, and the normal
+  60-second scheduler-tick expectation. A nonexistent spring-forward time shows
+  field remediation; the DST disambiguation (`earlier` / `later`) control is
+  hidden when unambiguous and rendered **only** when the local time is ambiguous.
+- **Single unified Automation list** (`AutomationsPanel` — no duplicated
+  `SchedulesPanel` section below it) filters rows from the aggregate reader:
   one-time task launch, recurring task schedule, agent cron, and agent event.
-  It shows only effective target, timing, state, safe latest outcome, and a
-  resulting Run link when present. The initial bounded page exposes **Load
-  more** while its opaque cursor has another page. A successful mutation
-  refreshes the first page for the group selected when it completes. If the
-  current page's evidence is unavailable, the group tabs stay available so a
-  reader can switch to an allowed group.
-- **One-time detail/actions** retain the latest ETag/revision. Pending rows may
-  edit, cancel, or Run now; claimed and terminal rows expose their outcome but
-  no misleading action. Conflicts refresh the safe latest DTO.
-- **Recurring rows** reuse their existing controls and APIs. **Agent rows**
-  show the effective binding and a **Manage agent automation** deep link to the
-  single project Agents editor. They never render Run now in this
-  phase.
+  It shows effective target, human timing summary + raw cron/event tokens,
+  state, safe latest outcome, and a resulting Run link when present. The initial
+  bounded page exposes **Load more** while its opaque cursor has another page. A
+  successful mutation refreshes the first page for the group selected when it
+  completes. If the current page's evidence is unavailable, the group tabs stay
+  available so a reader can switch to an allowed group.
+- **One-time detail/actions** retain the latest ETag/revision. Pending rows
+  open `AutomationScheduleModal` for editing (replacing the inline amber form),
+  cancel via busy-locked confirmation, or Run now; claimed and terminal rows
+  expose their outcome with no misleading action. Conflicts refresh the safe
+  latest DTO.
+- **Recurring rows** display human cron summary + mono cron, timezone, overlap
+  policy chip, and `queuedCatchUp` badge (`queueOnePending`), exposing inline
+  `Pause/Resume` (`PATCH .../schedules/{id}`), `Trigger now` (`POST .../trigger`
+  with localized `role="status"` banner), and `Edit` (hydrating fresh
+  `ScheduleDTO` via `GET .../schedules/{id}` so edits work even after `Load more`).
+  **Agent rows** show human cron summary (`agent_cron`) or localized event
+  labels + active filter count chip (`agent_event`) and a **Manage agent
+  automation** deep link to the single project Agents editor. They never render
+  Run now in this phase.
 
 No row renders scheduler job IDs, leases, worktree/repository paths, raw
 targets, secret values, or raw provider errors.
-
-One-time launch edits use the shared date-time and timezone fields, a disambiguation select, and labeled save and cancel actions. The cancellation confirmation stays locked while the request is in progress.
 
 ## States
 
@@ -112,8 +135,10 @@ message is displayed as user-facing text.
 - Creation supplies an opaque `Idempotency-Key`; mutation sends the exact
   quoted `If-Match` revision from the response ETag. A same key and same
   normalized request replays; a key used for a different request is a conflict.
-- Recurring controls remain the existing `/schedules` contract. Agent binding
-  configuration remains the existing project-agent PATCH contract.
+- Recurring controls remain the existing `/schedules` contract, extended with
+  `GET /api/projects/{slug}/schedules/{scheduleId}` for modal edit hydration and
+  optional/clearable `name` (ADR-239). Agent binding configuration remains the
+  existing project-agent PATCH contract.
 
 Behavior, recovery, retry, and permissions live in
 [project-automations.md](../../system-analytics/project-automations.md), not in
@@ -121,9 +146,10 @@ this surface document.
 
 ## i18n
 
-`automations`, `run`, `projectSchedules`, `apiErrors`, and `common` provide
+`automations`, `run`, `projectSchedules`, `scheduleBuilder`, `apiErrors`, and `common` provide
 matching English and Russian copy. Every rendered aggregate state, outcome,
-DST prompt, retry state, action, and safe remediation has a localized label.
+schedule rhythm/summary, DST prompt, retry state, action, and safe remediation
+has a localized label.
 
 ## Linked artifacts
 

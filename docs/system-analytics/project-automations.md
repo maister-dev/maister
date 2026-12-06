@@ -211,9 +211,16 @@ The versioned boundary is live across requests, so concurrent scheduling
 changes can move a row across it. Every row has
 a name, effective target, trigger/timezone when meaningful, state, safe latest
 outcome, result Run link when any, and a type-specific read-only `detailHref`.
-Recurring mutation stays in `/schedules`; agent rows only link to their
-authoritative Settings editor. Phase 1 never fabricates an agent Run now
-action.
+Under ADR-239, `recurring_task_schedule` rows also project `overlapPolicy`,
+`queueOnePending`, and `queuedFireAt` from the already-selected `run_schedules`
+row (zero extra joins), and `agent_event` rows include optional `eventFilters`
+when configured on `agent_schedules.event_match`.
+Recurring mutation stays in `/schedules` (including single-row edit hydration
+via `GET /api/projects/{slug}/schedules/{scheduleId}`); agent rows only link to
+their authoritative Settings editor. Phase 1 never fabricates an agent Run now
+action. Zero database migration is required on `scheduled_task_launches` or
+`run_schedules`; `agent_schedules.event_match` uses a single backward-compatible
+forward migration (`0484_agent_event_match_filters.sql`).
 
 ## Agent identity, reconciliation, and truthful telemetry
 
@@ -309,7 +316,8 @@ Per-cron current input and immutable claim/run retention are specified in [sched
 
 ## Linked artifacts
 
-- Decision: [ADR-139](../decisions.md#adr-139-project-automations--one-time-task-launch-reservation-and-truthful-agent-binding-telemetry).
+- Decision: [ADR-139](../decisions.md#adr-139-project-automations--one-time-task-launch-reservation-and-truthful-agent-binding-telemetry),
+  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Existing recurring model: [run-schedules.md](run-schedules.md).
 - Scheduler clock: [scheduler.md](scheduler.md).
 - Agent trigger model: [agents.md](agents.md).
