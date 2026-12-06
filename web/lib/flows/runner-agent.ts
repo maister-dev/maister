@@ -28,6 +28,9 @@ import { randomUUID } from "node:crypto";
 import { eq, and, isNull, isNotNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
+
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
 import { PERMISSION_RESUME_PROMPT } from "./graph/permission-resume";
@@ -2230,9 +2233,26 @@ async function runNewSession(
       const packageMedia = packageRecipient && mediaDelivery
         ? await mediaDelivery.preparePackageAnswerMedia(ctx.db ?? getDb(), packageRecipient, ctx.signal)
         : [];
-      const attachments = [...answerMedia, ...packageMedia.map(({ objectId, mimeType, name }) => ({
-        type: "runtime_object" as const, objectId, mimeType, name,
-      }))];
+      const specialistMedia =
+        promptOwner.variant === "node" && promptOwner.promptOrdinal === 0
+          ? await materializeSpecialistInputAttachments(ctx.db ?? getDb(), {
+              client,
+              runId: ctx.runId,
+              scopeKey: `flow-node:${ctx.runId}:${ctx.nodeAttemptId ?? "node"}`,
+              existingBlockCount: 1 + answerMedia.length + packageMedia.length,
+              signal: ctx.signal,
+            })
+          : { contentBlocks: [], objectIds: [] };
+      const attachments = [
+        ...answerMedia,
+        ...packageMedia.map(({ objectId, mimeType, name }) => ({
+          type: "runtime_object" as const,
+          objectId,
+          mimeType,
+          name,
+        })),
+        ...specialistMedia.contentBlocks,
+      ];
       const handle = await client.prompt(
         hostSessionId,
         {
@@ -2250,6 +2270,9 @@ async function runNewSession(
             }
             if (mediaRecipient && mediaDelivery) await mediaDelivery.assertFlowQuestionMedia(tx, mediaRecipient, answerMedia);
             if (packageRecipient && mediaDelivery) await mediaDelivery.assertPackageAnswerMedia(tx, packageRecipient, packageMedia.map(({ objectId }) => objectId));
+            if (specialistMedia.objectIds.length > 0) {
+              await assertRuntimeObjectsReferenceable(tx, specialistMedia.objectIds);
+            }
             const admission =
               promptOwner.variant === "node" ||
               promptOwner.variant === "permission_resume"

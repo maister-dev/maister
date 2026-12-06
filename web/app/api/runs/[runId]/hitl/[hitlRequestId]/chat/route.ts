@@ -7,6 +7,11 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
+import {
+  dialogueAttachmentMediaErrorResponse,
+  parseDialogueMultipartRequest,
+  validateDialogueImages,
+} from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -36,9 +41,10 @@ type RouteParams = {
 };
 
 // X-IDENT: both resource locators are url-params; the body carries ONLY the
-// reviewer's message (never templated, never a locator).
+// reviewer's message (never templated, never a locator). Empty string is
+// allowed only when multipart image attachments are present.
 const bodySchema = z.object({
-  message: z.string().min(1).max(100_000),
+  message: z.string().max(100_000).optional().default(""),
 });
 
 function httpStatusForCode(code: string): number {
@@ -78,7 +84,10 @@ async function loadRunAndHitl(
 function errorResponse(
   err: unknown,
   ctx: { runId: string; hitlRequestId: string },
-): NextResponse {
+): Response {
+  const mediaError = dialogueAttachmentMediaErrorResponse(err);
+
+  if (mediaError) return mediaError;
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) return unavailable;
@@ -89,7 +98,11 @@ function errorResponse(
     );
 
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details ? { details: err.details } : {}),
+      },
       { status: httpStatusForCode(err.code) },
     );
   }
@@ -106,7 +119,7 @@ function errorResponse(
 export async function GET(
   _req: NextRequest,
   { params }: RouteParams,
-): Promise<NextResponse> {
+): Promise<Response> {
   const { runId, hitlRequestId } = await params;
 
   try {
@@ -178,7 +191,7 @@ export async function GET(
 export async function POST(
   req: NextRequest,
   { params }: RouteParams,
-): Promise<NextResponse> {
+): Promise<Response> {
   const { runId, hitlRequestId } = await params;
 
   try {
@@ -208,19 +221,36 @@ export async function POST(
       runId,
     );
 
-    const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+    const { payload, files } = await parseDialogueMultipartRequest(
+      req,
+      (raw) => {
+        const parsed = bodySchema.safeParse(raw);
 
-    if (!parsed.success) {
+        if (!parsed.success) {
+          return null;
+        }
+
+        return parsed.data;
+      },
+    );
+
+    if (
+      !payload ||
+      (payload.message.trim().length === 0 && files.length === 0)
+    ) {
       return NextResponse.json(
         { code: "CONFIG", message: "invalid body — expected {message}" },
         { status: 400 },
       );
     }
 
+    const { images } = await validateDialogueImages(files);
+
     const result = await sendGateChatTurn({
       runId,
       hitlRequestId,
-      message: parsed.data.message,
+      message: payload.message,
+      attachments: images,
       actorUserId: user.id,
       actorLabel: user.name ?? user.email ?? "user",
     });

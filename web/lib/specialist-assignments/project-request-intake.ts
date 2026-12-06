@@ -11,6 +11,7 @@ import type {
 import type { ProjectSpecialistIntakeRequest } from "./intake-types";
 import type { ProjectSourceAppointment } from "./project-source-types";
 import type { LaunchAgentRunInput } from "@/lib/agents/launch";
+import type { SpecialistIntakeAttachmentOptions } from "./intake";
 import type { SpecialistIntakeReceipt } from "./intake-types";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 
@@ -50,6 +51,7 @@ export type ProjectRequestInvocation = Readonly<{
   source?: ProjectSourceAppointment;
   addressedAgentId?: string;
   sourceRestrictions?: readonly KnowledgeAccessRestriction[];
+  attachmentOptions?: SpecialistIntakeAttachmentOptions;
 }>;
 const log = pino({
   name: "project-request-intake",
@@ -193,6 +195,7 @@ export async function submitProjectUserRequest(
         userId,
         origin,
         originalRequest,
+        invocation.attachmentOptions,
       );
     });
 
@@ -225,6 +228,7 @@ export async function submitProjectUserRequest(
               request,
               invocation,
             ),
+          invocation.attachmentOptions,
         ),
       ));
 

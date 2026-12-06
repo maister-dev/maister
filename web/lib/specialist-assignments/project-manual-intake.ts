@@ -3,6 +3,7 @@ import "server-only";
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import type { Db } from "@/lib/execution-host/db";
 import type { AssignmentOrigin } from "./types";
+import type { SpecialistIntakeAttachmentOptions } from "./intake";
 import type { SpecialistIntakeReceipt } from "./intake-types";
 
 import { manualSpecialistAssignmentRequestSchema } from "./intake-types";
@@ -23,6 +24,7 @@ export async function submitProjectManualAssignment(
   userId: string,
   value: unknown,
   launchPrincipal?: InteractiveTaskLaunchPrincipal,
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt> {
   const parsed = projectManualAssignmentRequestSchema.safeParse(value);
 
@@ -50,5 +52,6 @@ export async function submitProjectManualAssignment(
     scheduledRequest: null,
     taskId: null,
     ...(launchPrincipal ? { launchPrincipal } : {}),
+    ...(attachmentOptions ? { attachmentOptions } : {}),
   });
 }

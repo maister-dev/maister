@@ -343,7 +343,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
 
 ### Phase 6: Specialist Assignments & Run HITL Gate Chat (TDD)
 
-- [ ] **T12 — Add clipboard image attachment support to Specialist Assignments (company, project operational, and project coordinator flows)** (depends on T02, T08)
+- [x] **T12 — Add clipboard image attachment support to Specialist Assignments (company, project operational, and project coordinator flows)** (depends on T02, T08)
   - **Requirements:** `CLIP-12`.
   - **RED (failing tests first):**
     - `web/lib/specialist-assignments/__tests__/assignment-attachments.integration.test.ts`:
@@ -361,7 +361,7 @@ Allocate the next main-lineage migration via `pnpm --filter maister-web db:gener
   - **LOGGING REQUIREMENTS:**
     - `pino` `DEBUG` in specialist intake (`{ ownerKind, assignmentId, inputRevision, attachmentCount }`), `INFO` in `agents/launch.ts` & `flows/runner-agent.ts` on materialization (`{ assignmentId, inputRevision, runId, nodeAttemptId?, attachmentCount }`), `WARN` on payload conflict or unauthorized preview (`{ assignmentId, attachmentId, reason }`).
 
-- [ ] **T13 — Add clipboard image attachment support to Run HITL Gate Chat (live, idle-resume, and crash recovery)** (depends on T02, T08)
+- [x] **T13 — Add clipboard image attachment support to Run HITL Gate Chat (live, idle-resume, and crash recovery)** (depends on T02, T08)
   - **Requirements:** `CLIP-13`.
   - **RED (failing tests first):**
     - `web/lib/services/__tests__/gate-chat-attachments.integration.test.ts`:

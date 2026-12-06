@@ -4,6 +4,14 @@ import type { ReactElement } from "react";
 
 import { useEffect, useRef, useState } from "react";
 
+import {
+  MessageImageAttachments,
+  type MessageImageAttachmentItem,
+} from "@/components/attachments/message-image-attachments";
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
 import { TextareaField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +19,7 @@ import {
   type TranscriptLabels,
   type TranscriptMessage,
 } from "@/components/scratch/scratch-transcript";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 
 // M30 (ADR-078): answer-only gate-chat at a human/form HITL pause. Chat never
 // resolves the gate; an unavailable state renders an explanatory empty state
@@ -42,6 +51,7 @@ export interface ChatMessage {
   seq: number;
   mutationReverted: boolean;
   createdAt: string;
+  attachments?: MessageImageAttachmentItem[];
 }
 
 interface ChatState {
@@ -88,22 +98,37 @@ export function GateChatTranscript({
       .filter((message) => message.mutationReverted)
       .map((message) => message.id),
   );
+  const attachmentsByMessageId = new Map(
+    messages
+      .filter((message) => (message.attachments?.length ?? 0) > 0)
+      .map((message) => [message.id, message.attachments!]),
+  );
 
   return (
     <ScratchTranscript
       assistantLabel={labels.agentLabel}
       labels={transcriptLabels}
       messages={messages.map(toTranscriptMessage)}
-      renderAttachments={(messageId) =>
-        revertedByMessageId.has(messageId) ? (
-          <div
-            className="mt-2 rounded-md border border-amber-line bg-paper px-2 py-1 font-mono text-[10px] text-amber"
-            data-testid="gate-chat-revert-notice"
-          >
-            {labels.revertNotice}
-          </div>
-        ) : null
-      }
+      renderAttachments={(messageId) => {
+        const items = attachmentsByMessageId.get(messageId);
+        const reverted = revertedByMessageId.has(messageId);
+
+        if (!items && !reverted) return null;
+
+        return (
+          <>
+            {items ? <MessageImageAttachments attachments={items} /> : null}
+            {reverted ? (
+              <div
+                className="mt-2 rounded-md border border-amber-line bg-paper px-2 py-1 font-mono text-[10px] text-amber"
+                data-testid="gate-chat-revert-notice"
+              >
+                {labels.revertNotice}
+              </div>
+            ) : null}
+          </>
+        );
+      }}
       running={running}
       userLabel={userLabel}
     />
@@ -125,6 +150,7 @@ export function GateChatPanel(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const paste = useImagePaste({ disabled: busy });
 
   useEffect(() => {
     let cancelled = false;
@@ -158,24 +184,44 @@ export function GateChatPanel(props: {
   }, [props.runId, props.hitlRequestId]);
 
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+    listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight });
   }, [state.messages.length]);
 
   async function send(): Promise<void> {
     const message = draft.trim();
+    const stagedFiles = paste.files;
 
-    if (message === "" || busy) return;
+    if ((message === "" && stagedFiles.length === 0) || busy) return;
     setBusy(true);
     setError(null);
+    paste.clearError();
     try {
-      const res = await fetch(
-        `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message }),
-        },
-      );
+      let res: Response;
+
+      if (stagedFiles.length > 0) {
+        const form = new FormData();
+
+        form.set("payload", JSON.stringify({ message }));
+        for (const file of stagedFiles) {
+          form.append("files", file);
+        }
+        res = await fetch(
+          `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
+          {
+            method: "POST",
+            body: form,
+          },
+        );
+      } else {
+        res = await fetch(
+          `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message }),
+          },
+        );
+      }
 
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as {
@@ -197,6 +243,7 @@ export function GateChatPanel(props: {
         messages: [...prev.messages, body.userMessage, body.agentMessage],
       }));
       setDraft("");
+      paste.clearFiles();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -251,28 +298,50 @@ export function GateChatPanel(props: {
         </div>
       ) : null}
       {props.canAct ? (
-        <div className="flex gap-2">
-          <TextareaField
-            aria-label={props.labels.title}
-            className="min-w-0 flex-1"
+        <div
+          className="space-y-2"
+          onDragLeave={paste.handleDragLeave}
+          onDragOver={paste.handleDragOver}
+          onDrop={paste.handleDrop}
+          onPaste={paste.handlePaste}
+        >
+          <PastedImageStrip
             disabled={busy}
-            inputClassName="min-h-[60px]"
-            placeholder={props.labels.placeholder}
-            testId="gate-chat-input"
-            value={draft}
-            onChange={setDraft}
+            errorReason={paste.errorReason}
+            files={paste.files}
+            previews={paste.previews}
+            onRemove={paste.removeFile}
           />
-          <Button
-            className="self-end"
-            data-testid="gate-chat-send"
-            disabled={busy || draft.trim() === ""}
-            size="sm"
-            type="button"
-            variant="primary"
-            onClick={() => void send()}
-          >
-            {busy ? props.labels.sending : props.labels.send}
-          </Button>
+          <div className="flex gap-2">
+            <TextareaField
+              aria-label={props.labels.title}
+              className="min-w-0 flex-1"
+              disabled={busy}
+              inputClassName="min-h-[60px]"
+              placeholder={props.labels.placeholder}
+              testId="gate-chat-input"
+              value={draft}
+              onChange={setDraft}
+            />
+            <div className="flex items-end gap-1.5">
+              <ImageAttachButton
+                disabled={busy}
+                onFiles={(incoming) => void paste.addFiles(incoming, "picker")}
+              />
+              <Button
+                data-testid="gate-chat-send"
+                disabled={
+                  busy || (draft.trim() === "" && paste.files.length === 0)
+                }
+                size="sm"
+                type="button"
+                variant="primary"
+                onClick={() => void send()}
+              >
+                {busy ? props.labels.sending : props.labels.send}
+              </Button>
+            </div>
+          </div>
         </div>
       ) : null}
       {error ? (

@@ -2,6 +2,11 @@ import "server-only";
 
 import { type NextRequest, type NextResponse } from "next/server";
 
+import {
+  dialogueAttachmentMediaErrorResponse,
+  parseDialogueMultipartRequest,
+  validateDialogueImages,
+} from "@/lib/attachments/dialogue-attachments";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { requireActiveSession } from "@/lib/authz";
@@ -17,17 +22,36 @@ import { getVisibleSpecialistAssignment } from "@/lib/specialist-assignments/sto
 import { assignmentPageQuery } from "@/lib/specialist-assignments/http";
 import { listAccessibleSpecialistAssignments } from "@/lib/specialist-assignments/pages";
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
+export async function POST(request: NextRequest): Promise<Response> {
   try {
     const user = await requireActiveSession();
 
     assertInteractiveLaunchOrigin(request);
     const principal = await interactiveTaskLaunchPrincipal();
+    const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+    let payload: unknown;
+    let files: File[] = [];
+
+    if (contentType.includes("multipart/form-data")) {
+      const parsed = await parseDialogueMultipartRequest(request, (raw) => raw);
+      payload = parsed.payload;
+      files = parsed.files;
+    } else {
+      payload = await readPrivateJson(request);
+    }
+
+    const validated = await validateDialogueImages(files);
     const receipt = await submitManualSpecialistAssignment(
       getDb(),
       user.id,
-      await readPrivateJson(request),
+      payload,
       principal,
+      validated.images.length > 0
+        ? {
+            attachments: validated.images,
+            attachmentDigest: validated.attachmentDigest,
+          }
+        : undefined,
     );
 
     if (receipt.projectAdmission?.kind === "accepted")
@@ -40,7 +64,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     return privateJson(assignment, receipt.duplicate ? 200 : 201);
   } catch (error) {
-    return privateErrorResponse(error, "POST /api/specialist-assignments");
+    return (
+      dialogueAttachmentMediaErrorResponse(error) ??
+      privateErrorResponse(error, "POST /api/specialist-assignments")
+    );
   }
 }
 

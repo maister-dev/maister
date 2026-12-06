@@ -122,6 +122,8 @@ import {
   lockProjectAutomationSource,
   scratchAutomationTriggerRunId,
 } from "@/lib/domain-events/project-automation";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
 import {
   assertAgentQuestionMedia,
   prepareAgentQuestionMedia,
@@ -4911,22 +4913,42 @@ async function dispatchStoredAgentTurn(
   }
   const recipient = { turn, client: execution.client };
   const resources = await prepareAgentQuestionMedia(db, recipient, signal);
+  const specialistMedia =
+    turn.variant === "initial" && turn.ordinal === 0
+      ? await materializeSpecialistInputAttachments(db, {
+          client: execution.client,
+          runId: turn.runId,
+          scopeKey: `agent-initial:${turn.runId}:${turn.id}`,
+          existingBlockCount: 1 + (resources?.length ?? 0),
+          signal,
+        })
+      : { contentBlocks: [], objectIds: [] };
+  const allMediaBlocks = [
+    ...(resources ?? []).map(({ objectId, name, mimeType }) => ({
+      type: "runtime_object" as const,
+      objectId,
+      name,
+      mimeType,
+    })),
+    ...specialistMedia.contentBlocks,
+  ];
   const handle = await execution.client.prompt(
     sessionId,
     {
       stepId: "agent", prompt: turn.prompt,
-      ...(resources && {
+      ...(allMediaBlocks.length > 0 && {
         contentBlocks: [
           { type: "text" as const, text: turn.prompt },
-          ...resources.map(({ objectId, name, mimeType }) => ({
-            type: "runtime_object" as const, objectId, name, mimeType,
-          })),
+          ...allMediaBlocks,
         ],
       }),
     },
     {
       admitOwner: async (tx) => {
         if (resources) await assertAgentQuestionMedia(tx, recipient, resources);
+        if (specialistMedia.objectIds.length > 0) {
+          await assertRuntimeObjectsReferenceable(tx, specialistMedia.objectIds);
+        }
         return draft
           ? admitConsensusDraftPrompt(tx, execution.client, sessionId, turn.id)
           : admitAgentTurnPrompt(tx, execution.client, sessionId, turn.id);

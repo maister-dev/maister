@@ -6,6 +6,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
+import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
 import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { AssignmentAcceptanceForm } from "@/components/specialist-assignments/assignment-acceptance-form";
@@ -25,6 +26,7 @@ import {
 import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { listSpecialistInputAttachmentSummaries } from "@/lib/specialist-assignments/attachments";
 import { getSpecialistAssignmentContext } from "@/lib/specialist-assignments/context";
 import { getSpecialistAssignmentAdmission } from "@/lib/specialist-assignments/admission-read";
 import { getSpecialistAssignmentDelivery } from "@/lib/specialist-assignments/delivery-read";
@@ -90,6 +92,12 @@ export default async function SpecialistAssignmentPage({
     successorChoices,
   } = await readAssignmentPage(user.id, assignmentId, workCursor);
   const authority = input.snapshot.authoritySnapshot;
+  const inputAttachments = await listSpecialistInputAttachmentSummaries(
+    getDb(),
+    assignment.id,
+    assignment.inputRevision,
+  );
+  const inputText = input.snapshot.objectiveInput.input.trim();
   const actorLabel = (actor: { kind: string; id: string | null }) =>
     (actor.id && actorNames[actor.id]) ??
     actor.id ??
@@ -151,6 +159,25 @@ export default async function SpecialistAssignmentPage({
           <dd className="break-all">{assignment.id}</dd>
         </div>
       </dl>
+      {inputText.length > 0 || inputAttachments.length > 0 ? (
+        <section
+          className="rounded-xl border border-line bg-paper p-5 text-sm"
+          data-testid="specialist-assignment-input-section"
+        >
+          <h2 className="m-0 text-sm font-semibold">{t("input")}</h2>
+          {inputText.length > 0 ? (
+            <p className="mt-2 whitespace-pre-wrap break-words text-ink">
+              {inputText}
+            </p>
+          ) : null}
+          {inputAttachments.length > 0 ? (
+            <MessageImageAttachments
+              attachments={inputAttachments}
+              className="mt-3"
+            />
+          ) : null}
+        </section>
+      ) : null}
       {admission?.carrier ? (
         <Link className="text-sm underline" href={admission.carrier.taskHref}>
           {t("carrierTask")} {admission.carrier.taskNumber}

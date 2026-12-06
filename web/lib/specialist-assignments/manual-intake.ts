@@ -2,6 +2,7 @@ import "server-only";
 
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import type { Db } from "@/lib/execution-host/db";
+import type { SpecialistIntakeAttachmentOptions } from "./intake";
 import type { SpecialistIntakeReceipt } from "./intake-types";
 
 import { manualSpecialistAssignmentRequestSchema } from "./intake-types";
@@ -16,6 +17,7 @@ export async function submitManualSpecialistAssignment(
   userId: string,
   value: unknown,
   launchPrincipal?: InteractiveTaskLaunchPrincipal,
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt> {
   const parsed = manualSpecialistAssignmentRequestSchema.safeParse(value);
 
@@ -26,6 +28,12 @@ export async function submitManualSpecialistAssignment(
     );
 
   return parsed.data.owner.kind === "project"
-    ? submitProjectManualAssignment(db, userId, parsed.data, launchPrincipal)
-    : submitCompanyManualAssignment(db, userId, parsed.data);
+    ? submitProjectManualAssignment(
+        db,
+        userId,
+        parsed.data,
+        launchPrincipal,
+        attachmentOptions,
+      )
+    : submitCompanyManualAssignment(db, userId, parsed.data, attachmentOptions);
 }

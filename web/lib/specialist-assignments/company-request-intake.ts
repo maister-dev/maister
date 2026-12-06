@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host";
+import type { SpecialistIntakeAttachmentOptions } from "./intake";
 import type { SpecialistIntakeReceipt } from "./intake-types";
 import type { AssignmentOrigin } from "./types";
 import type { CompanyAssignmentRequest } from "./company-intake";
@@ -34,6 +35,7 @@ export async function reserveCompanyUserRequest(
   origin: AssignmentOrigin,
   triggerSource: "manual" | "webhook",
   hosts: ExecutionHosts = createExecutionHosts({ db }),
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt> {
   if (origin.kind !== triggerSource)
     throw new MaisterError(
@@ -55,6 +57,7 @@ export async function reserveCompanyUserRequest(
         userId,
         origin,
         originalRequest,
+        attachmentOptions,
       );
     });
 
@@ -78,6 +81,7 @@ export async function reserveCompanyUserRequest(
               scheduledRequest: null,
             },
           ),
+        attachmentOptions,
       );
 
       if (receipt.duplicate) return receipt;
