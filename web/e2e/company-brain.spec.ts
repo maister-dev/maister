@@ -3,7 +3,7 @@ import type { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 
 import { prepareKnowledgeReview } from "./_seed/knowledge-review";
 import { chooseSelectOption } from "./_seed/select-field";
@@ -25,6 +25,57 @@ async function enableKnowledgeProject(
   );
 
   return z.object({ id: z.string() }).parse(result.rows[0]).id;
+}
+
+async function waitForPendingReviewRecheck(
+  page: Page,
+  kind: "brain" | "knowledge",
+  id: string,
+): Promise<{ allowed: string[]; version: string }> {
+  const detailPath = `/api/inbox/reviews/${kind}/${id}`;
+  const rechecks = new WeakSet<Request>();
+  let streamOpened = false;
+  const observe = (request: Request): void => {
+    if (
+      streamOpened &&
+      request.method() === "GET" &&
+      new URL(request.url()).pathname === detailPath
+    ) {
+      rechecks.add(request);
+    }
+  };
+
+  // Opening the selected review's stream replaces the initial decision controls.
+  page.on("request", observe);
+  try {
+    const detail = await page.waitForResponse((response) => {
+      const url = new URL(response.url());
+
+      if (
+        url.pathname === "/api/attention/stream" &&
+        url.searchParams.get("reviewKind") === kind &&
+        url.searchParams.get("reviewId") === id
+      ) {
+        expect(response.ok()).toBe(true);
+        streamOpened = true;
+      }
+
+      return rechecks.has(response.request());
+    });
+
+    expect(detail.ok()).toBe(true);
+
+    return z
+      .object({
+        id: z.literal(id),
+        domainState: z.literal("pending"),
+        allowed: z.array(z.string()),
+        version: z.string(),
+      })
+      .parse(await detail.json());
+  } finally {
+    page.off("request", observe);
+  }
 }
 
 test("C20 pages conflicts and revisions independently on an exact Knowledge revision", async ({
@@ -279,36 +330,12 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
       });
 
       const detailPath = `/api/inbox/reviews/brain/${proposalId}`;
-      // Opening the selected review's live stream rechecks authority and replaces the original buttons.
-      const rechecked = page
-        .waitForRequest((request) => {
-          const url = new URL(request.url());
-
-          return (
-            url.pathname === "/api/attention/stream" &&
-            url.searchParams.get("reviewKind") === "brain" &&
-            url.searchParams.get("reviewId") === proposalId
-          );
-        })
-        .then(() =>
-          page.waitForRequest(
-            (request) =>
-              request.method() === "GET" &&
-              new URL(request.url()).pathname === detailPath,
-          ),
-        );
       const [recheck] = await Promise.all([
-        rechecked,
+        waitForPendingReviewRecheck(page, "brain", proposalId),
         page.goto(`/knowledge/reviews?${query}`),
       ]);
-      const detail = await recheck.response();
 
-      expect(detail?.ok()).toBe(true);
-      expect(await detail!.json()).toMatchObject({
-        id: proposalId,
-        domainState: "pending",
-        allowed: expect.arrayContaining(["accept"]),
-      });
+      expect(recheck.allowed).toContain("accept");
       const selected = page.getByRole("region", { name: title });
 
       const [settled] = await Promise.all([
@@ -930,15 +957,30 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     ).toBeVisible();
     await page.goto("/knowledge/proposals");
     await expect(page).toHaveURL("/knowledge/reviews?kind=knowledge");
-    await surface
-      .getByRole("listitem")
-      .filter({ has: page.getByRole("checkbox", { name: title, exact: true }) })
-      .getByRole("link", { name: "View proposal", exact: true })
-      .click();
+    const proposalId = z
+      .string()
+      .uuid()
+      .parse(new URL(originalProposalUrl).pathname.split("/").at(-1));
+    const [review] = await Promise.all([
+      waitForPendingReviewRecheck(page, "knowledge", proposalId),
+      surface
+        .getByRole("listitem")
+        .filter({ has: page.getByRole("checkbox", { name: title, exact: true }) })
+        .getByRole("link", { name: "View proposal", exact: true })
+        .click(),
+    ]);
+
+    expect(review.allowed).toContain("accept");
     await expect(page).toHaveURL((url) => url.searchParams.has("proposalId"));
     const reviewUrl = page.url();
 
-    await competingReview.goto(reviewUrl);
+    const [competing] = await Promise.all([
+      waitForPendingReviewRecheck(competingReview, "knowledge", proposalId),
+      competingReview.goto(reviewUrl),
+    ]);
+
+    expect(competing.allowed).toContain("reject");
+    expect(competing.version).toBe(review.version);
     await page
       .getByLabel("Reason (required)", { exact: true })
       .fill("Inspected the exact captured runbook version");
@@ -947,7 +989,6 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
     await competingSurface
       .getByLabel("Reason (required)", { exact: true })
       .fill("A stale competing decision must preserve the accepted result.");
-    const proposalId = new URL(originalProposalUrl).pathname.split("/").at(-1)!;
     const decisionUrl = new URL(
       `/api/inbox/reviews/knowledge/${proposalId}/decision`,
       originalProposalUrl,
@@ -971,7 +1012,10 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
           .click(),
       ]);
 
-      expect(reject.postDataJSON()).toMatchObject({ decision: "reject" });
+      expect(reject.postDataJSON()).toMatchObject({
+        decision: "reject",
+        expectedVersion: review.version,
+      });
       await page
         .getByRole("button", { name: "Accept without confirming", exact: true })
         .click();

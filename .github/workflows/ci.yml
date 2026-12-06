@@ -413,9 +413,9 @@ jobs:
         timeout-minutes: 40
         shell: bash
         env:
-          # These serial parts keep a fresh production build but omit source maps.
-          MAISTER_BUILD_PROFILE: ${{ (matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && 'cold-no-maps' || 'cold' }}
-          MAISTER_TEST_WEB_ON_DEMAND_ROUTES: ${{ (matrix.part == 1 || matrix.part == 2 || matrix.part == 5 || matrix.part == 6) && '1' || '0' }}
+          # Each part compiles Web and loads only the built routes it exercises.
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
         run: |
           set -o pipefail
           trap 'status=$?; printf "isolation_exit_code=%s\nisolation_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT

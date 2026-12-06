@@ -75,6 +75,7 @@ export const laneSuites = {
     "test-support/__tests__/execution-ab-process-cleanup.integration.test.ts",
     "test-support/__tests__/execution-ab-partitions.integration.test.ts",
     "test-support/__tests__/execution-ab-isolation.integration.test.ts",
+    "test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts",
     "test-support/__tests__/execution-ab-process-death.integration.test.ts",
     // P0-2: the four durable workers in the production boot. Same shape as
     // AT-16 — `next build` plus two process trees — so the same serial slice.
@@ -100,9 +101,9 @@ export function webShardFiles(files, shardIndex, shardCount) {
 }
 
 // Cleanup controls, process death and scratch dispatch each need their own
-// cold-build budget. Partitions can exhaust the time left after compilation,
-// so AT-16 uses a separate runner. Keep scratch diagnostics attached to part 4.
-const isolationPartRanges = [[0, 1], [3, 4], [4, 7], [7, 8], [1, 2], [2, 3]];
+// cold-build budget. Keep P4 with AT-16 on part 6 so the receipt and replay
+// partitions in part 5 have time to run. Scratch diagnostics stay on part 4.
+const isolationPartRanges = [[0, 1], [4, 5], [5, 8], [8, 9], [1, 2], [2, 4]];
 export const isolationPartCount = isolationPartRanges.length;
 
 export function isolationPartFiles(part) {
@@ -258,7 +259,9 @@ export const requiredIsolationCases = {
     "P1: ACK dropped after host commit → web SIGKILL + restart → exactly one result, no duplicate session.prompt",
     "P2: receipt partition exhausts real budgets as recoverable unknown; evidence release applies once",
     "P3-live: cut a partial live frame; reconnect from the exclusive cursor without a gap or duplicated effect",
-    "P3-replay: cut replay of a durably completed command; replay resumes without a gap or duplicated effect",
+    "P3-replay: cut replay of a durably completed command; replay resumes without a gap or duplicated effect"
+  ],
+  "test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts": [
     "P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write"
   ],
   "test-support/__tests__/execution-ab-process-death.integration.test.ts": [

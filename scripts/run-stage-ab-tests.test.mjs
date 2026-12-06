@@ -71,9 +71,10 @@ test("isolation CI parts retain the complete disjoint whole-suite inventory", ()
   ], "partition controls need their own budget");
   assert.deepEqual(parts[5].files, [
     "test-support/__tests__/execution-ab-isolation.integration.test.ts",
-  ], "AT-16 must reach its own preflight and production cases independently");
+    "test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts",
+  ], "AT-16 and P4 use a separate budget from the receipt and replay partitions");
   assert.deepEqual(parts.flatMap(({ files }) => files).sort(), [...laneSuites.isolation].sort());
-  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [15, 8, 14, 10, 6, 4]);
+  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [15, 8, 14, 10, 5, 5]);
   assert.deepEqual(parseLaneInvocation(["isolation"], "darwin"), { slice: "isolation", files: laneSuites.isolation });
   for (const args of [["isolation", "--part", "0/6"], ["isolation", "--part", "7/6"],
     ["isolation", "--part", "1/5"], ["web", "--part", "1/6"], ["supervisor", "--part", "1/6"]])

@@ -60,7 +60,7 @@ test("combined isolation validates all independent preflights and the exact case
   assert.equal(combined.cases, 57);
   assert.equal(combined.preflights, 6);
   assert.equal(combined.stages.length, 12);
-  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [15, 8, 14, 10, 6, 4]);
+  assert.deepEqual(combined.stages.filter((row) => row.stage === "part").map((row) => row.cases), [15, 8, 14, 10, 5, 5]);
   assert.deepEqual(JSON.parse(await readFile(join(directory, "combined.json"), "utf8")), combined);
 });
 

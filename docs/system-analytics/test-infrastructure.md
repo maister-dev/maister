@@ -624,17 +624,17 @@ The runner passes exactly its selected file list to Vitest and
 `validateLaneReport`. The validator rejects absent, duplicate, unexpected,
 empty, skipped and failed suites or cases. The `--shard` selector applies to
 the Web lane. macOS isolation runs `--part 1/6` through `--part 6/6` serially
-on separate VMs. A full macOS `isolation` run selects all eight suites.
+on separate VMs. A full macOS `isolation` run selects all nine suites.
 The hosted Intel profile sets `MAISTER_PROJECTION_CONCURRENCY=1` to reduce
 background use of the shared database pool during foreground calls.
 
-The macOS split keeps each owning suite whole. Partition fault injection and
-AT-16 kernel isolation run independently on parts 5 and 6. Parts 2, 5 and 6
-use the `cold-no-maps` profile to compile the checked-out production Web source
-with Turbopack while omitting source maps. Fixture servers in parts 1, 2, 5
-and 6 load built routes on demand and finish production startup and answer
-`/login` before reporting readiness. Each nested cleanup control starts its
-own real PostgreSQL container, supervisor and Web process.
+The macOS split keeps each owning suite whole. Part 5 runs the upload,
+receipt and replay partitions. Part 6 runs AT-16 kernel isolation and P4
+checkpoint fencing. Every Intel part uses the `cold-no-maps` profile to
+compile production Web with Turbopack. Fixture servers load built routes on
+demand, finish production startup and answer `/login` before reporting
+readiness. Each nested cleanup control starts its own real PostgreSQL
+container, supervisor and Web process.
 
 | Part | Owning suites | Required cases |
 | --- | --- | --- |
@@ -642,8 +642,8 @@ own real PostgreSQL container, supervisor and Web process.
 | 2 | Process death | 8 |
 | 3 | Durable-worker boot, durable-worker concurrency, capability finalization | 10 + 3 + 1 = 14 |
 | 4 | Scratch dispatch | 10 |
-| 5 | Partitions | 6 |
-| 6 | AT-16 kernel isolation | 4 |
+| 5 | Upload, receipt and replay partitions | 5 |
+| 6 | AT-16 kernel isolation and P4 checkpoint fencing | 4 + 1 = 5 |
 
 All matrix jobs run independently. `run-isolation-ci-stage.mjs`
 executes the selected stage through `runStageAbLane`, validates its exact case
@@ -662,7 +662,7 @@ including runtime cleanup and all uploads. It downloads the six validated
 report artifacts and rejects missing or duplicate stages, altered hashes, wrong source/run,
 non-Intel or wrong-Node evidence, failures/skips, cleanup failure, or incomplete
 case-name sets. Its `execution-isolation-combined` artifact records six separate
-preflights and the exact disjoint eight-suite/57-case union. Failed aggregation
+preflights and the exact disjoint nine-suite/57-case union. Failed aggregation
 retains a failed receipt; a green part cannot substitute for a missing part.
 The actual hosted duration and remaining headroom still require inspection of
 all six jobs and their timing diagnostics after owner push.
@@ -732,7 +732,7 @@ check or local ARM run is not hosted proof.
 S5.2 acceptance requires four complete web shard reports, both runtime and
 supervisor legs, and all six green macOS isolation parts plus their combined gate on the same
 pushed commit. Each part must supply its separate preflight and outer suite
-report; together they must contain exactly all eight suites and 57 required
+report; together they must contain exactly all nine suites and 57 required
 cases, including the original six suites/40 cases, ten dispatch controls,
 the R18 accepted-launch worker restart, Darwin helper retirement, the W06/W08
 durable Flow wait restart and queued-stop controls, AC03 dependency restart and AC11 capability finalization.
@@ -991,7 +991,7 @@ sequenceDiagram
 | LNX-07 | Parent death during startup, readiness or an active probe closes the namespace, including detached/TERM-resistant descendants, before exit-sweep containment | Outer watchdog and kernel parent/PID-reaper chain; LI-parent/LI-kill |
 | LNX-08 | Restart cannot clear or widen its frozen isolation policy; probes use that policy, explicit invocation, registered child, bounded typed output and successful app exit | RealWeb restart and owned probe seam; I3; LI-refusal/LI-parent |
 | LNX-09 | Every exit/cancellation attempts all owned reclaimers; any survivor discovered before containment fails; finalization refuses live/reused/unreadable runners or replaced authority | releaseInvocation; O1; O2-runner and Linux finalizer crash-window controls |
-| LNX-10 | Discovery, mandatory files and exact titles agree on Darwin 8/57 and Linux 9/61, with a separate preflight. Pending, skipped, duplicate and extra cases fail the report. | Platform manifest and validateLaneReport; existing report-rejection controls |
+| LNX-10 | Discovery, mandatory files and exact titles agree on Darwin 9/57 and Linux 10/61, with a separate preflight. Pending, skipped, duplicate and extra cases fail the report. | Platform manifest and validateLaneReport; existing report-rejection controls |
 | LNX-11 | Removing enforcement produces a reached private read and a failed negative assertion; restored full source passes with zero leaks | I1 falsification; complete Linux/Darwin lane reports |
 | LNX-12 | Ubuntu 24.04 amd64 at both exact Nodes qualifies locally before any prospective hosting amendment; hosted evidence is exact owner-pushed SHA and independently validated artifacts within fixed budgets | Local qualification gate, owner-push checkpoint and hosted report/timing audit |
 
@@ -1108,7 +1108,7 @@ A14 is not applicable, and the existing workflow is unchanged.
 | `test-support/__tests__/execution-ab-partitions.integration.test.ts` | P2: receipt partition exhausts real budgets as recoverable unknown; evidence release applies once | Existing; both platforms |
 | `test-support/__tests__/execution-ab-partitions.integration.test.ts` | P3-live: cut a partial live frame; reconnect from the exclusive cursor without a gap or duplicated effect | Existing; both platforms |
 | `test-support/__tests__/execution-ab-partitions.integration.test.ts` | P3-replay: cut replay of a durably completed command; replay resumes without a gap or duplicated effect | Existing; both platforms |
-| `test-support/__tests__/execution-ab-partitions.integration.test.ts` | P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write | Existing; both platforms |
+| `test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts` | P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write | Existing; both platforms |
 | `test-support/__tests__/execution-ab-process-death.integration.test.ts` | D2a: supervisor restart before create effect reissues the original durable intent once | Existing; both platforms |
 | `test-support/__tests__/execution-ab-process-death.integration.test.ts` | D2b: supervisor restart after create commit folds its receipt without another create | Existing; both platforms |
 | `test-support/__tests__/execution-ab-process-death.integration.test.ts` | D4: web dies after durable create ACK and before first host prompt; restart sends one prompt | Existing; both platforms |
@@ -1383,7 +1383,7 @@ cannot establish a fault window. Every barrier must be resolved in teardown.
 | **P1: ACK dropped after host commit → web SIGKILL + restart → exactly one result, no duplicate session.prompt** | B1 reached; drop ACK and observe downstream close with no headers/completed response; SIGKILL web PGID after committed acceptance, restart same DB/roots through production boot; release target event hold to settle. | isolation; `web/test-support/__tests__/execution-ab-partitions.integration.test.ts`, P1 | Original immutable command/request, exactly one host ACP effect and one domain result/application. RED target: second `session.prompt` or lost result. Preserve AT-07's parent-plan sentence: “Unknown remains recoverable through web restart; reconnect yields one correct result and no duplicate prompt”. |
 | **P2: receipts unavailable beyond the 5× budget, then evidence resumes** | Persistent ACK loss plus route-specific hold of `GET /commands/{id}` across dispatch retries; hold this command's accepted **and** terminal SSE evidence so neither can acknowledge/settle it early. Keep health, unrelated commands and unrelated SSE flowing. Await actual lookup exhaustion and persisted reconciliation state before release. | isolation; `web/test-support/__tests__/execution-ab-partitions.integration.test.ts`, P2 | `transport_state=unknown` during uncertainty; exhausted command has `state=queued`, `transport_state=reconciliation_required`, never fabricated failure; release yields agreeing receipt/canonical evidence and one application. Five receipt attempts are **per dispatch**, separate from the current three-dispatch prompt budget. Record both counters and actual deadlines; an arrival is not exhaustion. Sibling health/receipt control remains available. RED target: fabricated failure or unknown stuck after evidence returns. |
 | **P3: cut SSE mid-replay and mid-live** (two named subcases) | Record high-water at stream open; cut both upstream and downstream after selected frame or selected partial frame. Replay frame ≤ frozen high-water; live frame > it. Reconnect from last fully committed exclusive cursor. Explicitly inject one previously forwarded complete frame for the duplicate subcontrol. | isolation; `web/test-support/__tests__/execution-ab-partitions.integration.test.ts`, P3 replay and P3 live | No missing canonical sequence, partial frame never ingested, duplicate classified as `duplicate` by production ingest (log evidence — `execution_events.ingest_disposition` carries no `duplicate` value) and durably proved by the absence of a second row for that sequence, without another effect, monotone committed/consumer watermarks and advanced `last_seen_at`. A clean exclusive reconnect alone is not duplicate evidence. RED target: gap, replayed effect or unadvanced watermark. Budget each subcase ≥90 s, accounting for 30 s claims and 250 ms reconnect floor; waits prove rows/frames, not log timing. |
-| **P4: delayed old response arrives after successor epoch** | Hold epoch N response on a still-live downstream request and deliver it after N+1 commits via the ordinary operator path. Snapshot successor authority and domain fields before releasing the scoped barrier on N's receipt settlement. | isolation; `web/test-support/__tests__/execution-ab-partitions.integration.test.ts`, P4 | Prove the late body reaches its intended handler before the request deadline. N settles historically and the old handler returns 409 without writing current owner fields. The successor produces its own result once. RED target is a current-owner write from N evidence (EVT-05 / ADR-167 D4). |
+| **P4: delayed old response arrives after successor epoch** | Hold epoch N response on a still-live downstream request and deliver it after N+1 commits via the ordinary operator path. Snapshot successor authority and domain fields before releasing the scoped barrier on N's receipt settlement. | isolation; `web/test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts`, P4 | Prove the late body reaches its intended handler before the request deadline. N settles historically and the old handler returns 409 without writing current owner fields. The successor produces its own result once. RED target is a current-owner write from N evidence (EVT-05 / ADR-167 D4). |
 
 | Death window / test | Barrier or evidence trigger | Lane / exact file | Sufficiency and mandatory distinguishing observation |
 | --- | --- | --- | --- |

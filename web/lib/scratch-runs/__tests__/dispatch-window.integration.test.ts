@@ -464,15 +464,17 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
       (error: unknown) => error,
     );
   try {
-    const parkingDeadline = Date.now() + 60_000;
+    const admissionDeadline = Date.now() + 60_000;
     const initialAdapter = await adapterPrompt(0);
     const initial = await activeScratchAdapterPrompt(
       initialAdapter.sessionId,
       1,
-      parkingDeadline,
+      admissionDeadline,
     );
 
     await signalAdapter(0, "SIGUSR1");
+    // The host cap starts when the released adapter requests permission.
+    // Cold prompt admission must not consume the wait for its projection.
     const parked = await poll(
       async () => {
         const result = await fixture!.database.pool.query<{
@@ -485,7 +487,7 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
 
         return result.rows[0] ?? null;
       },
-      parkingDeadline - Date.now(),
+      60_000,
       "host cap parks scratch permission",
     );
 
