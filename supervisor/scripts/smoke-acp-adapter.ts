@@ -145,7 +145,9 @@ const WRITE_LIKE_KINDS = new Set([
   "execute",
 ]);
 const SMOKE_OPERATION_TIMEOUT_MS = 10_000;
-const SMOKE_STDERR_TAIL_BYTES = 1_024;
+const SMOKE_STDERR_TAIL_CHARS = 1_024;
+const SMOKE_STDERR_DRAIN_MS = 150;
+const SMOKE_REASON_MAX_CHARS = 512;
 const SMOKE_TEARDOWN_GRACE_MS = 2_000;
 
 // ADR-130 capability_guard smoke (DES-8): prove `requestPermission` fires per
@@ -738,6 +740,7 @@ export async function smokeAdapter(
   const cwd = await mkdtemp(join(tmpdir(), `maister-acp-smoke-${adapter}-`));
   let child: ChildProcess | undefined;
   let stderrTail = "";
+  let stderrDone: Promise<void> = Promise.resolve();
 
   try {
     if (adapter === "claude" && options.capabilityEnforcement) {
@@ -759,11 +762,24 @@ export async function smokeAdapter(
       ...(process.platform !== "win32" ? { detached: true } : {}),
     });
 
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderrTail = (stderrTail + chunk.toString("utf8")).slice(
-        -SMOKE_STDERR_TAIL_BYTES,
-      );
-    });
+    if (child.stderr) {
+      const stderr = child.stderr;
+
+      stderrDone = new Promise<void>((resolve) => {
+        if (stderr.readableEnded || stderr.destroyed) {
+          resolve();
+
+          return;
+        }
+        stderr.once("end", resolve);
+        stderr.once("close", resolve);
+      });
+      stderr.on("data", (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString("utf8")).slice(
+          -SMOKE_STDERR_TAIL_CHARS,
+        );
+      });
+    }
     const permissionObservations: PermissionProbeObservation[] = [];
     const capabilityObservations: CapabilityProbeObservation[] = [];
     const attestRunner = Boolean(
@@ -906,10 +922,23 @@ export async function smokeAdapter(
       ...(capabilityEnforcement ? { capabilityEnforcement } : {}),
     };
   } catch (err) {
+    if (child) {
+      await terminate(child);
+      child = undefined;
+    }
+    await Promise.race([
+      stderrDone,
+      new Promise<void>((resolve) => setTimeout(resolve, SMOKE_STDERR_DRAIN_MS)),
+    ]);
     const safeStderr = stderrTail.trim()
-      ? redactEvidenceText(stderrTail.trim()).text.slice(-512)
+      ? redactEvidenceText(stderrTail.trim()).text.slice(
+          -SMOKE_REASON_MAX_CHARS,
+        )
       : "";
-    const baseReason = redactEvidenceText(errorMessage(err)).text;
+    const baseReason = redactEvidenceText(errorMessage(err)).text.slice(
+      0,
+      SMOKE_REASON_MAX_CHARS,
+    );
 
     return {
       adapter,

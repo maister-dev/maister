@@ -567,7 +567,7 @@ function versionProbeArgs(runtime: AdapterRuntime): readonly string[] | null {
   return runtime.versionProbeArgs;
 }
 
-const VERSION_PROBE_MAX_OUTPUT_BYTES = 4_096;
+const VERSION_PROBE_MAX_OUTPUT_CHARS = 4_096;
 
 const PROBE_ALLOWED_ENV_NAMES = new Set([
   "PATH",
@@ -670,10 +670,10 @@ async function probeAdapterVersion(
     timer.unref();
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout = appendBounded(stdout, chunk, VERSION_PROBE_MAX_OUTPUT_BYTES);
+      stdout = appendBounded(stdout, chunk, VERSION_PROBE_MAX_OUTPUT_CHARS);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = appendBounded(stderr, chunk, VERSION_PROBE_MAX_OUTPUT_BYTES);
+      stderr = appendBounded(stderr, chunk, VERSION_PROBE_MAX_OUTPUT_CHARS);
     });
     child.once("error", (err) => {
       settle({ version: null, error: redactEvidenceText(err.message).text });
@@ -719,65 +719,8 @@ async function diagnoseAdapterBinary(
   const resolution = resolveAdapterBinary({ adapter: runtime.id });
   const smoke = smokeDiagnosticForAdapter(runtime.id, smokeCache);
 
-  if (resolution.source === "override") {
-    const resolvedOverride = await findExecutablePath(resolution.binary);
-
-    if (!resolvedOverride) {
-      const diagnostic = {
-        id: runtime.id,
-        binary: resolution.binary,
-        source: "override" as const,
-        path: resolution.binary,
-        available: false,
-        version: null,
-        error: `adapter override is not executable: ${resolution.binary}`,
-        smoke,
-      };
-
-      logger.debug(
-        {
-          adapter: runtime.id,
-          source: "override",
-          available: false,
-          smokeStatus: smoke.status,
-          staleReason: smoke.readOnlySession.staleReason,
-        },
-        "adapter diagnostics computed",
-      );
-
-      return diagnostic;
-    }
-
-    const versionProbe = await probeAdapterVersion(runtime, resolvedOverride);
-    const available = !versionProbe.error && smoke.status !== "error";
-    const error =
-      versionProbe.error ?? (smoke.status === "error" ? smoke.reason : null);
-
-    const diagnostic = {
-      id: runtime.id,
-      binary: resolution.binary,
-      source: "override" as const,
-      path: resolvedOverride,
-      available,
-      version: versionProbe.version,
-      error,
-      smoke,
-    };
-
-    logger.debug(
-      {
-        adapter: runtime.id,
-        source: "override",
-        available,
-        smokeStatus: smoke.status,
-        staleReason: smoke.readOnlySession.staleReason,
-      },
-      "adapter diagnostics computed",
-    );
-
-    return diagnostic;
-  }
-
+  const isOverride = resolution.source === "override";
+  const source: "path" | "override" = isOverride ? "override" : "path";
   const executablePath = await findExecutablePath(resolution.binary);
   const versionProbe = executablePath
     ? await probeAdapterVersion(runtime, executablePath)
@@ -786,14 +729,16 @@ async function diagnoseAdapterBinary(
     executablePath !== null && !versionProbe.error && smoke.status !== "error";
   const error =
     executablePath === null
-      ? `adapter binary not found on PATH: ${resolution.binary}`
+      ? isOverride
+        ? `adapter override is not executable: ${resolution.binary}`
+        : `adapter binary not found on PATH: ${resolution.binary}`
       : (versionProbe.error ??
         (smoke.status === "error" ? smoke.reason : null));
   const diagnostic = {
     id: runtime.id,
     binary: resolution.binary,
-    source: "path" as const,
-    path: executablePath,
+    source,
+    path: executablePath ?? (isOverride ? resolution.binary : null),
     available,
     version: versionProbe.version,
     error,
@@ -803,7 +748,7 @@ async function diagnoseAdapterBinary(
   logger.debug(
     {
       adapter: runtime.id,
-      source: "path",
+      source,
       available,
       smokeStatus: smoke.status,
       staleReason: smoke.readOnlySession.staleReason,

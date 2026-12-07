@@ -2421,7 +2421,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid runner body, raw secret, or adapter/provider mismatch.
+          description: Invalid runner body, raw secret, or unsupported provider/permissionPolicy for the adapter.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -2537,9 +2537,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "422":
           description: |
-            Invalid body or a raw (non-`env:`) secret (`CONFIG`). A
-            missing/unset env-ref degrades to a per-source
-            `status:"error"` inside a 200, not a 422 (ADR-076 §2).
+            Invalid body, unsupported adapter/provider combination, or a raw
+            (non-`env:`) secret (`CONFIG`). A missing/unset env-ref degrades to
+            a per-source `status:"error"` inside a 200, not a 422 (ADR-076 §2).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }

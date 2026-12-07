@@ -200,13 +200,14 @@ export function McpServerModal({
 
   function toggleAgent(agent: McpAgent): void {
     setForm((current) => {
-      const has = current.supportedAgents.includes(agent);
+      const nextSet = new Set(current.supportedAgents);
+
+      if (nextSet.has(agent)) nextSet.delete(agent);
+      else nextSet.add(agent);
 
       return {
         ...current,
-        supportedAgents: has
-          ? current.supportedAgents.filter((a) => a !== agent)
-          : [...current.supportedAgents, agent],
+        supportedAgents: MCP_AGENTS.filter((item) => nextSet.has(item)),
       };
     });
   }
@@ -473,7 +474,9 @@ export function McpServerModal({
         )}
 
         <fieldset className="flex flex-col gap-1.5 border-0 p-0">
-          <span className={FIELD_LABEL_CLASS}>{t("fieldSupportedAgents")}</span>
+          <legend className={`mb-1.5 p-0 ${FIELD_LABEL_CLASS}`}>
+            {t("fieldSupportedAgents")}
+          </legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             {MCP_AGENTS.map((agent) => (
               <CheckboxField
@@ -507,7 +510,7 @@ export function McpServerModal({
         {error ? (
           <div
             aria-live="assertive"
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber-2"
             role="alert"
           >
             {error}

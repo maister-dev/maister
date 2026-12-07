@@ -297,7 +297,7 @@ const CONTENT = {
       rail: [
         {
           label: "ACP harnesses",
-          value: "Claude · Codex · Gemini · OpenCode · MiMo",
+          value: "Claude · Codex · Gemini · OpenCode · MiMo · Antigravity",
         },
         {
           label: "models & routing",
@@ -364,7 +364,7 @@ const CONTENT = {
         {
           before: "One machine, one vendor",
           after: "Multi-host supervisors, any harness",
-          body: "Mix Claude, Codex, Gemini, OpenCode, and MiMo across steps and agents. Connect extra supervisor hosts with their own Git caches, MCP caches, API keys, or agent subscriptions.",
+          body: "Mix Claude, Codex, Gemini, OpenCode, MiMo, and Antigravity across steps and agents. Connect extra supervisor hosts with their own Git caches, MCP caches, API keys, or agent subscriptions.",
         },
         {
           before: "Looks finished",
@@ -487,8 +487,8 @@ const CONTENT = {
         {
           number: "04",
           title: "Different models and harnesses per step",
-          body: "Route Claude, Codex, Gemini, OpenCode, and MiMo across Flow steps, named agents, sessions, or consensus roles. Use one model for architecture or review and another for implementation or triage.",
-          meta: "5 ACP harnesses · multi-provider · per-step routing",
+          body: "Route Claude, Codex, Gemini, OpenCode, MiMo, and Antigravity across Flow steps, named agents, sessions, or consensus roles. Use one model for architecture or review and another for implementation or triage.",
+          meta: "6 ACP harnesses · multi-provider · per-step routing",
         },
         {
           number: "05",
@@ -635,7 +635,7 @@ const CONTENT = {
           kanban: "Several CLIs side by side",
           runners: "Often tied to one vendor",
           maister:
-            "Mix Claude, Codex, Gemini, OpenCode, and MiMo per step, agent, session, or consensus role",
+            "Mix Claude, Codex, Gemini, OpenCode, MiMo, and Antigravity per step, agent, session, or consensus role",
         },
         {
           criterion: "Proof before release",
@@ -751,7 +751,7 @@ const CONTENT = {
         {
           question: "Which coding harnesses and models work?",
           answer:
-            "Claude Code, Codex, Gemini CLI, OpenCode, and MiMo connect through the Agent Client Protocol (ACP), alongside API providers such as Anthropic, OpenAI, Google, and OpenRouter. Inside one Flow or across platform agents, you can bind different harnesses and models to different steps, sessions, or consensus roles.",
+            "Claude Code, Codex, Gemini CLI, OpenCode, MiMo, and Antigravity (agy) connect through the Agent Client Protocol (ACP), alongside API providers such as Anthropic, OpenAI, Google, and OpenRouter. Inside one Flow or across platform agents, you can bind different harnesses and models to different steps, sessions, or consensus roles.",
         },
         {
           question: "How fast is it to assemble a custom workflow package?",
@@ -885,7 +885,7 @@ const CONTENT = {
       rail: [
         {
           label: "харнессы ACP",
-          value: "Claude · Codex · Gemini · OpenCode · MiMo",
+          value: "Claude · Codex · Gemini · OpenCode · MiMo · Antigravity",
         },
         {
           label: "модели и провайдеры",
@@ -952,7 +952,7 @@ const CONTENT = {
         {
           before: "Одна машина и один вендор",
           after: "Мультихост и разные модели",
-          body: "Комбинируйте Claude, Codex, Gemini, OpenCode и MiMo по шагам и агентам. Подключайте дополнительные хосты супервизоров со своими Git-копиями, кешем MCP, ключами API или подписками.",
+          body: "Комбинируйте Claude, Codex, Gemini, OpenCode, MiMo и Antigravity по шагам и агентам. Подключайте дополнительные хосты супервизоров со своими Git-копиями, кешем MCP, ключами API или подписками.",
         },
         {
           before: "Вроде готово",
@@ -1075,8 +1075,8 @@ const CONTENT = {
         {
           number: "04",
           title: "Разные модели и харнессы под разную работу",
-          body: "Назначайте Claude, Codex, Gemini, OpenCode и MiMo на разные шаги Flow, постоянных агентов, сессии или роли консенсуса. Одна модель может проектировать и проверять код, другая писать реализацию или разбирать входящие.",
-          meta: "5 харнессов ACP · разные провайдеры · маршрутизация по шагам",
+          body: "Назначайте Claude, Codex, Gemini, OpenCode, MiMo и Antigravity на разные шаги Flow, постоянных агентов, сессии или роли консенсуса. Одна модель может проектировать и проверять код, другая писать реализацию или разбирать входящие.",
+          meta: "6 харнессов ACP · разные провайдеры · маршрутизация по шагам",
         },
         {
           number: "05",
@@ -1223,7 +1223,7 @@ const CONTENT = {
           kanban: "Несколько CLI рядом",
           runners: "Часто привязка к одному вендору",
           maister:
-            "Комбинация Claude, Codex, Gemini, OpenCode и MiMo по шагам, агентам, сессиям и ролям консенсуса",
+            "Комбинация Claude, Codex, Gemini, OpenCode, MiMo и Antigravity по шагам, агентам, сессиям и ролям консенсуса",
         },
         {
           criterion: "Проверки до выпуска",
@@ -1336,7 +1336,7 @@ const CONTENT = {
         {
           question: "Какие харнессы и модели поддерживаются?",
           answer:
-            "Claude Code, Codex, Gemini CLI, OpenCode и MiMo работают через Agent Client Protocol (ACP), а провайдеры API (Anthropic, OpenAI, Google, OpenRouter и совместимые) настраиваются в том же каталоге раннеров. Внутри одного Flow и между агентами платформы можно назначать разные харнессы и модели на разные шаги, сессии или роли консенсуса.",
+            "Claude Code, Codex, Gemini CLI, OpenCode, MiMo и Antigravity (agy) работают через Agent Client Protocol (ACP), а провайдеры API (Anthropic, OpenAI, Google, OpenRouter и совместимые) настраиваются в том же каталоге раннеров. Внутри одного Flow и между агентами платформы можно назначать разные харнессы и модели на разные шаги, сессии или роли консенсуса.",
         },
         {
           question: "Насколько быстро можно собрать свой пакет процессов?",

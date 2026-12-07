@@ -120,16 +120,31 @@ function childIsDead(child: ChildProcess): boolean {
   );
 }
 
+function isMissingProcess(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { readonly code?: unknown }).code === "ESRCH"
+  );
+}
+
 function signalProbeTree(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid !== undefined && process.platform !== "win32") {
     try {
       process.kill(-child.pid, signal);
-    } catch {
-      // Process group already gone or not detached.
+
+      return;
+    } catch (err) {
+      if (isMissingProcess(err)) return;
     }
   }
 
-  child.kill(signal);
+  try {
+    child.kill(signal);
+  } catch (err) {
+    if (!isMissingProcess(err)) throw err;
+  }
 }
 
 function waitForChildExit(child: ChildProcess, ms: number): Promise<boolean> {

@@ -243,6 +243,22 @@ describe("admin ACP runner model-suggestions proxy", () => {
     });
   });
 
+  it("rejects an unsupported adapter/provider combination with 422 CONFIG before touching the supervisor", async () => {
+    const { POST } = await import("../route");
+    const res = await POST(
+      jsonRequest({
+        adapter: "agy",
+        provider: { kind: "anthropic" },
+      }),
+    );
+    const body = (await res.json()) as { code?: string; message?: string };
+
+    expect(res.status).toBe(422);
+    expect(body.code).toBe("CONFIG");
+    expect(body.message).toContain("agent_native");
+    expect(mocks.resolveModelSuggestions).not.toHaveBeenCalled();
+  });
+
   it("maps a supervisor EXECUTOR_UNAVAILABLE to 503", async () => {
     mocks.resolveModelSuggestions.mockRejectedValue(
       new MaisterError("EXECUTOR_UNAVAILABLE", "resolveModelSuggestions: down"),

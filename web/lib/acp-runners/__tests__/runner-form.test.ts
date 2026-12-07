@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 // the route handlers already accept. This test is RED until the module exists.
 //
 // Pinned API:
-//   type AdapterId = "claude" | "codex";
+//   type AdapterId = "claude" | "codex" | "gemini" | "opencode" | "mimo" | "agy";
 //   type ProviderKind =
 //     | "anthropic" | "anthropic_compatible" | "openai" | "openai_compatible";
 //   type PermissionPolicy = "default" | "dangerously_skip_permissions";

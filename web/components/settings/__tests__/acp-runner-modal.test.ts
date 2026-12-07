@@ -237,6 +237,7 @@ describe("AcpRunnerModal", () => {
                   authToken: "env:ROUTER_TOKEN",
                 },
                 permissionPolicy: "dangerously_skip_permissions",
+                env: { ANTHROPIC_MODEL: "env:CLAUDE_MODEL_ENV" },
               },
             ],
             initialPresetId: "claude-router",
@@ -256,6 +257,7 @@ describe("AcpRunnerModal", () => {
 
       expect(presetSelect.value).toBe("v:claude-router");
       expect(document.body.innerHTML).toContain("fieldBaseUrl");
+      expect(document.body.innerHTML).toContain("ANTHROPIC_MODEL");
 
       const valueSetter = Object.getOwnPropertyDescriptor(
         HTMLSelectElement.prototype,
@@ -269,6 +271,7 @@ describe("AcpRunnerModal", () => {
 
       expect(presetSelect.value).not.toBe("v:claude-router");
       expect(document.body.innerHTML).not.toContain("fieldBaseUrl");
+      expect(document.body.innerHTML).not.toContain("ANTHROPIC_MODEL");
       expect(document.body.innerHTML).toContain('value="v:agent_native"');
       const policySelect = Array.from(document.querySelectorAll("select")).find(
         (el) =>

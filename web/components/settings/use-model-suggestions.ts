@@ -121,7 +121,11 @@ export function useModelSuggestions(
   const presetLabel = t("modelSuggestions.sources.preset");
 
   const preset = presetGroup(presets, draft, presetLabel);
-  const [fetched, setFetched] = useState<ModelGroup[]>([]);
+  const draftKey = `${draft.adapter}:${draft.providerKind}`;
+  const [fetchedState, setFetchedState] = useState<{
+    key: string;
+    groups: ModelGroup[];
+  }>({ key: draftKey, groups: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
 
@@ -129,7 +133,10 @@ export function useModelSuggestions(
   const abortRef = useRef<AbortController | null>(null);
 
   const run = useCallback(
-    async (body: Record<string, unknown>): Promise<void> => {
+    async (
+      body: Record<string, unknown>,
+      responseKey: string,
+    ): Promise<void> => {
       const reqId = ++reqIdRef.current;
 
       abortRef.current?.abort();
@@ -152,7 +159,7 @@ export function useModelSuggestions(
 
         if (!res.ok) {
           setError(true);
-          setFetched([]);
+          setFetchedState({ key: responseKey, groups: [] });
 
           return;
         }
@@ -161,11 +168,14 @@ export function useModelSuggestions(
 
         if (reqId !== reqIdRef.current) return;
 
-        setFetched(Array.isArray(payload.groups) ? payload.groups : []);
+        setFetchedState({
+          key: responseKey,
+          groups: Array.isArray(payload.groups) ? payload.groups : [],
+        });
       } catch {
         if (controller.signal.aborted || reqId !== reqIdRef.current) return;
         setError(true);
-        setFetched([]);
+        setFetchedState({ key: responseKey, groups: [] });
       } finally {
         if (reqId === reqIdRef.current) setLoading(false);
       }
@@ -174,11 +184,12 @@ export function useModelSuggestions(
   );
 
   const refresh = useCallback((): void => {
-    void run(buildModelSuggestionRequestBody(draft, true));
+    void run(buildModelSuggestionRequestBody(draft, true), draftKey);
     // env-ref NAMES (authToken/apiKey) are part of the supervisor cache key
     // (ADR-076 §4) — changing them must re-resolve.
   }, [
     run,
+    draftKey,
     draft.adapter,
     draft.providerKind,
     draft.baseUrl,
@@ -191,7 +202,7 @@ export function useModelSuggestions(
 
   useEffect(() => {
     const handle = setTimeout(() => {
-      void run(buildModelSuggestionRequestBody(draft, false));
+      void run(buildModelSuggestionRequestBody(draft, false), draftKey);
     }, DEBOUNCE_MS);
 
     return () => clearTimeout(handle);
@@ -199,6 +210,7 @@ export function useModelSuggestions(
     // (ADR-076 §4) — changing them must re-resolve.
   }, [
     run,
+    draftKey,
     draft.adapter,
     draft.providerKind,
     draft.baseUrl,
@@ -211,8 +223,11 @@ export function useModelSuggestions(
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  const visibleFetched =
+    fetchedState.key === draftKey ? fetchedState.groups : [];
+
   return {
-    groups: mergePresetGroup(fetched, preset),
+    groups: mergePresetGroup(visibleFetched, preset),
     loading,
     error,
     refresh,

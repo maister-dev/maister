@@ -8,7 +8,7 @@ import {
 } from "../adapter-registry";
 
 describe("adapter registry", () => {
-  it("defines ACP launch argv for Gemini, OpenCode, and MiMo", () => {
+  it("defines ACP launch argv for Gemini, OpenCode, MiMo, and Antigravity (agy)", () => {
     expect(getAdapterRuntime("gemini")).toMatchObject({
       defaultBinary: "gemini",
       defaultArgs: ["--acp"],

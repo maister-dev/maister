@@ -72,5 +72,3 @@ export type ModelCatalogResult = {
 };
 
 export const MODEL_CATALOG_TTL_SECONDS = 3600;
-
-export const ACP_PROBE_TIMEOUT_MS = 30_000;

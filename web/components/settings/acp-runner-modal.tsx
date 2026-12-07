@@ -201,6 +201,7 @@ export function AcpRunnerModal({
 
   function changeAdapter(adapter: AdapterId): void {
     setSelectedPresetId("");
+    setEnvRows([]);
     patchDraft({
       adapter,
       providerKind: providerKindsForAdapter(adapter)[0],
@@ -211,6 +212,7 @@ export function AcpRunnerModal({
       projectId: undefined,
       location: undefined,
       wireApi: undefined,
+      env: undefined,
     });
   }
 

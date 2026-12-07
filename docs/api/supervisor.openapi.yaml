@@ -2345,12 +2345,21 @@ paths:
             (`unknown_workspace` / `workspace_released`), a stale epoch
             (`FENCED`), a missing or cross-assignment capability/output object,
             a missing envelope (`missing_envelope`), or a legacy path field
-            (`legacy_field` + `details.field`). Under outbox pressure
-            (ADR-183) the `producer` admission is refused `PRECONDITION`
-            `event_outbox_backpressure` (unacknowledged rows at soft, retained
-            rows at hard, physical state headroom short, or the producer wallet
-            unfundable — `details.outboxLimit` `unacknowledged` / `retained` /
-            `physical` / `control`); no receipt is written.
+            (`legacy_field` + `details.field`). Also returned with
+            `PRECONDITION` before spawn when `dangerously_skip_permissions` is
+            combined with `readOnlySession`, `enforcementProfile`, or (for
+            `readOnlyMaterializer: "none"` adapters such as `agy`)
+            `hooksConfig.pathGuard`, `readOnlyCheckout`, or `contextMounts`
+            (`dangerous_permissions_incompatible`), or when addressed
+            `packageSkillView` / `addressedPackageSkills` targets an adapter
+            without relocated skill discovery such as `agy`
+            (`unsupported_adapter_skill_discovery`, ADR-239). Under outbox
+            pressure (ADR-183) the `producer` admission is refused
+            `PRECONDITION` `event_outbox_backpressure` (unacknowledged rows at
+            soft, retained rows at hard, physical state headroom short, or the
+            producer wallet unfundable — `details.outboxLimit`
+            `unacknowledged` / `retained` / `physical` / `control`); no receipt
+            is written.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
@@ -5468,8 +5477,10 @@ components:
             native file writes, shell, external and unknown tools remain denied.
             Omitted/code-delivery kind preserves the original no-HITL behavior. Used for `none`/`repo_read`
             platform-agent runs; incompatible with
-            `permission_policy=dangerously_skip_permissions` (the web tier
-            refuses that combination before calling this endpoint).
+            `permission_policy=dangerously_skip_permissions` (refused by the web
+            tier and fail-closed before spawn by the supervisor with `409
+            PRECONDITION` and `details.reason =
+            "dangerous_permissions_incompatible"`).
         reapOnEndTurn:
           type: boolean
           default: false

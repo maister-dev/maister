@@ -29,8 +29,10 @@ const claudeDraft: ModelCatalogDraft = {
 function spyingSpawn(): {
   spawnImpl: typeof realSpawn;
   children: ChildProcess[];
+  processKillSpy: ReturnType<typeof vi.spyOn>;
 } {
   const children: ChildProcess[] = [];
+  const processKillSpy = vi.spyOn(process, "kill");
   const spawnImpl = ((
     command: string,
     args: readonly string[],
@@ -44,10 +46,38 @@ function spyingSpawn(): {
     return child;
   }) as unknown as typeof realSpawn;
 
-  return { spawnImpl, children };
+  return { spawnImpl, children, processKillSpy };
+}
+
+function expectTerminatedWith(
+  child: ChildProcess,
+  processKillSpy: ReturnType<typeof vi.spyOn>,
+  expectedSignals: readonly NodeJS.Signals[],
+): void {
+  expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+  const childPid = child.pid;
+
+  if (process.platform !== "win32" && childPid !== undefined) {
+    const calls = processKillSpy.mock.calls as Array<
+      [number, (string | number)?]
+    >;
+    const sent = calls
+      .filter(([pid]) => pid === -childPid)
+      .map(([, sig]) => sig);
+
+    expect(sent).toEqual(expectedSignals);
+    // Detached POSIX children must be signaled once via their process group,
+    // never double-signaled via child.kill().
+    expect(child.kill).not.toHaveBeenCalled();
+  } else {
+    for (const sig of expectedSignals) {
+      expect(child.kill).toHaveBeenCalledWith(sig);
+    }
+  }
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -60,7 +90,7 @@ describe("createAcpProbeSource", () => {
 
   it("reads availableModels from session/new and SIGTERMs the child (happy path)", async () => {
     vi.stubEnv("MOCK_ACP_MODELS_MODE", "ok");
-    const { spawnImpl, children } = spyingSpawn();
+    const { spawnImpl, children, processKillSpy } = spyingSpawn();
     const source = createAcpProbeSource({
       spawnImpl,
       binaryOverride: "node",
@@ -77,12 +107,12 @@ describe("createAcpProbeSource", () => {
     });
     expect(status).toEqual({ kind: "acp_probe", status: "ok", count: 2 });
     expect(children).toHaveLength(1);
-    expect(children[0].kill).toHaveBeenCalledWith("SIGTERM");
+    expectTerminatedWith(children[0], processKillSpy, ["SIGTERM"]);
   });
 
   it("SIGTERMs the child when session/new rejects (deferred-release regression)", async () => {
     vi.stubEnv("MOCK_ACP_MODELS_MODE", "reject-newsession");
-    const { spawnImpl, children } = spyingSpawn();
+    const { spawnImpl, children, processKillSpy } = spyingSpawn();
     const source = createAcpProbeSource({
       spawnImpl,
       binaryOverride: "node",
@@ -93,12 +123,12 @@ describe("createAcpProbeSource", () => {
 
     expect(models).toEqual([]);
     expect(status.status).toBe("error");
-    expect(children[0].kill).toHaveBeenCalledWith("SIGTERM");
+    expectTerminatedWith(children[0], processKillSpy, ["SIGTERM"]);
   });
 
   it("times out and SIGTERMs the child when the adapter never answers", async () => {
     vi.stubEnv("MOCK_ACP_MODELS_MODE", "hang-newsession");
-    const { spawnImpl, children } = spyingSpawn();
+    const { spawnImpl, children, processKillSpy } = spyingSpawn();
     const source = createAcpProbeSource({
       spawnImpl,
       binaryOverride: "node",
@@ -110,12 +140,12 @@ describe("createAcpProbeSource", () => {
 
     expect(status.status).toBe("error");
     expect(status.reason).toContain("timed out");
-    expect(children[0].kill).toHaveBeenCalledWith("SIGTERM");
+    expectTerminatedWith(children[0], processKillSpy, ["SIGTERM"]);
   });
 
   it("escalates to SIGKILL when the child ignores SIGTERM (no orphan)", async () => {
     vi.stubEnv("MOCK_ACP_MODELS_MODE", "ignore-sigterm");
-    const { spawnImpl, children } = spyingSpawn();
+    const { spawnImpl, children, processKillSpy } = spyingSpawn();
     const source = createAcpProbeSource({
       spawnImpl,
       binaryOverride: "node",
@@ -130,11 +160,7 @@ describe("createAcpProbeSource", () => {
 
     const child = children[0];
 
-    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
-    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
-    // The contract is "no orphaned child MUST remain": assert the process
-    // actually exited, not merely that a signal was sent.
-    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    expectTerminatedWith(child, processKillSpy, ["SIGTERM", "SIGKILL"]);
     expect(child.signalCode).toBe("SIGKILL");
   });
 
@@ -238,7 +264,7 @@ describe("createAcpProbeSource", () => {
 
     vi.stubEnv("MOCK_ACP_MODELS_MODE", "hang-newsession");
     const controller = new AbortController();
-    const { spawnImpl, children } = spyingSpawn();
+    const { spawnImpl, children, processKillSpy } = spyingSpawn();
     const abortSource = createAcpProbeSource({
       spawnImpl,
       binaryOverride: "node",
@@ -254,7 +280,7 @@ describe("createAcpProbeSource", () => {
 
     expect(aborted.status.status).toBe("error");
     expect(aborted.status.reason).toContain("aborted");
-    expect(children[0]?.kill).toHaveBeenCalledWith("SIGTERM");
+    expectTerminatedWith(children[0]!, processKillSpy, ["SIGTERM"]);
   });
 
   it("validates agy draft, honors MAISTER_ADAPTER_BINARY_AGY with ['acp'], and discovers models", async () => {
@@ -288,7 +314,7 @@ describe("createAcpProbeSource", () => {
 
     const prev = process.env.MAISTER_ADAPTER_BINARY_AGY;
     const spawned: Array<{ bin: string; args: readonly string[] }> = [];
-    const { spawnImpl, children } = spyingSpawn();
+    const { spawnImpl, children, processKillSpy } = spyingSpawn();
     const trackingSpawn = ((
       bin: string,
       args: readonly string[],
@@ -314,7 +340,7 @@ describe("createAcpProbeSource", () => {
       expect(spawned).toEqual([{ bin: wrapperPath, args: ["acp"] }]);
       expect(status).toEqual({ kind: "acp_probe", status: "ok", count: 2 });
       expect(models.map((m) => m.id)).toEqual(["glm-5.1", "glm-5"]);
-      expect(children[0]?.kill).toHaveBeenCalledWith("SIGTERM");
+      expectTerminatedWith(children[0]!, processKillSpy, ["SIGTERM"]);
 
       // ENOEXEC spawn failure must fail fast without waiting on teardownGraceMs.
       const badExec = join(wrapperDir, "bad-exec");
