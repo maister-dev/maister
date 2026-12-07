@@ -3089,6 +3089,7 @@
     "executionHostDefault": "Use default supervisor",
     "executionHostAutomatic": "Any eligible supervisor",
     "stageDAffectedRunner": "Runner {runner}",
+    "executionHostSlotLimitMissing": "This supervisor has no run limit. Choose another supervisor or ask an administrator to configure the limit.",
     "stageDAssignedHost": "Assigned supervisor: {host}",
     "stageDOpenRun": "Open Run",
     "stageDRefresh": "Refresh status",
@@ -3326,6 +3327,7 @@
       "conflictNotAccepted": "This launch request was not accepted because earlier work already owns the task.",
       "openExistingRun": "Open existing run",
       "inspectExistingLaunch": "Review existing launch status",
+      "inspectConcurrentLaunch": "Review queued repeat launch",
       "existingBasis": {
         "manual": "Existing work was authorized by a manual decision.",
         "automatic": "Existing work was authorized by automatic triage.",
@@ -4955,6 +4957,7 @@
       "additional": "Additional supervisor",
       "draining": "Draining",
       "slotLimit": "Run limit: {count}",
+      "slotLimitMissing": "Run limit is not configured",
       "awaitingRegistration": "Waiting for the supervisor with key {hostKey} to register.",
       "registrationUnavailable": "Registration for the configured supervisor {hostKey} could not be verified.",
       "invalidConfiguration": "The selected supervisor configuration is invalid.",

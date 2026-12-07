@@ -3089,6 +3089,7 @@
     "executionHostDefault": "Использовать супервизор по умолчанию",
     "executionHostAutomatic": "Любой подходящий супервизор",
     "stageDAffectedRunner": "Раннер {runner}",
+    "executionHostSlotLimitMissing": "У супервизора не задан лимит запусков. Выберите другой супервизор или попросите администратора настроить лимит.",
     "stageDAssignedHost": "Назначенный супервизор: {host}",
     "stageDOpenRun": "Открыть запуск",
     "stageDRefresh": "Обновить статус",
@@ -3326,6 +3327,7 @@
       "conflictNotAccepted": "Этот запрос запуска не принят: задача уже занята ранее принятым запуском.",
       "openExistingRun": "Открыть существующий запуск",
       "inspectExistingLaunch": "Проверить состояние принятого запуска",
+      "inspectConcurrentLaunch": "Проверить ожидающий повторный запуск",
       "existingBasis": {
         "manual": "Существующий запуск разрешён явным решением пользователя.",
         "automatic": "Существующий запуск разрешён автоматическим триажем.",
@@ -4955,6 +4957,7 @@
       "additional": "Дополнительный супервизор",
       "draining": "Новые запуски приостановлены",
       "slotLimit": "Лимит запусков: {count}",
+      "slotLimitMissing": "Лимит запусков не настроен",
       "awaitingRegistration": "Ожидается регистрация supervisor с ключом {hostKey}.",
       "registrationUnavailable": "Не удалось проверить регистрацию настроенного supervisor {hostKey}.",
       "invalidConfiguration": "Некорректная конфигурация выбранного supervisor.",

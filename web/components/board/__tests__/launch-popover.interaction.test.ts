@@ -7,6 +7,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LaunchPopover } from "@/components/board/launch-popover";
+import { TaskQueuedLaunch } from "@/components/board/task-queued-launch";
+import type { TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
 import { selectOptionKey } from "@/components/ui/select-field-key";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), refresh: vi.fn() }));
@@ -184,6 +186,81 @@ async function openDialog(): Promise<void> {
   });
   await click(button("Open launch"));
 }
+
+describe("supervisor limits and queued launches", () => {
+  it("warns until the user selects a supervisor with a limit", async () => {
+    mocks.fetch.mockImplementation(async (url: string) => {
+      const host = new URL(url, "https://local.example").searchParams.get("executionHostId") ?? "host-a";
+      return Response.json({
+        ...preview("codex-ready"),
+        executionHostSlotLimitMissing: host === "host-a",
+        placementV2: { kind: "pinned", executionHostId: host },
+        executionHostOptions: {
+          defaultExecutionHostId: "host-a",
+          hosts: [{ id: "host-a", displayName: "Primary" }, { id: "host-b", displayName: "Secondary" }],
+        },
+      });
+    });
+    await openDialog();
+    expect(document.body.textContent).toContain("launch.executionHostSlotLimitMissing");
+    expect(button("launch.createRun").disabled).toBe(true);
+    await choose(selectControl("launch.executionHost"), "host-b");
+    expect(document.body.textContent).not.toContain("launch.executionHostSlotLimitMissing");
+    expect(button("launch.createRun").disabled).toBe(false);
+  });
+
+  it.each(["cancel", "replace"])("shows the persisted queue reason and can %s the request", async (action) => {
+    const requestId = "queued-request-1";
+    const initial: TaskLaunchLifecycle = {
+      schemaVersion: 1,
+      receipt: {
+        schemaVersion: 2, kind: "accepted", requestId, stateVersion: 3,
+        intentId: requestId, acceptedAt: "2026-01-01T10:00:00Z", settingsDigest: "a".repeat(64),
+        runId: null, actualExecutionHostId: null, placement: { kind: "pinned", executionHostId: "host-a" },
+        queueReason: "launch_execution_host_limit_required",
+      },
+      source: { requestedRef: "main", deadline: "2026-01-01T10:10:00Z" },
+    };
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/cancel") || url.endsWith("/replace")) return Response.json({
+        schemaVersion: 2, kind: "cancelled", requestId, stateVersion: 4, reason: "launch_cancelled",
+      });
+      const query = new URL(url, "https://local.example").searchParams;
+      const hostId = query.get("executionHostId") ?? "host-a";
+      return Response.json({
+        ...preview("codex-ready"), activeVersionedLaunch: initial,
+        executionHostSlotLimitMissing: hostId === "host-a",
+        ...(query.get("placement") === "pinned" ? {
+          placementV2: { kind: "pinned", executionHostId: hostId },
+        } : {}),
+        executionHostOptions: {
+          defaultExecutionHostId: "host-a",
+          hosts: [{ id: "host-a", displayName: "Primary" }, { id: "host-b", displayName: "Secondary" }],
+        },
+      });
+    });
+    await act(async () => root.render(createElement(TaskQueuedLaunch, { taskId: "task-queued", initial })));
+    expect(container.textContent).toContain("launch.stageDWait.launch_execution_host_limit_required");
+    await click(button("launch.admission.inspectExistingLaunch"));
+    if (action === "replace") {
+      await click(button("launch.stageDReplace"));
+      expect(button("launch.createRun").disabled).toBe(true);
+      await choose(selectControl("launch.executionHost"), "host-b");
+      await click(button("launch.createRun"));
+      const submitted = mocks.fetch.mock.calls.find(([url]) => url.endsWith("/replace"));
+      expect(submitted?.[1].headers.Accept).toContain("v2+json");
+      expect(JSON.parse(submitted?.[1].body)).toMatchObject({
+        placement: { kind: "pinned", executionHostId: "host-b" }, expectedStateVersion: 3,
+      });
+      return;
+    }
+    await click(button("launch.stageDCancel"));
+    expect(mocks.fetch).toHaveBeenCalledWith(`/api/task-launch-intents/${requestId}/cancel`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ expectedStateVersion: 3 }),
+    }));
+    expect(container.textContent).not.toContain("launch.stageDStatus.accepted");
+  });
+});
 
 describe("frozen execution policy", () => {
   const policy = {

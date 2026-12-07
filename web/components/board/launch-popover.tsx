@@ -166,6 +166,7 @@ type LaunchVerdict = {
 type LaunchOptions = {
   enforcementRefusal?: NodeEnforcementRefusal | null;
   executionHostOptions?: TaskLaunchHostOptions;
+  executionHostSlotLimitMissing?: boolean;
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle;
   assignedHost?: { id: string; displayName: string };
@@ -833,7 +834,10 @@ function LaunchPopoverContent({
   const [flowId, setFlowId] = useState("");
   const [executionHostId, setExecutionHostId] = useState<string>();
   const [projectDefault, setProjectDefault] = useState<TaskLaunchPlacementPolicy>();
-  const previewHostId = scheduleMode ? undefined : executionHostId;
+  const versionedReplacement = replacement?.versioned === true;
+  const previewHostId = scheduleMode ? undefined : executionHostId ?? (
+    versionedReplacement && !projectDefault ? options?.executionHostOptions?.defaultExecutionHostId ?? undefined : undefined
+  );
   const [flowRunnerDraft, setFlowRunnerDraft] =
     useState<FlowRunnerDraft | null>(null);
   const draftKey = flowRunnerDraft ? JSON.stringify(flowRunnerDraft) : "";
@@ -1054,7 +1058,10 @@ function LaunchPopoverContent({
 
     if (flowId) query.set("flowId", flowId);
     if (previewHostId === "anyEligible") query.set("placement", "anyEligible");
-    else if (previewHostId) query.set("executionHostId", previewHostId);
+    else if (previewHostId) {
+      query.set("executionHostId", previewHostId);
+      if (versionedReplacement) query.set("placement", "pinned");
+    }
     if (packagePreview) query.set("packageVersions", packagePreview);
 
     const request = flowRunnerDraft
@@ -1065,6 +1072,7 @@ function LaunchPopoverContent({
             taskId,
             flowId,
             ...(previewHostId === "anyEligible" ? { placement: { kind: previewHostId } }
+              : versionedReplacement && previewHostId ? { placement: { kind: "pinned", executionHostId: previewHostId } }
               : previewHostId ? { executionHostId: previewHostId } : {}),
             ...(packagePreview
               ? { packageVersions: JSON.parse(packagePreview) }
@@ -1100,6 +1108,8 @@ function LaunchPopoverContent({
         if (!previewHostId) setProjectDefault(payload.placementV2);
         setOptions({
           ...payload,
+          ...(versionedReplacement && !payload.executionHostOptions
+            ? { executionHostOptions: options.executionHostOptions } : {}),
           selectedFlowId: options.selectedFlowId,
           selectedRunnerId: flowRunnerDraft?.primaryRunnerId
             ? options.selectedRunnerId
@@ -1125,6 +1135,7 @@ function LaunchPopoverContent({
     flowId,
     runnerId,
     previewHostId,
+    versionedReplacement,
     packagePreview,
     draftKey,
     flowRunnerDraft,
@@ -1495,6 +1506,7 @@ function LaunchPopoverContent({
     if (
       !options ||
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
+      hostSlotLimitBlocksLaunch ||
       previewPending ||
       (options.flowPublicationRequired && !allowFlowPublication) ||
       (execCompletion && !options.autonomousCompletionAvailable) ||
@@ -1801,6 +1813,9 @@ function LaunchPopoverContent({
   const allowFlowPublication =
     publicationSelection !== null &&
     publicationSelection === authorizedPublication;
+  const hostSlotLimitWarning =
+    !scheduleMode && !previewPending && options?.executionHostSlotLimitMissing;
+  const hostSlotLimitBlocksLaunch = hostSlotLimitWarning && Boolean(options?.placementV2 || versionedReplacement);
   const createDisabled =
     busy ||
     pending ||
@@ -1809,6 +1824,7 @@ function LaunchPopoverContent({
     Boolean(intent.attempt) ||
     intent.errorReason === "launch_storage_unavailable" ||
     !launchVerdict?.launchable ||
+    hostSlotLimitBlocksLaunch ||
     (options?.flowPublicationRequired && !allowFlowPublication) ||
     (execCompletion && !options?.autonomousCompletionAvailable) ||
     previewPending ||
@@ -2062,7 +2078,7 @@ function LaunchPopoverContent({
             ) : null}
 
             <div className="grid gap-3 md:grid-cols-2">
-              {hostOptions.length > 1 && !scheduleMode ? (
+              {(hostOptions.length > 1 || hostSlotLimitWarning) && !scheduleMode ? (
                 <div className="flex min-w-0 flex-col gap-1">
                   <span className={fieldLabelClass}>{t("executionHost")}</span>
                   <LaunchSelect
@@ -2085,6 +2101,11 @@ function LaunchPopoverContent({
                     ) : null}
                     {t(`stageDWait.${options.selectedHostRunner.readiness}`)}
                   </p> : null}
+                  {hostSlotLimitWarning ? (
+                    <p className="text-xs text-amber" role="status">
+                      {t("executionHostSlotLimitMissing")}
+                    </p>
+                  ) : null}
                   {moreHostCursor ? <Button type="button" size="sm" variant="secondary" disabled={busy || loadingHosts}
                     onClick={() => void loadMoreHosts()}>{t("executionHostMore")}</Button> : null}
                 </div>

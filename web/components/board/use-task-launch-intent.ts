@@ -215,6 +215,9 @@ function storedMutationToken(storageKey: string): string | null {
   return saved.mutationToken ?? null;
 }
 
+const launchStoreEvents = new EventTarget();
+type LaunchStoreChange = { storageKey: string; source: () => void };
+
 /** Every asynchronous writer is fenced by a persisted mutation token across component lifetimes. */
 function createLaunchClientStore(
   taskId: string,
@@ -241,6 +244,10 @@ function createLaunchClientStore(
   const sync = (): void => {
     reload();
     notify();
+  };
+  const syncFromPeer = (event: Event): void => {
+    const { detail } = event as CustomEvent<LaunchStoreChange>;
+    if (detail.storageKey === storageKey && detail.source !== sync) sync();
   };
   const current = (token: string | null): boolean => {
     try {
@@ -274,6 +281,9 @@ function createLaunchClientStore(
       snapshot = next;
       mutationToken = token;
       notify();
+      launchStoreEvents.dispatchEvent(new CustomEvent<LaunchStoreChange>("change", {
+        detail: { storageKey, source: sync },
+      }));
 
       return true;
     } catch {
@@ -296,10 +306,12 @@ function createLaunchClientStore(
       return snapshot ?? INITIAL_STATE;
     },
     subscribe: (listener) => {
+      if (listeners.size === 0) launchStoreEvents.addEventListener("change", syncFromPeer);
       listeners.add(listener);
 
       return () => {
         listeners.delete(listener);
+        if (listeners.size === 0) launchStoreEvents.removeEventListener("change", syncFromPeer);
       };
     },
     mutationToken: () => mutationToken,
@@ -373,8 +385,12 @@ export function useTaskLaunchIntent(
     const snapshot = store.getSnapshot();
     if (snapshot.attempt || snapshot.busy) return;
     const previous = snapshot.versionedReceipt;
-    if (previous && (previous.requestId !== incoming.receipt.requestId || previous.stateVersion > incoming.receipt.stateVersion))
-      return;
+    if (previous) {
+      const sameRequest = previous.requestId === incoming.receipt.requestId;
+      const completed = Boolean(snapshot.versionedLifecycle?.settlement) ||
+        ["cancelled", "failed", "expired", "replaced"].includes(previous.kind);
+      if (sameRequest ? previous.stateVersion > incoming.receipt.stateVersion : !completed) return;
+    }
     update({ ...snapshot, receipt: null, versionedReceipt: incoming.receipt, versionedLifecycle: incoming, errorReason: null });
   }, [store, update]);
 

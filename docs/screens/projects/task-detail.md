@@ -80,7 +80,11 @@ There is exactly one "Run again" entry (eligibility from
 `classifyForceRelaunchLaunchability`); on a Done task it reads "Start a new
 attempt" and explains that the task returns to In flight. A merged PR whose
 automatic completion was refused shows "PR merged — completion needs a
-decision" with the refusal reason.
+decision" with the refusal reason. The task shows an accepted launch without a
+Run and any reported placement reason. Open that request to review or cancel it.
+The launch form flags a direct supervisor without a run limit beside the selector.
+An explicit versioned launch on that supervisor stays disabled until the operator
+configures a limit or selects another supervisor.
 
 ## Data & APIs
 
