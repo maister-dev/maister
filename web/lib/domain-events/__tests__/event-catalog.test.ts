@@ -1,9 +1,15 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { createTranslator } from "next-intl";
 import { describe, expect, it } from "vitest";
 
+import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import {
   AGENT_EVENT_BUNDLES,
   AGENT_EVENT_CATALOG,
   AGENT_EVENT_CATEGORIES,
+  eventCatalogMessageKey,
   getEventCatalogEntry,
   relevantFilterAxesForKinds,
 } from "@/lib/domain-events/event-catalog";
@@ -62,5 +68,46 @@ describe("AGENT_EVENT_CATALOG exhaustive invariants", () => {
       "node_interrupt",
       "hook_trip",
     ]);
+  });
+
+  it("resolves every catalog title/description and KNOWN_API_ERROR_CODES via real use-intl in EN and RU without MISSING_MESSAGE", () => {
+    for (const locale of ["en", "ru"] as const) {
+      const messages = JSON.parse(
+        readFileSync(resolve(process.cwd(), `messages/${locale}.json`), "utf8"),
+      ) as Record<string, Record<string, unknown>>;
+      const missing: string[] = [];
+      const tBuilder = createTranslator({
+        locale,
+        namespace: "scheduleBuilder",
+        messages,
+        onError: (err) => missing.push(`${locale}:scheduleBuilder:${err.message}`),
+      });
+      const tApiErrors = createTranslator({
+        locale,
+        namespace: "apiErrors",
+        messages,
+        onError: (err) => missing.push(`${locale}:apiErrors:${err.message}`),
+      });
+
+      for (const entry of AGENT_EVENT_CATALOG) {
+        const msgKey = eventCatalogMessageKey(entry.kind);
+        const title = tBuilder(`events.catalog.${msgKey}.title` as never);
+        const desc = tBuilder(`events.catalog.${msgKey}.description` as never);
+
+        expect(title).toBeTruthy();
+        expect(title).not.toContain("events.catalog");
+        expect(desc).toBeTruthy();
+        expect(desc).not.toContain("events.catalog");
+      }
+
+      for (const code of KNOWN_API_ERROR_CODES) {
+        const text = tApiErrors(code as never);
+
+        expect(text).toBeTruthy();
+        expect(text).not.toBe(`apiErrors.${code}`);
+      }
+
+      expect(missing).toEqual([]);
+    }
   });
 });

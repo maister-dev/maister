@@ -22,7 +22,10 @@ import {
   sendJson,
 } from "@/components/board/panels/agents-attach-edit-modal";
 import { countActiveEventFilters } from "@/lib/agents/event-match";
-import { getEventCatalogEntry } from "@/lib/domain-events/event-catalog";
+import {
+  eventCatalogMessageKey,
+  getEventCatalogEntry,
+} from "@/lib/domain-events/event-catalog";
 
 export type AttachScheduleView = {
   id?: string;
@@ -161,7 +164,11 @@ function scheduleSummary(
       const eventLabels = (s.eventKinds ?? []).map((kind) => {
         const entry = getEventCatalogEntry(kind);
 
-        return entry ? tBuilder(`events.catalog.${entry.kind}.title`) : kind;
+        return entry
+          ? tBuilder(
+              `events.catalog.${eventCatalogMessageKey(entry.kind)}.title`,
+            )
+          : kind;
       });
       const base = `${tBuilder("panel.triggerKind.event")}: ${eventLabels.join(", ")}`;
 
@@ -232,10 +239,10 @@ function configSummary(row: AttachedAgentRow): string {
 // resolved (bound/auto) green, withheld/not-ready amber, unresolved red.
 function mcpClassTone(classification: string): string {
   if (classification === "bound" || classification === "auto")
-    return "border-emerald-500/30 text-emerald-700";
+    return "border-good bg-good-soft text-good";
   if (classification === "not_ready") return "border-amber/40 text-amber-2";
 
-  return "border-red-500/30 text-red-700";
+  return "border-danger bg-danger-soft text-danger";
 }
 
 // M34 (ADR-089 D11): the per-project attach panel — links CRUD, runner
@@ -335,7 +342,7 @@ export function AgentsAttachPanel({
         ) : null}
       </div>
       {error ? (
-        <p className="m-0 mb-3 text-[12px] text-red-700" role="alert">
+        <p className="m-0 mb-3 text-[12px] text-danger" role="alert">
           {error}
         </p>
       ) : null}
@@ -421,7 +428,7 @@ export function AgentsAttachPanel({
                     </Link>
                   ) : null}
                   {row.agent.quarantinedAt ? (
-                    <span className="ml-2 rounded-full border border-red-500/30 px-2 py-0.5 text-[10.5px] font-semibold text-red-700">
+                    <span className="ml-2 rounded-full border border-danger bg-danger-soft px-2 py-0.5 text-[10.5px] font-semibold text-danger">
                       {t("quarantined")}
                     </span>
                   ) : null}

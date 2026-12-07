@@ -35,6 +35,11 @@ export interface AgentViewModel {
   recommendedEvents: string[] | null;
   recommendedEventLabels?: Array<{ kind: string; label: string }> | null;
   recommendedEventFilters?: Record<string, readonly string[]> | null;
+  recommendedEventFilterItems?: Array<{
+    axis: string;
+    axisLabel: string;
+    values: readonly string[];
+  }> | null;
   recommendedMention: boolean;
   prompt: string;
 }
@@ -128,14 +133,46 @@ export function AgentView({
                   </span>
                 ))}
               </span>
-              {agent.recommendedEventFilters &&
-              Object.keys(agent.recommendedEventFilters).length > 0 ? (
-                <pre
-                  className="m-0 overflow-auto rounded-lg border border-line bg-ivory p-2 font-mono text-[10.5px] leading-[1.45] text-ink-2"
+              {agent.recommendedEventFilterItems &&
+              agent.recommendedEventFilterItems.length > 0 ? (
+                <div
+                  className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-ivory p-2"
                   data-testid="agent-recommended-event-filters"
                 >
-                  {JSON.stringify(agent.recommendedEventFilters, null, 2)}
-                </pre>
+                  {agent.recommendedEventFilterItems.map((item) => (
+                    <span
+                      key={item.axis}
+                      className="inline-flex flex-wrap items-center gap-1 rounded-md border border-line bg-paper px-2 py-0.5 text-[11px] text-ink"
+                    >
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+                        {item.axisLabel}:
+                      </span>
+                      <span className="font-mono text-[10.5px] text-ink-2">
+                        {item.values.join(", ")}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              ) : agent.recommendedEventFilters &&
+                Object.keys(agent.recommendedEventFilters).length > 0 ? (
+                <div
+                  className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-ivory p-2"
+                  data-testid="agent-recommended-event-filters"
+                >
+                  {Object.entries(agent.recommendedEventFilters).map(
+                    ([axis, values]) => (
+                      <span
+                        key={axis}
+                        className="inline-flex flex-wrap items-center gap-1 rounded-md border border-line bg-paper px-2 py-0.5 font-mono text-[10.5px] text-ink-2"
+                      >
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+                          {axis}:
+                        </span>
+                        <span>{values.join(", ")}</span>
+                      </span>
+                    ),
+                  )}
+                </div>
               ) : null}
             </div>
           ) : agent.recommendedEvents && agent.recommendedEvents.length > 0 ? (

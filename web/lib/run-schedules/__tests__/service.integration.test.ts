@@ -627,30 +627,62 @@ describe("run-schedule service (integration)", () => {
       ),
     ).rejects.toMatchObject({ code: "CONFIG" });
 
-    // Concurrent updateSchedule calls serialize cleanly under FOR UPDATE
-    const [u1, u2] = await Promise.all([
-      service.updateSchedule(
-        seed.projectId,
-        createdOmitted.id,
-        { overlapPolicy: "queue_one" },
-        actor,
-      ),
-      service.updateSchedule(
-        seed.projectId,
-        createdOmitted.id,
-        { enabled: false },
-        actor,
-      ),
-    ]);
+    // True FOR UPDATE contention test on dependent fields:
+    // Hold a row lock updating cron_expr -> "0 14 * * *" while a concurrent
+    // updateSchedule changes timezone -> "Europe/Berlin". Prove updateSchedule
+    // waits for the lock and recomputes nextFireAt from the committed cron_expr
+    // ("0 14 * * *") + new timezone ("Europe/Berlin"), not the stale pre-lock cron.
+    const lockClient = await testDatabase.pool.connect();
+    let tzUpdateSettledBeforeCommit = false;
 
-    expect(u1).not.toBeNull();
-    expect(u2).not.toBeNull();
-    const afterConcurrent = await queries.getProjectScheduleDTO(
-      seed.projectId,
-      createdOmitted.id,
-    );
+    try {
+      await lockClient.query("BEGIN");
+      await lockClient.query(
+        `SELECT id FROM run_schedules WHERE id = $1 FOR UPDATE`,
+        [createdOmitted.id],
+      );
 
-    expect(afterConcurrent?.overlapPolicy).toBe("queue_one");
-    expect(afterConcurrent?.enabled).toBe(false);
+      const tzUpdatePromise = service
+        .updateSchedule(
+          seed.projectId,
+          createdOmitted.id,
+          { timezone: "Europe/Berlin", overlapPolicy: "queue_one" },
+          actor,
+        )
+        .then((res) => {
+          tzUpdateSettledBeforeCommit = true;
+
+          return res;
+        });
+
+      await new Promise((r) => setTimeout(r, 80));
+      expect(tzUpdateSettledBeforeCommit).toBe(false);
+
+      await lockClient.query(
+        `UPDATE run_schedules SET cron_expr = '0 14 * * *' WHERE id = $1`,
+        [createdOmitted.id],
+      );
+      await lockClient.query("COMMIT");
+
+      const updated = await tzUpdatePromise;
+
+      expect(updated).not.toBeNull();
+      expect(updated?.cronExpr).toBe("0 14 * * *");
+      expect(updated?.timezone).toBe("Europe/Berlin");
+      expect(updated?.overlapPolicy).toBe("queue_one");
+      const { nextFireAt } = await import("@/lib/run-schedules/cron");
+      const expectedNext = nextFireAt(
+        "0 14 * * *",
+        "Europe/Berlin",
+        new Date(updated!.updatedAt.getTime() - 1000),
+      );
+
+      expect(Math.abs(updated!.nextFireAt.getTime() - expectedNext.getTime())).toBeLessThanOrEqual(
+        60_000,
+      );
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => {});
+      lockClient.release();
+    }
   });
 });

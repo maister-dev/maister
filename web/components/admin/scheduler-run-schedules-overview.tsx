@@ -7,7 +7,13 @@ import type { ReactElement } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 
-import { formatCronSummary } from "@/components/schedules/cron-summary-text";
+import {
+  formatCronSummary,
+  formatDateTimeInTimezone,
+  KNOWN_RUN_STATUS_KEYS,
+  KNOWN_TASK_STATUS_KEYS,
+} from "@/components/schedules/cron-summary-text";
+import { LocalTime } from "@/components/ui/local-time";
 import { StatusChip } from "@/components/ui/status-chip";
 
 export type SchedulerRunScheduleOverviewRow =
@@ -37,38 +43,15 @@ const OUTCOME_TONE: Record<
   skipped_unconfigured: "muted",
 };
 
-const KNOWN_TASK_STATUSES = new Set(["Backlog", "InFlight", "Done", "Abandoned"]);
-const KNOWN_RUN_STATUSES = new Set([
-  "Pending",
-  "Running",
-  "NeedsInput",
-  "NeedsInputIdle",
-  "HumanWorking",
-  "Waiting",
-  "WaitingOnChildren",
-  "Review",
-  "Done",
-  "Abandoned",
-  "Crashed",
-  "Failed",
-]);
+const KNOWN_TASK_STATUSES = KNOWN_TASK_STATUS_KEYS;
+const KNOWN_RUN_STATUSES = KNOWN_RUN_STATUS_KEYS;
 
 function formatInTimezone(
   iso: string | null,
   timeZone: string,
   locale: string,
 ): string {
-  if (!iso) return "—";
-
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone,
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
+  return formatDateTimeInTimezone(iso, timeZone, locale) ?? "—";
 }
 
 export function SchedulerRunSchedulesOverview({
@@ -254,11 +237,8 @@ function ScheduleRow({
           </div>
         ) : null}
         {schedule.lastFiredAt ? (
-          <div
-            suppressHydrationWarning
-            className="mt-1 font-mono text-[10px] tabular-nums text-mute"
-          >
-            {formatInTimezone(schedule.lastFiredAt, schedule.timezone, locale)}
+          <div className="mt-1 font-mono text-[10px] tabular-nums text-mute">
+            <LocalTime iso={schedule.lastFiredAt} />
           </div>
         ) : null}
       </td>

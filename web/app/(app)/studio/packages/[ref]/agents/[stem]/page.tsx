@@ -11,7 +11,10 @@ import Link from "next/link";
 
 import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { AgentView } from "@/components/studio/agent-view";
-import { getEventCatalogEntry } from "@/lib/domain-events/event-catalog";
+import {
+  eventCatalogMessageKey,
+  getEventCatalogEntry,
+} from "@/lib/domain-events/event-catalog";
 import { parseAgentDefinition } from "@/lib/agents/definition";
 import { splitFrontmatter } from "@/lib/flows/artifact-frontmatter";
 import { readInstalledPackageFile } from "@/lib/flows/package-content";
@@ -127,12 +130,33 @@ export default async function StudioAgentDetailPage({
             return {
               kind,
               label: entry
-                ? tBuilder(`events.catalog.${entry.kind}.title`)
+                ? tBuilder(
+                    `events.catalog.${eventCatalogMessageKey(entry.kind)}.title`,
+                  )
                 : kind,
             };
           })
         : null,
       recommendedEventFilters: def.recommended?.eventFilters ?? null,
+      recommendedEventFilterItems: def.recommended?.eventFilters
+        ? Object.entries(def.recommended.eventFilters)
+            .filter(([, values]) => Array.isArray(values) && values.length > 0)
+            .map(([axis, values]) => ({
+              axis,
+              axisLabel: tBuilder(`events.axes.${axis}`),
+              values: (values as readonly string[]).map((val) => {
+                if (
+                  axis === "actorTypes" ||
+                  axis === "runKinds" ||
+                  axis === "taskStatuses"
+                ) {
+                  return tBuilder(`events.${axis}.${val}`);
+                }
+
+                return val;
+              }),
+            }))
+        : null,
       recommendedMention: def.recommended?.mention === true,
       prompt: def.prompt,
     };

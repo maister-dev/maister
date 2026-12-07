@@ -96,7 +96,7 @@ erDiagram
         boolean queue_one_pending "non-stacking catch-up flag"
         timestamp queued_fire_at
         timestamp last_fired_at
-        text last_fire_outcome "launched|queued_pending|catchup_queued|skipped_task_busy|skipped_cap|skipped_target_terminal|skipped_crashed|skipped_blocked|skipped_unconfigured|launch_failed|dispatching"
+        text last_fire_outcome "launched|queued_pending|catchup_queued|skipped_task_busy|skipped_cap|skipped_target_terminal|skipped_crashed|skipped_flagged|skipped_clarification_pending|skipped_blocked|skipped_unconfigured|launch_failed|incompatible_disabled|dispatching"
         text last_fire_error "CODE: message, max 500 chars"
         text last_run_id FK "runs(id) ON DELETE SET NULL"
         text created_by_user_id FK "users(id) ON DELETE SET NULL"

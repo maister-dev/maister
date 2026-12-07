@@ -2,7 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -33,13 +33,17 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: refreshMock }),
 }));
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-10T12:00:00.000Z"));
+});
+
 const labels = {
   all: "All",
   agent: "Agent bindings",
   attention: "Needs attention",
   cancel: "Cancel",
   cancelConfirm: "Cancel this scheduled run?",
-  cancelEdit: "Discard",
   disambiguation: "DST choice",
   edit: "Edit",
   earlier: "Earlier offset",
@@ -223,6 +227,7 @@ afterEach(() => {
   roots.length = 0;
   document.body.innerHTML = "";
   fetchMock.mockReset();
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -469,10 +474,10 @@ describe("AutomationsPanel interactions", () => {
     expect(host.textContent).toContain("scheduleBuilder.cron.summary.dailyAt");
     expect(host.textContent).toContain("0 3 * * *");
     expect(host.textContent).toContain(
-      "scheduleBuilder.events.catalog.run.failed.title",
+      "scheduleBuilder.events.catalog.run_failed.title",
     );
     expect(host.textContent).toContain(
-      "scheduleBuilder.events.catalog.gate.failed.title",
+      "scheduleBuilder.events.catalog.gate_failed.title",
     );
     expect(host.textContent).toContain("scheduleBuilder.panel.filtersBadge");
     expect(host.textContent).toContain("Manage agent automation");
@@ -575,5 +580,122 @@ describe("AutomationsPanel interactions", () => {
 
     expect(banner?.textContent).toContain("apiErrors.PRECONDITION");
     expect(banner?.textContent).not.toContain(" · PRECONDITION");
+  });
+
+  it("localizes skipped_unconfigured, skipped_clarification_pending, EXECUTOR_UNAVAILABLE, recurring error fallback, and hides row actions when canManage=false", async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({ outcome: "skipped_unconfigured" }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          outcome: "skipped_clarification_pending",
+          errorCode: "EXECUTOR_UNAVAILABLE",
+        }),
+      );
+
+    const erroredRecurring: AutomationPanelRow = {
+      ...recurringRow,
+      errorCode: null,
+      errorMessage: "CONFIG: flow invalid",
+    };
+
+    const { host } = mount({
+      rows: [erroredRecurring],
+      canManage: true,
+    });
+
+    // Recurring row displays safe attention label (never raw errorMessage) when errorCode is null
+    expect(host.textContent).toContain("Needs attention");
+    expect(host.textContent).not.toContain("CONFIG: flow invalid");
+
+    await click(buttonByText(host, "scheduleBuilder.panel.triggerNow"));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain(
+      "projectSchedules.triggerOutcome.skipped_unconfigured",
+    );
+
+    await click(buttonByText(host, "scheduleBuilder.panel.triggerNow"));
+    const statusText = host.querySelector('[role="status"]')?.textContent ?? "";
+
+    expect(statusText).toContain(
+      "projectSchedules.triggerOutcome.skipped_clarification_pending",
+    );
+    expect(statusText).toContain("apiErrors.EXECUTOR_UNAVAILABLE");
+
+    // canManage=false hides recurring Pause/Trigger/Edit actions as well as create CTA
+    const readOnly = mount({
+      rows: [firstRow, recurringRow],
+      canManage: false,
+      canLaunchRun: false,
+    });
+
+    expect(
+      readOnly.host.querySelector('[data-testid="automations-create-cta"]'),
+    ).toBeNull();
+    expect(readOnly.host.textContent).not.toContain(
+      "scheduleBuilder.panel.pause",
+    );
+    expect(readOnly.host.textContent).not.toContain(
+      "scheduleBuilder.panel.triggerNow",
+    );
+    expect(readOnly.host.textContent).not.toContain("Edit");
+  });
+
+  it("does not abort in-flight Edit hydration when initialPage refreshes", async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    let resolveEdit!: (res: Response) => void;
+
+    fetchMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveEdit = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(Response.json({ runners: [] }));
+
+    const { host, rerender } = mount({ rows: [recurringRow] });
+
+    act(() => {
+      buttonByText(host, "Edit").click();
+    });
+
+    // Simulate router.refresh() delivering a fresh initialPage reference
+    rerender({ rows: [{ ...recurringRow }] });
+
+    await act(async () => {
+      resolveEdit(
+        Response.json({
+          schedule: {
+            id: "sched-1",
+            projectId: "proj-1",
+            taskId: "task-1",
+            taskTitle: "Nightly check",
+            name: "Nightly check",
+            cronExpr: "0 9 * * 1-5",
+            timezone: "UTC",
+            overlapPolicy: "skip",
+            runnerId: null,
+            enabled: true,
+            nextFireAt: "2027-06-11T07:00:00.000Z",
+            lastFiredAt: null,
+            lastFireOutcome: null,
+            lastFireRunId: null,
+            lastFireError: null,
+            queueOnePending: false,
+            queuedFireAt: null,
+            createdAt: "2026-06-01T00:00:00.000Z",
+            updatedAt: "2026-06-01T00:00:00.000Z",
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.body.textContent).toContain(
+      "scheduleBuilder.modal.editRecurringTitle",
+    );
   });
 });

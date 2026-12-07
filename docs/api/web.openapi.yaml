@@ -4527,7 +4527,8 @@ paths:
         (`enabled`, `runnerOverrideId` — explicit `null` clears), the optional
         full replacement of the agent's trigger bindings for this project
         (`schedules` — cron rows croner-validated, event rows validated against
-        the ADR-086 kind taxonomy), and **(Implemented — ADR-106)** the per-project
+        the ADR-086 kind taxonomy with optional structured `eventFilters`
+        per ADR-239), and **(Implemented — ADR-106)** the per-project
         INSTANCE policy overrides `branchBase` and `executionPolicyOverride`
         (`{autoApply, onBudgetBreach}`; explicit `null` clears each → fall back to
         the agent `recommended`). Disabling the link cascades `enabled=false` onto
@@ -4717,7 +4718,7 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: |
-            Invalid cron/timezone/event kinds/request, noncron request or unsupported input mode (`CONFIG`). Omission preserves retained request; explicit null/empty clears.
+            Invalid cron/timezone/event kinds/eventFilters/request, non-cron request, `eventFilters` on a `cron`/`mention` row (including explicit `null`), or unsupported input mode (`CONFIG`). Omission preserves retained request; explicit null/empty clears.
             **(Implemented — ADR-157)** Also `PRECONDITION` when a
             `contextRepos[].project` slug does not resolve to an active project,
             or the acting admin lacks `readRepoFiles` on a referenced sibling
@@ -40436,7 +40437,11 @@ components:
         flowIds:
           type: array
           maxItems: 32
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
         actorTypes:
           type: array
           maxItems: 3
@@ -40444,11 +40449,47 @@ components:
         causes:
           type: array
           maxItems: 32
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
         taskStatuses:
           type: array
           maxItems: 4
           items: { type: string, enum: [Backlog, InFlight, Done, Abandoned] }
+        runKinds:
+          type: array
+          maxItems: 3
+          items: { type: string, enum: [flow, agent, scratch] }
+    CompanyAgentEventMatchFilters:
+      type: object
+      additionalProperties: false
+      description: |
+        Implemented (ADR-239) — structured event match filters for company event
+        schedules. Identical to `AgentEventMatchFilters` except `taskStatuses` is
+        disallowed (refused with `CONFIG`).
+      properties:
+        flowIds:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
+        actorTypes:
+          type: array
+          maxItems: 3
+          items: { type: string, enum: [user, system, agent] }
+        causes:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
         runKinds:
           type: array
           maxItems: 3
@@ -41836,6 +41877,7 @@ components:
         - skipped_target_terminal
         - skipped_crashed
         - skipped_flagged
+        - skipped_clarification_pending
         - skipped_blocked
         - skipped_unconfigured
         - launch_failed
@@ -41899,6 +41941,7 @@ components:
             - skipped_target_terminal
             - skipped_crashed
             - skipped_flagged
+            - skipped_clarification_pending
             - skipped_blocked
             - skipped_unconfigured
             - launch_failed
@@ -41933,14 +41976,20 @@ components:
     PostScheduleBody:
       type: object
       additionalProperties: false
+      description: |
+        Create body for a recurring task schedule. String fields (`name`, `taskId`, `runnerId`) must be valid PostgreSQL text (rejecting NUL `\u0000` and unpaired UTF-16 surrogates with `400 CONFIG`). `overlapPolicy` defaults to `skip` when omitted.
       required: [taskId, cronExpr, timezone]
       properties:
         name:
           type: string
           nullable: true
           maxLength: 120
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
           description: Optional display name. When omitted, `null`, or blank, the server derives a deterministic default from `tasks.title` (≤ 120 chars; fallback `"Scheduled run"`).
-        taskId: { type: string, minLength: 1 }
+        taskId:
+          type: string
+          minLength: 1
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
         cronExpr:
           type: string
           minLength: 1
@@ -41958,17 +42007,21 @@ components:
           minLength: 1
           maxLength: 128
           nullable: true
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
           description: Optional `platform_acp_runners` launch override.
         enabled: { type: boolean, default: true }
     PatchScheduleBody:
       type: object
       additionalProperties: false
+      description: |
+        Partial update body for a recurring task schedule. String fields (`name`, `runnerId`) must be valid PostgreSQL text (rejecting NUL `\u0000` and unpaired UTF-16 surrogates with `400 CONFIG`).
       minProperties: 1
       properties:
         name:
           type: string
           nullable: true
           maxLength: 120
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
           description: Custom display name; `null` or blank clears any custom label and re-derives the default from `tasks.title` (SET/CLEAR/RE-SET symmetry).
         cronExpr: { type: string, minLength: 1, maxLength: 100 }
         timezone: { type: string, minLength: 1, maxLength: 64 }
@@ -41979,6 +42032,7 @@ components:
           minLength: 1
           maxLength: 128
           nullable: true
+          pattern: ^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$
           description: "`null` clears the override (SET/CLEAR/RE-SET symmetry)."
         enabled: { type: boolean }
     TriggerScheduleResponse:
@@ -57572,9 +57626,9 @@ components:
               - run.operational_cleanup_changed
         eventFilters:
           anyOf:
-            - $ref: "#/components/schemas/AgentEventMatchFilters"
+            - $ref: "#/components/schemas/CompanyAgentEventMatchFilters"
             - { type: object, nullable: true, enum: [null] }
-          description: Optional structured event match filters (ADR-239). Normalized and omitted from receipt digest when empty/null.
+          description: Optional structured event match filters (ADR-239; `taskStatuses` is disallowed and refused with `CONFIG`). Normalized and omitted from receipt digest when empty/null.
         enabled:
           type: boolean
           default: false

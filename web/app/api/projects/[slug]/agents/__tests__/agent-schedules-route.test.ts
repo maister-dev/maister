@@ -261,4 +261,63 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-23
     expect(forbidden.status).toBe(403);
     expect(mocks.updateAgentLink).not.toHaveBeenCalled();
   });
+
+  it("accepts empty eventFilters {}, refuses >16 schedules, and maps 404/409 project/link failures", async () => {
+    const emptyFilters = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 2,
+        schedules: [
+          {
+            triggerType: "event",
+            eventKinds: ["task.created"],
+            eventFilters: {},
+          },
+        ],
+      }),
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(emptyFilters.status).toBe(200);
+    expect(mocks.updateAgentLink).toHaveBeenCalledTimes(1);
+    mocks.updateAgentLink.mockClear();
+
+    const tooManySchedules = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 2,
+        schedules: Array.from({ length: 17 }, () => ({
+          triggerType: "mention" as const,
+        })),
+      }),
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(tooManySchedules.status).toBe(422);
+    expect(mocks.updateAgentLink).not.toHaveBeenCalled();
+
+    mocks.updateAgentLink.mockRejectedValueOnce(
+      new MaisterError("CONFLICT", "schedulesRevision mismatch"),
+    );
+    const staleRev = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 1,
+        schedules: [{ triggerType: "mention" }],
+      }),
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(staleRev.status).toBe(409);
+
+    mocks.updateAgentLink.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Agent core:triager is not attached"),
+    );
+    const unattached = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 1,
+        schedules: [{ triggerType: "mention" }],
+      }),
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(unattached.status).toBe(404);
+  });
 });

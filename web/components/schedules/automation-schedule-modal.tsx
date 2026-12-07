@@ -15,7 +15,10 @@ import { useTranslations } from "next-intl";
 
 import { Tabs } from "@/components/navigation/tabs";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
-import { pad2 } from "@/components/schedules/cron-summary-text";
+import {
+  KNOWN_TASK_STATUS_KEYS,
+  pad2,
+} from "@/components/schedules/cron-summary-text";
 import {
   isOneTimeScheduleInPast,
   OneTimeScheduleFields,
@@ -169,13 +172,6 @@ export function buildSchedulePatch(
 
   return patch;
 }
-
-const KNOWN_TASK_STATUS_KEYS = new Set([
-  "Backlog",
-  "InFlight",
-  "Done",
-  "Abandoned",
-]);
 
 const KNOWN_LAUNCH_REASON_KEYS = new Set([
   "unconfigured",
@@ -491,12 +487,15 @@ export function AutomationScheduleModal({
     taskId,
   ]);
 
+  const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
+
   const submitBlockedByValidation =
     busy ||
     oneTimeTerminal ||
     (isCreate && taskId.length === 0) ||
     (mode === "recurring" &&
-      (cronExpr.trim().length === 0 ||
+      (cronDraftInvalid ||
+        cronExpr.trim().length === 0 ||
         (recurringPreview !== null && !recurringPreview.ok))) ||
     (mode === "one_time" &&
       (!oneTimeTimeValid ||
@@ -508,6 +507,7 @@ export function AutomationScheduleModal({
     if (busy || !isCreate || lockRecurringMode) return;
     if (nextMode === "one_time" && !canLaunchRun) return;
     setError(null);
+    setCronDraftInvalid(false);
     setMode(nextMode);
     scheduleUiDebug("automation-modal", "modeSwitch", {
       mode: nextMode,
@@ -1005,6 +1005,7 @@ export function AutomationScheduleModal({
                   onChange={(nextTaskId) => {
                     setTaskId(nextTaskId);
                     setRunnerId(null);
+                    setError(null);
                   }}
                 />
               ) : (
@@ -1056,6 +1057,7 @@ export function AutomationScheduleModal({
                 timezone={timezone}
                 variant="full"
                 onCronChange={setCronExpr}
+                onDraftInvalidChange={setCronDraftInvalid}
                 onTimezoneChange={setTimezone}
               />
 

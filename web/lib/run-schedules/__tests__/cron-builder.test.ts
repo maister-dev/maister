@@ -242,6 +242,7 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
       const from = new Date(row.from);
       const expectedFirst = nextFireAt(row.expr, row.timezone, from);
       const expectedSecond = nextFireAt(row.expr, row.timezone, expectedFirst);
+      const expectedThird = nextFireAt(row.expr, row.timezone, expectedSecond);
       const preview = previewCronSchedule(row.expr, row.timezone, {
         count: 3,
         from,
@@ -252,6 +253,7 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
       expect(preview.runs).toHaveLength(3);
       expect(preview.runs[0]).toBe(expectedFirst.toISOString());
       expect(preview.runs[1]).toBe(expectedSecond.toISOString());
+      expect(preview.runs[2]).toBe(expectedThird.toISOString());
     });
   }
 
@@ -281,7 +283,7 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
 
     for (const expr of invalidForCroner) {
       expect(() => nextFireAt(expr, "UTC", from)).toThrow();
-      const preview = previewCronSchedule(expr, "UTC");
+      const preview = previewCronSchedule(expr, "UTC", { from });
 
       expect(preview.ok, `expected previewCronSchedule to reject ${expr}`).toBe(
         false,
@@ -408,22 +410,49 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
       expect(lordHowe.isHighFrequency).toBe(false);
     }
 
-    // Inverted L ranges must be rejected (matching croner@10)
-    for (const invalidDow of [
+    // Inverted L / # ranges and invalid DOM L bounds must be rejected (matching croner@10)
+    const refFrom = new Date("2026-06-10T00:00:00.000Z");
+
+    for (const invalidExpr of [
       "0 9 * * 5-1L",
       "0 9 * * FRI-MONL",
       "0 9 * * 7-0L",
+      "0 9 * * 5-1#2",
+      "0 9 32L * *",
+      "0 9 0L * *",
     ]) {
-      expect(previewCronSchedule(invalidDow, "UTC").ok, invalidDow).toBe(false);
+      expect(() => nextFireAt(invalidExpr, "UTC", refFrom), invalidExpr).toThrow();
+      expect(previewCronSchedule(invalidExpr, "UTC", { from: refFrom }).ok, invalidExpr).toBe(false);
     }
 
-    // Stepped L ranges accepted by croner@10 pass through as serverValidatedOnly
-    const steppedL = previewCronSchedule("0 9 * * 1-5/2L", "UTC");
+    // Valid croner@10 extended L / W / # forms pass through as serverValidatedOnly
+    for (const validExtended of [
+      "0 9 * * 1-5/2L",
+      "0 9 * * 1-5#2",
+      "0 9 * * MON-FRI#2",
+      "0 9 01W * *",
+      "0 9 5L * *",
+      "0 9 1-5L * *",
+    ]) {
+      expect(nextFireAt(validExtended, "UTC", refFrom), validExtended).toBeInstanceOf(Date);
+      const preview = previewCronSchedule(validExtended, "UTC", { from: refFrom });
 
-    expect(steppedL.ok).toBe(true);
-    if (steppedL.ok) {
-      expect(steppedL.serverValidatedOnly).toBe(true);
+      expect(preview.ok, validExtended).toBe(true);
+      if (preview.ok) {
+        expect(preview.serverValidatedOnly).toBe(true);
+      }
+      expect(() => validateCronExpression(validExtended, "UTC")).not.toThrow();
     }
-    expect(() => validateCronExpression("0 9 * * 1-5/2L", "UTC")).not.toThrow();
+
+    // Non-finite count falls back cleanly without scanning 16 years
+    const nanCount = previewCronSchedule("0 9 * * *", "UTC", {
+      count: Number.NaN,
+      from: refFrom,
+    });
+
+    expect(nanCount.ok).toBe(true);
+    if (nanCount.ok) {
+      expect(nanCount.runs).toHaveLength(1);
+    }
   });
 });

@@ -4,6 +4,7 @@ import {
   agentEventMatchFiltersSchema,
   areAgentEventFiltersEqual,
   countActiveEventFilters,
+  evaluateAgentEventFilter,
   extractEventCauseToken,
   extractEventCauseTokens,
   matchesAgentEventFilter,
@@ -222,7 +223,7 @@ describe("matchesAgentEventFilter", () => {
       }).success,
     ).toBe(false);
 
-    // taskStatuses capped at 4 (enum cardinality), nonEmpty rejects {}, and company schedules reject taskStatuses
+    // taskStatuses capped at 4 (enum cardinality), nonEmpty rejects {} and empty-array axes, and company schedules reject any taskStatuses property
     expect(
       agentEventMatchFiltersSchema.safeParse({
         taskStatuses: ["Backlog", "InFlight", "Done", "Abandoned", "Backlog"],
@@ -232,6 +233,12 @@ describe("matchesAgentEventFilter", () => {
       false,
     );
     expect(
+      nonEmptyAgentEventMatchFiltersSchema.safeParse({ flowIds: [] }).success,
+    ).toBe(false);
+    expect(
+      nonEmptyAgentEventMatchFiltersSchema.safeParse({ causes: [] }).success,
+    ).toBe(false);
+    expect(
       companyEventScheduleInputSchema.safeParse({
         owner: { kind: "company", companyId: "co-1" },
         specialistBindingId: "spec-1",
@@ -240,5 +247,58 @@ describe("matchesAgentEventFilter", () => {
         idempotencyKey: "key-1",
       }).success,
     ).toBe(false);
+    expect(
+      companyEventScheduleInputSchema.safeParse({
+        owner: { kind: "company", companyId: "co-1" },
+        specialistBindingId: "spec-1",
+        eventKinds: ["run.done"],
+        eventFilters: { taskStatuses: [] },
+        idempotencyKey: "key-1",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reports exact failedAxis from evaluateAgentEventFilter and matches positive actorTypes/taskStatuses", () => {
+    expect(
+      evaluateAgentEventFilter(
+        { actorTypes: ["user"], taskStatuses: ["InFlight"] },
+        { kind: "task.created", actorType: "user", taskStatus: "InFlight" },
+      ),
+    ).toEqual({ matched: true });
+
+    expect(
+      evaluateAgentEventFilter(
+        { actorTypes: ["user"] },
+        { kind: "task.created", actorType: "agent" },
+      ),
+    ).toEqual({ matched: false, failedAxis: "actorTypes" });
+
+    expect(
+      evaluateAgentEventFilter(
+        { flowIds: ["flow-a"] },
+        { kind: "run.failed", flowId: "flow-b" },
+      ),
+    ).toEqual({ matched: false, failedAxis: "flowIds" });
+
+    expect(
+      evaluateAgentEventFilter(
+        { causes: ["budget_breach"] },
+        { kind: "run.failed", cause: "hook_trip" },
+      ),
+    ).toEqual({ matched: false, failedAxis: "causes" });
+
+    expect(
+      evaluateAgentEventFilter(
+        { taskStatuses: ["Done"] },
+        { kind: "run.failed", taskStatus: "InFlight" },
+      ),
+    ).toEqual({ matched: false, failedAxis: "taskStatuses" });
+
+    expect(
+      evaluateAgentEventFilter(
+        { runKinds: ["flow"] },
+        { kind: "run.failed", runKind: "agent" },
+      ),
+    ).toEqual({ matched: false, failedAxis: "runKinds" });
   });
 });

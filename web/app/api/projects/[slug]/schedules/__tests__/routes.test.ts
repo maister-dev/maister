@@ -7,6 +7,7 @@ import { MaisterError } from "@/lib/errors-core";
 const mocks = vi.hoisted(() => ({
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
+  dbSelect: vi.fn(),
   projectRows: [] as unknown[],
   createSchedule: vi.fn(),
   updateSchedule: vi.fn(),
@@ -23,9 +24,13 @@ vi.mock("@/lib/authz", () => ({
 }));
 vi.mock("@/lib/db/client", () => ({
   getDb: () => ({
-    select: () => ({
-      from: () => ({ where: async () => mocks.projectRows }),
-    }),
+    select: (...args: unknown[]) => {
+      mocks.dbSelect(...args);
+
+      return {
+        from: () => ({ where: async () => mocks.projectRows }),
+      };
+    },
   }),
 }));
 vi.mock("@/lib/run-schedules/service", () => ({
@@ -107,6 +112,7 @@ describe("GET /api/projects/[slug]/schedules", () => {
   });
 
   it("returns 401 unauthenticated before probing the project", async () => {
+    mocks.projectRows = [];
     mocks.requireActiveSession.mockRejectedValue(
       new MaisterError("UNAUTHENTICATED", "no session"),
     );
@@ -114,6 +120,7 @@ describe("GET /api/projects/[slug]/schedules", () => {
     const res = await collection.GET(jsonRequest("GET"), params());
 
     expect(res.status).toBe(401);
+    expect(mocks.dbSelect).not.toHaveBeenCalled();
   });
 
   it("returns 409 PRECONDITION for an unknown or archived project", async () => {
@@ -153,6 +160,42 @@ describe("POST /api/projects/[slug]/schedules", () => {
     const res = await collection.POST(jsonRequest("POST", validPost), params());
 
     expect(res.status).toBe(403);
+    expect(mocks.createSchedule).not.toHaveBeenCalled();
+  });
+
+  it("refuses malformed JSON, >120 char names, NUL bytes, and missing project on POST", async () => {
+    const badJson = await collection.POST(
+      new Request("http://x/api/projects/proj/schedules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{invalid-json",
+      }) as NextRequest,
+      params(),
+    );
+
+    expect(badJson.status).toBe(400);
+
+    const longName = await collection.POST(
+      jsonRequest("POST", { ...validPost, name: "a".repeat(121) }),
+      params(),
+    );
+
+    expect(longName.status).toBe(400);
+
+    const nulName = await collection.POST(
+      jsonRequest("POST", { ...validPost, name: "bad\u0000name" }),
+      params(),
+    );
+
+    expect(nulName.status).toBe(400);
+
+    mocks.projectRows = [];
+    const missingProj = await collection.POST(
+      jsonRequest("POST", validPost),
+      params(),
+    );
+
+    expect(missingProj.status).toBe(409);
     expect(mocks.createSchedule).not.toHaveBeenCalled();
   });
 

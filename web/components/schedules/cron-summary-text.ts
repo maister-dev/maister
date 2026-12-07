@@ -1,13 +1,62 @@
-// Shared localized human-readable cron summary formatter (DRY across
-// CronScheduleBuilder, AutomationsPanel, AgentsAttachPanel, AgentView,
-// and SchedulerRunSchedulesOverview).
+// Shared localized human-readable cron summary formatter and schedule display
+// helpers (DRY across CronScheduleBuilder, AutomationsPanel, AgentsAttachPanel,
+// AgentView, and SchedulerRunSchedulesOverview).
 
+import { AGENT_EVENT_FILTER_TASK_STATUSES } from "@/lib/agents/event-match";
 import { parseCronToState } from "@/lib/run-schedules/cron-builder";
 
 export type ScheduleSummaryTranslator = (
   key: string,
   values?: Record<string, string | number>,
 ) => string;
+
+export const KNOWN_RUN_STATUS_KEYS: ReadonlySet<string> = new Set([
+  "Pending",
+  "Running",
+  "NeedsInput",
+  "NeedsInputIdle",
+  "HumanWorking",
+  "Waiting",
+  "WaitingOnChildren",
+  "Review",
+  "Done",
+  "Abandoned",
+  "Crashed",
+  "Failed",
+]);
+
+export const KNOWN_TASK_STATUS_KEYS: ReadonlySet<string> = new Set(
+  AGENT_EVENT_FILTER_TASK_STATUSES,
+);
+
+export const KNOWN_API_ERROR_CODES: ReadonlySet<string> = new Set([
+  "UNAUTHENTICATED",
+  "UNAUTHORIZED",
+  "PASSWORD_CHANGE_REQUIRED",
+  "NOT_FOUND",
+  "CONFIG",
+  "PRECONDITION",
+  "CONFLICT",
+  "EXECUTOR_UNAVAILABLE",
+  "CRASH",
+]);
+
+export function formatDateTimeInTimezone(
+  iso: string | null,
+  timeZone: string | null,
+  locale: string,
+): string | null {
+  if (!iso) return null;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      ...(timeZone ? { timeZone } : {}),
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
 
 export function pad2(n: number): string {
   return String(Math.max(0, Math.trunc(n))).padStart(2, "0");

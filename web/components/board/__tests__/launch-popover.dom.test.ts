@@ -55,6 +55,8 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-10T12:00:00.000Z"));
   vi.clearAllMocks();
   sessionStorage.clear();
   vi.stubGlobal(
@@ -83,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -431,5 +434,42 @@ describe("launch destination", () => {
     expect(postCalls[2]!.body.scheduledLocalTime).toBe("2027-10-31T02:30");
     expect(postCalls[2]!.body.timezone).toBe("Europe/Berlin");
     expect(postCalls[2]!.body.disambiguation).toBe("later");
+  });
+
+  it("maps structured API error codes on scheduled-launch POST refusal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+
+        if (url.includes("/api/runs/launch-options")) {
+          return new Response(JSON.stringify(launchOptions), { status: 200 });
+        }
+        if (
+          url.includes("/scheduled-launches") &&
+          init?.method === "POST"
+        ) {
+          return new Response(
+            JSON.stringify({ error: { code: "CONFLICT" } }),
+            { status: 409 },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    await clickButton("Launch");
+    await clickButton("launch.scheduleRun");
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="one-time-chip-plus1h"]')!
+        .click();
+    });
+    await clickButton("launch.confirmSchedule");
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "apiErrors.CONFLICT",
+    );
   });
 });

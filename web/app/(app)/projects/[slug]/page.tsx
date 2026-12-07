@@ -936,7 +936,6 @@ export default async function ProjectBoardPage({
             attention: tAutomations("attention"),
             cancel: tAutomations("cancel"),
             cancelConfirm: tAutomations("cancelConfirm"),
-            cancelEdit: tAutomations("cancelEdit"),
             edit: tAutomations("edit"),
             empty: tAutomations("empty"),
             error: tAutomations("error"),

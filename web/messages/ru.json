@@ -8317,6 +8317,7 @@
     "enableInspection": "Включить плановую проверку",
     "inspectionSaved": "Расписание проверок включено.",
     "inspectionRefused": "Не удалось включить проверку. Проверьте расписание, специалиста и текущий доступ к стенду.",
+    "inspectionRequestBlank": "Введите текст запроса проверки или оставьте поле пустым.",
     "incidents": "Инциденты стенда",
     "incidentOccurrences": "{count, plural, one {# наблюдение} few {# наблюдения} many {# наблюдений} other {# наблюдения}}",
     "incidentRecovery": "Изучите квитанции операции и выполните независимую проверку после восстановления.",
@@ -9722,79 +9723,79 @@
         "hook_trip": "Срабатывание хука"
       },
       "catalog": {
-        "task.created": {
+        "task_created": {
           "title": "Задача создана",
           "description": "На доске проекта появилась новая задача."
         },
-        "task.comment_added": {
+        "task_comment_added": {
           "title": "Добавлен комментарий",
           "description": "К задаче оставлен новый комментарий."
         },
-        "task.triage_requeued": {
+        "task_triage_requeued": {
           "title": "Отправлено на триаж",
           "description": "Задача явно возвращена на триаж агенту."
         },
-        "task.clarification_requested": {
+        "task_clarification_requested": {
           "title": "Запрошено уточнение",
           "description": "Агент задал уточняющий вопрос человеку по задаче."
         },
-        "task.clarification_answered": {
+        "task_clarification_answered": {
           "title": "Получен ответ на уточнение",
           "description": "Человек ответил на ожидающее уточнение по задаче."
         },
-        "task.clarification_cancelled": {
+        "task_clarification_cancelled": {
           "title": "Уточнение отменено",
           "description": "Ожидающее уточнение по задаче отменено."
         },
-        "run.done": {
+        "run_done": {
           "title": "Запуск завершён",
           "description": "Запуск успешно завершился."
         },
-        "run.failed": {
+        "run_failed": {
           "title": "Запуск завершился ошибкой",
           "description": "Запуск завершился с ошибкой."
         },
-        "run.crashed": {
+        "run_crashed": {
           "title": "Аварийное завершение запуска",
           "description": "Запуск неожиданно прервался из-за сбоя."
         },
-        "run.abandoned": {
+        "run_abandoned": {
           "title": "Запуск отменён",
           "description": "Запуск был остановлен или отменён."
         },
-        "run.review": {
+        "run_review": {
           "title": "Дочерний запуск на ревью",
           "description": "Делегированный дочерний запуск перешёл на ревью."
         },
-        "run.review_opened": {
+        "run_review_opened": {
           "title": "Запуск открыт на ревью",
           "description": "Основной запуск перешёл на ревью и ожидает проверки."
         },
-        "run.needs_input": {
+        "run_needs_input": {
           "title": "Запуск ждёт решения человека",
           "description": "Запуск приостановлен и ожидает ответа оператора."
         },
-        "run.escalated": {
+        "run_escalated": {
           "title": "Запуск эскалирован",
           "description": "Запуск эскалирован из-за бюджета, хука или прерывания."
         },
-        "run.rework_claimed": {
+        "run_rework_claimed": {
           "title": "Взято на доработку",
           "description": "Запуск возвращён с ревью в работу."
         },
-        "run.rework_returned": {
+        "run_rework_returned": {
           "title": "Доработка завершена",
           "description": "Запуск вернулся на ревью после доработки."
         },
-        "gate.failed": {
+        "gate_failed": {
           "title": "Проверка не пройдена",
           "description": "Блокирующая проверка внутри флоу завершилась с ошибкой."
         },
-        "run.operational_attention_acknowledged": {
+        "run_operational_attention_acknowledged": {
           "title": "Операционное внимание подтверждено",
           "description": "Оператор подтвердил уведомление по операционному запуску."
         },
-        "run.operational_cleanup_changed": {
+        "run_operational_cleanup_changed": {
           "title": "Изменено состояние очистки",
           "description": "Изменился статус сохранения или очистки рабочего пространства."
         }

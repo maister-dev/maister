@@ -55,8 +55,15 @@ export const agentEventMatchFiltersSchema = z
 
 export const nonEmptyAgentEventMatchFiltersSchema =
   agentEventMatchFiltersSchema.refine(
-    (value) => Object.keys(value).length > 0,
-    "eventFilters snapshot must be a non-empty object when present",
+    (value) => {
+      const entries = Object.values(value);
+
+      return (
+        entries.length > 0 &&
+        entries.every((arr) => Array.isArray(arr) && arr.length > 0)
+      );
+    },
+    "eventFilters snapshot must be a non-empty object with non-empty filter arrays when present",
   );
 
 export type AgentEventMatchFilters = z.infer<typeof agentEventMatchFiltersSchema>;

@@ -177,4 +177,47 @@ describe("ComboBoxField", () => {
 
     expect(document.body.textContent).toContain("No matching timezones");
   });
+
+  it("Tabs respects per-item disabled in href mode and falls back roving tabIndex to first enabled tab", async () => {
+    const { Tabs } = await import("@/components/navigation/tabs");
+    const onSelect = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(Tabs, {
+          ariaLabel: "Nav tabs",
+          activeKey: "a",
+          mode: "nav",
+          items: [
+            { key: "a", label: "Active", href: "/a" },
+            { key: "b", label: "Disabled link", href: "/b", disabled: true, testId: "disabled-link" },
+          ],
+        }),
+      );
+    });
+
+    const disabledLink = container.querySelector('[data-testid="disabled-link"]');
+
+    expect(disabledLink?.tagName).toBe("SPAN");
+    expect(disabledLink?.getAttribute("aria-disabled")).toBe("true");
+
+    act(() => {
+      root.render(
+        createElement(Tabs, {
+          ariaLabel: "Mode tabs",
+          activeKey: "a",
+          mode: "tabs",
+          onSelect,
+          items: [
+            { key: "a", label: "Disabled active", disabled: true, testId: "tab-a" },
+            { key: "b", label: "First enabled", testId: "tab-b" },
+            { key: "c", label: "Second enabled", testId: "tab-c" },
+          ],
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-testid="tab-b"]')?.getAttribute("tabindex")).toBe("0");
+    expect(container.querySelector('[data-testid="tab-c"]')?.getAttribute("tabindex")).toBe("-1");
+  });
 });

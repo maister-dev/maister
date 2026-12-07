@@ -153,7 +153,13 @@ export function Tabs({
   const trackSlots = tabsRecipe({ layout, size, tone });
   const activeSlots = tabsRecipe({ active: true, layout, size, tone });
   const inactiveSlots = tabsRecipe({ active: false, layout, size, tone });
-  const hasActiveMatch = items.some((item) => item.key === activeKey);
+  const activeIndex = items.findIndex((item) => item.key === activeKey);
+  const activeIsEnabled =
+    activeIndex >= 0 && !disabled && !items[activeIndex]!.disabled;
+  const firstEnabledIndex = items.findIndex(
+    (item) => !disabled && !item.disabled,
+  );
+  const rovingTargetIndex = activeIsEnabled ? activeIndex : firstEnabledIndex;
 
   return (
     <Container
@@ -176,7 +182,9 @@ export function Tabs({
           </>
         );
 
-        if (item.href !== undefined && disabled) {
+        const itemDisabled = Boolean(disabled || item.disabled);
+
+        if (item.href !== undefined && itemDisabled) {
           return (
             <span
               key={item.key}
@@ -208,12 +216,11 @@ export function Tabs({
           );
         }
 
-        const itemDisabled = Boolean(disabled || item.disabled);
         const useRoving = Boolean(
           !itemDisabled && adapter.rovingKeyboard && onSelect,
         );
         const rovingTabIndex = useRoving
-          ? isActive || (!hasActiveMatch && index === 0)
+          ? index === rovingTargetIndex
             ? 0
             : -1
           : undefined;

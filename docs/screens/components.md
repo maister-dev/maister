@@ -104,6 +104,7 @@ interface TabItem {
   scroll?: boolean;   // forwarded to <Link>
   count?: number;     // optional trailing count badge (uses the chip styling below)
   icon?: ReactNode;   // optional leading glyph (e.g. density toggle)
+  disabled?: boolean; // disables an individual tab or link item (skipped by roving keyboard)
   testId?: string;    // forwarded as data-testid on the tab
 }
 
@@ -303,8 +304,14 @@ Shared schedule and event authoring primitives live under
 `web/components/schedules/` and read localized EN/RU copy from the client
 `"scheduleBuilder"` namespace (registered in `web/i18n/client-namespaces.ts`):
 
+- **`ComboBoxField`** (`web/components/ui/combobox-field.tsx`):
+  Shared HeroUI `ComboBox` wrapper styled with `fieldRecipe`, `z-[260]`
+  popover stacking (`min-w-[var(--trigger-width)]`, `shadow-[var(--shadow-md)]`),
+  `allowsCustomValue={false}`, `allowsEmptyCollection`, accessible `ListBox`
+  labeling, `readOnly` inertness (`isReadOnly`), inline `errorMessage`, and
+  optional `hiddenInputName` for FormData submission.
 - **`TimezoneCombobox`** (`web/components/schedules/timezone-combobox.tsx`):
-  Searchable HeroUI `ComboBox` pinning the browser local timezone and `UTC`
+  Searchable `ComboBoxField` pinning the browser local timezone and `UTC`
   first, formatting UTC offsets (`Europe/Moscow (UTC+3)`), filtering by IANA
   zone/region/offset, and supporting controlled, `readOnly`, and FormData
   hidden-input modes.

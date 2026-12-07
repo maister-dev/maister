@@ -180,10 +180,21 @@ describe("StandInspectionScheduleForm (RSF-12)", () => {
       );
     });
     expect(document.querySelector('[role="alert"]')).not.toBeNull();
+
+    // Whitespace-only request surfaces inline errorMessage and disables Submit
+    setControlValue(textarea, "   ");
+    const submitButton = document.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+
+    expect(submitButton.disabled).toBe(true);
+    expect(document.body.textContent).toContain(
+      "specialistAssignments.inspectionRequestBlank",
+    );
   });
 
-  it("preserves DisableStandInspection action behavior", async () => {
-    disableActionMock.mockResolvedValue({ ok: true });
+  it("preserves DisableStandInspection action behavior and surfaces refusal alert", async () => {
+    disableActionMock.mockResolvedValueOnce({ ok: true });
     render(
       createElement(DisableStandInspection, {
         companyId: "comp-1",
@@ -200,5 +211,9 @@ describe("StandInspectionScheduleForm (RSF-12)", () => {
       scheduleId: "sched-9",
       revision: 2,
     });
+
+    disableActionMock.mockResolvedValueOnce({ ok: false, code: "CONFLICT" });
+    await act(async () => btn.click());
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
   });
 });

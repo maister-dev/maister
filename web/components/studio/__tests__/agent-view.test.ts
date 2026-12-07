@@ -43,6 +43,14 @@ describe("AgentView", () => {
         actorTypes: ["system"],
         causes: ["budget_exceeded"],
       },
+      recommendedEventFilterItems: [
+        { axis: "actorTypes", axisLabel: "Actor type", values: ["System"] },
+        {
+          axis: "causes",
+          axisLabel: "Cause / reason",
+          values: ["budget_exceeded"],
+        },
+      ],
       recommendedMention: true,
       prompt: "Investigate failure",
     };
@@ -56,7 +64,10 @@ describe("AgentView", () => {
     expect(html).toContain("Run failed");
     expect(html).toContain("run.failed");
     expect(html).toContain('data-testid="agent-recommended-event-filters"');
+    expect(html).toContain("Actor type");
+    expect(html).toContain("System");
     expect(html).toContain("budget_exceeded");
+    expect(html).not.toContain("{&quot;actorTypes");
     expect(html).toContain("✓");
   });
 

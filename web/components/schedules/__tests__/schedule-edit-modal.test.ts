@@ -12,11 +12,7 @@ vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 
-import {
-  buildSchedulePatch,
-  ScheduleEditModal,
-  type ScheduleDraft,
-} from "@/components/schedules/schedule-edit-modal";
+import { ScheduleEditModal } from "@/components/schedules/schedule-edit-modal";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -91,18 +87,6 @@ function schedule(over: Partial<ScheduleDTO> = {}): ScheduleDTO {
     lastRunStatus: null,
     createdAt: "2026-06-01T00:00:00.000Z",
     updatedAt: "2026-06-01T00:00:00.000Z",
-    ...over,
-  };
-}
-
-function draft(over: Partial<ScheduleDraft> = {}): ScheduleDraft {
-  return {
-    name: "Nightly bugfix sweep",
-    cronExpr: "0 3 * * *",
-    timezone: "Europe/Berlin",
-    overlapPolicy: "skip",
-    runnerId: "runner-a",
-    enabled: true,
     ...over,
   };
 }

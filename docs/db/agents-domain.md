@@ -95,7 +95,7 @@ erDiagram
         jsonb triggers "NOT NULL — subset of manual|cron|domain_event|webhook|flow"
         jsonb capability_profile "NULL — ADR-041 capability-profile shape"
         text risk_tier "read_only|standard|destructive"
-        jsonb recommended "NULL — runner/branch_base/cron/events/executionPolicy seed (ADR-106)"
+        jsonb recommended "NULL — runner/branch_base/cron/events/eventFilters/mention/executionPolicy seed (ADR-106, ADR-151, ADR-239)"
         text flow_ref "NULL — same-package flow the agent drives (ADR-106)"
         text branch_base "NULL — agent branch base, default project main (ADR-106)"
         jsonb config_schema "NULL — declared typed config-param schema (Implemented ADR-111, 0071)"

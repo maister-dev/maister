@@ -30,10 +30,12 @@ triggers, and flow-target schedules that mint a task per fire (Phase 2).
 skipped_target_terminal | skipped_crashed | launch_failed |
 incompatible_disabled | dispatching`,
   plus `skipped_blocked` (Implemented, ADR-078 — task has open relation
-  blockers) and `skipped_unconfigured` (Implemented, ADR-089 — the task
+  blockers), `skipped_unconfigured` (Implemented, ADR-089 — the task
   has no flow yet; simple-intent tasks await a triage verdict or a human
-  filling the launch fields), and `skipped_flagged` (Implemented, ADR-112 — a
-  triage-held task is not eligible for unattended execution).
+  filling the launch fields), `skipped_flagged` (Implemented, ADR-112 — a
+  triage-held task is not eligible for unattended execution), and
+  `skipped_clarification_pending` (Implemented — task has an open clarification
+  awaiting a human answer).
 - **Launchability classifier** (`classifyTaskLaunchability`, Implemented) —
   shared single source of truth for "can this task launch", encoding the
   board retry rule (latest run `Failed | Abandoned` → launchable, attempt
@@ -204,7 +206,7 @@ flowchart TD
     Mode -- Cron tab --> Manual["Preserve manual cronExpr"]
 ```
 
-### Optional name, auth-first ordering, and single-schedule read (ADR-239)
+### Optional name, auth-first ordering, and single-schedule read (Implemented — ADR-239)
 
 - **Optional / clearable `name`:** `run_schedules.name` remains `NOT NULL` (zero
   migration on `run_schedules`). On `POST /api/projects/{slug}/schedules`,

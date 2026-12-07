@@ -192,14 +192,72 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         review: filteredReview,
       };
 
-      // Empty eventFilters {} in binding_snapshot is forbidden by BOTH
-      // agent_trigger_attempt_shape_check AND guard_project_reviewed_trigger_insert()
-      const shapeDefRes = await pool.query<{ def: string }>(
-        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'agent_trigger_attempt_shape_check'`,
-      );
+      // Directly exercise agent_trigger_attempt_shape_check via INSERT (isolating the
+      // table CHECK constraint from BEFORE INSERT triggers inside a rolled-back tx):
+      const shapeClient = await pool.connect();
 
-      expect(shapeDefRes.rows[0]?.def).toContain("'{}'::jsonb");
+      try {
+        await shapeClient.query("BEGIN");
+        await shapeClient.query(
+          `ALTER TABLE agent_trigger_attempts DISABLE TRIGGER USER`,
+        );
 
+        // 1) v3 cron snapshot carrying eventFilters -> rejected specifically by agent_trigger_attempt_shape_check
+        await shapeClient.query("SAVEPOINT sp_cron");
+        await expect(
+          shapeClient.query(
+            `INSERT INTO agent_trigger_attempts
+               (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, claimed_at, due_at)
+             VALUES ($1, $2, $3, $4, 'cron', NULL, $5, 1, 'claim', $6::jsonb, $7, $7, NOW(), NOW())`,
+            [
+              randomUUID(),
+              scheduleId,
+              agentId,
+              projectId,
+              `cron:shape-check-${randomUUID()}`,
+              JSON.stringify({
+                version: 3,
+                scheduleId,
+                triggerType: "cron",
+                cronExpr: "0 9 * * *",
+                timezone: "UTC",
+                eventKinds: null,
+                eventFilters: { actorTypes: ["user"] },
+                owner: { kind: "project", projectId },
+                review: filteredReview,
+              }),
+              randomUUID(),
+            ],
+          ),
+        ).rejects.toThrow(/agent_trigger_attempt_shape_check/);
+        await shapeClient.query("ROLLBACK TO SAVEPOINT sp_cron");
+
+        // 2) v3 event snapshot carrying empty eventFilters {} -> rejected specifically by agent_trigger_attempt_shape_check
+        await shapeClient.query("SAVEPOINT sp_empty");
+        await expect(
+          shapeClient.query(
+            `INSERT INTO agent_trigger_attempts
+               (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, claimed_at, due_at)
+             VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8, NOW(), NOW())`,
+            [
+              randomUUID(),
+              scheduleId,
+              agentId,
+              projectId,
+              ev.id,
+              `event:shape-check-${randomUUID()}`,
+              JSON.stringify({ ...baseSnapshot, eventFilters: {} }),
+              randomUUID(),
+            ],
+          ),
+        ).rejects.toThrow(/agent_trigger_attempt_shape_check/);
+        await shapeClient.query("ROLLBACK TO SAVEPOINT sp_empty");
+      } finally {
+        await shapeClient.query("ROLLBACK").catch(() => {});
+        shapeClient.release();
+      }
+
+      // Empty eventFilters {} in reviewed v3 binding_snapshot is also rejected by the BEFORE INSERT trigger
       await expect(
         pool.query(
           `INSERT INTO agent_trigger_attempts
@@ -216,9 +274,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
             randomUUID(),
           ],
         ),
-      ).rejects.toThrow(
-        /agent_trigger_attempt_shape_check|Reviewed project invocation must match/,
-      );
+      ).rejects.toThrow(/Reviewed project invocation must match/);
 
       // Mismatched eventFilters rejected by guard_project_reviewed_trigger_insert()
       await expect(
@@ -410,7 +466,17 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         details: { reason: "project_source_review_changed" },
       });
 
-      // TOCTOU defense: claimEventAgentAttempt revalidates locked row under FOR UPDATE
+      // True concurrent FOR UPDATE contention test:
+      // Hold a row lock on scheduleId while narrowing event_match.filters from
+      // actorTypes=["user"] -> ["system"], and launch claimEventAgentAttempt
+      // concurrently. Prove the claim blocks at FOR UPDATE, receives `tx`,
+      // reads the post-commit narrowed row, and returns null with 0 attempt rows.
+      await pool.query(
+        `UPDATE agent_schedules
+         SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["user"]}}'::jsonb
+         WHERE id = $1`,
+        [scheduleId],
+      );
       const { claimEventAgentAttempt } = await import(
         "@/lib/agents/trigger-attempts"
       );
@@ -426,18 +492,69 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
           payload: { taskId: randomUUID() },
         })
         .returning();
-      const driftedClaim = await claimEventAgentAttempt(
-        db,
-        scheduleId,
-        new Date(),
-        Number(secondEv.id),
-        {
-          verifyLockedBinding: (locked) =>
-            Boolean(locked.eventMatch?.filters?.actorTypes?.includes("user")),
-        },
-      );
 
-      expect(driftedClaim).toBeNull();
+      const lockClient = await pool.connect();
+      let verifyRan = false;
+      let sawTx = false;
+      let claimResolvedBeforeCommit = false;
+
+      try {
+        await lockClient.query("BEGIN");
+        await lockClient.query(
+          `SELECT id FROM agent_schedules WHERE id = $1 FOR UPDATE`,
+          [scheduleId],
+        );
+
+        const claimPromise = claimEventAgentAttempt(
+          db,
+          scheduleId,
+          new Date(),
+          Number(secondEv.id),
+          {
+            verifyLockedBinding: async (locked, tx) => {
+              verifyRan = true;
+              // Query inside tx (must not deadlock or use outer pool)
+              const res = await tx
+                .select({ id: schema.agentSchedules.id })
+                .from(schema.agentSchedules)
+                .where(eq(schema.agentSchedules.id, locked.id));
+
+              sawTx = res.length === 1;
+
+              return (
+                locked.triggerType === "event" &&
+                Boolean(locked.eventMatch?.filters?.actorTypes?.includes("user"))
+              );
+            },
+          },
+        ).then((res) => {
+          claimResolvedBeforeCommit = true;
+
+          return res;
+        });
+
+        await new Promise((r) => setTimeout(r, 80));
+        expect(claimResolvedBeforeCommit).toBe(false);
+        expect(verifyRan).toBe(false);
+
+        await lockClient.query(
+          `UPDATE agent_schedules
+           SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["system"]}}'::jsonb
+           WHERE id = $1`,
+          [scheduleId],
+        );
+        await lockClient.query("COMMIT");
+
+        const driftedClaim = await claimPromise;
+
+        expect(verifyRan).toBe(true);
+        expect(sawTx).toBe(true);
+        expect(driftedClaim).toBeNull();
+      } finally {
+        await lockClient.query("ROLLBACK").catch(() => {});
+        lockClient.release();
+      }
+
       const attemptCountForSecondEv = (
         await pool.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM agent_trigger_attempts WHERE schedule_id = $1 AND trigger_event_id = $2`,
@@ -1322,33 +1439,66 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
 
       expect(companyRetryMatch.rows).toHaveLength(1);
 
-      // Confirm company_event_retry_source() SQL explicitly checks eventFilters equality,
-      // and mutating event_match.filters (+ revision) causes retry source SQL to reject!
-      const fnDefRes = await pool.query<{ def: string }>(
-        `SELECT pg_get_functiondef('public.company_event_retry_source(text,text)'::regprocedure) AS def`,
-      );
+      // Directly prove company_event_retry_source() rejects when ONLY event_match.filters
+      // changes (keeping company_config_revision identical inside an isolated rolled-back tx,
+      // so revision cannot mask the eventFilters predicate!), AND prove
+      // agent_trigger_attempt_shape_check rejects company v2 eventFilters: {} directly.
+      const coCheckClient = await pool.connect();
 
-      expect(fnDefRes.rows[0]?.def).toContain("eventFilters");
-      expect(fnDefRes.rows[0]?.def).toContain("filters");
+      try {
+        await coCheckClient.query("BEGIN");
+        await coCheckClient.query(
+          `ALTER TABLE agent_schedules DISABLE TRIGGER USER`,
+        );
+        await coCheckClient.query(
+          `ALTER TABLE agent_trigger_attempts DISABLE TRIGGER USER`,
+        );
 
-      await pool.query(
-        `UPDATE agent_schedules
-           SET event_match = $2::jsonb,
-               company_config_revision = company_config_revision + 1
-         WHERE id = $1`,
-        [
-          matchingCompanySchedId,
-          JSON.stringify({
-            kinds: ["run.escalated"],
-            filters: { flowIds: [coordinatorBindingId], causes: ["hook_trip"] },
-          }),
-        ],
-      );
-      const companyRetryMismatch = await db.execute(
-        sql`SELECT * FROM public.company_event_retry_source(${retryRunId}, ${requesterId})`,
-      );
+        await coCheckClient.query(
+          `UPDATE agent_schedules
+              SET event_match = $2::jsonb
+            WHERE id = $1`,
+          [
+            matchingCompanySchedId,
+            JSON.stringify({
+              kinds: ["run.escalated"],
+              filters: { flowIds: [coordinatorBindingId], causes: ["hook_trip"] },
+            }),
+          ],
+        );
+        const companyRetryMismatch = await coCheckClient.query(
+          `SELECT * FROM public.company_event_retry_source($1, $2)`,
+          [retryRunId, requesterId],
+        );
 
-      expect(companyRetryMismatch.rows).toHaveLength(0);
+        expect(companyRetryMismatch.rows).toHaveLength(0);
+
+        await coCheckClient.query("SAVEPOINT sp_co_shape");
+        await expect(
+          coCheckClient.query(
+            `INSERT INTO agent_trigger_attempts
+               (id, schedule_id, source_agent_id, project_id, company_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, claimed_at, due_at)
+             VALUES ($1, $2, $3, NULL, $4, 'domain_event', $5, $6, 99, 'claim', $7::jsonb, $8, $8, NOW(), NOW())`,
+            [
+              randomUUID(),
+              matchingCompanySchedId,
+              watcherAgentId,
+              companyId,
+              companyEvent.id,
+              `event:co-shape-${randomUUID()}`,
+              JSON.stringify({
+                ...matchAttempts.rows[0]!.binding_snapshot,
+                eventFilters: {},
+              }),
+              randomUUID(),
+            ],
+          ),
+        ).rejects.toThrow(/agent_trigger_attempt_shape_check/);
+        await coCheckClient.query("ROLLBACK TO SAVEPOINT sp_co_shape");
+      } finally {
+        await coCheckClient.query("ROLLBACK").catch(() => {});
+        coCheckClient.release();
+      }
 
       // createCompanyEventSchedule filterless creation_digest idempotency (ADR-239 Decision #2):
       // omitted, null, and {} eventFilters produce identical creation_digest -> duplicate: true;

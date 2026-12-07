@@ -127,9 +127,10 @@ export function ComboBoxField<T extends ComboBoxFieldItem>({
             )}
           />
         </ComboBox.InputGroup>
-        <ComboBox.Popover className="z-[260] max-h-64 overflow-y-auto rounded-lg border border-line bg-paper p-1 shadow-lg">
+        <ComboBox.Popover className="z-[260] min-w-[var(--trigger-width)] rounded-lg border border-line bg-paper p-1 shadow-[var(--shadow-md)]">
           <ListBox
-            className="flex flex-col gap-0.5"
+            aria-label={label}
+            className="flex max-h-64 flex-col gap-0.5 overflow-y-auto"
             renderEmptyState={() => (
               <div className="px-2.5 py-2 font-mono text-[11px] text-mute">
                 {emptyLabel}

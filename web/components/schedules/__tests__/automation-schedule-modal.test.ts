@@ -5,7 +5,7 @@ import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -33,12 +33,18 @@ import {
 
 let root: Root | null = null;
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-10T12:00:00.000Z"));
+});
+
 afterEach(() => {
   if (root) {
     act(() => root!.unmount());
     root = null;
   }
   document.body.replaceChildren();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -927,13 +933,65 @@ describe("AutomationScheduleModal", () => {
       )?.disabled,
     ).toBe(false);
 
-    // Second submit succeeds (200) -> calls onSaved and onClose
+    // Second submit succeeds (200) with refreshed If-Match '"4"' -> calls onSaved and onClose
     await act(async () =>
       document
         .querySelector<HTMLButtonElement>('[data-testid="automation-submit"]')!
         .click(),
     );
+    const patchCalls = request.mock.calls.filter(
+      ([, init]) => init?.method === "PATCH",
+    );
+
+    expect(patchCalls).toHaveLength(2);
+    expect(
+      (patchCalls[1]?.[1]?.headers as Record<string, string>)["If-Match"],
+    ).toBe('"4"');
     expect(onSaved).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("blocks recurring submit while a NumericDraftField is out of range and closes no-op recurring edit without PATCH", async () => {
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({ runners: [] }),
+    );
+
+    await act(async () =>
+      render(
+        createElement(AutomationScheduleModal, {
+          slug: "proj",
+          tasks: [],
+          editingRecurring: makeSchedule({ cronExpr: "*/15 * * * *" }),
+          onClose,
+          onSaved,
+        }),
+        request,
+      ),
+    );
+
+    const submitBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="automation-submit"]',
+    )!;
+
+    expect(submitBtn.disabled).toBe(false);
+
+    // Enter invalid interval (99 > 59) -> submit becomes disabled while rangeError is visible
+    const everyInput = getInput("cron-interval-every");
+
+    fillInput(everyInput, "99");
+    expect(submitBtn.disabled).toBe(true);
+
+    // Restore original value (15) -> submit enabled; saving unchanged draft closes cleanly without PATCH
+    fillInput(everyInput, "15");
+    expect(submitBtn.disabled).toBe(false);
+
+    await act(async () => submitBtn.click());
+    expect(
+      request.mock.calls.some(([, init]) => init?.method === "PATCH"),
+    ).toBe(false);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

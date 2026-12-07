@@ -34,6 +34,7 @@ import {
 import {
   AGENT_EVENT_BUNDLES,
   AGENT_EVENT_CATEGORIES,
+  eventCatalogMessageKey,
   filterCatalogByAllowedKinds,
   relevantFilterAxesForKinds,
   suggestedCausesForKinds,
@@ -112,6 +113,7 @@ function TokenAxisInput({
   placeholder,
   addLabel,
   currentCount,
+  disabled = false,
   limitReachedMessage,
   uncommittedHint,
   value,
@@ -122,6 +124,7 @@ function TokenAxisInput({
   placeholder: string;
   addLabel: string;
   currentCount: number;
+  disabled?: boolean;
   limitReachedMessage: string;
   uncommittedHint: string;
   value: string;
@@ -129,10 +132,11 @@ function TokenAxisInput({
   onAdd: (token: string) => void;
 }): ReactElement {
   const limitReached = currentCount >= MAX_CUSTOM_FILTER_TOKENS;
+  const isDisabled = disabled || limitReached;
   const commit = (): void => {
     const trimmed = value.trim();
 
-    if (!trimmed || limitReached) return;
+    if (!trimmed || isDisabled) return;
     onAdd(trimmed);
     onChange("");
   };
@@ -143,7 +147,7 @@ function TokenAxisInput({
         <TextField
           aria-label={ariaLabel}
           className="flex-1"
-          disabled={limitReached}
+          disabled={isDisabled}
           maxLength={MAX_FILTER_TOKEN_LENGTH}
           placeholder={placeholder}
           size="sm"
@@ -157,7 +161,7 @@ function TokenAxisInput({
           }}
         />
         <Button
-          isDisabled={limitReached || value.trim().length === 0}
+          isDisabled={isDisabled || value.trim().length === 0}
           size="sm"
           variant="secondary"
           onClick={commit}
@@ -259,8 +263,9 @@ export function EventTriggerPicker({
     }
 
     for (const entry of catalog) {
-      const title = t(`events.catalog.${entry.kind}.title`).toLowerCase();
-      const desc = t(`events.catalog.${entry.kind}.description`).toLowerCase();
+      const msgKey = eventCatalogMessageKey(entry.kind);
+      const title = t(`events.catalog.${msgKey}.title`).toLowerCase();
+      const desc = t(`events.catalog.${msgKey}.description`).toLowerCase();
       const matches =
         q.length === 0 ||
         entry.kind.toLowerCase().includes(q) ||
@@ -453,7 +458,9 @@ export function EventTriggerPicker({
                 )}
               >
                 <span>
-                  {isUnknown ? kind : t(`events.catalog.${kind}.title`)}
+                  {isUnknown
+                    ? kind
+                    : t(`events.catalog.${eventCatalogMessageKey(kind)}.title`)}
                 </span>
                 {!isInert ? (
                   <Button
@@ -579,14 +586,18 @@ export function EventTriggerPicker({
                             selected ? "text-amber" : "text-ink",
                           )}
                         >
-                          {t(`events.catalog.${entry.kind}.title`)}
+                          {t(
+                            `events.catalog.${eventCatalogMessageKey(entry.kind)}.title`,
+                          )}
                         </span>
                         <code className="max-w-full break-all font-mono text-[10px] text-mute">
                           {entry.kind}
                         </code>
                       </div>
                       <span className="text-[11px] leading-snug text-mute">
-                        {t(`events.catalog.${entry.kind}.description`)}
+                        {t(
+                          `events.catalog.${eventCatalogMessageKey(entry.kind)}.description`,
+                        )}
                       </span>
                     </Button>
                   );
@@ -785,11 +796,12 @@ export function EventTriggerPicker({
                         </span>
                       ))}
                   </div>
-                  {!isInert ? (
+                  {!readOnly ? (
                     <TokenAxisInput
                       addLabel={t("events.addToken")}
                       ariaLabel={t("events.axes.flowIds")}
                       currentCount={(filters?.flowIds ?? []).length}
+                      disabled={disabled}
                       limitReachedMessage={t("events.tokenLimitReached", {
                         max: MAX_CUSTOM_FILTER_TOKENS,
                       })}
@@ -836,11 +848,12 @@ export function EventTriggerPicker({
                       />
                     ))}
                   </div>
-                  {!isInert ? (
+                  {!readOnly ? (
                     <TokenAxisInput
                       addLabel={t("events.addToken")}
                       ariaLabel={t("events.axes.causes")}
                       currentCount={(filters?.causes ?? []).length}
+                      disabled={disabled}
                       limitReachedMessage={t("events.tokenLimitReached", {
                         max: MAX_CUSTOM_FILTER_TOKENS,
                       })}

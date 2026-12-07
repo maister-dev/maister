@@ -54,6 +54,36 @@ describe("timezones helper", () => {
 
     expect(utc.offsetLabel).toBe("UTC");
     expect(utc.offsetMinutes).toBe(0);
+
+    const nySummer = formatUtcOffset(
+      "America/New_York",
+      new Date("2026-06-10T12:00:00.000Z"),
+    );
+    const nyWinter = formatUtcOffset(
+      "America/New_York",
+      new Date("2026-01-10T12:00:00.000Z"),
+    );
+
+    expect(nySummer.offsetLabel).toBe("UTC-4");
+    expect(nySummer.offsetMinutes).toBe(-240);
+    expect(nyWinter.offsetLabel).toBe("UTC-5");
+    expect(nyWinter.offsetMinutes).toBe(-300);
+
+    const stJohns = formatUtcOffset(
+      "America/St_Johns",
+      new Date("2026-01-10T12:00:00.000Z"),
+    );
+
+    expect(stJohns.offsetLabel).toBe("UTC-3:30");
+    expect(stJohns.offsetMinutes).toBe(-210);
+
+    const fallback = formatUtcOffset(
+      "Mars/Olympus",
+      new Date("2026-06-10T12:00:00.000Z"),
+    );
+
+    expect(fallback.offsetLabel).toBe("UTC");
+    expect(fallback.offsetMinutes).toBe(0);
   });
 
   it("filters case-insensitively by IANA id, space-separated city, and offset", () => {

@@ -551,6 +551,7 @@ async function summonMentionedAgents(input: {
       scheduleId: binding.scheduleId,
       now: new Date(),
       eventId: Number(event.id),
+      verifyLockedBinding: (locked) => locked.triggerType === "mention",
     });
 
     if (!fence) continue;
@@ -955,28 +956,29 @@ export function buildAgentTriggersConsumer(
                 );
         const effectiveTaskId = event.taskId ?? producing?.taskId ?? null;
         let cachedEventFilterContext: AgentEventFilterContext | null = null;
-        const resolveEventFilterContext =
-          async (): Promise<AgentEventFilterContext> => {
-            if (cachedEventFilterContext !== null) {
-              return cachedEventFilterContext;
-            }
-            const [eventTask] =
-              effectiveTaskId === null
-                ? []
-                : await _db
-                    .select({
-                      status: tasks.status,
-                      flowId: tasks.flowId,
-                      flowRefId: flows.flowRefId,
-                    })
-                    .from(tasks)
-                    .leftJoin(flows, eq(flows.id, tasks.flowId))
-                    .where(
-                      and(
-                        eq(tasks.id, effectiveTaskId),
-                        eq(tasks.projectId, event.projectId),
-                      ),
-                    );
+        const resolveEventFilterContext = async (
+          queryDb: Db,
+        ): Promise<AgentEventFilterContext> => {
+          if (cachedEventFilterContext !== null) {
+            return cachedEventFilterContext;
+          }
+          const [eventTask] =
+            effectiveTaskId === null
+              ? []
+              : await queryDb
+                  .select({
+                    status: tasks.status,
+                    flowId: tasks.flowId,
+                    flowRefId: flows.flowRefId,
+                  })
+                  .from(tasks)
+                  .leftJoin(flows, eq(flows.id, tasks.flowId))
+                  .where(
+                    and(
+                      eq(tasks.id, effectiveTaskId),
+                      eq(tasks.projectId, event.projectId),
+                    ),
+                  );
             const flowCandidates = [
               ...new Set(
                 [
@@ -1051,6 +1053,7 @@ export function buildAgentTriggersConsumer(
                 eventMatch: EventMatchRow["eventMatch"],
                 sourceReview: EventMatchRow["projectSourceReview"],
                 checkNativeReview: boolean,
+                queryDb: Db,
               ): Promise<boolean> => {
                 const kinds =
                   projectTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
@@ -1083,7 +1086,7 @@ export function buildAgentTriggersConsumer(
                     );
                   const filterEval = evaluateAgentEventFilter(
                     parsedFilters.data,
-                    await resolveEventFilterContext(),
+                    await resolveEventFilterContext(queryDb),
                   );
 
                   log.debug(
@@ -1122,6 +1125,7 @@ export function buildAgentTriggersConsumer(
                   row.eventMatch,
                   row.projectSourceReview,
                   false,
+                  _db,
                 ))
               )
                 continue;
@@ -1150,12 +1154,16 @@ export function buildAgentTriggersConsumer(
                 scheduleId: row.scheduleId,
                 now: new Date(),
                 eventId: Number(event.id),
-                verifyLockedBinding: (locked) =>
-                  evaluateRowEventMatch(
+                verifyLockedBinding: (locked, tx) => {
+                  if (locked.triggerType !== "event") return false;
+
+                  return evaluateRowEventMatch(
                     locked.eventMatch,
                     locked.projectSourceReview,
                     native || locked.projectSourceReview !== null,
-                  ),
+                    tx,
+                  );
+                },
               });
             } catch (error) {
               if (
@@ -1214,7 +1222,7 @@ export function buildAgentTriggersConsumer(
             }
 
             if (!fence) continue;
-            if (native) {
+            if (native || fence.bindingSnapshot.version === 3) {
               try {
                 const selfAuthored =
                   (event.actorType === "agent" &&

@@ -27,6 +27,7 @@ import {
   type OneTimeLaunchEditSeed,
   type ScheduleTaskOption,
 } from "@/components/schedules/automation-schedule-modal";
+import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { Button } from "@/components/ui/button";
 import { readApiError } from "@/lib/api-error";
@@ -70,21 +71,11 @@ const KNOWN_TRIGGER_OUTCOME_KEYS = new Set([
   "skipped_crashed",
   "skipped_flagged",
   "skipped_blocked",
+  "skipped_unconfigured",
+  "skipped_clarification_pending",
   "launch_failed",
   "incompatible_disabled",
   "dispatching",
-]);
-
-const KNOWN_API_ERROR_CODES = new Set([
-  "UNAUTHENTICATED",
-  "FORBIDDEN",
-  "NOT_FOUND",
-  "CONFIG",
-  "PRECONDITION",
-  "CONFLICT",
-  "NEEDS_INPUT",
-  "RATE_LIMITED",
-  "CRASH",
 ]);
 
 type TriggerOutcome = {
@@ -267,6 +258,13 @@ function AutomationList(props: {
   const isLoadingMore = current?.loading ?? false;
 
   useEffect(() => {
+    return () => {
+      listRequest.current?.abort();
+      listRequest.current = null;
+    };
+  }, [props.initialPage]);
+
+  useEffect(() => {
     props.cancelModalsRef.current = () => {
       editHydrateController.current?.abort();
       editHydrateController.current = null;
@@ -277,12 +275,10 @@ function AutomationList(props: {
 
     return () => {
       props.cancelModalsRef.current = null;
-      listRequest.current?.abort();
-      listRequest.current = null;
       editHydrateController.current?.abort();
       editHydrateController.current = null;
     };
-  }, [props.cancelModalsRef, props.initialPage]);
+  }, [props.cancelModalsRef]);
 
   async function fetchPage(
     cursor: string,

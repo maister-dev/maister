@@ -1047,8 +1047,11 @@ agent_schedules {                  // rework (migration 0049) —
                                    //   shape CHECKs are `<>`-guarded)
   cronExpr?, timezone?,            // cron rows: 5-field croner + IANA, NOT NULL
   nextFireAt?, lastFiredAt?,       // cron rows: atomic-claim key
-  eventMatch?,                     // event rows: { kinds: string[] } subset of
-                                   //   the ADR-086 taxonomy, NOT NULL
+  eventMatch?,                     // event rows: { kinds: string[], filters?: AgentEventMatchFilters }
+                                   //   subset of the ADR-086 taxonomy, NOT NULL (ADR-239, migration 0484:
+                                   //   event_match object + optional non-empty filters object; checked in
+                                   //   agent_schedules_event_shape_check, agent_trigger_attempt_shape_check,
+                                   //   and project/company event guard + retry SQL functions)
   enabled,
   lastAttemptAt?, lastAttemptFence?, // ADR-139 fenced safe telemetry write
   lastOutcome?, lastErrorCode?, lastErrorMessage?, lastRunId?,

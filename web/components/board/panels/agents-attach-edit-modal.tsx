@@ -213,12 +213,17 @@ export function AttachEditModal({
       }
     },
   );
+  const [invalidCronUids, setInvalidCronUids] = useState<
+    Record<string, boolean>
+  >({});
+
   const valid =
     requestErrors.every((error) => error === null) &&
     schedules.every((s) => {
       if (s.triggerType === "mention") return true;
 
       if (s.triggerType === "cron") {
+        if (invalidCronUids[s.uid]) return false;
         if (s.cronExpr.trim() === "" || s.timezone.trim() === "") return false;
 
         return previewCronSchedule(s.cronExpr, s.timezone, { count: 1 }).ok;
@@ -730,6 +735,20 @@ export function AttachEditModal({
                 variant="compact"
                 onCronChange={(nextValue) =>
                   patchSchedule(index, { cronExpr: nextValue })
+                }
+                onDraftInvalidChange={(invalid) =>
+                  setInvalidCronUids((prev) => {
+                    if (Boolean(prev[schedule.uid]) === invalid) return prev;
+                    const next = { ...prev };
+
+                    if (invalid) {
+                      next[schedule.uid] = true;
+                    } else {
+                      delete next[schedule.uid];
+                    }
+
+                    return next;
+                  })
                 }
                 onTimezoneChange={(nextValue) =>
                   patchSchedule(index, { timezone: nextValue })

@@ -240,6 +240,10 @@ export function suggestedCausesForKinds(kinds: readonly string[]): string[] {
   return [...causes].sort((a, b) => a.localeCompare(b));
 }
 
+export function eventCatalogMessageKey(kind: string): string {
+  return kind.replaceAll(".", "_");
+}
+
 export function filterCatalogByAllowedKinds(
   allowedKinds?: readonly DomainEventKind[],
 ): readonly AgentEventCatalogEntry[] {

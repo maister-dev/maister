@@ -176,9 +176,8 @@ export function OneTimeScheduleFields({
         timezone,
         disambiguation,
       });
-      const isPast = isOneTimeScheduleInPast(description);
 
-      return { status: "ok" as const, description, isPast };
+      return { status: "ok" as const, description };
     } catch (error) {
       const msg = error instanceof Error ? error.message : "";
       const isNonexistent = msg.toLowerCase().includes("does not exist");
@@ -189,6 +188,23 @@ export function OneTimeScheduleFields({
       };
     }
   }, [scheduledLocalTime, timezone, disambiguation]);
+
+  const [, setClockTick] = useState(0);
+  const isPast =
+    previewState.status === "ok" &&
+    isOneTimeScheduleInPast(previewState.description);
+
+  useEffect(() => {
+    if (previewState.status !== "ok" || isPast) return;
+    const msUntilPast =
+      new Date(previewState.description.resolvedAt).getTime() - Date.now();
+    const delay = Math.max(1_000, Math.min(msUntilPast + 250, 60_000));
+    const timer = setTimeout(() => {
+      setClockTick((n) => n + 1);
+    }, delay);
+
+    return () => clearTimeout(timer);
+  }, [isPast, previewState]);
 
   const isAmbiguous =
     previewState.status === "ok" && previewState.description.isAmbiguous;
@@ -342,7 +358,7 @@ export function OneTimeScheduleFields({
         </div>
       ) : null}
 
-      {previewState.status === "ok" && previewState.isPast ? (
+      {previewState.status === "ok" && isPast ? (
         <div
           className="flex items-start gap-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[12px] text-danger"
           data-testid="one-time-past-error"

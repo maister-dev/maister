@@ -41,8 +41,7 @@ export const companyEventScheduleInputSchema = z
       ),
     eventFilters: agentEventMatchFiltersSchema
       .refine(
-        (value) =>
-          value.taskStatuses === undefined || value.taskStatuses.length === 0,
+        (value) => value.taskStatuses === undefined,
         "Company event schedules do not support taskStatuses filters",
       )
       .nullable()

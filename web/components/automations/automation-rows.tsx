@@ -7,11 +7,19 @@ import type { RunScheduleOverlapPolicy } from "@/lib/db/schema";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
-import { formatCronSummary } from "@/components/schedules/cron-summary-text";
+import {
+  formatCronSummary,
+  formatDateTimeInTimezone,
+  KNOWN_RUN_STATUS_KEYS,
+} from "@/components/schedules/cron-summary-text";
 import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/ui/local-time";
 import { StatusChip } from "@/components/ui/status-chip";
 import { countActiveEventFilters } from "@/lib/agents/event-match";
-import { getEventCatalogEntry } from "@/lib/domain-events/event-catalog";
+import {
+  eventCatalogMessageKey,
+  getEventCatalogEntry,
+} from "@/lib/domain-events/event-catalog";
 
 export type AutomationPanelRow = {
   id: string;
@@ -45,7 +53,6 @@ export type AutomationPanelLabels = {
   attention: string;
   cancel: string;
   cancelConfirm: string;
-  cancelEdit: string;
   edit: string;
   empty: string;
   error: string;
@@ -63,6 +70,7 @@ export type AutomationPanelLabels = {
   title: string;
   viewRun: string;
   // Legacy optional fields retained for backward compatibility with older fixtures.
+  cancelEdit?: string;
   disambiguation?: string;
   earlier?: string;
   later?: string;
@@ -71,21 +79,6 @@ export type AutomationPanelLabels = {
   scheduledLocalTime?: string;
   timezone?: string;
 };
-
-const KNOWN_RUN_STATUS_KEYS = new Set([
-  "Pending",
-  "Running",
-  "NeedsInput",
-  "NeedsInputIdle",
-  "HumanWorking",
-  "Waiting",
-  "WaitingOnChildren",
-  "Review",
-  "Done",
-  "Abandoned",
-  "Crashed",
-  "Failed",
-]);
 
 function isMutableOneTimeLaunch(row: AutomationPanelRow): boolean {
   return (
@@ -115,23 +108,6 @@ function formatLateBy(input: {
   const template = input.minutes === 1 ? input.one : input.other;
 
   return template.replace("__MINUTES__", String(input.minutes));
-}
-
-function formatDateTime(
-  iso: string | null,
-  timezone: string | null,
-  locale: string,
-): string | null {
-  if (!iso) return null;
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      ...(timezone ? { timeZone: timezone } : {}),
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
 }
 
 function overlapLabelKey(policy: RunScheduleOverlapPolicy): string {
@@ -264,11 +240,18 @@ export function RecurringAutomationRow({
   const tBuilder = useTranslations("scheduleBuilder");
   const isEnabled = row.state === "Enabled";
   const cronSummary = formatCronSummary(row.trigger, (k, v) => tBuilder(k, v));
-  const nextFireLabel = formatDateTime(row.nextActionAt, row.timezone, locale);
+  const nextFireLabel = row.timezone
+    ? formatDateTimeInTimezone(row.nextActionAt, row.timezone, locale)
+    : null;
   const runStatusLabel =
     row.resultingRun && KNOWN_RUN_STATUS_KEYS.has(row.resultingRun.status)
       ? tBuilder(`panel.runStatuses.${row.resultingRun.status}`)
       : row.resultingRun?.status;
+  const recurringErrorText = row.errorCode
+    ? localizedValue(labels.errorLabels, row.errorCode)
+    : row.errorMessage
+      ? labels.attention
+      : null;
 
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -308,18 +291,28 @@ export function RecurringAutomationRow({
           suppressHydrationWarning
           className="font-mono text-[10.5px] text-mute"
         >
-          {nextFireLabel
-            ? `${tBuilder("panel.nextFirePrefix")} ${nextFireLabel}`
-            : "—"}
+          {nextFireLabel ? (
+            `${tBuilder("panel.nextFirePrefix")} ${nextFireLabel}`
+          ) : row.nextActionAt ? (
+            <>
+              {tBuilder("panel.nextFirePrefix")}{" "}
+              <LocalTime iso={row.nextActionAt} />
+            </>
+          ) : (
+            "—"
+          )}
           {row.latestOutcome
             ? ` · ${localizedValue(labels.outcomeLabels, row.latestOutcome)}`
             : ""}
           {runStatusLabel ? ` · ${runStatusLabel}` : ""}
         </p>
 
-        {row.errorCode ? (
-          <p className="max-w-[420px] truncate font-mono text-[10.5px] text-danger">
-            {localizedValue(labels.errorLabels, row.errorCode)}
+        {recurringErrorText ? (
+          <p
+            className="max-w-[420px] truncate font-mono text-[10.5px] text-danger"
+            title={recurringErrorText}
+          >
+            {recurringErrorText}
           </p>
         ) : null}
       </div>
@@ -398,7 +391,10 @@ export function AgentAutomationRow({
   const activeFilterCount = !isCron
     ? countActiveEventFilters(row.eventFilters)
     : 0;
-  const nextFireLabel = formatDateTime(row.nextActionAt, row.timezone, locale);
+  const nextFireLabel = row.timezone
+    ? formatDateTimeInTimezone(row.nextActionAt, row.timezone, locale)
+    : null;
+  const hasLocalNextFire = !row.timezone && Boolean(row.nextActionAt);
   const metaParts: string[] = [];
 
   if (nextFireLabel) {
@@ -461,7 +457,9 @@ export function AgentAutomationRow({
                 >
                   <span className="font-medium text-ink">
                     {entry
-                      ? tBuilder(`events.catalog.${entry.kind}.title`)
+                      ? tBuilder(
+                          `events.catalog.${eventCatalogMessageKey(entry.kind)}.title`,
+                        )
                       : kind}
                   </span>
                   <code className="font-mono text-[10px] text-mute">
@@ -473,12 +471,20 @@ export function AgentAutomationRow({
           </div>
         )}
 
-        {metaParts.length > 0 ? (
+        {hasLocalNextFire || metaParts.length > 0 ? (
           <p
             suppressHydrationWarning
             className="font-mono text-[10px] text-mute"
           >
-            {metaParts.join(" · ")}
+            {hasLocalNextFire && row.nextActionAt ? (
+              <>
+                {tBuilder("panel.nextFirePrefix")}{" "}
+                <LocalTime iso={row.nextActionAt} />
+                {metaParts.length > 0 ? ` · ${metaParts.join(" · ")}` : ""}
+              </>
+            ) : (
+              metaParts.join(" · ")
+            )}
           </p>
         ) : null}
       </div>

@@ -566,28 +566,36 @@ export function previewCronSchedule(
 
     if (!parsed) {
       const parts = rawToken.split(",");
-      const isExtendedDom =
-        spec.index === 2 &&
-        parts.length > 0 &&
-        parts.every(
-          (part) =>
-            /^(\?|L|LW|([1-9]|[12]\d|3[01])W)$/i.test(part) ||
-            parseCronField(part, spec.min, spec.max, spec.names, false) !== null,
-        );
-      const isExtendedDowPart = (part: string): boolean => {
-        if (part === "?") return true;
-        if (/^([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)#[1-5]$/i.test(part)) {
-          return true;
-        }
+      const isExtendedDomPart = (part: string): boolean => {
+        if (/^(\?|L|LW|0?[1-9]W|[12]\dW|3[01]W)$/i.test(part)) return true;
         if (/L$/i.test(part)) {
           const base = part.slice(0, -1);
 
           return (
-            /^([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(?:-([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(?:\/[1-9]\d*)?)?$/i.test(
-              base,
-            ) &&
-            parseCronField(base, spec.min, spec.max, spec.names, true) !== null
+            base.length > 0 &&
+            parseCronField(base, spec.min, spec.max, spec.names, false) !== null
           );
+        }
+
+        return (
+          parseCronField(part, spec.min, spec.max, spec.names, false) !== null
+        );
+      };
+      const isExtendedDom =
+        spec.index === 2 && parts.length > 0 && parts.every(isExtendedDomPart);
+      const isExtendedDowBase = (base: string): boolean =>
+        /^([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(?:-([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(?:\/[1-9]\d*)?)?$/i.test(
+          base,
+        ) && parseCronField(base, spec.min, spec.max, spec.names, true) !== null;
+      const isExtendedDowPart = (part: string): boolean => {
+        if (part === "?") return true;
+        const hashMatch = /^(.+)#([1-5])$/i.exec(part);
+
+        if (hashMatch) {
+          return isExtendedDowBase(hashMatch[1]!);
+        }
+        if (/L$/i.test(part)) {
+          return isExtendedDowBase(part.slice(0, -1));
         }
 
         return (
@@ -637,7 +645,7 @@ export function previewCronSchedule(
     ParsedCronField,
   ];
 
-  const desiredCount = Math.max(1, Math.min(10, options?.count ?? 3));
+  const desiredCount = clampInt(options?.count ?? 3, 1, 10);
   const searchCount = Math.max(desiredCount, 2);
   const fromDate = options?.from ?? new Date();
   const fromMs = fromDate.getTime();

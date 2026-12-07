@@ -52,6 +52,7 @@ import {
   taskLaunchReasonKey,
 } from "./task-launch-intent-status";
 
+import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import { ModalSurface } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -754,6 +755,7 @@ function LaunchPopoverContent({
 }: LaunchPopoverProps & { dismissBoardDialog?: () => void }): ReactElement {
   const t = useTranslations("launch");
   const tRun = useTranslations("run");
+  const tApiErrors = useTranslations("apiErrors");
   const isClient = useIsClient();
   const statusUnavailableMessage = t("admission.reason.statusUnavailable");
   const router = useRouter();
@@ -1604,7 +1606,24 @@ function LaunchPopoverContent({
       });
 
       if (!response.ok) {
-        setError(t("scheduleError"));
+        let code: string | null = null;
+
+        try {
+          const payload = (await response.json()) as {
+            error?: { code?: unknown };
+          };
+
+          if (typeof payload?.error?.code === "string") {
+            code = payload.error.code;
+          }
+        } catch {
+          code = null;
+        }
+        setError(
+          code && KNOWN_API_ERROR_CODES.has(code)
+            ? tApiErrors(code)
+            : t("scheduleError"),
+        );
 
         return;
       }
@@ -1999,7 +2018,7 @@ function LaunchPopoverContent({
         ) : optionsError && !options ? (
           <p
             aria-live="polite"
-            className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+            className="rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
             role="alert"
           >
             {t("optionsError")}
@@ -2811,7 +2830,7 @@ function LaunchPopoverContent({
             {error ? (
               <p
                 aria-live="polite"
-                className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+                className="rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
                 role="alert"
               >
                 {error}

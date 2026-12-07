@@ -185,16 +185,47 @@ describe("CronScheduleBuilder", () => {
     expect(
       host.querySelector('[data-testid="cron-restore-recommended"]'),
     ).toBeNull();
+    const presetButtons = [
+      ...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+    ];
+
+    expect(presetButtons.length).toBeGreaterThan(0);
+    for (const btn of presetButtons) {
+      expect(btn.disabled).toBe(true);
+    }
+
+    // Compact mode still renders error alert when collapsed with an invalid cronExpr
+    act(() => {
+      root.render(
+        createElement(CronScheduleBuilder, {
+          variant: "compact",
+          cronExpr: "not-a-cron",
+          timezone: "UTC",
+          onCronChange,
+        }),
+      );
+    });
+    const toggleRawBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="cron-compact-toggle-raw"]',
+    );
+
+    expect(toggleRawBtn).not.toBeNull();
+    act(() => {
+      toggleRawBtn!.click();
+    });
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
   });
 
-  it("allows clearing and retyping controlled numeric inputs and shows server-validated notice for croner L/#/? tokens", () => {
+  it("allows clearing and retyping controlled numeric inputs, reports onDraftInvalidChange, and shows server-validated notice for croner L/#/? tokens", () => {
     const onCronChange = vi.fn();
+    const onDraftInvalidChange = vi.fn();
     const host = mount(
       createElement(CronScheduleBuilder, {
         variant: "full",
         cronExpr: "*/5 * * * *",
         timezone: "UTC",
         onCronChange,
+        onDraftInvalidChange,
       }),
     );
 
@@ -206,19 +237,21 @@ describe("CronScheduleBuilder", () => {
       "value",
     )!.set!;
 
-    // Backspace to empty string is allowed without trapping the user
+    // Backspace to empty string is allowed without trapping the user and reports invalid draft
     act(() => {
       setter.call(everyInput, "");
       everyInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(everyInput.value).toBe("");
+    expect(onDraftInvalidChange).toHaveBeenLastCalledWith(true);
 
-    // Retyping a valid value commits cleanly
+    // Retyping a valid value commits cleanly and clears invalid draft
     act(() => {
       setter.call(everyInput, "10");
       everyInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(onCronChange).toHaveBeenCalledWith("*/10 * * * *");
+    expect(onDraftInvalidChange).toHaveBeenLastCalledWith(false);
 
     // Server-validated L token renders notice instead of error alert
     act(() => {
@@ -265,5 +298,8 @@ describe("CronScheduleBuilder", () => {
         .querySelector('[data-testid="cron-day-1"]')
         ?.getAttribute("aria-disabled"),
     ).toBe("true");
+    expect(host.querySelector("#cron-last-day-hint")?.textContent).toContain(
+      "cron.lastDayRequiredHint",
+    );
   });
 });

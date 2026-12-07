@@ -52,17 +52,20 @@ export function StandInspectionScheduleForm({
       setErrorCode(null);
     }
   };
+  const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
   const cronValid = useMemo(
     () =>
       cronExpr.trim().length > 0 &&
       previewCronSchedule(cronExpr, timezone, { count: 1 }).ok,
     [cronExpr, timezone],
   );
+  const requestBlankError = request.length > 0 && request.trim().length === 0;
   const canSubmit =
     cronValid &&
+    !cronDraftInvalid &&
     inspectors.length > 0 &&
     components.length > 0 &&
-    (request.length === 0 || request.trim().length > 0);
+    !requestBlankError;
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -149,7 +152,9 @@ export function StandInspectionScheduleForm({
         defaultValue={inspectors[0]?.id ?? ""}
         disabled={state === "pending"}
         errorMessage={
-          selectionErrors.inspector ? t("selectSpecialist") : undefined
+          selectionErrors.inspector || inspectors.length === 0
+            ? t("selectSpecialist")
+            : undefined
         }
         label={t("specialist")}
         name="inspector"
@@ -169,7 +174,9 @@ export function StandInspectionScheduleForm({
         }
         disabled={state === "pending"}
         errorMessage={
-          selectionErrors.component ? t("selectInspectionComponent") : undefined
+          selectionErrors.component || components.length === 0
+            ? t("selectInspectionComponent")
+            : undefined
         }
         label={t("target")}
         name="component"
@@ -197,6 +204,7 @@ export function StandInspectionScheduleForm({
             setCronExpr(nextCron);
             clearFeedback();
           }}
+          onDraftInvalidChange={setCronDraftInvalid}
           onTimezoneChange={(nextTimezone) => {
             setTimezone(nextTimezone);
             clearFeedback();
@@ -206,6 +214,9 @@ export function StandInspectionScheduleForm({
       <TextareaField
         required
         disabled={state === "pending"}
+        errorMessage={
+          requestBlankError ? t("inspectionRequestBlank") : undefined
+        }
         label={t("inspectionRequest")}
         maxLength={8000}
         name="request"

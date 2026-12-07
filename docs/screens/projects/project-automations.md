@@ -4,8 +4,8 @@
 - **Route:** `/projects/{slug}?tab=automations`; legacy
   `?tab=schedules` renders this tab.
 - **Status:** Implemented (ADR-139, migration 0104; unified Variant A UX amended by ADR-239).
-- **Source:** `web/components/automations/automations-panel.tsx`,
-  `web/components/schedules/automation-schedule-modal.tsx`,
+- **Source:** `web/components/automations/{automations-panel,automation-rows}.tsx`,
+  `web/components/schedules/{automation-schedule-modal,schedule-edit-modal}.tsx`,
   `web/components/schedules/{cron-schedule-builder,one-time-schedule-fields,timezone-combobox}.tsx`,
   `web/components/board/launch-popover.tsx`, and
   `web/components/board/project-tabs.tsx`.

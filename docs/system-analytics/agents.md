@@ -387,7 +387,7 @@ safe suppressed/deduplicated outcome instead of falsely reporting a separate
 Run. The project Automations aggregate is read-only for these rows and links to
 the single Settings editor.
 
-**Structured event filters, fan-out ownership, and review digest (ADR-239).**
+**Structured event filters, fan-out ownership, and review digest (Implemented — ADR-239).**
 When an event binding carries `event_match.filters` (bounded to 4096 serialized
 UTF-8 JSON bytes and valid PostgreSQL text tokens; `taskStatuses` capped at 4
 and disallowed on company schedules), both project (`triggers.ts`) and company
@@ -796,6 +796,17 @@ The reviewed company binding grants explicit installation reach as described in 
   `worktreesRoot()`. *(Implemented — ADR-157.)*
 - `runs.context_mounts` MUST be the sole source the terminal and recovery paths
   read when releasing mounts. *(Implemented — ADR-157.)*
+- Structured `event_match.filters` MUST evaluate AND across axes, OR within each
+  axis, and fail-closed when the event context lacks a filtered attribute;
+  non-matching bindings MUST skip before telemetry claim or deterministic
+  fan-out ownership, and `claimEventAgentAttempt` MUST revalidate `event_match`,
+  `triggerType`, and `projectSourceReview` under `FOR UPDATE` on the caller's
+  transaction handle `tx` before advancing `lastAttemptFence` or capturing
+  `binding_snapshot`. *(Implemented — ADR-239.)*
+- Canonical `eventFilters` MUST be omitted from `event_match`,
+  `binding_snapshot`, and `projectSourceContentDigest` when empty or absent so
+  pre-existing filterless `{ kinds }` bindings retain byte-identical review
+  digests and guard compatibility across migration `0484`. *(Implemented — ADR-239.)*
 
 ## Edge cases
 
@@ -889,6 +900,18 @@ The reviewed company binding grants explicit installation reach as described in 
   instead participate in pre-terminal integrity validation and durable
   preserve-before-delete cleanup; see [operational lifecycle](operational-agent-lifecycle.md).
   *(Implemented — ADR-157, ADR-195.)*
+- **`eventFilters` sent on a `cron` or `mention` schedule row (including explicit
+  `null`) via `PATCH /api/projects/{slug}/agents/{agentId}`** → `422 CONFIG`;
+  the transaction writes nothing. *(Implemented — ADR-239.)*
+- **`recommended.eventFilters` declared without non-empty `recommended.events`
+  (including `{}`), or `taskStatuses` passed on a company event schedule** →
+  rejected with `CONFIG` at schema validation. *(Implemented — ADR-239.)*
+- **Malformed stored `event_match.filters` (or non-matching narrowed filters
+  discovered under `FOR UPDATE`)** → malformed rows refuse without throwing
+  (`last_error_code = 'project_event_source_kinds_invalid'` on project rows,
+  `'CONFIG'` on company rows); concurrent filter narrowing or in-place
+  `triggerType` change skips cleanly under `FOR UPDATE` with no telemetry write.
+  *(Implemented — ADR-239.)*
 
 ## Implemented: worktree-agent delivery attribution (ADR-134)
 

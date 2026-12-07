@@ -181,6 +181,7 @@ export async function dispatchCompanyAgentEvents(
           if (!evaluateCompanyEventMatch(source.eventMatch)) continue;
           claim = await claimEventAgentAttempt(db, source.id, now, event.id, {
             verifyLockedBinding: (locked) =>
+              locked.triggerType === "event" &&
               evaluateCompanyEventMatch(locked.eventMatch),
           });
         } catch (error) {

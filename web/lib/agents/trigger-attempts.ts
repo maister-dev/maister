@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { SQL } from "drizzle-orm";
-import type { Db } from "@/lib/execution-host/db";
+import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { AgentTriggerAttemptOutcome } from "@/lib/agents/trigger-attempt-types";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -164,6 +164,7 @@ export type ClaimEventAgentAttemptOptions = {
    */
   verifyLockedBinding?: (
     current: typeof agentSchedules.$inferSelect,
+    tx: ExecutionDbTransaction,
   ) => boolean | Promise<boolean>;
 };
 
@@ -188,7 +189,7 @@ export async function claimEventAgentAttempt(
 
     if (!current) return null;
     if (options?.verifyLockedBinding) {
-      const stillMatches = await options.verifyLockedBinding(current);
+      const stillMatches = await options.verifyLockedBinding(current, tx);
 
       if (!stillMatches) return null;
     }

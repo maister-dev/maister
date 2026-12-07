@@ -8317,6 +8317,7 @@
     "enableInspection": "Enable scheduled inspection",
     "inspectionSaved": "The inspection schedule is enabled.",
     "inspectionRefused": "Could not enable the inspection. Check the schedule, specialist and current stand access.",
+    "inspectionRequestBlank": "Enter an inspection request or leave the field empty.",
     "incidents": "Stand incidents",
     "incidentOccurrences": "{count, plural, one {# observation} other {# observations}}",
     "incidentRecovery": "Inspect the operation evidence and run an independent health check after recovery.",
@@ -9722,79 +9723,79 @@
         "hook_trip": "Hook tripped"
       },
       "catalog": {
-        "task.created": {
+        "task_created": {
           "title": "Task created",
           "description": "A new task was added to the project board."
         },
-        "task.comment_added": {
+        "task_comment_added": {
           "title": "Task comment added",
           "description": "Someone posted a new comment on a task."
         },
-        "task.triage_requeued": {
+        "task_triage_requeued": {
           "title": "Task sent to triage",
           "description": "A task was explicitly requeued for agent triage."
         },
-        "task.clarification_requested": {
+        "task_clarification_requested": {
           "title": "Clarification requested",
           "description": "An agent asked a human for clarification on a task."
         },
-        "task.clarification_answered": {
+        "task_clarification_answered": {
           "title": "Clarification answered",
           "description": "A human answered a pending task clarification."
         },
-        "task.clarification_cancelled": {
+        "task_clarification_cancelled": {
           "title": "Clarification cancelled",
           "description": "A pending task clarification was cancelled."
         },
-        "run.done": {
+        "run_done": {
           "title": "Run completed",
           "description": "A run finished with Done status."
         },
-        "run.failed": {
+        "run_failed": {
           "title": "Run failed",
           "description": "A run ended in Failed status."
         },
-        "run.crashed": {
+        "run_crashed": {
           "title": "Run crashed",
           "description": "A run terminated unexpectedly in Crashed status."
         },
-        "run.abandoned": {
+        "run_abandoned": {
           "title": "Run abandoned",
           "description": "A run was stopped or abandoned."
         },
-        "run.review": {
+        "run_review": {
           "title": "Child run reached Review",
           "description": "A delegated child run entered Review."
         },
-        "run.review_opened": {
+        "run_review_opened": {
           "title": "Run opened for Review",
           "description": "A top-level run entered Review awaiting promotion."
         },
-        "run.needs_input": {
+        "run_needs_input": {
           "title": "Run needs human input",
           "description": "A run paused waiting for a HITL decision."
         },
-        "run.escalated": {
+        "run_escalated": {
           "title": "Run escalated",
           "description": "A run escalated due to budget breach or operator interrupt."
         },
-        "run.rework_claimed": {
+        "run_rework_claimed": {
           "title": "Rework claimed",
           "description": "A Review run was claimed back for rework."
         },
-        "run.rework_returned": {
+        "run_rework_returned": {
           "title": "Rework returned",
           "description": "Rework completed and returned to Review."
         },
-        "gate.failed": {
+        "gate_failed": {
           "title": "Gate failed",
           "description": "A blocking Flow verification gate failed."
         },
-        "run.operational_attention_acknowledged": {
+        "run_operational_attention_acknowledged": {
           "title": "Operational attention acknowledged",
           "description": "An operator acknowledged an operational run attention item."
         },
-        "run.operational_cleanup_changed": {
+        "run_operational_cleanup_changed": {
           "title": "Operational cleanup changed",
           "description": "Workspace preservation or cleanup state changed on an operational run."
         }

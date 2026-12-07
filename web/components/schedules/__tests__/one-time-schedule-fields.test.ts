@@ -4,7 +4,7 @@ import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>
@@ -24,9 +24,15 @@ import {
 
 let root: Root;
 
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-10T12:00:00.000Z"));
+});
+
 afterEach(() => {
   if (root) act(() => root.unmount());
   document.body.replaceChildren();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -67,7 +73,7 @@ describe("OneTimeScheduleFields", () => {
       host.querySelector('[data-testid="one-time-tick-note"]'),
     ).not.toBeNull();
 
-    // Quick chip updates local time
+    // Quick chip updates local time deterministically in Europe/Moscow (+3h from 12:00Z = 15:00 -> +1h = 16:00)
     const chip = host.querySelector<HTMLButtonElement>(
       '[data-testid="one-time-chip-plus1h"]',
     );
@@ -76,9 +82,7 @@ describe("OneTimeScheduleFields", () => {
     act(() => {
       chip!.click();
     });
-    expect(onLocalTimeChange).toHaveBeenCalledWith(
-      expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/),
-    );
+    expect(onLocalTimeChange).toHaveBeenCalledWith("2026-06-10T16:00");
   });
 
   it("renders conditional DST disambiguation selector with both offsets ONLY when ambiguous", () => {
@@ -123,10 +127,37 @@ describe("OneTimeScheduleFields", () => {
       }),
     );
 
-    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    const alert = host.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain("oneTime.nonexistentError");
     expect(
       host.querySelector('[data-testid="one-time-dst-selector"]'),
     ).toBeNull();
+  });
+
+  it("flips to past-time alert when wall clock crosses the selected minute without prop change", () => {
+    const onAmbiguityChange = vi.fn();
+    const host = mount(
+      createElement(OneTimeScheduleFields, {
+        scheduledLocalTime: "2026-06-10T12:01",
+        timezone: "UTC",
+        disambiguation: "earlier",
+        onLocalTimeChange: vi.fn(),
+        onTimezoneChange: vi.fn(),
+        onDisambiguationChange: vi.fn(),
+        onAmbiguityChange,
+      }),
+    );
+
+    expect(onAmbiguityChange).toHaveBeenCalledWith(false);
+    expect(host.querySelector('[data-testid="one-time-past-error"]')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(65_000);
+    });
+    expect(
+      host.querySelector('[data-testid="one-time-past-error"]')?.textContent,
+    ).toContain("oneTime.pastError");
   });
 
   it("shows past-time alert for historical instants and detects passed Today 18:00 chip accurately", () => {

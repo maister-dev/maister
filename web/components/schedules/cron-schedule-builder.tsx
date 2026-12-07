@@ -8,7 +8,7 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 
 import {
@@ -49,6 +49,8 @@ export interface CronScheduleBuilderProps {
   readOnly?: boolean;
   cronInputName?: string;
   timezoneInputName?: string;
+  /** Fires whenever an internal numeric draft field enters or leaves an invalid state. */
+  onDraftInvalidChange?: (invalid: boolean) => void;
   className?: string;
 }
 
@@ -67,6 +69,7 @@ function NumericDraftField({
   readOnly,
   testId,
   onCommit,
+  onInvalidChange,
 }: {
   value: number;
   min: number;
@@ -78,8 +81,12 @@ function NumericDraftField({
   readOnly: boolean;
   testId: string;
   onCommit: (next: number) => void;
+  onInvalidChange?: (invalid: boolean) => void;
 }): ReactElement {
   const [draft, setDraft] = useState(String(value));
+  const onInvalidRef = useRef(onInvalidChange);
+
+  onInvalidRef.current = onInvalidChange;
 
   useEffect(() => {
     setDraft(String(value));
@@ -92,6 +99,14 @@ function NumericDraftField({
     Number.isInteger(parsedDraft) &&
     parsedDraft >= min &&
     parsedDraft <= max;
+
+  useEffect(() => {
+    onInvalidRef.current?.(!draftValid);
+
+    return () => {
+      onInvalidRef.current?.(false);
+    };
+  }, [draftValid]);
 
   return (
     <TextField
@@ -110,8 +125,6 @@ function NumericDraftField({
         if (draftValid) {
           setDraft(String(parsedDraft));
           if (parsedDraft !== value) onCommit(parsedDraft);
-        } else {
-          setDraft(String(value));
         }
       }}
       onChange={(val) => {
@@ -189,6 +202,7 @@ export function CronScheduleBuilder({
   readOnly = false,
   cronInputName,
   timezoneInputName,
+  onDraftInvalidChange,
   className,
 }: CronScheduleBuilderProps): ReactElement {
   const t = useTranslations("scheduleBuilder");
@@ -203,6 +217,37 @@ export function CronScheduleBuilder({
   const [compactRawOpen, setCompactRawOpen] = useState(
     () => parsedState.mode === "cron" && cronExpr.trim().length > 0,
   );
+  const [invalidDraftFields, setInvalidDraftFields] = useState<
+    Record<string, boolean>
+  >({});
+  const onDraftInvalidRef = useRef(onDraftInvalidChange);
+
+  onDraftInvalidRef.current = onDraftInvalidChange;
+
+  const setFieldInvalid = useCallback((fieldKey: string, invalid: boolean) => {
+    setInvalidDraftFields((prev) => {
+      if (Boolean(prev[fieldKey]) === invalid) return prev;
+      const next = { ...prev };
+
+      if (invalid) {
+        next[fieldKey] = true;
+      } else {
+        delete next[fieldKey];
+      }
+
+      return next;
+    });
+  }, []);
+
+  const hasInvalidNumericDraft = Object.keys(invalidDraftFields).length > 0;
+
+  useEffect(() => {
+    onDraftInvalidRef.current?.(hasInvalidNumericDraft);
+
+    return () => {
+      onDraftInvalidRef.current?.(false);
+    };
+  }, [hasInvalidNumericDraft]);
 
   const activeMode: CronRhythmMode = forcedTab ?? parsedState.mode;
 
@@ -372,6 +417,9 @@ export function CronScheduleBuilder({
             testId="cron-interval-every"
             value={st.every}
             onCommit={(n) => commitState({ ...st, every: n })}
+            onInvalidChange={(invalid) =>
+              setFieldInvalid("interval-every", invalid)
+            }
           />
           <SelectField
             disabled={isInert}
@@ -407,6 +455,9 @@ export function CronScheduleBuilder({
               testId="cron-interval-offset"
               value={st.minuteOffset ?? 0}
               onCommit={(n) => commitState({ ...st, minuteOffset: n })}
+              onInvalidChange={(invalid) =>
+                setFieldInvalid("interval-offset", invalid)
+              }
             />
           ) : null}
         </div>
@@ -526,6 +577,9 @@ export function CronScheduleBuilder({
                 return (
                   <Button
                     key={day}
+                    aria-describedby={
+                      isLastSelected ? "cron-last-day-hint" : undefined
+                    }
                     aria-disabled={isLastSelected || undefined}
                     aria-pressed={active}
                     className={clsx(
@@ -550,6 +604,14 @@ export function CronScheduleBuilder({
                 );
               })}
             </div>
+            {st.days.length === 1 ? (
+              <p
+                className="font-mono text-[10.5px] text-mute"
+                id="cron-last-day-hint"
+              >
+                {t("cron.lastDayRequiredHint")}
+              </p>
+            ) : null}
           </div>
           <div className="max-w-[200px]">
             {renderTimeInput(st.hour, st.minute, (hour, minute) =>
@@ -579,6 +641,9 @@ export function CronScheduleBuilder({
             testId="cron-day-of-month"
             value={st.dayOfMonth}
             onCommit={(n) => commitState({ ...st, dayOfMonth: n })}
+            onInvalidChange={(invalid) =>
+              setFieldInvalid("day-of-month", invalid)
+            }
           />
           {renderTimeInput(st.hour, st.minute, (hour, minute) =>
             commitState({ ...st, hour, minute }),
@@ -734,7 +799,8 @@ export function CronScheduleBuilder({
             {cronExpr.trim()}
           </code>
         </div>
-        {errorMessage && activeMode !== "cron" ? (
+        {errorMessage &&
+        (activeMode !== "cron" || (variant === "compact" && !compactRawOpen)) ? (
           <p className="font-mono text-[11px] text-danger" role="alert">
             {errorMessage}
           </p>

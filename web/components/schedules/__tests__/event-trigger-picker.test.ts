@@ -166,6 +166,69 @@ describe("EventTriggerPicker", () => {
 
     expect(removeFlowBtn).not.toBeNull();
     expect(removeFlowBtn?.getAttribute("aria-pressed")).toBeNull();
+    act(() => {
+      removeFlowBtn!.click();
+    });
+    expect(onFiltersChange).toHaveBeenCalledWith({ actorTypes: ["user"] });
+
+    // TokenAxisInput adds a custom flow token on Add click, and stays mounted (disabled) when disabled=true
+    const flowInput = host.querySelector<HTMLInputElement>(
+      'input[aria-label="events.axes.flowIds"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    expect(flowInput).not.toBeNull();
+    act(() => {
+      setter.call(flowInput, "custom-flow-2");
+      flowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const addBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent === "events.addToken" && !btn.disabled,
+    );
+
+    expect(addBtn).toBeDefined();
+    act(() => {
+      addBtn!.click();
+    });
+    expect(onFiltersChange).toHaveBeenCalledWith({
+      flowIds: ["custom-flow-1", "custom-flow-2"],
+      actorTypes: ["user"],
+    });
+
+    act(() => {
+      root.render(
+        createElement(EventTriggerPicker, {
+          selectedEvents: ["run.failed"],
+          filters: { flowIds: ["custom-flow-1"], actorTypes: ["user"] },
+          onEventsChange: vi.fn(),
+          onFiltersChange,
+          availableFlows: [{ id: "aif-dev", label: "aif-dev" }],
+          disabled: true,
+        }),
+      );
+    });
+    const disabledFlowInput = host.querySelector<HTMLInputElement>(
+      'input[aria-label="events.axes.flowIds"]',
+    );
+
+    expect(disabledFlowInput).not.toBeNull();
+    expect(disabledFlowInput?.disabled).toBe(true);
+
+    // Re-enable before clicking clear-filters
+    act(() => {
+      root.render(
+        createElement(EventTriggerPicker, {
+          selectedEvents: ["run.failed"],
+          filters: { flowIds: ["custom-flow-1"], actorTypes: ["user"] },
+          onEventsChange: vi.fn(),
+          onFiltersChange,
+          availableFlows: [{ id: "aif-dev", label: "aif-dev" }],
+        }),
+      );
+    });
 
     const clearBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="event-clear-filters"]',
