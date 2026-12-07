@@ -10,16 +10,22 @@ import type {
 import type { QuickReply } from "@/lib/scratch-runs/transcript";
 import type { ReactElement } from "react";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { TextField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import { useLibrarianHostComposer } from "@/components/librarian/librarian-provider";
 import { LivePreviewPanel } from "@/components/workbench/live-preview-panel";
+import { SCRATCH_FILE_LIMITS } from "@/lib/attachments/clipboard-images";
 import { rememberLivePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
 import {
   canCompose,
@@ -48,6 +54,8 @@ export interface ScratchComposerProps {
   agent?: AdapterId;
   catalog?: ProjectCapabilityCatalogEntry[];
   attachmentsEnabled?: boolean;
+  /** Independent toggle for binary file/image uploads & clipboard paste (defaults to attachmentsEnabled). */
+  fileAttachmentsEnabled?: boolean;
   showLivePreview?: boolean;
   recoverEnabled?: boolean;
   // Dock/compact placement (Flow Studio assistant): Send is overlaid bottom-right
@@ -87,6 +95,7 @@ export function ScratchComposer({
   agent = "claude",
   catalog = [],
   attachmentsEnabled = true,
+  fileAttachmentsEnabled,
   showLivePreview = false,
   recoverEnabled = true,
   compact = false,
@@ -101,21 +110,41 @@ export function ScratchComposer({
 
   // ADR-191 D6: while this composer is on screen the librarian opens as a sheet.
   useLibrarianHostComposer(true);
+  const filesEnabled = fileAttachmentsEnabled ?? attachmentsEnabled;
   const [content, setContent] = useState("");
   const [composerAttachments, setComposerAttachments] = useState<
     ComposerAttachment[]
   >([]);
-  const [composerFiles, setComposerFiles] = useState<File[]>([]);
   const [interrupting, setInterrupting] = useState(false);
+
+  const agentBusy = status === "Running" || status === "Starting";
+  const sendsWhileBusy =
+    canSendWhileBusy(status) && sendWhileBusy && disabledReason === null;
+  const canUseComposer =
+    canCompose(status, runStatus) &&
+    disabledReason === null &&
+    (recoverEnabled || !canRecover(status, runStatus));
+  const recovering = canRecover(status, runStatus);
+  // A busy-arm send answers at acceptance; the turn-long request of the
+  // message that started the running turn must not hold Send disabled.
+  const sendPending = pending && !sendsWhileBusy;
+  const canAttachFiles =
+    filesEnabled &&
+    disabledReason === null &&
+    !recovering &&
+    !sendPending &&
+    (canSend(status) || sendsWhileBusy);
+
+  const filePaste = useImagePaste({
+    limits: SCRATCH_FILE_LIMITS,
+    disabled: !canAttachFiles,
+  });
+  const composerFiles = filePaste.files;
   const draftRef = useRef<ComposerDraft>({
     content: "",
     attachments: [],
     files: [],
   });
-  const composerFileBytes = useMemo(
-    () => composerFiles.reduce((sum, file) => sum + file.size, 0),
-    [composerFiles],
-  );
 
   useLayoutEffect(() => {
     draftRef.current = {
@@ -131,49 +160,50 @@ export function ScratchComposer({
     draftRef.current = { content: "", attachments: [], files: [] };
     setContent("");
     setComposerAttachments([]);
-    setComposerFiles([]);
+    filePaste.clearFiles();
 
     return draft;
-  }, []);
+  }, [filePaste]);
 
-  const restoreDraftIfUntouched = useCallback((draft: ComposerDraft): void => {
-    const current = draftRef.current;
+  const restoreDraftIfUntouched = useCallback(
+    (draft: ComposerDraft): void => {
+      const current = draftRef.current;
 
-    if (
-      current.content.length > 0 ||
-      current.attachments.length > 0 ||
-      current.files.length > 0
-    ) {
-      return;
-    }
+      if (
+        current.content.length > 0 ||
+        current.attachments.length > 0 ||
+        current.files.length > 0
+      ) {
+        return;
+      }
 
-    draftRef.current = draft;
-    setContent(draft.content);
-    setComposerAttachments(draft.attachments);
-    setComposerFiles(draft.files);
-  }, []);
+      draftRef.current = draft;
+      setContent(draft.content);
+      setComposerAttachments(draft.attachments);
+      filePaste.restoreFiles(draft.files);
+    },
+    [filePaste],
+  );
 
-  const agentBusy = status === "Running" || status === "Starting";
-  const sendsWhileBusy =
-    canSendWhileBusy(status) && sendWhileBusy && disabledReason === null;
-  const canUseComposer =
-    canCompose(status, runStatus) &&
-    disabledReason === null &&
-    (recoverEnabled || !canRecover(status, runStatus));
   // The editor stays editable while the agent is busy so the user can write
   // the next message instead of waiting for the turn.
   const composerEditable =
     disabledReason === null && (canUseComposer || agentBusy);
-  function attachCapture(file: File, receipt: string): void {
-    rememberLivePreviewDraftReceipt(file, receipt);
-    setComposerFiles((files) => [...files, file]);
+  async function attachCapture(file: File, receipt: string): Promise<void> {
+    if (!canAttachFiles) return;
+    const accepted = await filePaste.addFiles([file], "picker");
+    const staged = accepted[0];
+
+    if (staged) {
+      rememberLivePreviewDraftReceipt(staged, receipt);
+    }
   }
   const showStop = agentBusy && !!onInterrupt;
+  const hasMessagePayload = recovering
+    ? !!content.trim()
+    : !!content.trim() || composerFiles.length > 0;
   const canSubmitMessage =
-    !!content.trim() && (canUseComposer || sendsWhileBusy);
-  // A busy-arm send answers at acceptance; the turn-long request of the
-  // message that started the running turn must not hold Send disabled.
-  const sendPending = pending && !sendsWhileBusy;
+    hasMessagePayload && (canUseComposer || sendsWhileBusy);
   const placeholder = disabledReason
     ? disabledReason
     : canSend(status)
@@ -215,10 +245,10 @@ export function ScratchComposer({
   async function submit(): Promise<void> {
     const trimmed = content.trim();
 
-    if (!trimmed) return;
     if (!canSubmitMessage) return;
 
     if (canRecover(status, runStatus)) {
+      if (!trimmed) return;
       const draft = clearDraft();
 
       if (!(await onRecover(trimmed))) restoreDraftIfUntouched(draft);
@@ -239,9 +269,17 @@ export function ScratchComposer({
   }
 
   const hasClusterContent =
-    (attachmentsEnabled && canSend(status)) || agentBusy;
+    (attachmentsEnabled && canSend(status)) || filesEnabled || agentBusy;
   const attachmentCluster = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {filesEnabled ? (
+        <ImageAttachButton
+          accept="*/*"
+          disabled={!canAttachFiles}
+          variant="file"
+          onFiles={(picked) => void filePaste.addFiles(picked, "picker")}
+        />
+      ) : null}
       {attachmentsEnabled && canSend(status) ? (
         <Button
           size="sm"
@@ -330,7 +368,20 @@ export function ScratchComposer({
       }}
       testId="scratch-message-composer"
       value={content}
-      onChange={setContent}
+      onChange={(nextValue) => {
+        filePaste.clearError();
+        setContent(nextValue);
+      }}
+      onDropFiles={
+        canAttachFiles
+          ? (dropped) => void filePaste.addFiles(dropped, "drop")
+          : undefined
+      }
+      onPasteFiles={
+        canAttachFiles
+          ? (pasted) => void filePaste.addFiles(pasted, "paste")
+          : undefined
+      }
       onSubmitShortcut={() => {
         if (canSubmitMessage && !sendPending) void submit();
       }}
@@ -342,7 +393,12 @@ export function ScratchComposer({
       className={clsx(
         "min-w-0 max-w-full border-t border-line-soft px-4",
         compact ? "py-2" : "py-3",
+        filePaste.isDragging && "bg-amber-soft/30",
       )}
+      onDragLeave={filePaste.handleDragLeave}
+      onDragOver={filePaste.handleDragOver}
+      onDrop={filePaste.handleDrop}
+      onPaste={canAttachFiles ? filePaste.handlePaste : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -439,27 +495,17 @@ export function ScratchComposer({
           ))}
         </div>
       ) : null}
-      {attachmentsEnabled ? (
-        <div className="mt-2 min-w-0">
-          <input
-            multiple
-            aria-label={t("composerFilesAria")}
-            className={inputBase}
-            disabled={!canSend(status)}
-            type="file"
-            onChange={(event) =>
-              setComposerFiles(Array.from(event.currentTarget.files ?? []))
-            }
-          />
-          {composerFiles.length > 0 ? (
-            <div className="mt-1 font-mono text-[10.5px] text-mute">
-              {t("fileSummary", {
-                count: composerFiles.length,
-                bytes: composerFileBytes,
-              })}
-            </div>
-          ) : null}
-        </div>
+      {filesEnabled ? (
+        <PastedImageStrip
+          className="mt-2"
+          disabled={!canAttachFiles}
+          errorReason={filePaste.errorReason}
+          files={composerFiles}
+          limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
+          previews={filePaste.previews}
+          onDismissError={filePaste.clearError}
+          onRemove={filePaste.removeFile}
+        />
       ) : null}
       {!compact ? (
         <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -484,7 +530,16 @@ export function ScratchComposer({
 
   return <>
     {showLivePreview && runId && !compact && attachmentsEnabled ? (
-      <LivePreviewPanel runId={runId} onAttachCapture={composerEditable ? attachCapture : undefined} />
+      <LivePreviewPanel
+        runId={runId}
+        onAttachCapture={
+          canAttachFiles
+            ? (file, receipt) => {
+                void attachCapture(file, receipt);
+              }
+            : undefined
+        }
+      />
     ) : null}
     {form}
   </>;

@@ -41,6 +41,11 @@ import {
   segmentsToParagraphs,
   type ComposerSegment,
 } from "@/lib/capabilities/composer-serialize";
+import {
+  extractClipboardImageFiles,
+  logPasteDebug,
+  shouldPreventDefaultPaste,
+} from "@/lib/attachments/clipboard-images";
 import { surfaceFormForSkill } from "@/lib/capabilities/token-normalizer";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
@@ -68,6 +73,8 @@ export type CapabilityComposerProps = {
   className?: string;
   testId?: string;
   onSubmitShortcut?: () => void;
+  onPasteFiles?: (files: File[]) => void;
+  onDropFiles?: (files: File[]) => void;
   variableCatalog?: readonly TemplateVariableEntry[];
   variableWarnings?: readonly TemplateVariableUsageWarning[];
 };
@@ -624,6 +631,8 @@ export function CapabilityComposer({
   className,
   testId,
   onSubmitShortcut,
+  onPasteFiles,
+  onDropFiles,
   variableCatalog = [],
   variableWarnings = [],
 }: CapabilityComposerProps) {
@@ -638,6 +647,9 @@ export function CapabilityComposer({
   const suggestionRef = useLatestRef(suggestion);
   const variableSuggestionRef = useLatestRef(variableSuggestion);
   const submitShortcutRef = useLatestRef(onSubmitShortcut);
+  const pasteFilesRef = useLatestRef(onPasteFiles);
+  const dropFilesRef = useLatestRef(onDropFiles);
+  const disabledRef = useLatestRef(Boolean(disabled));
   const editorRef = useRef<Editor | null>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const valueRef = useLatestRef(value);
@@ -695,6 +707,56 @@ export function CapabilityComposer({
           event.stopPropagation();
 
           return false;
+        },
+        paste: (_view, event) => {
+          if (disabledRef.current || !pasteFilesRef.current) return false;
+          const files = extractClipboardImageFiles(event.clipboardData);
+
+          if (files.length === 0) return false;
+          const prevented = shouldPreventDefaultPaste(
+            event.clipboardData,
+            files,
+          );
+
+          if (prevented) event.preventDefault();
+          event.stopPropagation();
+          logPasteDebug("CapabilityComposer.paste", "debug", "pasted images", {
+            fileCount: files.length,
+            preventedDefault: prevented,
+            disabled: false,
+          });
+          pasteFilesRef.current(files);
+
+          return prevented;
+        },
+        dragover: (_view, event) => {
+          if (!dropFilesRef.current) return false;
+          if (event.dataTransfer?.types?.includes("Files")) {
+            event.preventDefault();
+
+            return true;
+          }
+
+          return false;
+        },
+        drop: (_view, event) => {
+          if (!dropFilesRef.current) return false;
+          const dropped = event.dataTransfer?.files;
+
+          if (!dropped || dropped.length === 0) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          if (disabledRef.current) return true;
+          const list = Array.from(dropped);
+
+          logPasteDebug("CapabilityComposer.drop", "debug", "dropped files", {
+            fileCount: list.length,
+            preventedDefault: true,
+            disabled: false,
+          });
+          dropFilesRef.current(list);
+
+          return true;
         },
       },
       handleKeyDown: (_view, event) => {

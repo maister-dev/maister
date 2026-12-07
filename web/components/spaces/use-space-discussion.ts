@@ -16,6 +16,8 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { reconnectDelayMs } from "@/lib/run-stream-controller";
+import { filesFingerprint } from "@/lib/attachments/clipboard-images";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { readSpaceApiErrorKey } from "@/lib/spaces/ui-helpers";
 import {
   isDocumentHidden,
@@ -140,6 +142,7 @@ export interface UseSpaceDiscussionResult {
     body?: string;
     selectedProjectIds?: string[];
     invokeLibrarian?: boolean;
+    files?: readonly File[];
   }) => Promise<boolean>;
   cancelTurn: (turn: SpaceDiscussionTurnDTO) => Promise<boolean>;
   retryTurn: (turn: SpaceDiscussionTurnDTO) => Promise<boolean>;
@@ -754,6 +757,7 @@ export function useSpaceDiscussion({
       body?: string;
       selectedProjectIds?: string[];
       invokeLibrarian?: boolean;
+      files?: readonly File[];
     }): Promise<boolean> => {
       const scope = detailRef.current?.discussion;
 
@@ -761,8 +765,9 @@ export function useSpaceDiscussion({
       const draftKey = activeKeyRef.current;
       const originalDraft = draft;
       const trimmed = (opts?.body ?? draft).trim();
+      const stagedFiles = opts?.files ?? [];
 
-      if (!trimmed) return false;
+      if (!trimmed && stagedFiles.length === 0) return false;
 
       const effectiveProjectIds = [
         ...(opts?.selectedProjectIds ?? selectedProjectIds),
@@ -773,6 +778,7 @@ export function useSpaceDiscussion({
         body: trimmed,
         selectedProjectIds: effectiveProjectIds,
         invokeLibrarian,
+        filesFingerprint: filesFingerprint(stagedFiles),
       });
 
       const idempotencyKey =
@@ -785,22 +791,19 @@ export function useSpaceDiscussion({
       setErrorKey(null);
 
       try {
+        const payload = {
+          expectedScopeGeneration: scope.scopeGeneration,
+          body: trimmed,
+          clientMessageId: idempotencyKey,
+          selectedProjectIds: effectiveProjectIds,
+          invokeLibrarian,
+        };
+        const url = `/api/space-discussions/${encodeURIComponent(discussionId)}/messages`;
         const res = await fetch(
-          `/api/space-discussions/${encodeURIComponent(discussionId)}/messages`,
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "idempotency-key": idempotencyKey,
-            },
-            body: JSON.stringify({
-              expectedScopeGeneration: scope.scopeGeneration,
-              body: trimmed,
-              clientMessageId: idempotencyKey,
-              selectedProjectIds: effectiveProjectIds,
-              invokeLibrarian,
-            }),
-          },
+          url,
+          buildMultipartOrJsonInit(payload, stagedFiles, {
+            "idempotency-key": idempotencyKey,
+          }),
         );
 
         if (!res.ok) {

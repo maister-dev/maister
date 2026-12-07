@@ -54,7 +54,7 @@ flowchart TD
 ## Layout & regions
 
 **List.** Full-width page (header uses shared `PageHeader` with route `generateMetadata`). A collapsed **New assignment** section holds the
-narrow submission form. C8 (Implemented): Status, owner, and Requested by me
+narrow submission form, including clipboard screenshot paste (`Ctrl+V` / `Cmd+V`), drag-and-drop, and **Attach image** picker (up to 6 PNG/JPEG images, 8 MiB each, 24 MiB combined) bound to the assignment's idempotency digest. C8 (Implemented): Status, owner, and Requested by me
 apply immediately through the shared filter bar. Clear retains the project
 scope and returns to the first page. A view-only table shows objective, coloured status,
 owner and last update. **Next page** carries an opaque cursor (rendered via shared `CursorPager`); a cursor from other
@@ -65,6 +65,7 @@ identity grid (specialist, owner, revisions); a collapsed **Configuration**
 block with package revision, definition digest and a readable authority summary
 (submitter, execution policy, grant witnesses). Then, when present:
 
+- **Input** (when text input or pasted screenshots were supplied): displays the initial input text and inline image thumbnails backed by `GET /api/specialist-assignments/{assignmentId}/attachments/{attachmentId}` with a `z-[200]` preview lightbox;
 - pending-input notice linking to the Inbox, and blockers;
 - working context with named authors;
 - stand incidents and **operations**: each operation shows effect, verification
@@ -107,7 +108,9 @@ stateDiagram-v2
 
 Server reads use `listAccessibleSpecialistAssignments`,
 `listSpecialistAssignmentWork` and `getSpecialistAssignmentDelivery`. Client
-controls call `POST /api/specialist-assignments/{id}/cancel|continue`,
+controls call `POST /api/specialist-assignments` (JSON or `multipart/form-data`),
+`GET /api/specialist-assignments/{assignmentId}/attachments/{attachmentId}`,
+`POST /api/specialist-assignments/{id}/cancel|continue`,
 `POST …/work/{workId}/decisions`, `POST …/delivery/{deliveryId}/replay` and
 `POST /api/stand-operations/{id}/approval|reconcile|recovery-inspections|recovery-decisions|verification`
 ([web OpenAPI](../api/web.openapi.yaml)). Behaviour is owned by
@@ -132,3 +135,5 @@ the owner scope, so only the portfolio list applies the optional Owner filter.
 Status, Requested by me, Clear, and First preserve the fixed project. Assignment
 status uses the shared status colors. [Assignment browser coverage](../../web/e2e/specialist-assignments.spec.ts)
 exercises project scope and nested work history.
+
+Clipboard screenshot paste on the manual assignment form and the detail page Input & Attachments section follow [Clipboard image paste](../system-analytics/clipboard-image-paste.md).

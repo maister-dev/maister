@@ -58,6 +58,15 @@ import {
   lockCurrentSessionAssignment,
   staleSessionBinding,
 } from "@/lib/execution-host/session-binding";
+import {
+  insertDialogueAttachments,
+  listDialogueAttachmentsByOwners,
+  materializeDialogueAttachmentsToHost,
+  toDialogueAttachmentSummaries,
+  type DialogueAttachmentSummary,
+  type ValidatedDialogueImage,
+} from "@/lib/attachments/dialogue-attachments";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { lockGateChatCreateOwner } from "@/lib/services/gate-chat-create-owner";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -706,6 +715,14 @@ export interface GateChatMessageView {
   seq: number;
   mutationReverted: boolean;
   createdAt: Date;
+  attachments?: DialogueAttachmentSummary[];
+}
+
+function buildGateChatAttachmentUrls(runId: string, hitlRequestId: string) {
+  return (id: string) => ({
+    previewUrl: `/api/runs/${runId}/hitl/${hitlRequestId}/chat/attachments/${id}`,
+    downloadUrl: `/api/runs/${runId}/hitl/${hitlRequestId}/chat/attachments/${id}?view=original`,
+  });
 }
 
 export async function listGateChatMessages(args: {
@@ -715,7 +732,7 @@ export async function listGateChatMessages(args: {
 }): Promise<GateChatMessageView[]> {
   const d = args.db ?? getDb();
 
-  const rows = await d
+  const rows = (await d
     .select({
       id: gateChatMessages.id,
       role: gateChatMessages.role,
@@ -732,9 +749,20 @@ export async function listGateChatMessages(args: {
         eq(gateChatMessages.hitlRequestId, args.hitlRequestId),
       ),
     )
-    .orderBy(gateChatMessages.seq);
+    .orderBy(gateChatMessages.seq)) as GateChatMessageView[];
 
-  return rows as GateChatMessageView[];
+  if (rows.length === 0) return rows;
+
+  const byOwner = await listDialogueAttachmentsByOwners(d, {
+    ownerKind: "gate_chat_message",
+    gateChatMessageIds: rows.map((row) => row.id),
+  });
+  const buildUrls = buildGateChatAttachmentUrls(args.runId, args.hitlRequestId);
+
+  return rows.map((row) => ({
+    ...row,
+    attachments: toDialogueAttachmentSummaries(byOwner.get(row.id), buildUrls),
+  }));
 }
 
 export interface SendGateChatTurnResult {
@@ -760,6 +788,7 @@ export async function sendGateChatTurn(args: {
   runId: string;
   hitlRequestId: string;
   message: string;
+  attachments?: readonly ValidatedDialogueImage[];
   actorUserId?: string | null;
   actorLabel?: string;
   db?: Db;
@@ -767,9 +796,19 @@ export async function sendGateChatTurn(args: {
 }): Promise<SendGateChatTurnResult> {
   const d = args.db ?? getDb();
   const hosts = args.executionHosts ?? createExecutionHosts({ db: d });
+  const attachments = args.attachments ?? [];
 
-  if (typeof args.message !== "string" || args.message.trim() === "") {
+  if (
+    typeof args.message !== "string" ||
+    (args.message.trim() === "" && attachments.length === 0)
+  ) {
     throw new MaisterError("CONFIG", "chat message must be a non-empty string");
+  }
+  if (attachments.length > 0 && !args.actorUserId) {
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "gate-chat attachments require an authenticated actor",
+    );
   }
 
   const [runRows, hitlRows, workspaceRows] = await Promise.all([
@@ -984,6 +1023,28 @@ export async function sendGateChatTurn(args: {
         );
       }
 
+      const storedAttachments =
+        attachments.length > 0 && args.actorUserId
+          ? await insertDialogueAttachments(tx, {
+              owner: {
+                ownerKind: "gate_chat_message",
+                gateChatMessageId: userMessage.id,
+              },
+              images: attachments,
+              createdByUserId: args.actorUserId,
+            })
+          : [];
+
+      log.debug(
+        {
+          runId: args.runId,
+          hitlRequestId: args.hitlRequestId,
+          userMessageId: userMessage.id,
+          attachmentCount: storedAttachments.length,
+        },
+        "[gate-chat] admitted user turn",
+      );
+
       const leaseExpiresAt = turnLeaseExpiresAt(new Date());
       const turnRows = await tx
         .insert(gateChatTurns)
@@ -1017,6 +1078,10 @@ export async function sendGateChatTurn(args: {
           seq: baseSeq + 1,
           mutationReverted: false,
           createdAt: userMessage.createdAt,
+          attachments: toDialogueAttachmentSummaries(
+            storedAttachments,
+            buildGateChatAttachmentUrls(args.runId, args.hitlRequestId),
+          ),
         },
       };
     });
@@ -1307,21 +1372,58 @@ async function driveGateChatTurn(
       );
       await assertNativeRunKnowledgeInputs(d, args.runId);
     }
+    const promptText = GATE_CHAT_READONLY_PREAMBLE + args.message;
+    const messageMedia = await materializeDialogueAttachmentsToHost(d, {
+      client,
+      owner: {
+        ownerKind: "gate_chat_message",
+        gateChatMessageId: admitted.userMessage.id,
+      },
+      scopeKey: `gate-chat:${args.runId}:${admitted.turnId}:${client.assignment.id}`,
+      existingBlockCount: 1,
+    });
+
+    if (messageMedia.contentBlocks.length > 0) {
+      log.info(
+        {
+          runId: args.runId,
+          hitlRequestId: args.hitlRequestId,
+          turnId: admitted.turnId,
+          attachmentCount: messageMedia.contentBlocks.length,
+          recovered: args.createCommandId !== null,
+        },
+        "[gate-chat] materialized message attachments",
+      );
+    }
+
     const handle = await client.prompt(
       supervisorSessionId,
       {
         stepId,
-        prompt: GATE_CHAT_READONLY_PREAMBLE + args.message,
+        prompt: promptText,
+        ...(messageMedia.contentBlocks.length > 0
+          ? {
+              contentBlocks: [
+                { type: "text", text: promptText },
+                ...messageMedia.contentBlocks,
+              ],
+            }
+          : {}),
         readOnlyTurn: true,
       },
       {
-        admitOwner: (tx: Db) =>
-          admitGateChatPrompt(tx, client, supervisorSessionId, {
+        admitOwner: async (tx: Db) => {
+          if (messageMedia.objectIds.length > 0) {
+            await assertRuntimeObjectsReferenceable(tx, messageMedia.objectIds);
+          }
+
+          return admitGateChatPrompt(tx, client, supervisorSessionId, {
             hitlRequestId: args.hitlRequestId,
             turnId: admitted.turnId,
             userMessageId: admitted.userMessage.id,
             leaseGeneration: admitted.leaseExpiresAt.toISOString(),
-          }),
+          });
+        },
       },
     );
 

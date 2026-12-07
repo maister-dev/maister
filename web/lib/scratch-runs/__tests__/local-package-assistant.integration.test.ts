@@ -1822,4 +1822,118 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
     expect(result.actionResult?.status).toBe("applied");
     expect(result.status.dialogStatus).toBeTruthy();
   });
+
+  it("IT-CLIP-06 persists scratch_attachments and delivers runtime_object contentBlocks on launch and image-only follow-up", async () => {
+    const pkg = await createLocalPackage({
+      name: `staged-clip-${randomUUID().slice(0, 8)}`,
+      createdBy: userId,
+      db: db as never,
+    });
+    const sessionId = await lockLocalPackage(pkg.id, "staged-clip");
+
+    const launchBytes = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13,
+    ]);
+    const followupBytes = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4,
+    ]);
+
+    streamAssistantText("Launch acknowledged");
+    const gen = launchLocalPackageAssistantStaged({
+      body: {
+        localPackageId: pkg.id,
+        sessionId,
+        prompt: "Inspect the pasted flow diagram",
+      },
+      uploadedFiles: [
+        {
+          fileName: "diagram.png",
+          mimeType: "image/png",
+          byteSize: launchBytes.byteLength,
+          bytes: launchBytes,
+        },
+      ],
+      userId,
+    });
+
+    let step = await gen.next();
+    while (!step.done) {
+      step = await gen.next();
+    }
+    const launchResult = step.value;
+
+    const launchPromptCall = supervisorMock.sendPrompt.mock.calls.at(-1)?.[1] as {
+      contentBlocks?: Array<{
+        type: string;
+        objectId?: string;
+        name?: string;
+        mimeType?: string;
+      }>;
+    };
+    const launchObjectBlocks = (launchPromptCall?.contentBlocks ?? []).filter(
+      (b) => b.type === "runtime_object",
+    );
+    expect(launchObjectBlocks).toHaveLength(1);
+    expect(launchObjectBlocks[0]).toMatchObject({
+      type: "runtime_object",
+      name: "diagram.png",
+      mimeType: "image/png",
+    });
+
+    const launchRows = await db
+      .select()
+      .from(schemaModule.scratchAttachments)
+      .where(eq(schemaModule.scratchAttachments.runId, launchResult.runId));
+    expect(launchRows).toHaveLength(1);
+    expect(launchRows[0]).toMatchObject({
+      kind: "uploaded_file",
+      fileName: "diagram.png",
+      mimeType: "image/png",
+      value: launchObjectBlocks[0]?.objectId,
+    });
+
+    // Follow-up image-only message (empty content with uploadedFiles)
+    streamAssistantText("Follow-up acknowledged");
+    await sendLocalPackageAssistantMessage({
+      runId: launchResult.runId,
+      body: {
+        localPackageId: pkg.id,
+        sessionId,
+        content: "",
+        intent: "auto",
+      },
+      uploadedFiles: [
+        {
+          fileName: "followup.png",
+          mimeType: "image/png",
+          byteSize: followupBytes.byteLength,
+          bytes: followupBytes,
+        },
+      ],
+    });
+
+    const followupPromptCall = supervisorMock.sendPrompt.mock.calls.at(-1)?.[1] as {
+      contentBlocks?: Array<{
+        type: string;
+        objectId?: string;
+        name?: string;
+        mimeType?: string;
+      }>;
+    };
+    const followupObjectBlocks = (followupPromptCall?.contentBlocks ?? []).filter(
+      (b) => b.type === "runtime_object",
+    );
+    expect(followupObjectBlocks).toHaveLength(1);
+    expect(followupObjectBlocks[0]).toMatchObject({
+      type: "runtime_object",
+      name: "followup.png",
+      mimeType: "image/png",
+    });
+
+    const allRows = await db
+      .select()
+      .from(schemaModule.scratchAttachments)
+      .where(eq(schemaModule.scratchAttachments.runId, launchResult.runId));
+    expect(allRows).toHaveLength(2);
+  });
 });

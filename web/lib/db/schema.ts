@@ -12123,6 +12123,7 @@ export const librarianMessages = pgTable(
       .default(sql`'{}'::text[]`),
     cardId: text("card_id"),
     updateId: text("update_id"),
+    attachmentDigest: text("attachment_digest"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -15962,6 +15963,8 @@ export const spaceDiscussionMessages = pgTable(
       "structured_ask_answer",
     ).$type<SpaceQuestionAnswer>(),
     askResponseToId: text("ask_response_to_id"),
+    hasAttachments: boolean("has_attachments").notNull().default(false),
+    attachmentDigest: text("attachment_digest"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -16007,7 +16010,7 @@ export const spaceDiscussionMessages = pgTable(
     ),
     shapeCheck: check(
       "space_discussion_messages_shape_check",
-      sql`(${t.seq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND length(${t.body}) BETWEEN 1 AND 60000 AND jsonb_typeof(${t.visibilityRefs}) = 'array') IS TRUE`,
+      sql`(${t.seq} >= 1 AND ${t.scopeGeneration} >= 1 AND ${t.contextEpoch} >= 1 AND ((length(${t.body}) BETWEEN 1 AND 60000) OR (${t.hasAttachments} = true AND length(${t.body}) = 0)) AND jsonb_typeof(${t.visibilityRefs}) = 'array') IS TRUE`,
     ),
   }),
 );
@@ -17663,3 +17666,150 @@ export const hitlMediaDrafts = pgTable(
     version: check("hitl_media_drafts_version_check", sql`${t.version} >= 0`),
   }),
 );
+
+export const DIALOGUE_ATTACHMENT_OWNER_KINDS = [
+  "librarian_message",
+  "space_message",
+  "specialist_input",
+  "gate_chat_message",
+] as const;
+export type DialogueAttachmentOwnerKind =
+  (typeof DIALOGUE_ATTACHMENT_OWNER_KINDS)[number];
+
+export const DIALOGUE_ATTACHMENT_MEDIA_TYPES = [
+  "image/png",
+  "image/jpeg",
+] as const;
+export type DialogueAttachmentMediaType =
+  (typeof DIALOGUE_ATTACHMENT_MEDIA_TYPES)[number];
+
+const dialogueAttachmentBytes = customType<{
+  data: Buffer;
+  driverData: Buffer;
+}>({
+  dataType: () => "bytea",
+});
+
+export const dialogueAttachments = pgTable(
+  "dialogue_attachments",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    ownerKind: text("owner_kind", {
+      enum: DIALOGUE_ATTACHMENT_OWNER_KINDS,
+    }).notNull(),
+    librarianMessageId: text("librarian_message_id").references(
+      () => librarianMessages.id,
+      { onDelete: "cascade" },
+    ),
+    spaceDiscussionId: text("space_discussion_id"),
+    spaceMessageId: text("space_message_id"),
+    specialistAssignmentId: text("specialist_assignment_id"),
+    specialistInputRevision: integer("specialist_input_revision"),
+    gateChatMessageId: text("gate_chat_message_id").references(
+      () => gateChatMessages.id,
+      { onDelete: "cascade" },
+    ),
+    ordinal: integer("ordinal").notNull(),
+    fileName: text("file_name").notNull(),
+    verifiedMediaType: text("verified_media_type", {
+      enum: DIALOGUE_ATTACHMENT_MEDIA_TYPES,
+    }).notNull(),
+    byteSize: integer("byte_size").notNull(),
+    sha256: text("sha256").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    contentBytes: dialogueAttachmentBytes("content_bytes"),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    spaceMessageFk: foreignKey({
+      name: "dialogue_attachments_space_message_fk",
+      columns: [t.spaceDiscussionId, t.spaceMessageId],
+      foreignColumns: [
+        spaceDiscussionMessages.discussionId,
+        spaceDiscussionMessages.id,
+      ],
+    }).onDelete("cascade"),
+    specialistInputFk: foreignKey({
+      name: "dialogue_attachments_specialist_input_fk",
+      columns: [t.specialistAssignmentId, t.specialistInputRevision],
+      foreignColumns: [
+        specialistInputRevisions.assignmentId,
+        specialistInputRevisions.revision,
+      ],
+    }).onDelete("cascade"),
+    ownerKindCheck: check(
+      "dialogue_attachments_owner_kind_check",
+      sql`${t.ownerKind} IN ('librarian_message', 'space_message', 'specialist_input', 'gate_chat_message')`,
+    ),
+    ownerXorCheck: check(
+      "dialogue_attachments_owner_xor_check",
+      sql`(
+        (${t.ownerKind} = 'librarian_message'
+          AND ${t.librarianMessageId} IS NOT NULL
+          AND ${t.spaceDiscussionId} IS NULL
+          AND ${t.spaceMessageId} IS NULL
+          AND ${t.specialistAssignmentId} IS NULL
+          AND ${t.specialistInputRevision} IS NULL
+          AND ${t.gateChatMessageId} IS NULL)
+        OR (${t.ownerKind} = 'space_message'
+          AND ${t.librarianMessageId} IS NULL
+          AND ${t.spaceDiscussionId} IS NOT NULL
+          AND ${t.spaceMessageId} IS NOT NULL
+          AND ${t.specialistAssignmentId} IS NULL
+          AND ${t.specialistInputRevision} IS NULL
+          AND ${t.gateChatMessageId} IS NULL)
+        OR (${t.ownerKind} = 'specialist_input'
+          AND ${t.librarianMessageId} IS NULL
+          AND ${t.spaceDiscussionId} IS NULL
+          AND ${t.spaceMessageId} IS NULL
+          AND ${t.specialistAssignmentId} IS NOT NULL
+          AND ${t.specialistInputRevision} IS NOT NULL
+          AND ${t.gateChatMessageId} IS NULL)
+        OR (${t.ownerKind} = 'gate_chat_message'
+          AND ${t.librarianMessageId} IS NULL
+          AND ${t.spaceDiscussionId} IS NULL
+          AND ${t.spaceMessageId} IS NULL
+          AND ${t.specialistAssignmentId} IS NULL
+          AND ${t.specialistInputRevision} IS NULL
+          AND ${t.gateChatMessageId} IS NOT NULL)
+      )`,
+    ),
+    mediaBoundsCheck: check(
+      "dialogue_attachments_media_bounds_check",
+      sql`(
+        ${t.ordinal} >= 0 AND ${t.ordinal} < 6
+        AND char_length(${t.fileName}) BETWEEN 1 AND 160
+        AND ${t.verifiedMediaType} IN ('image/png', 'image/jpeg')
+        AND ${t.byteSize} BETWEEN 1 AND 8388608
+        AND (${t.contentBytes} IS NULL OR octet_length(${t.contentBytes}) = ${t.byteSize})
+        AND ${t.sha256} ~ '^[a-f0-9]{64}$'
+        AND ${t.width} BETWEEN 1 AND 4096
+        AND ${t.height} BETWEEN 1 AND 4096
+      )`,
+    ),
+    uniqLibrarianOrd: uniqueIndex("dialogue_attachments_librarian_ord_uq")
+      .on(t.librarianMessageId, t.ordinal)
+      .where(sql`${t.librarianMessageId} IS NOT NULL`),
+    uniqSpaceOrd: uniqueIndex("dialogue_attachments_space_ord_uq")
+      .on(t.spaceDiscussionId, t.spaceMessageId, t.ordinal)
+      .where(sql`${t.spaceMessageId} IS NOT NULL`),
+    uniqSpecialistOrd: uniqueIndex("dialogue_attachments_specialist_ord_uq")
+      .on(t.specialistAssignmentId, t.specialistInputRevision, t.ordinal)
+      .where(sql`${t.specialistAssignmentId} IS NOT NULL`),
+    uniqGateChatOrd: uniqueIndex("dialogue_attachments_gate_chat_ord_uq")
+      .on(t.gateChatMessageId, t.ordinal)
+      .where(sql`${t.gateChatMessageId} IS NOT NULL`),
+    idxCreatedBy: index("dialogue_attachments_created_by_idx").on(
+      t.createdByUserId,
+    ),
+  }),
+);
+export type DialogueAttachmentRow = typeof dialogueAttachments.$inferSelect;

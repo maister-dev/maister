@@ -17,9 +17,13 @@ import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
+import { PastedImageStrip } from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { McpSelect } from "@/components/mcp/mcp-select";
 import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiError } from "@/lib/api-error";
+import { SCRATCH_FILE_LIMITS } from "@/lib/attachments/clipboard-images";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { readLaunchStream } from "@/lib/runs/launch-progress";
 import { errorText } from "@/lib/scratch-runs/dialog";
 import {
@@ -137,21 +141,6 @@ function toggleId(list: readonly string[], id: string): string[] {
 
 function selectedCount(...lists: readonly string[][]): number {
   return lists.reduce((sum, list) => sum + list.length, 0);
-}
-
-function iconLabel(label: string): string {
-  return label.trim().length > 0 ? label : "untitled";
-}
-
-function bytesSummary(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kib = bytes / 1024;
-
-  if (kib < 1024) return `${kib.toFixed(kib >= 10 ? 0 : 1)} KB`;
-
-  const mib = kib / 1024;
-
-  return `${mib.toFixed(mib >= 10 ? 0 : 1)} MB`;
 }
 
 function PaperclipIcon(): ReactElement {
@@ -377,10 +366,11 @@ export function ScratchLauncher({
   const [linkedIssueUrl, setLinkedIssueUrl] = useState("");
   const [prompt, setPrompt] = useState(initialPrompt);
   const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
-  const [{ files, filePreviews }, setFileSelection] = useState<{
-    files: File[];
-    filePreviews: ReadonlyMap<File, string>;
-  }>({ files: [], filePreviews: new Map() });
+  const filePaste = useImagePaste({
+    limits: SCRATCH_FILE_LIMITS,
+    disabled: pending,
+  });
+  const { files } = filePaste;
   const launchIntent = useRef<{
     key: string;
     payload: string;
@@ -454,23 +444,6 @@ export function ScratchLauncher({
     return () => controller.abort();
   }, [projectId]);
 
-  useEffect(
-    () => () => {
-      for (const url of filePreviews.values()) URL.revokeObjectURL(url);
-    },
-    [filePreviews],
-  );
-
-  function selectFiles(nextFiles: File[]): void {
-    const previews = new Map<File, string>();
-
-    for (const file of nextFiles) {
-      if (file.type.startsWith("image/"))
-        previews.set(file, URL.createObjectURL(file));
-    }
-    setFileSelection({ files: nextFiles, filePreviews: previews });
-  }
-
   const selectedProject = useMemo(
     () => options?.projects.find((project) => project.id === projectId) ?? null,
     [options?.projects, projectId],
@@ -525,6 +498,7 @@ export function ScratchLauncher({
     !!baseBranch &&
     !!runnerId &&
     Boolean(selectedRunner?.enabled && selectedRunner.ready) &&
+    (files.length === 0 || prompt.trim().length > 0) &&
     !pending;
 
   const [adoptedProjectId, setAdoptedProjectId] = useState(requestedProjectId);
@@ -556,7 +530,7 @@ export function ScratchLauncher({
   }
 
   function removeFile(index: number): void {
-    selectFiles(files.filter((_, itemIndex) => itemIndex !== index));
+    filePaste.removeFile(index);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
@@ -615,21 +589,7 @@ export function ScratchLauncher({
       const launchPayload = projectConversation
         ? { ...input, launchKey: launchIntent.current?.key }
         : input;
-      const requestInit: RequestInit =
-        files.length > 0
-          ? (() => {
-              const formData = new FormData();
-
-              formData.set("payload", JSON.stringify(launchPayload));
-              for (const file of files) formData.append("files", file);
-
-              return { method: "POST", body: formData };
-            })()
-          : {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(launchPayload),
-            };
+      const requestInit = buildMultipartOrJsonInit(launchPayload, files);
       const controller = new AbortController();
 
       launchAbortRef.current = controller;
@@ -679,7 +639,7 @@ export function ScratchLauncher({
       );
 
       if (streamed.error) {
-        setError(t(errorText(streamed.error)));
+        setError(apiErrorText(streamed.error, tApiErrors));
 
         return;
       }
@@ -809,57 +769,27 @@ export function ScratchLauncher({
           className={clsx(
             "m-4 flex min-h-[280px] flex-col p-3",
             !embedded && "rounded-[18px] border border-line-soft bg-paper-warm",
+            filePaste.isDragging && "ring-2 ring-amber",
           )}
+          onDragLeave={filePaste.handleDragLeave}
+          onDragOver={filePaste.handleDragOver}
+          onDrop={filePaste.handleDrop}
+          onPaste={filePaste.handlePaste}
         >
           {files.length > 0 ||
+          filePaste.errorReason !== null ||
           attachments.length > 0 ||
           linkedIssueUrl.trim() ? (
             <div className="mb-3 flex flex-col gap-2 overflow-y-auto pr-1">
-              {files.length > 0 ? (
-                <div className="flex gap-2 overflow-x-auto pb-1">
-                  {files.map((file, index) => {
-                    const preview = filePreviews.get(file) ?? null;
-
-                    return (
-                      <div
-                        key={`${file.name}-${index}`}
-                        className="group relative flex min-w-[160px] max-w-[220px] items-center gap-2 rounded-lg border border-line-soft bg-paper p-2"
-                      >
-                        {preview ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            alt=""
-                            className="h-10 w-10 rounded-md object-cover"
-                            src={preview}
-                          />
-                        ) : (
-                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-ivory font-mono text-[10px] text-mute">
-                            FILE
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[12px] font-semibold text-ink">
-                            {iconLabel(file.name)}
-                          </span>
-                          <span className="block font-mono text-[10.5px] text-mute">
-                            {bytesSummary(file.size)}
-                          </span>
-                        </span>
-                        <Button
-                          isIconOnly
-                          aria-label={t("remove")}
-                          size="sm"
-                          type="button"
-                          variant="secondary"
-                          onClick={() => removeFile(index)}
-                        >
-                          x
-                        </Button>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
+              <PastedImageStrip
+                disabled={pending}
+                errorReason={filePaste.errorReason}
+                files={files}
+                limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
+                previews={filePaste.previews}
+                onDismissError={filePaste.clearError}
+                onRemove={removeFile}
+              />
 
               {linkedIssueUrl.trim() ? (
                 <div className="grid gap-2 rounded-lg border border-line-soft bg-paper p-2 md:grid-cols-[120px_1fr_auto]">
@@ -950,13 +880,19 @@ export function ScratchLauncher({
             ariaLabel={t("prompt")}
             catalog={capabilityCatalog}
             className="min-h-[180px] flex-1 text-[16px] leading-[1.45] text-ink"
+            disabled={pending}
             labels={{
               placeholder: t("promptPlaceholder"),
               unsupportedBadge: t("composerUnsupported"),
             }}
             testId="scratch-composer"
             value={prompt}
-            onChange={setPrompt}
+            onChange={(nextValue) => {
+              filePaste.clearError();
+              setPrompt(nextValue);
+            }}
+            onDropFiles={(dropped) => void filePaste.addFiles(dropped, "drop")}
+            onPasteFiles={(pasted) => void filePaste.addFiles(pasted, "paste")}
             onSubmitShortcut={() => {
               if (canSubmit) formRef.current?.requestSubmit();
             }}
@@ -999,15 +935,24 @@ export function ScratchLauncher({
               <input
                 ref={fileInputRef}
                 multiple
+                aria-hidden="true"
                 aria-label={t("files")}
                 className="sr-only"
+                disabled={pending}
+                tabIndex={-1}
                 type="file"
-                onChange={(event) =>
-                  selectFiles(Array.from(event.currentTarget.files ?? []))
-                }
+                onChange={(event) => {
+                  const picked = event.currentTarget.files;
+
+                  if (picked && picked.length > 0) {
+                    void filePaste.addFiles(picked, "picker");
+                  }
+                  event.currentTarget.value = "";
+                }}
               />
               <Button
                 aria-label={t("attachment")}
+                disabled={pending}
                 size="sm"
                 type="button"
                 variant="secondary"

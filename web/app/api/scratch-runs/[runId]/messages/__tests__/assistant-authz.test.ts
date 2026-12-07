@@ -83,6 +83,7 @@ const runId = "33333333-3333-4333-8333-333333333333";
 function messageRequest(): NextRequest {
   return new Request(`http://x/api/scratch-runs/${runId}/messages`, {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ content: "drive the agent", attachments: [] }),
   }) as NextRequest;
 }

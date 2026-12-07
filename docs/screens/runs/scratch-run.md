@@ -318,3 +318,7 @@ See the [Product workspace screen](../projects/product-workspace.md) for view sw
 ## Media review
 
 A project Scratch question may show sealed author media and request a file. The reviewer can send a choice and correction in one answer. The native Scratch continuation shows pending, delivered or a terminal reason from the receipt. [Media screen behavior and acceptance](../../system-analytics/media-questions.md)
+
+## Clipboard image paste & inline previews (Implemented)
+
+`ScratchComposer` supports `Ctrl+V` / `Cmd+V` clipboard screenshot paste, drag-and-drop, and file-picker staging (`PastedImageStrip`, up to 10 files / 25 MiB each / 100 MiB combined), including image-only follow-up turns. `ScratchConversation` renders inline verified image thumbnails backed by `GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview` with lightbox navigation and `?view=original` downloads. See [Clipboard image paste](../../system-analytics/clipboard-image-paste.md).

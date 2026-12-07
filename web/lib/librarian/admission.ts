@@ -8,6 +8,7 @@ import type {
 } from "@/lib/db/schema";
 import type { ExecutionHost } from "@/lib/db/schema";
 import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
+import type { ValidatedDialogueImage } from "@/lib/attachments/dialogue-attachments";
 import type { LibrarianSubject } from "@/lib/librarian/types";
 
 import { randomUUID } from "node:crypto";
@@ -30,6 +31,7 @@ import {
 } from "./pool";
 import { availabilityRefusal, readLibrarianSettings } from "./settings";
 
+import { insertDialogueAttachments } from "@/lib/attachments/dialogue-attachments";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { getDb } from "@/lib/db/client";
 import {
@@ -391,6 +393,8 @@ export async function submitOwnerMessage(
     clientMessageId: string;
     body: string;
     subject: LibrarianSubject | null;
+    attachments?: readonly ValidatedDialogueImage[];
+    attachmentDigest?: string | null;
   },
   deps: LibrarianAdmissionDeps = {},
 ): Promise<SubmitOwnerMessageResult> {
@@ -418,8 +422,35 @@ export async function submitOwnerMessage(
       input.clientMessageId,
     );
 
-    if (existing)
+    if (existing) {
+      const incomingDigest = input.attachmentDigest ?? null;
+      const existingDigest = existing.attachmentDigest ?? null;
+      if (existingDigest !== incomingDigest) {
+        log.warn(
+          {
+            conversationId: locked.conversation.id,
+            messageId: existing.id,
+            reason: "client_message_id_conflict",
+          },
+          "librarian clientMessageId reused with different attachments",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "clientMessageId was already used with different attachments",
+          { details: { reason: "client_message_id_conflict" } },
+        );
+      }
+      log.debug(
+        {
+          conversationId: locked.conversation.id,
+          messageId: existing.id,
+          attachmentCount: input.attachments?.length ?? 0,
+          deduped: true,
+        },
+        "librarian owner message deduplicated",
+      );
       return { deduped: true as const, message: existing, admitted: null };
+    }
     const settings = await readLibrarianSettings(tx);
     const refusal = availabilityRefusal(settings.availability);
 
@@ -449,7 +480,24 @@ export async function submitOwnerMessage(
       body: input.body,
       subject: input.subject,
       deliveryState: "queued",
+      attachmentDigest: input.attachmentDigest ?? null,
     });
+    if (input.attachments && input.attachments.length > 0) {
+      await insertDialogueAttachments(tx, {
+        owner: { ownerKind: "librarian_message", librarianMessageId: message.id },
+        images: input.attachments,
+        createdByUserId: ownerId,
+      });
+    }
+    log.debug(
+      {
+        conversationId: locked.conversation.id,
+        messageId: message.id,
+        attachmentCount: input.attachments?.length ?? 0,
+        deduped: false,
+      },
+      "librarian owner message persisted",
+    );
     const [turn] = await tx
       .insert(librarianTurns)
       .values({

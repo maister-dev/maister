@@ -3,6 +3,7 @@
 import type { z } from "zod";
 import type { MutableRefObject } from "react";
 
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { MaisterError, isMaisterErrorCode } from "@/lib/errors-core";
 import { errorCodeFromUnknown } from "@/lib/error-presentation";
 
@@ -26,13 +27,18 @@ export async function sendKnowledgeRequest<T>(
   method: "POST" | "DELETE",
   body: unknown,
   schema: z.ZodType<T>,
+  files: readonly File[] = [],
 ): Promise<T> {
-  const response = await fetch(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const payload: unknown = await response.json();
+  const init: RequestInit =
+    method === "POST"
+      ? buildMultipartOrJsonInit(body, files)
+      : {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        };
+  const response = await fetch(url, init);
+  const payload: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {
     const code =
@@ -73,11 +79,14 @@ export function knowledgeClientErrorKey(
   | "errorInput"
   | "errorUnknown"
   | "errorBusy"
-  | "errorSize" {
+  | "errorSize"
+  | "errorInvalidMedia" {
   const code = errorCodeFromUnknown(error);
   const reason =
     error instanceof MaisterError ? error.details?.reason : undefined;
 
+  if (reason === "invalid_media" || reason === "payload_too_large")
+    return "errorInvalidMedia";
   if (code === "CONFLICT" && reason === "knowledge_write_busy")
     return "errorBusy";
   if (

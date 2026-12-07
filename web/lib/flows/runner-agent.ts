@@ -28,6 +28,9 @@ import { randomUUID } from "node:crypto";
 import { eq, and, isNull, isNotNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
+
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
 import { PERMISSION_RESUME_PROMPT } from "./graph/permission-resume";
@@ -115,6 +118,31 @@ import {
 } from "@/lib/capabilities/package-skills";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
+
+export async function prepareFlowSpecialistInputMedia(
+  db: Parameters<typeof materializeSpecialistInputAttachments>[0],
+  input: {
+    promptOwner: { variant: string; promptOrdinal?: number };
+    client: Parameters<typeof materializeSpecialistInputAttachments>[1]["client"];
+    runId: string;
+    existingBlockCount: number;
+    signal?: AbortSignal;
+  },
+) {
+  if (
+    input.promptOwner.variant !== "node" ||
+    input.promptOwner.promptOrdinal !== 0
+  ) {
+    return { contentBlocks: [], objectIds: [] };
+  }
+  return materializeSpecialistInputAttachments(db, {
+    client: input.client,
+    runId: input.runId,
+    scopeKey: `specialist-input:${input.runId}`,
+    existingBlockCount: input.existingBlockCount,
+    signal: input.signal,
+  });
+}
 import { readWaitPromptBlocks } from "@/lib/waits/prompt-data";
 import { appendCapped } from "@/lib/flows/capped-text";
 import {
@@ -2230,9 +2258,26 @@ async function runNewSession(
       const packageMedia = packageRecipient && mediaDelivery
         ? await mediaDelivery.preparePackageAnswerMedia(ctx.db ?? getDb(), packageRecipient, ctx.signal)
         : [];
-      const attachments = [...answerMedia, ...packageMedia.map(({ objectId, mimeType, name }) => ({
-        type: "runtime_object" as const, objectId, mimeType, name,
-      }))];
+      const specialistMedia = await prepareFlowSpecialistInputMedia(
+        ctx.db ?? getDb(),
+        {
+          promptOwner,
+          client,
+          runId: ctx.runId,
+          existingBlockCount: 1 + answerMedia.length + packageMedia.length,
+          signal: ctx.signal,
+        },
+      );
+      const attachments = [
+        ...answerMedia,
+        ...packageMedia.map(({ objectId, mimeType, name }) => ({
+          type: "runtime_object" as const,
+          objectId,
+          mimeType,
+          name,
+        })),
+        ...specialistMedia.contentBlocks,
+      ];
       const handle = await client.prompt(
         hostSessionId,
         {
@@ -2250,6 +2295,9 @@ async function runNewSession(
             }
             if (mediaRecipient && mediaDelivery) await mediaDelivery.assertFlowQuestionMedia(tx, mediaRecipient, answerMedia);
             if (packageRecipient && mediaDelivery) await mediaDelivery.assertPackageAnswerMedia(tx, packageRecipient, packageMedia.map(({ objectId }) => objectId));
+            if (specialistMedia.objectIds.length > 0) {
+              await assertRuntimeObjectsReferenceable(tx, specialistMedia.objectIds);
+            }
             const admission =
               promptOwner.variant === "node" ||
               promptOwner.variant === "permission_resume"

@@ -26,6 +26,10 @@ import {
   ScratchTranscript,
   type TranscriptLabels,
 } from "@/components/scratch/scratch-transcript";
+import {
+  MessageImageAttachments,
+  type DialogueAttachmentSummary,
+} from "@/components/attachments/message-image-attachments";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
 import { useScratchDetailPage } from "@/components/scratch/use-scratch-detail-page";
 import { livePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
@@ -55,6 +59,7 @@ import {
 } from "@/lib/runs/context-snapshot";
 import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 import { isStaleViewErrorCode } from "@/lib/ui-error-message";
 import {
   canReplayHitlAnswer,
@@ -108,6 +113,7 @@ type ScratchConversationProps = {
   messageEndpoint?: string;
   messageBodyExtras?: Record<string, unknown>;
   attachmentsEnabled?: boolean;
+  fileAttachmentsEnabled?: boolean;
   recoverEndpoint?: string | null;
   interruptEndpoint?: string;
   sendDisabledReason?: string | null;
@@ -136,6 +142,7 @@ function ScratchConversationView({
   messageEndpoint,
   messageBodyExtras,
   attachmentsEnabled = true,
+  fileAttachmentsEnabled,
   recoverEndpoint,
   interruptEndpoint,
   sendDisabledReason = null,
@@ -145,6 +152,7 @@ function ScratchConversationView({
   onHeaderInfo,
 }: ScratchConversationProps): ReactElement {
   const t = useTranslations("scratch");
+  const tApiErrors = useTranslations("apiErrors");
   const tRun = useTranslations("run");
   const tHistory = useTranslations("runPeek");
   const tPreview = useTranslations("livePreview");
@@ -437,22 +445,70 @@ function ScratchConversationView({
 
       if (list.length === 0) return null;
 
+      const imageAttachments: DialogueAttachmentSummary[] = [];
+      const otherAttachments: typeof list = [];
+
+      for (const attachment of list) {
+        if (
+          attachment.kind === "uploaded_file" &&
+          !attachment.livePreviewCapture &&
+          (attachment.mimeType === "image/png" ||
+            attachment.mimeType === "image/jpeg")
+        ) {
+          imageAttachments.push({
+            id: attachment.id,
+            fileName: attachment.fileName ?? attachment.label ?? "image",
+            mimeType: attachment.mimeType,
+            byteSize: attachment.byteSize ?? 0,
+            previewUrl: `/api/scratch-runs/${encodeURIComponent(runId)}/attachments/${encodeURIComponent(attachment.id)}/preview`,
+          });
+        } else {
+          otherAttachments.push(attachment);
+        }
+      }
+
       return (
-        <ul className="mt-2 flex list-none flex-col gap-1 p-0">
-          {list.map((attachment) => (
-            <li
-              key={attachment.id}
-              className="rounded-md border border-line bg-paper/70 px-2 py-1 font-mono text-[10.5px] text-mute"
-            >
-              {attachment.livePreviewCapture ? (
-                <a className="underline focus-visible:ring-2" target="_blank" rel="noopener noreferrer"
-                  href={`/api/scratch-runs/${encodeURIComponent(runId)}/captures/${encodeURIComponent(attachment.id)}`}>
-                  {tPreview("openCapture", attachment.livePreviewCapture.viewport)}
-                </a>
-              ) : <>{attachment.kind}: {attachmentSummary(attachment)}</>}
-            </li>
-          ))}
-        </ul>
+        <>
+          {imageAttachments.length > 0 ? (
+            <MessageImageAttachments attachments={imageAttachments} />
+          ) : null}
+          {otherAttachments.length > 0 ? (
+            <ul className="mt-2 flex list-none flex-col gap-1 p-0">
+              {otherAttachments.map((attachment) => (
+                <li
+                  key={attachment.id}
+                  className="rounded-md border border-line bg-paper/70 px-2 py-1 font-mono text-[10.5px] text-mute"
+                >
+                  {attachment.livePreviewCapture ? (
+                    <a
+                      className="underline focus-visible:ring-2"
+                      href={`/api/scratch-runs/${encodeURIComponent(runId)}/captures/${encodeURIComponent(attachment.id)}`}
+                      rel="noopener noreferrer"
+                      target="_blank"
+                    >
+                      {tPreview(
+                        "openCapture",
+                        attachment.livePreviewCapture.viewport,
+                      )}
+                    </a>
+                  ) : attachment.kind === "uploaded_file" ? (
+                    <a
+                      className="underline focus-visible:ring-2"
+                      download={attachment.fileName ?? undefined}
+                      href={`/api/scratch-runs/${encodeURIComponent(runId)}/attachments/${encodeURIComponent(attachment.id)}/preview?view=original`}
+                    >
+                      {attachmentSummary(attachment)}
+                    </a>
+                  ) : (
+                    <>
+                      {attachment.kind}: {attachmentSummary(attachment)}
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
       );
     },
     [attachmentsByMessage, runId, tPreview],
@@ -504,7 +560,29 @@ function ScratchConversationView({
         const response = await fetch(resolvedMessageEndpoint, requestInit);
 
         if (!response.ok) {
-          setError(t(errorText(await response.json().catch(() => null))));
+          const errBody = await readApiErrorBody(response);
+          const errReason = errBody?.details?.reason;
+
+          if (
+            response.status === 413 ||
+            errReason === "invalid_media" ||
+            errReason === "payload_too_large" ||
+            errReason === "json_body_too_large" ||
+            errReason === "workspace_protocol_unsupported" ||
+            errReason === "decoder_busy"
+          ) {
+            setError(
+              apiErrorText(
+                errBody ??
+                  (response.status === 413
+                    ? { code: "CONFIG", details: { reason: "payload_too_large" } }
+                    : null),
+                tApiErrors,
+              ),
+            );
+          } else {
+            setError(t(errorText(errBody)));
+          }
 
           return false;
         }
@@ -1041,6 +1119,7 @@ function ScratchConversationView({
         runId={runId}
         agent={composerAgent}
         attachmentsEnabled={attachmentsEnabled}
+        fileAttachmentsEnabled={fileAttachmentsEnabled}
         showLivePreview={messageEndpoint === undefined}
         catalog={commandCatalog}
         compact={compact}

@@ -178,6 +178,7 @@ export function scratchPromptContentBlocks(
   }
 
   if (links.length === 0) return undefined;
+  if (text.length === 0) return links;
 
   return [{ type: "text", text }, ...links];
 }

@@ -2,8 +2,18 @@
 
 import type { ReactElement } from "react";
 
+import clsx from "clsx";
+import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import {
+  MessageImageAttachments,
+  type DialogueAttachmentSummary,
+} from "@/components/attachments/message-image-attachments";
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
 import { TextareaField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +21,9 @@ import {
   type TranscriptLabels,
   type TranscriptMessage,
 } from "@/components/scratch/scratch-transcript";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
+import { readApiError } from "@/lib/api-error";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 
 // M30 (ADR-078): answer-only gate-chat at a human/form HITL pause. Chat never
 // resolves the gate; an unavailable state renders an explanatory empty state
@@ -42,6 +55,7 @@ export interface ChatMessage {
   seq: number;
   mutationReverted: boolean;
   createdAt: string;
+  attachments?: DialogueAttachmentSummary[];
 }
 
 interface ChatState {
@@ -88,22 +102,37 @@ export function GateChatTranscript({
       .filter((message) => message.mutationReverted)
       .map((message) => message.id),
   );
+  const attachmentsByMessageId = new Map(
+    messages
+      .filter((message) => (message.attachments?.length ?? 0) > 0)
+      .map((message) => [message.id, message.attachments!]),
+  );
 
   return (
     <ScratchTranscript
       assistantLabel={labels.agentLabel}
       labels={transcriptLabels}
       messages={messages.map(toTranscriptMessage)}
-      renderAttachments={(messageId) =>
-        revertedByMessageId.has(messageId) ? (
-          <div
-            className="mt-2 rounded-md border border-amber-line bg-paper px-2 py-1 font-mono text-[10px] text-amber"
-            data-testid="gate-chat-revert-notice"
-          >
-            {labels.revertNotice}
-          </div>
-        ) : null
-      }
+      renderAttachments={(messageId) => {
+        const items = attachmentsByMessageId.get(messageId);
+        const reverted = revertedByMessageId.has(messageId);
+
+        if (!items && !reverted) return null;
+
+        return (
+          <>
+            {items ? <MessageImageAttachments attachments={items} /> : null}
+            {reverted ? (
+              <div
+                className="mt-2 rounded-md border border-amber-line bg-paper px-2 py-1 font-mono text-[10px] text-amber"
+                data-testid="gate-chat-revert-notice"
+              >
+                {labels.revertNotice}
+              </div>
+            ) : null}
+          </>
+        );
+      }}
       running={running}
       userLabel={userLabel}
     />
@@ -116,6 +145,7 @@ export function GateChatPanel(props: {
   canAct: boolean;
   labels: GateChatLabels;
 }): ReactElement {
+  const tApiErrors = useTranslations("apiErrors");
   const [state, setState] = useState<ChatState>({
     availability: null,
     idleResumeCost: false,
@@ -125,6 +155,33 @@ export function GateChatPanel(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const composerContainerRef = useRef<HTMLDivElement>(null);
+  const scopeGenerationRef = useRef(0);
+  const sendAbortRef = useRef<AbortController | null>(null);
+  const paste = useImagePaste({ disabled: busy });
+  const { clearFiles: clearPastedFiles, clearError: clearPasteError } = paste;
+
+  useEffect(() => {
+    scopeGenerationRef.current += 1;
+    sendAbortRef.current?.abort();
+    sendAbortRef.current = null;
+    setState({
+      availability: null,
+      idleResumeCost: false,
+      messages: [],
+    });
+    setBusy(false);
+    setDraft("");
+    setError(null);
+    clearPastedFiles();
+    clearPasteError();
+
+    return () => {
+      scopeGenerationRef.current += 1;
+      sendAbortRef.current?.abort();
+      sendAbortRef.current = null;
+    };
+  }, [props.runId, props.hitlRequestId, clearPastedFiles, clearPasteError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,31 +215,40 @@ export function GateChatPanel(props: {
   }, [props.runId, props.hitlRequestId]);
 
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+    listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight });
   }, [state.messages.length]);
 
   async function send(): Promise<void> {
     const message = draft.trim();
+    const stagedFiles = paste.files;
 
-    if (message === "" || busy) return;
+    if ((message === "" && stagedFiles.length === 0) || busy) return;
+    const scopeGeneration = scopeGenerationRef.current;
+    const controller = new AbortController();
+
+    sendAbortRef.current?.abort();
+    sendAbortRef.current = controller;
     setBusy(true);
     setError(null);
+    paste.clearError();
     try {
       const res = await fetch(
         `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
         {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message }),
+          ...buildMultipartOrJsonInit({ message }, stagedFiles),
+          signal: controller.signal,
         },
       );
 
+      if (scopeGenerationRef.current !== scopeGeneration) return;
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          message?: string;
-        } | null;
+        const messageText = await readApiError(res, tApiErrors);
 
-        throw new Error(body?.message ?? `HTTP ${res.status}`);
+        if (scopeGenerationRef.current === scopeGeneration) {
+          setError(messageText);
+        }
+
+        return;
       }
       const body = (await res.json()) as {
         userMessage: ChatMessage;
@@ -190,6 +256,7 @@ export function GateChatPanel(props: {
         resumed: boolean;
       };
 
+      if (scopeGenerationRef.current !== scopeGeneration) return;
       setState((prev) => ({
         ...prev,
         // A resumed pause is live again — the cost warning applied once.
@@ -197,10 +264,18 @@ export function GateChatPanel(props: {
         messages: [...prev.messages, body.userMessage, body.agentMessage],
       }));
       setDraft("");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      paste.clearFiles();
+    } catch {
+      if (scopeGenerationRef.current === scopeGeneration) {
+        setError(tApiErrors("requestFailed"));
+      }
     } finally {
-      setBusy(false);
+      if (sendAbortRef.current === controller) {
+        sendAbortRef.current = null;
+      }
+      if (scopeGenerationRef.current === scopeGeneration) {
+        setBusy(false);
+      }
     }
   }
 
@@ -251,32 +326,64 @@ export function GateChatPanel(props: {
         </div>
       ) : null}
       {props.canAct ? (
-        <div className="flex gap-2">
-          <TextareaField
-            aria-label={props.labels.title}
-            className="min-w-0 flex-1"
+        <div
+          ref={composerContainerRef}
+          className={clsx(
+            "space-y-2",
+            paste.isDragging && "rounded-lg ring-2 ring-inset ring-amber-line",
+          )}
+          onDragLeave={paste.handleDragLeave}
+          onDragOver={paste.handleDragOver}
+          onDrop={paste.handleDrop}
+          onPaste={paste.handlePaste}
+        >
+          <PastedImageStrip
             disabled={busy}
-            inputClassName="min-h-[60px]"
-            placeholder={props.labels.placeholder}
-            testId="gate-chat-input"
-            value={draft}
-            onChange={setDraft}
+            errorReason={paste.errorReason}
+            files={paste.files}
+            previews={paste.previews}
+            returnFocusContainerRef={composerContainerRef}
+            onDismissError={paste.clearError}
+            onRemove={paste.removeFile}
           />
-          <Button
-            className="self-end"
-            data-testid="gate-chat-send"
-            disabled={busy || draft.trim() === ""}
-            size="sm"
-            type="button"
-            variant="primary"
-            onClick={() => void send()}
-          >
-            {busy ? props.labels.sending : props.labels.send}
-          </Button>
+          <div className="flex gap-2">
+            <TextareaField
+              aria-label={props.labels.title}
+              className="min-w-0 flex-1"
+              disabled={busy}
+              inputClassName="min-h-[60px]"
+              placeholder={props.labels.placeholder}
+              testId="gate-chat-input"
+              value={draft}
+              onChange={(nextValue) => {
+                setDraft(nextValue);
+                setError(null);
+                paste.clearError();
+              }}
+            />
+            <div className="flex items-end gap-1.5">
+              <ImageAttachButton
+                disabled={busy}
+                onFiles={(incoming) => void paste.addFiles(incoming, "picker")}
+              />
+              <Button
+                data-testid="gate-chat-send"
+                disabled={
+                  busy || (draft.trim() === "" && paste.files.length === 0)
+                }
+                size="sm"
+                type="button"
+                variant="primary"
+                onClick={() => void send()}
+              >
+                {busy ? props.labels.sending : props.labels.send}
+              </Button>
+            </div>
+          </div>
         </div>
       ) : null}
       {error ? (
-        <p className="mt-2 font-mono text-[11px] text-red-600" role="alert">
+        <p className="mt-2 font-mono text-[11px] text-danger" role="alert">
           {props.labels.error}: {error}
         </p>
       ) : null}

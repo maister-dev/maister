@@ -367,3 +367,4 @@ Shared schedule and event authoring primitives live under
 - `StatusChip` — `inbox/hitl-card.tsx`, `inbox/hitl-panel.tsx`,
   `runs/run-header.tsx`, among others.
 - Card convention — used app-wide; see the shells above.
+- Clipboard image paste (`useImagePaste`, `PastedImageStrip`, `ImageAttachButton`, `MessageImageAttachments`) and `CapabilityComposer` `onPasteFiles`/`onDropFiles` — see [Clipboard image paste](../system-analytics/clipboard-image-paste.md).

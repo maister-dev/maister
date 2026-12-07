@@ -25,7 +25,7 @@
 // timeout fires), then emits `session.exited` exitCode 0. The hold gives the
 // quarantine spec a deterministic window to dirty the repo_read checkout
 // BEFORE the terminal choke point runs the dirty-watchdog.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
@@ -60,6 +60,42 @@ export const E2E_PRESENT_ENV_REFS = new Set(["PATH", "HOME", "E2E_MCP_TOKEN"]);
 
 const RELEASE_BACKSTOP_MS = 15_000;
 const RELEASE_POLL_MS = 150;
+
+function readRawBody(
+  req: import("node:http").IncomingMessage,
+): Promise<Buffer> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+
+    req.on("data", (chunk) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on("end", () => {
+      resolve(Buffer.concat(chunks));
+    });
+  });
+}
+
+type StubRuntimeObjectRecord = {
+  meta: {
+    objectId: string;
+    kind: string;
+    logicalName: string;
+    mimeType: string;
+    sizeBytes: number | null;
+    sha256: string | null;
+    generation: number;
+    retentionClass: string;
+    state: string;
+    createdAt: string;
+    sealedAt: string | null;
+    expiresAt: string | null;
+    deletedAt: string | null;
+  };
+  bytes: Buffer | null;
+};
+
+const stubRuntimeObjects = new Map<string, StubRuntimeObjectRecord>();
 
 function readJsonBody(req: import("node:http").IncomingMessage): Promise<any> {
   return new Promise((resolve) => {
@@ -948,6 +984,169 @@ export function startStubSupervisor(): Promise<Server> {
         clearInterval(timer);
         if (entry?.onEvict) entry.onEvict = undefined;
       });
+
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/runtime-objects") {
+      void readJsonBody(req).then((body) => {
+        const env = stubEnvelope(body);
+        const replay = stubReplay(env);
+
+        if (replay) {
+          sendJson(res, replay.status, replay.body, true);
+
+          return;
+        }
+        const refused = stubFence(env);
+
+        if (refused) {
+          stubRecord(env, refused.status, refused.body);
+          sendJson(res, refused.status, refused.body);
+
+          return;
+        }
+        const payload = stubPayload(body) as {
+          objectId?: string;
+          kind?: string;
+          logicalName?: string;
+          mimeType?: string;
+          sizeBytes?: number | null;
+          sha256?: string | null;
+          generation?: number;
+          retentionClass?: string;
+          expiresAt?: string | null;
+        };
+        const objectId = payload.objectId ?? randomUUID();
+        const existing = stubRuntimeObjects.get(objectId);
+
+        if (existing) {
+          stubRecord(env, 200, existing.meta);
+          sendJson(res, 200, existing.meta);
+
+          return;
+        }
+        const meta: StubRuntimeObjectRecord["meta"] = {
+          objectId,
+          kind: payload.kind ?? "attachment",
+          logicalName: payload.logicalName ?? "image.png",
+          mimeType: payload.mimeType ?? "image/png",
+          sizeBytes: payload.sizeBytes ?? null,
+          sha256: payload.sha256 ?? null,
+          generation: payload.generation ?? 1,
+          retentionClass: payload.retentionClass ?? "run_ephemeral",
+          state: "reserved",
+          createdAt: new Date().toISOString(),
+          sealedAt: null,
+          expiresAt: payload.expiresAt ?? null,
+          deletedAt: null,
+        };
+
+        stubRuntimeObjects.set(objectId, { meta, bytes: null });
+        stubRecord(env, 201, meta);
+        sendJson(res, 201, meta);
+      });
+
+      return;
+    }
+
+    const runtimeObjContentMatch = req.url?.match(
+      /^\/runtime-objects\/([^/?]+)\/content$/,
+    );
+
+    if (runtimeObjContentMatch && req.method === "PUT") {
+      const objectId = decodeURIComponent(runtimeObjContentMatch[1]);
+
+      void readRawBody(req).then((bytes) => {
+        const existing = stubRuntimeObjects.get(objectId);
+        const computedSha256 = createHash("sha256").update(bytes).digest("hex");
+        const headerSha =
+          typeof req.headers["x-maister-sha256"] === "string"
+            ? req.headers["x-maister-sha256"]
+            : null;
+        if (headerSha && headerSha !== computedSha256) {
+          sendJson(res, 409, {
+            code: "CONFLICT",
+            message: "runtime object sha256 mismatch",
+          });
+
+          return;
+        }
+        const sha256 = computedSha256;
+        const now = new Date().toISOString();
+        const meta: StubRuntimeObjectRecord["meta"] = {
+          objectId,
+          kind: existing?.meta.kind ?? "attachment",
+          logicalName: existing?.meta.logicalName ?? "image.png",
+          mimeType: existing?.meta.mimeType ?? "image/png",
+          sizeBytes: bytes.byteLength,
+          sha256,
+          generation:
+            existing?.meta.generation ??
+            (Number(req.headers["x-maister-object-generation"]) || 1),
+          retentionClass: existing?.meta.retentionClass ?? "run_ephemeral",
+          state: "available",
+          createdAt: existing?.meta.createdAt ?? now,
+          sealedAt: now,
+          expiresAt: existing?.meta.expiresAt ?? null,
+          deletedAt: null,
+        };
+
+        stubRuntimeObjects.set(objectId, { meta, bytes });
+        sendJson(res, 200, meta);
+      });
+
+      return;
+    }
+
+    const runtimeObjDeleteMatch = req.url?.match(
+      /^\/runtime-objects\/([^/?]+)$/,
+    );
+
+    if (runtimeObjDeleteMatch && req.method === "DELETE") {
+      // Drain JSON envelope body before responding so HTTP/1.1 keep-alive connections stay clean.
+      await readJsonBody(req).catch(() => undefined);
+      const objectId = decodeURIComponent(runtimeObjDeleteMatch[1]);
+      const existing = stubRuntimeObjects.get(objectId);
+      const now = new Date().toISOString();
+
+      if (existing) {
+        existing.meta.state = "deleted";
+        existing.meta.deletedAt = now;
+        existing.bytes = null;
+        sendJson(res, 200, existing.meta);
+      } else {
+        sendJson(res, 404, {
+          code: "PRECONDITION",
+          message: "runtime object not found",
+        });
+      }
+
+      return;
+    }
+
+    if (runtimeObjContentMatch && req.method === "GET") {
+      const objectId = decodeURIComponent(runtimeObjContentMatch[1]);
+      const record = stubRuntimeObjects.get(objectId);
+
+      if (!record?.bytes || !record.meta.sha256) {
+        sendJson(res, 404, {
+          code: "PRECONDITION",
+          message: "runtime object not found",
+        });
+
+        return;
+      }
+      const digest = `sha-256=:${Buffer.from(record.meta.sha256, "hex").toString("base64")}:`;
+
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(record.bytes.byteLength),
+        "content-digest": digest,
+        "repr-digest": digest,
+        etag: `"${record.meta.sha256}"`,
+      });
+      res.end(record.bytes);
 
       return;
     }

@@ -9,6 +9,12 @@ import { useLatestRef } from "@/lib/use-latest-ref";
 const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
+// Module-level modal stack so nested dialogs (e.g. an image lightbox opened
+// inside the Librarian drawer) coordinate Escape (topmost wins) and ref-counted
+// body scroll locking without leaking `overflow: hidden` on close.
+const activeModalStack: symbol[] = [];
+let savedBodyOverflow: string | null = null;
+
 /**
  * The modal interaction `web/CLAUDE.md` requires: initial focus, focus
  * containment, Escape-to-close, body scroll lock, and focus restoration.
@@ -31,23 +37,28 @@ export function useModalA11y(
   useEffect(() => {
     if (!active) return;
 
+    const modalToken = Symbol("modal");
     const restoreFocusTo = document.activeElement as HTMLElement | null;
     const focusable = (): HTMLElement[] =>
       dialogRef.current
         ? Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE))
         : [];
 
+    if (activeModalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    activeModalStack.push(modalToken);
+
     if (!dialogRef.current?.contains(document.activeElement))
       focusable()[0]?.focus();
 
-    const previousOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-
     function onKeyDown(event: KeyboardEvent): void {
       if (event.defaultPrevented) return;
+      if (activeModalStack[activeModalStack.length - 1] !== modalToken) return;
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopImmediatePropagation();
         onCloseRef.current();
 
         return;
@@ -86,7 +97,13 @@ export function useModalA11y(
 
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
+      const idx = activeModalStack.lastIndexOf(modalToken);
+
+      if (idx !== -1) activeModalStack.splice(idx, 1);
+      if (activeModalStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? "";
+        savedBodyOverflow = null;
+      }
       restoreFocusTo?.focus();
     };
   }, [dialogRef, active]);

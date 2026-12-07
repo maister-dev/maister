@@ -73,9 +73,18 @@ import { checkTurnCapsInTx } from "./turn-grants";
 import { evaluateVisibilityRefForViewer } from "./visibility-refs";
 import { spaceQuestionEnvelope } from "./structured-ask-contract";
 
+import type {
+  DialogueAttachmentMetadata,
+  ValidatedDialogueImage,
+} from "@/lib/attachments/dialogue-attachments";
+import {
+  insertDialogueAttachments,
+  listDialogueAttachmentsByOwners,
+  toDialogueAttachmentSummaries,
+} from "@/lib/attachments/dialogue-attachments";
 import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   authorizeRunStructuredAskSelections,
   readStructuredAskOptionPage,
@@ -679,6 +688,14 @@ async function validateScopedReferencesInTx(
   return { effectiveSelectedProjectIds, visibilityRefs };
 }
 
+function buildSpaceAttachmentUrls(discussionId: string, attachmentId: string) {
+  const base = `/api/space-discussions/${encodeURIComponent(discussionId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  return {
+    previewUrl: base,
+    downloadUrl: `${base}?view=original`,
+  };
+}
+
 async function projectMessageForViewerInTx(
   tx: SpaceDb,
   viewer: Pick<SessionUser, "id" | "role">,
@@ -691,6 +708,7 @@ async function projectMessageForViewerInTx(
     | "status"
   >,
   msg: MessageRow,
+  preloadedAttachments?: readonly DialogueAttachmentMetadata[],
 ): Promise<SpaceDiscussionMessageDTO> {
   const base = {
     id: msg.id,
@@ -771,12 +789,31 @@ async function projectMessageForViewerInTx(
     ? { askResponseToId: msg.askResponseToId }
     : {};
 
+  const resolveAttachments = async () => {
+    if (!msg.hasAttachments && !preloadedAttachments?.length) return {};
+    const rows =
+      preloadedAttachments !== undefined
+        ? preloadedAttachments
+        : (
+            await listDialogueAttachmentsByOwners(tx as unknown as ExecutionDb, {
+              ownerKind: "space_message",
+              spaceDiscussionId: msg.discussionId,
+              spaceMessageIds: [msg.id],
+            })
+          ).get(msg.id);
+    const summaries = toDialogueAttachmentSummaries(rows, (id) =>
+      buildSpaceAttachmentUrls(msg.discussionId, id),
+    );
+    return summaries.length > 0 ? { attachments: summaries } : {};
+  };
+
   if (refs.length === 0) {
     return {
       ...base,
       body: msg.askResponseToId ? "" : msg.body,
       restricted: false,
       citations: [],
+      ...(await resolveAttachments()),
       injectedMemory: null,
       ...(await projectAsk()),
       ...answerLink,
@@ -826,10 +863,194 @@ async function projectMessageForViewerInTx(
     body: msg.askResponseToId ? "" : msg.body,
     restricted: false,
     citations,
+    ...(await resolveAttachments()),
     injectedMemory: null,
     ...(await projectAsk()),
     ...answerLink,
   };
+}
+
+async function isSpaceMessageRestrictedForViewerInTx(
+  tx: SpaceDb,
+  viewer: Pick<SessionUser, "id" | "role">,
+  discussion: Pick<DiscussionRow, "ownerUserId" | "createdByUserId">,
+  msg: Pick<MessageRow, "authorUserId" | "restrictedOnBind" | "visibilityRefs">,
+): Promise<boolean> {
+  const isBindRestrictedOwner =
+    msg.authorUserId !== null
+      ? msg.authorUserId === viewer.id
+      : discussion.ownerUserId === viewer.id ||
+        discussion.createdByUserId === viewer.id;
+
+  if (msg.restrictedOnBind && !isBindRestrictedOwner) {
+    return true;
+  }
+
+  const refs = Array.isArray(msg.visibilityRefs) ? msg.visibilityRefs : [];
+  for (const ref of refs) {
+    const available = await evaluateVisibilityRefForViewer(tx, viewer, ref);
+    if (!available) return true;
+  }
+
+  return false;
+}
+
+/** Authorizes a Space Discussion attachment preview inside an existing transaction. */
+export async function authorizeSpaceDiscussionAttachmentInTx(
+  tx: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  messageId: string,
+): Promise<{ allowed: boolean; reason?: string }> {
+  if (
+    !spaceUuidSchema.safeParse(discussionId).success ||
+    !spaceUuidSchema.safeParse(messageId).success
+  ) {
+    return { allowed: false, reason: "invalid_id" };
+  }
+  let discussion: DiscussionRow;
+  try {
+    ({ discussion } = await authorizeDiscussionAccessInTx(
+      tx,
+      viewer,
+      discussionId,
+    ));
+  } catch (err) {
+    if (
+      isMaisterError(err) &&
+      (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
+    ) {
+      return { allowed: false, reason: "access_denied" };
+    }
+    throw err;
+  }
+
+  const [msg] = await tx
+    .select({
+      authorUserId: spaceDiscussionMessages.authorUserId,
+      restrictedOnBind: spaceDiscussionMessages.restrictedOnBind,
+      visibilityRefs: spaceDiscussionMessages.visibilityRefs,
+    })
+    .from(spaceDiscussionMessages)
+    .where(
+      and(
+        eq(spaceDiscussionMessages.discussionId, discussion.id),
+        eq(spaceDiscussionMessages.id, messageId),
+      ),
+    )
+    .limit(1);
+  if (!msg) return { allowed: false, reason: "message_missing" };
+  const restricted = await isSpaceMessageRestrictedForViewerInTx(
+    tx,
+    viewer,
+    discussion,
+    msg,
+  );
+  if (restricted) {
+    return { allowed: false, reason: "message_restricted" };
+  }
+  return { allowed: true };
+}
+
+/** Authorizes a Space Discussion attachment preview against both discussion membership and message dual-restriction rules. */
+export async function authorizeSpaceDiscussionAttachment(
+  db: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  messageId: string,
+): Promise<{ allowed: boolean; reason?: string }> {
+  return runDiscussionTx(db, (tx) =>
+    authorizeSpaceDiscussionAttachmentInTx(tx, viewer, discussionId, messageId),
+  );
+}
+
+/**
+ * Lightweight pre-upload authority check so unauthorized callers cannot stream
+ * 24.5 MiB or occupy the process-wide sharp decode queue on Space discussion posts.
+ */
+export async function assertSpaceDiscussionWritePrecheck(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+): Promise<void> {
+  if (!spaceUuidSchema.safeParse(discussionId).success) {
+    throw discussionNotFound();
+  }
+  await runDiscussionTx(db, async (tx) => {
+    await assertActiveSpaceActorInTx(tx, actor.id);
+    await authorizeDiscussionAccessInTx(tx, actor, discussionId, {
+      requireWrite: true,
+    });
+  });
+}
+
+/**
+ * Lightweight pre-decode authority check for discussion creation with uploaded images.
+ */
+export async function assertSpaceDiscussionCreatePrecheck(
+  db: SpaceDb,
+  actor: SessionUser,
+  input: Pick<SpaceDiscussionCreateBody, "scopeKind" | "spaceId" | "projectId">,
+): Promise<void> {
+  if (input.scopeKind === "unbound") {
+    if (input.spaceId || input.projectId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Unbound discussion must not specify spaceId or projectId",
+      );
+    }
+    if (!hasActiveGlobalRole(actor, "member")) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Creating a discussion requires an active member or admin account",
+      );
+    }
+    return;
+  }
+  if (input.scopeKind === "project") {
+    if (!input.projectId || input.spaceId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Project discussion requires projectId and must not specify spaceId",
+      );
+    }
+  } else if (!input.spaceId || input.projectId) {
+    throw new MaisterError(
+      "CONFIG",
+      "Space discussion requires spaceId and must not specify projectId",
+    );
+  }
+  await runDiscussionTx(db, async (tx) => {
+    await assertActiveSpaceActorInTx(tx, actor.id);
+    if (input.scopeKind === "space") {
+      const { space } = await requireSpaceRole(
+        tx,
+        input.spaceId!,
+        actor.id,
+        "contributor",
+      );
+      assertSpaceWritable(space);
+    } else {
+      const granted = await lockProjectWriteGrant(
+        tx,
+        input.projectId!,
+        actor.id,
+        ["createTask"],
+      );
+      if (!granted) {
+        const visible = await isProjectVisibleToActorInTx(
+          tx,
+          input.projectId!,
+          actor,
+        );
+        if (!visible) throw discussionNotFound();
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Project write permission is required to create a discussion",
+        );
+      }
+    }
+  });
 }
 
 export async function listSpaceDiscussions(
@@ -1013,7 +1234,11 @@ export async function createSpaceDiscussion(
   actor: SessionUser,
   idempotencyKey: string,
   input: SpaceDiscussionCreateBody,
-  opts: { onTurnQueued?: (turnId: string) => void } = {},
+  opts: {
+    onTurnQueued?: (turnId: string) => void;
+    attachments?: readonly ValidatedDialogueImage[];
+    attachmentDigest?: string | null;
+  } = {},
 ): Promise<SpaceDiscussionCreateResult> {
   if (input.scopeKind === "unbound") {
     if (input.spaceId || input.projectId) {
@@ -1048,6 +1273,7 @@ export async function createSpaceDiscussion(
   const normalizedSelectedProjects = input.selectedProjectIds
     ? [...new Set(input.selectedProjectIds)].sort()
     : undefined;
+  const hasAttachments = (opts.attachments?.length ?? 0) > 0;
   const requestDigest = contentDigest({
     scopeKind: input.scopeKind,
     spaceId: input.spaceId ?? null,
@@ -1055,6 +1281,7 @@ export async function createSpaceDiscussion(
     title: input.title ?? null,
     initialMessage: input.initialMessage ?? null,
     selectedProjectIds: normalizedSelectedProjects ?? null,
+    ...(opts.attachmentDigest ? { attachmentDigest: opts.attachmentDigest } : {}),
   });
 
   const outcome = await runDiscussionTx(db, async (tx) => {
@@ -1172,8 +1399,10 @@ export async function createSpaceDiscussion(
     }
 
     let effectiveSelectedProjectIds: string[] = [];
+    const hasInitialMessage =
+      input.initialMessage !== undefined || hasAttachments;
 
-    if (input.initialMessage !== undefined) {
+    if (hasInitialMessage) {
       const validated = await validateScopedReferencesInTx(
         tx,
         actor,
@@ -1217,7 +1446,7 @@ export async function createSpaceDiscussion(
     let queuedTurnId: string | null = null;
     let latestEventSeq = inserted.lastEventSeq;
 
-    if (input.initialMessage !== undefined) {
+    if (hasInitialMessage) {
       const [insertedMsg] = await tx
         .insert(spaceDiscussionMessages)
         .values({
@@ -1227,11 +1456,40 @@ export async function createSpaceDiscussion(
           authorUserId: actor.id,
           scopeGeneration: inserted.scopeGeneration,
           contextEpoch: inserted.contextEpoch,
-          body: input.initialMessage,
+          body: input.initialMessage ?? "",
           visibilityRefs: [],
           restrictedOnBind: false,
+          hasAttachments,
+          attachmentDigest: opts.attachmentDigest ?? null,
         })
         .returning();
+
+      const insertedAttachments =
+        opts.attachments && opts.attachments.length > 0
+          ? await insertDialogueAttachments(tx as unknown as ExecutionDb, {
+              owner: {
+                ownerKind: "space_message",
+                spaceDiscussionId: inserted.id,
+                spaceMessageId: insertedMsg.id,
+              },
+              images: opts.attachments,
+              createdByUserId: actor.id,
+            })
+          : [];
+      const attachmentSummaries = toDialogueAttachmentSummaries(
+        insertedAttachments,
+        (id) => buildSpaceAttachmentUrls(inserted.id, id),
+      );
+      log.debug(
+        {
+          discussionId: inserted.id,
+          messageId: insertedMsg.id,
+          scopeKind: input.scopeKind,
+          attachmentCount: insertedAttachments.length,
+          invokeLibrarian: true,
+        },
+        "space discussion initial message created",
+      );
 
       const [insertedTurn] = await tx
         .insert(spaceDiscussionTurns)
@@ -1289,6 +1547,9 @@ export async function createSpaceDiscussion(
         body: insertedMsg.body,
         restricted: false,
         citations: [],
+        ...(attachmentSummaries.length > 0
+          ? { attachments: attachmentSummaries }
+          : {}),
         injectedMemory: null,
         createdAt: insertedMsg.createdAt.toISOString(),
       };
@@ -1610,11 +1871,29 @@ export async function listSpaceDiscussionMessages(
       orderedRows = rows.slice(0, limit).reverse();
     }
 
+    const attachmentMessageIds = orderedRows
+      .filter((msg) => msg.hasAttachments)
+      .map((msg) => msg.id);
+    const attachmentsByMessageId =
+      attachmentMessageIds.length > 0
+        ? await listDialogueAttachmentsByOwners(tx as unknown as ExecutionDb, {
+            ownerKind: "space_message",
+            spaceDiscussionId: discussion.id,
+            spaceMessageIds: attachmentMessageIds,
+          })
+        : new Map<string, DialogueAttachmentMetadata[]>();
+
     const items: SpaceDiscussionMessageDTO[] = [];
 
     for (const msg of orderedRows) {
       items.push(
-        await projectMessageForViewerInTx(tx, viewer, discussion, msg),
+        await projectMessageForViewerInTx(
+          tx,
+          viewer,
+          discussion,
+          msg,
+          attachmentsByMessageId.get(msg.id) ?? [],
+        ),
       );
     }
 
@@ -2798,6 +3077,8 @@ export async function appendSpaceDiscussionMessage(
   opts: {
     onTurnQueued?: (turnId: string) => void;
     spaceAsk?: SpaceAskSubmission;
+    attachments?: readonly ValidatedDialogueImage[];
+    attachmentDigest?: string | null;
   } = {},
 ): Promise<SpaceDiscussionTurnResult> {
   if (!spaceUuidSchema.safeParse(discussionId).success) {
@@ -2814,6 +3095,7 @@ export async function appendSpaceDiscussionMessage(
     ? [...new Set(input.refTaskIds)].sort()
     : [];
   const invokeLibrarian = input.invokeLibrarian ?? true;
+  const hasAttachments = (opts.attachments?.length ?? 0) > 0;
 
   const requestDigest = contentDigest({
     discussionId,
@@ -2824,6 +3106,7 @@ export async function appendSpaceDiscussionMessage(
     refProjectIds: normalizedRefProjects,
     refTaskIds: normalizedRefTasks,
     invokeLibrarian,
+    ...(opts.attachmentDigest ? { attachmentDigest: opts.attachmentDigest } : {}),
   });
 
   const outcome = await runDiscussionTx(db, async (tx) => {
@@ -2933,8 +3216,18 @@ export async function appendSpaceDiscussionMessage(
         if (
           original
             ? original.requestDigest !== requestDigest
-            : existingMsg.body !== input.body
+            : existingMsg.body !== input.body ||
+              (existingMsg.attachmentDigest ?? null) !==
+                (opts.attachmentDigest ?? null)
         ) {
+          log.warn(
+            {
+              discussionId: discussion.id,
+              messageId: existingMsg.id,
+              reason: "idempotency_payload_mismatch",
+            },
+            "space discussion clientMessageId reused with different payload",
+          );
           throw new MaisterError(
             "CONFLICT",
             "clientMessageId already used with a different request",
@@ -3118,8 +3411,37 @@ export async function appendSpaceDiscussionMessage(
         restrictedOnBind: false,
         clientMessageId: input.clientMessageId ?? null,
         askResponseToId: question?.source.id ?? null,
+        hasAttachments,
+        attachmentDigest: opts.attachmentDigest ?? null,
       })
       .returning();
+
+    const insertedAttachments =
+      opts.attachments && opts.attachments.length > 0
+        ? await insertDialogueAttachments(tx as unknown as ExecutionDb, {
+            owner: {
+              ownerKind: "space_message",
+              spaceDiscussionId: discussion.id,
+              spaceMessageId: insertedMsg.id,
+            },
+            images: opts.attachments,
+            createdByUserId: actor.id,
+          })
+        : [];
+    const attachmentSummaries = toDialogueAttachmentSummaries(
+      insertedAttachments,
+      (id) => buildSpaceAttachmentUrls(discussion.id, id),
+    );
+    log.debug(
+      {
+        discussionId: discussion.id,
+        messageId: insertedMsg.id,
+        scopeKind: discussion.scopeKind,
+        attachmentCount: insertedAttachments.length,
+        invokeLibrarian,
+      },
+      "space discussion message persisted",
+    );
 
     if (question && opts.spaceAsk) {
       const { additionalNote } = opts.spaceAsk.answer;
@@ -3234,6 +3556,9 @@ export async function appendSpaceDiscussionMessage(
       ...(question ? { askResponseToId: question.source.id } : {}),
       restricted: false,
       citations,
+      ...(attachmentSummaries.length > 0
+        ? { attachments: attachmentSummaries }
+        : {}),
       injectedMemory: null,
       createdAt: insertedMsg.createdAt.toISOString(),
     };

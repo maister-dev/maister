@@ -1,3 +1,4 @@
+import type { DialogueAttachmentSummary } from "@/lib/attachments/dialogue-attachments";
 import type { InjectedMemoryBlock } from "@/lib/brain/injected-memory-read";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 
@@ -315,6 +316,7 @@ export interface SpaceDiscussionMessageDTO {
   body: string;
   restricted: boolean;
   citations: SpaceDiscussionCitation[];
+  attachments?: DialogueAttachmentSummary[];
   injectedMemory?: InjectedMemoryBlock | null;
   createdAt: string;
   structuredAsk?: import("./structured-ask-contract").SpaceQuestion & {

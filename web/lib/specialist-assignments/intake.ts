@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { ValidatedDialogueImage } from "@/lib/attachments/dialogue-attachments";
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { SpecialistIntakePrincipal } from "@/lib/agents/installation-appointment";
 import type { AssignmentOrigin } from "./types";
@@ -22,6 +24,7 @@ import {
   getSpecialistAssignmentInputInTransaction,
 } from "./store";
 
+import { insertDialogueAttachments } from "@/lib/attachments/dialogue-attachments";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { assertInstallationAppointment } from "@/lib/agents/installation-appointment";
 import { MaisterError } from "@/lib/errors";
@@ -37,10 +40,16 @@ type SpecialistIntakeIdentity = Readonly<{
   requestDigest: string;
 }>;
 
+export type SpecialistIntakeAttachmentOptions = Readonly<{
+  attachments?: readonly ValidatedDialogueImage[];
+  attachmentDigest?: string | null;
+}>;
+
 function intakeIdentity(
   principal: SpecialistIntakePrincipal,
   origin: AssignmentOrigin,
   request: SpecialistIntakeRequest,
+  attachmentDigest?: string | null,
 ): SpecialistIntakeIdentity {
   const source = assignmentOriginSchema.safeParse(origin);
   const parsed = specialistIntakeRequestSchema.safeParse(request);
@@ -59,7 +68,9 @@ function intakeIdentity(
       ? { specialistBindingId: parsed.data.specialistBindingId }
       : {}),
   });
-  const requestDigest = contentDigest(parsed.data);
+  const requestDigest = attachmentDigest
+    ? contentDigest({ request: parsed.data, attachmentDigest })
+    : contentDigest(parsed.data);
 
   return { source: source.data, sourceKey, requestDigest };
 }
@@ -143,6 +154,7 @@ export async function inspectSpecialistIntakeReplayInTransaction(
   principal: SpecialistIntakePrincipal,
   origin: AssignmentOrigin,
   request: SpecialistIntakeRequest,
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt | null> {
   if (typeof principal !== "string")
     assertInstallationAppointment(tx, principal, {
@@ -151,7 +163,12 @@ export async function inspectSpecialistIntakeReplayInTransaction(
       bindingId: request.specialistBindingId,
       origin,
     });
-  const identity = intakeIdentity(principal, origin, request);
+  const identity = intakeIdentity(
+    principal,
+    origin,
+    request,
+    attachmentOptions?.attachmentDigest,
+  );
 
   await beginAssignmentTransaction(tx);
 
@@ -165,6 +182,7 @@ export async function intakeSpecialistAssignmentInTransaction(
   origin: AssignmentOrigin,
   request: SpecialistIntakeRequest,
   prepare: PrepareSpecialistIntake,
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt> {
   if (typeof principal !== "string")
     assertInstallationAppointment(tx, principal, {
@@ -173,7 +191,8 @@ export async function intakeSpecialistAssignmentInTransaction(
       bindingId: request.specialistBindingId,
       origin,
     });
-  const identity = intakeIdentity(principal, origin, request);
+  const attachmentDigest = attachmentOptions?.attachmentDigest ?? null;
+  const identity = intakeIdentity(principal, origin, request, attachmentDigest);
   const { source, sourceKey, requestDigest } = identity;
 
   await beginAssignmentTransaction(tx);
@@ -191,9 +210,12 @@ export async function intakeSpecialistAssignmentInTransaction(
     owner: prepared.owner,
     specialistBindingId: prepared.specialistBindingId,
   };
+  const preparedRequestDigest = attachmentDigest
+    ? contentDigest({ request: preparedRequest, attachmentDigest })
+    : contentDigest(preparedRequest);
 
   if (
-    contentDigest(preparedRequest) !== requestDigest ||
+    preparedRequestDigest !== requestDigest ||
     contentDigest(prepared.origin) !== contentDigest(source)
   )
     throw new MaisterError(
@@ -211,6 +233,35 @@ export async function intakeSpecialistAssignmentInTransaction(
     assignment.id,
     assignment.inputRevision,
   );
+  if (
+    attachmentOptions?.attachments &&
+    attachmentOptions.attachments.length > 0
+  ) {
+    if (typeof principal !== "string") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Image attachments require an interactive user principal",
+      );
+    }
+    await insertDialogueAttachments(tx as unknown as ExecutionDb, {
+      owner: {
+        ownerKind: "specialist_input",
+        specialistAssignmentId: assignment.id,
+        specialistInputRevision: input.revision,
+      },
+      images: attachmentOptions.attachments,
+      createdByUserId: principal,
+    });
+    log.debug(
+      {
+        ownerKind: prepared.owner.kind,
+        assignmentId: assignment.id,
+        inputRevision: input.revision,
+        attachmentCount: attachmentOptions.attachments.length,
+      },
+      "specialist input attachments persisted",
+    );
+  }
   const row = (
     await tx.execute(
       sql`INSERT INTO specialist_intake_receipts(source_kind,source_key,request_digest,assignment_id,input_revision,actor) VALUES(${source.kind},${sourceKey},${requestDigest},${assignment.id},${input.revision},${JSON.stringify(input.actor)}::jsonb) RETURNING id`,

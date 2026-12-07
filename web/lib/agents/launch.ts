@@ -122,6 +122,8 @@ import {
   lockProjectAutomationSource,
   scratchAutomationTriggerRunId,
 } from "@/lib/domain-events/project-automation";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
 import {
   assertAgentQuestionMedia,
   prepareAgentQuestionMedia,
@@ -4871,6 +4873,27 @@ export async function agentFacadeMcpServerForRun(
   return agentFacadeDescriptor(tokenSecret, toolset, origin);
 }
 
+export async function prepareAgentSpecialistInputMedia(
+  db: ExecutionDb,
+  input: {
+    turn: Pick<AgentTurn, "id" | "runId" | "variant" | "ordinal">;
+    client: AgentExecution["client"];
+    existingBlockCount: number;
+    signal?: AbortSignal;
+  },
+) {
+  if (input.turn.variant !== "initial" || input.turn.ordinal !== 0) {
+    return { contentBlocks: [], objectIds: [] };
+  }
+  return materializeSpecialistInputAttachments(db, {
+    client: input.client,
+    runId: input.turn.runId,
+    scopeKey: `agent-initial:${input.turn.runId}:${input.turn.id}`,
+    existingBlockCount: input.existingBlockCount,
+    signal: input.signal,
+  });
+}
+
 async function dispatchStoredAgentTurn(
   db: ExecutionDb,
   execution: AgentExecution,
@@ -4911,22 +4934,38 @@ async function dispatchStoredAgentTurn(
   }
   const recipient = { turn, client: execution.client };
   const resources = await prepareAgentQuestionMedia(db, recipient, signal);
+  const specialistMedia = await prepareAgentSpecialistInputMedia(db, {
+    turn,
+    client: execution.client,
+    existingBlockCount: 1 + (resources?.length ?? 0),
+    signal,
+  });
+  const allMediaBlocks = [
+    ...(resources ?? []).map(({ objectId, name, mimeType }) => ({
+      type: "runtime_object" as const,
+      objectId,
+      name,
+      mimeType,
+    })),
+    ...specialistMedia.contentBlocks,
+  ];
   const handle = await execution.client.prompt(
     sessionId,
     {
       stepId: "agent", prompt: turn.prompt,
-      ...(resources && {
+      ...(allMediaBlocks.length > 0 && {
         contentBlocks: [
           { type: "text" as const, text: turn.prompt },
-          ...resources.map(({ objectId, name, mimeType }) => ({
-            type: "runtime_object" as const, objectId, name, mimeType,
-          })),
+          ...allMediaBlocks,
         ],
       }),
     },
     {
       admitOwner: async (tx) => {
         if (resources) await assertAgentQuestionMedia(tx, recipient, resources);
+        if (specialistMedia.objectIds.length > 0) {
+          await assertRuntimeObjectsReferenceable(tx, specialistMedia.objectIds);
+        }
         return draft
           ? admitConsensusDraftPrompt(tx, execution.client, sessionId, turn.id)
           : admitAgentTurnPrompt(tx, execution.client, sessionId, turn.id);

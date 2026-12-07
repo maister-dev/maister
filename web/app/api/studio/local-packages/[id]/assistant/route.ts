@@ -12,6 +12,8 @@ import { requireGlobalRole } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { assertHoldsLock } from "@/lib/local-packages/lock";
 import { getLocalPackage } from "@/lib/local-packages/service";
+import { parseScratchRequest } from "@/lib/scratch-runs/request";
+import type { ScratchUploadedFileInput } from "@/lib/scratch-runs/types";
 import {
   formatLaunchErrorFrame,
   formatLaunchProgressFrame,
@@ -89,6 +91,7 @@ export async function POST(
 ): Promise<Response> {
   let id: string;
   let parsed: z.infer<typeof bodySchema>;
+  let uploadedFiles: ScratchUploadedFileInput[];
   let userId: string;
 
   try {
@@ -96,18 +99,30 @@ export async function POST(
 
     ({ id } = await params);
 
-    const body = bodySchema.safeParse(await req.json());
-
-    if (!body.success) {
-      return badBody(body.error.issues[0]?.message ?? "bad body");
-    }
-    parsed = body.data;
-
     const pkg = await getLocalPackage(id);
 
     if (!pkg || pkg.status !== "active") {
       return notFoundResponse("local package not found");
     }
+
+    let parsedRequest;
+
+    try {
+      parsedRequest = await parseScratchRequest(req, bodySchema);
+    } catch (err) {
+      if (
+        isMaisterError(err) &&
+        err.code === "CONFIG" &&
+        err.details?.reason !== "payload_too_large" &&
+        err.details?.reason !== "json_body_too_large"
+      ) {
+        return badBody(err.message);
+      }
+      throw err;
+    }
+
+    parsed = parsedRequest.body;
+    uploadedFiles = parsedRequest.uploadedFiles;
 
     // Lock coordination: only the live working-dir lock holder may launch the
     // assistant (a CONFLICT surfaces the editor's reload banner).
@@ -127,6 +142,7 @@ export async function POST(
         intent: parsed.intent,
         focus: parsed.focus,
       },
+      uploadedFiles,
       userId,
     },
     { signal: req.signal },

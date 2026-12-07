@@ -7,23 +7,30 @@ import type { ScratchFlowActionResultPayload } from "@/lib/scratch-runs/transcri
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrashIcon } from "@heroicons/react/24/outline";
+import clsx from "clsx";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { CapabilityComposer } from "@/components/capabilities/capability-composer";
 import {
   ScratchConversation,
   type ScratchHeaderInfo,
 } from "@/components/scratch/scratch-conversation";
+import { SCRATCH_FILE_LIMITS } from "@/lib/attachments/clipboard-images";
 import {
   FlowAssistantActionResult,
   type FlowAssistantActionResultLabels,
 } from "@/components/studio/flow-assistant-action-result";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiError } from "@/lib/api-error";
+import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { buildPackageCapabilityCatalog } from "@/lib/capabilities/package-catalog";
 import { type LaunchStage, readLaunchStream } from "@/lib/runs/launch-progress";
-import { resolveUiErrorMessageKey } from "@/lib/ui-error-message";
 import { useRunStream } from "@/lib/use-run-stream";
 import { RunStreamValueProvider } from "@/components/runs/run-stream-provider";
 
@@ -95,6 +102,7 @@ export function StudioAiTab({
   const [runId, setRunId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
   const [launching, setLaunching] = useState(false);
+  const composerContainerRef = useRef<HTMLDivElement>(null);
   const [launchStage, setLaunchStage] = useState<LaunchStage | null>(null);
   const [dropping, setDropping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -231,6 +239,11 @@ export function StudioAiTab({
     if (!runId) onHeaderInfo?.(null);
   }, [runId, onHeaderInfo]);
 
+  const filePaste = useImagePaste({
+    limits: SCRATCH_FILE_LIMITS,
+    disabled: !canManage || launching,
+  });
+
   const launch = useCallback(async (): Promise<void> => {
     const trimmed = prompt.trim();
 
@@ -250,19 +263,17 @@ export function StudioAiTab({
       if (!(await ensureLockHeld())) return;
       if (onBeforeSend && !(await onBeforeSend())) return;
 
+      const payload = {
+        sessionId,
+        prompt: trimmed,
+        runnerId: selectedRunnerId,
+        intent: "auto" as const,
+        focus,
+      };
+      const init = buildMultipartOrJsonInit(payload, filePaste.files);
       const res = await fetch(
         `/api/studio/local-packages/${packageId}/assistant`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            sessionId,
-            prompt: trimmed,
-            runnerId: selectedRunnerId,
-            intent: "auto",
-            focus,
-          }),
-        },
+        init,
       );
 
       // A pre-stream gate failure short-circuits to a JSON error with its HTTP
@@ -275,33 +286,54 @@ export function StudioAiTab({
         return;
       }
 
+      // Clear optimistically once the stream is accepted, but snapshot the
+      // draft and files so any pre-session failure or truncated stream restores them.
+      const savedPrompt = trimmed;
+      const savedFiles = filePaste.clearFiles();
+      let sessionReady = false;
+      const restoreOptimistic = () => {
+        if (sessionReady) return;
+        setPrompt((current) => (current.length > 0 ? current : savedPrompt));
+        filePaste.restoreFiles(savedFiles);
+      };
+
       setPrompt("");
 
-      // `session_ready` surfaces `runId` BEFORE the first turn streams — set it
-      // immediately so the conversation view (live SSE + working badge) mounts
-      // while turn 1 is still running, instead of after the whole turn.
-      const streamed = await readLaunchStream<{ runId: string }>(
-        res,
-        (stage, event) => {
-          setLaunchStage(stage);
-          if (stage !== "session_ready" || !event.runId) return;
-          setRunId(event.runId);
-          // The first turn is already running against the working dir at
-          // session_ready; mark the editor read-only NOW so user edits cannot
-          // race turn 1, instead of waiting for the first run-SSE refresh tick.
-          onBusyChange(true);
+      try {
+        // `session_ready` surfaces `runId` BEFORE the first turn streams — set it
+        // immediately so the conversation view (live SSE + working badge) mounts
+        // while turn 1 is still running, instead of after the whole turn.
+        const streamed = await readLaunchStream<{ runId: string }>(
+          res,
+          (stage, event) => {
+            setLaunchStage(stage);
+            if (stage !== "session_ready" || !event.runId) return;
+            sessionReady = true;
+            setRunId(event.runId);
+            // The first turn is already running against the working dir at
+            // session_ready; mark the editor read-only NOW so user edits cannot
+            // race turn 1, instead of waiting for the first run-SSE refresh tick.
+            onBusyChange(true);
+            onActivity();
+          },
+        );
+
+        if (streamed.error) {
+          restoreOptimistic();
+          setError(apiErrorText(streamed.error, t));
+
+          return;
+        }
+        if (streamed.result?.runId) {
+          setRunId(streamed.result.runId);
           onActivity();
-        },
-      );
-
-      if (streamed.error) {
-        setError(t(resolveUiErrorMessageKey(streamed.error.code)));
-
-        return;
-      }
-      if (streamed.result?.runId) {
-        setRunId(streamed.result.runId);
-        onActivity();
+        } else if (!sessionReady) {
+          restoreOptimistic();
+          setError(t("requestFailed"));
+        }
+      } catch {
+        restoreOptimistic();
+        setError(t("requestFailed"));
       }
     } catch {
       setError(t("requestFailed"));
@@ -322,6 +354,7 @@ export function StudioAiTab({
     onBusyChange,
     onBeforeSend,
     ensureLockHeld,
+    filePaste,
   ]);
 
   // Drop the assistant run: terminate its (possibly idle/dead) supervisor
@@ -393,6 +426,7 @@ export function StudioAiTab({
               canAct
               compact
               attachmentsEnabled={false}
+              fileAttachmentsEnabled
               interruptEndpoint={`/api/studio/local-packages/${packageId}/assistant/${runId}/interrupt`}
               messageBodyExtras={messageBodyExtras}
               messageEndpoint={`/api/studio/local-packages/${packageId}/assistant/${runId}/messages`}
@@ -458,12 +492,32 @@ export function StudioAiTab({
           {loadingRunners ? labels.loadingRunners : labels.noRunners}
         </p>
       ) : null}
-      <div className="relative min-h-0 flex-1">
+      <PastedImageStrip
+        disabled={!canManage || launching}
+        errorReason={filePaste.errorReason}
+        files={filePaste.files}
+        limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
+        previews={filePaste.previews}
+        returnFocusContainerRef={composerContainerRef}
+        onDismissError={filePaste.clearError}
+        onRemove={filePaste.removeFile}
+      />
+      <div
+        ref={composerContainerRef}
+        className={clsx(
+          "relative flex min-h-0 flex-1 flex-col gap-2",
+          filePaste.isDragging && "rounded-lg ring-2 ring-inset ring-amber-line",
+        )}
+        onDragLeave={filePaste.handleDragLeave}
+        onDragOver={filePaste.handleDragOver}
+        onDrop={filePaste.handleDrop}
+        onPaste={filePaste.handlePaste}
+      >
         <CapabilityComposer
           agent={adapter}
           ariaLabel={labels.promptPlaceholder}
           catalog={promptCatalog}
-          className="h-full w-full overflow-y-auto rounded-lg border border-line bg-paper px-3.5 py-3 pb-14 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute disabled:opacity-50"
+          className="min-h-0 flex-1 w-full overflow-y-auto rounded-lg border border-line bg-paper px-3.5 py-3 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute disabled:opacity-50"
           disabled={!canManage || launching}
           labels={{
             placeholder: labels.promptPlaceholder,
@@ -471,25 +525,38 @@ export function StudioAiTab({
           }}
           testId="studio-ai-prompt"
           value={prompt}
-          onChange={setPrompt}
+          onChange={(nextValue) => {
+            filePaste.clearError();
+            setPrompt(nextValue);
+          }}
+          onDropFiles={(dropped) => void filePaste.addFiles(dropped, "drop")}
+          onPasteFiles={(pasted) => void filePaste.addFiles(pasted, "paste")}
           onSubmitShortcut={() => {
             if (!launchDisabled) void launch();
           }}
         />
-        <Button
-          data-testid="studio-ai-launch"
-          disabled={launchDisabled}
-          size="sm"
-          type="button"
-          variant="primary"
-          onClick={() => void launch()}
-        >
-          {launching
-            ? launchStage
-              ? tScratch(`launchStage.${launchStage}`)
-              : labels.launching
-            : labels.launch}
-        </Button>
+        <div className="flex shrink-0 items-center justify-between gap-2">
+          <ImageAttachButton
+            accept="*/*"
+            disabled={!canManage || launching}
+            variant="file"
+            onFiles={(picked) => void filePaste.addFiles(picked, "picker")}
+          />
+          <Button
+            data-testid="studio-ai-launch"
+            disabled={launchDisabled}
+            size="sm"
+            type="button"
+            variant="primary"
+            onClick={() => void launch()}
+          >
+            {launching
+              ? launchStage
+                ? tScratch(`launchStage.${launchStage}`)
+                : labels.launching
+              : labels.launch}
+          </Button>
+        </div>
       </div>
       {error ? (
         <p

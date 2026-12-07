@@ -1249,6 +1249,28 @@
       "empty": "None"
     }
   },
+  "attachments": {
+    "attachImage": "Attach image",
+    "attachImageTooltip": "Attach image (Ctrl+V / Cmd+V)",
+    "attachFile": "Attach file",
+    "attachFileTooltip": "Attach file or paste image (Ctrl+V / Cmd+V)",
+    "removeAttachment": "Remove {name}",
+    "previewAttachment": "Preview {name}",
+    "closePreview": "Close preview",
+    "downloadOriginal": "Download original",
+    "previousAttachment": "Previous image",
+    "nextAttachment": "Next image",
+    "previewLoadFailed": "Preview could not be loaded.",
+    "dismissError": "Dismiss error",
+    "unitBytes": "B",
+    "unitKilobytes": "KB",
+    "unitMegabytes": "MB",
+    "unsupportedType": "Unsupported file type. Paste or attach a PNG, JPEG, or WebP image.",
+    "fileTooLarge": "File exceeds the {maxFileMiB} MiB per-file limit.",
+    "tooManyFiles": "Too many attachments. Up to {maxFiles} files can be attached per message.",
+    "totalTooLarge": "Total attached size exceeds the {maxTotalMiB} MiB limit.",
+    "conversionFailed": "Could not process pasted image. Try PNG or JPEG."
+  },
   "auth": {
     "host": "/ instance · v0.0.1",
     "eyebrowLogin": "Welcome back",
@@ -6414,6 +6436,9 @@
     }
   },
   "apiErrors": {
+    "invalid_media": "One or more attached images are invalid or unsupported. Use PNG or JPEG images up to 8 MiB.",
+    "payload_too_large": "Attached files exceed the request size limit. Remove one or more files and try again.",
+    "workspace_protocol_unsupported": "This operation is not supported on the selected remote execution host yet (for example, initial file attachments or pinned previews). Start the session first, then attach files in a follow-up message.",
     "run_unavailable": "This run is unavailable.",
     "scratch_linked_to_task": "This conversation is linked to a task and must stay shared.",
     "scratch_visibility_author_only": "Only the author can change conversation visibility.",
@@ -7556,7 +7581,7 @@
     "sendBlocked_no_runner": "Sending is off: no ready runner is configured for the librarian.",
     "sendBlocked_resetting": "Sending is off while the context reset finishes.",
     "sendBlocked_question": "Answer the open question above or stop the response.",
-    "sendBlocked_empty": "Type a message to send.",
+    "sendBlocked_empty": "Type a message or attach an image to send.",
     "sendBlocked_sending": "Sending…",
     "stopBlocked": "No response is running.",
     "errorDisabled": "The librarian is disabled. Your draft is kept.",
@@ -7564,6 +7589,7 @@
     "errorBudget": "You reached today's librarian limit. Your draft is kept.",
     "errorResetting": "A context reset is in progress. Try again when it finishes.",
     "errorSubjectNotFound": "The attached subject is not visible to you. Clear it and send again.",
+    "errorInvalidMedia": "One or more attached images are invalid or exceed the 8 MiB / 24 MiB limit. Use valid PNG or JPEG images.",
     "errorSend": "The message was not sent. Your draft is kept.",
     "errorReset": "Could not reset the conversation context. Try again.",
     "errorClear": "Could not clear personal history. Try again.",
@@ -8816,6 +8842,7 @@
     "publicationRevisionUnknown": "The original publication revision is unknown; inspect the current record.",
     "errorBusy": "Another knowledge update is in progress. Inspect current state and retry the same request when it finishes.",
     "errorSize": "Narrow the request, source text or evidence dependencies before trying again.",
+    "errorInvalidMedia": "One or more attached images are invalid or unsupported. Use PNG or JPEG images up to 8 MiB.",
     "diagnostic": {
       "legacy_metadata_unknown": "Legacy metadata does not establish submitting identity, observation time or confirmation.",
       "legacy_writer_metadata_unknown": "Legacy writer metadata does not establish submitting identity, observation time or confirmation.",
@@ -9432,6 +9459,7 @@
       "passwordChangeRequired": "Change your password before continuing.",
       "notFound": "This space or target is unavailable.",
       "invalidInput": "Check the entered values and try again.",
+      "invalid_media": "One or more attached images are invalid or unsupported. Use PNG or JPEG images up to 8 MiB.",
       "space_retired": "This space is retired and cannot be modified.",
       "space_owner_frozen": "Owner actions are frozen pending audited owner recovery.",
       "last_owner_required": "A space must keep at least one active owner.",

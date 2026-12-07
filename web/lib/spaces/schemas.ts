@@ -173,6 +173,10 @@ export const spaceDiscussionMessageBodySchema = postgresTextSchema
   .max(SPACE_DISCUSSION_USER_BODY_MAX)
   .regex(/\S/, "Message body must not be blank");
 
+export const spaceDiscussionMessageBodyOptionalEmptySchema = postgresTextSchema.max(
+  SPACE_DISCUSSION_USER_BODY_MAX,
+);
+
 const queryBooleanSchema = z
   .union([z.boolean(), z.enum(["true", "false"])])
   .transform((value) =>
@@ -196,6 +200,20 @@ export const spaceDiscussionCreateBodySchema = z
     projectId: spaceUuidSchema.nullable().optional(),
     title: spaceDiscussionTitleSchema.optional(),
     initialMessage: spaceDiscussionMessageBodySchema.optional(),
+    selectedProjectIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_MAX_ACTIVE_PROJECTS)
+      .optional(),
+  })
+  .strict();
+
+export const spaceDiscussionCreateBodyWithAttachmentsSchema = z
+  .object({
+    scopeKind: z.enum(SPACE_DISCUSSION_SCOPE_KINDS),
+    spaceId: spaceUuidSchema.nullable().optional(),
+    projectId: spaceUuidSchema.nullable().optional(),
+    title: spaceDiscussionTitleSchema.optional(),
+    initialMessage: spaceDiscussionMessageBodyOptionalEmptySchema.optional(),
     selectedProjectIds: z
       .array(spaceUuidSchema)
       .max(SPACE_MAX_ACTIVE_PROJECTS)
@@ -254,6 +272,27 @@ export const spaceDiscussionMessageCreateBodySchema = z
   .object({
     expectedScopeGeneration: z.number().int().min(1).max(2_147_483_647),
     body: spaceDiscussionMessageBodySchema,
+    clientMessageId: postgresTextSchema.min(1).max(128).optional(),
+    selectedProjectIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_MAX_ACTIVE_PROJECTS)
+      .optional(),
+    refProjectIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_DISCUSSION_MAX_REFS)
+      .optional(),
+    refTaskIds: z
+      .array(spaceUuidSchema)
+      .max(SPACE_DISCUSSION_MAX_REFS)
+      .optional(),
+    invokeLibrarian: z.boolean().default(true),
+  })
+  .strict();
+
+export const spaceDiscussionMessageCreateBodyWithAttachmentsSchema = z
+  .object({
+    expectedScopeGeneration: z.number().int().min(1).max(2_147_483_647),
+    body: spaceDiscussionMessageBodyOptionalEmptySchema.default(""),
     clientMessageId: postgresTextSchema.min(1).max(128).optional(),
     selectedProjectIds: z
       .array(spaceUuidSchema)

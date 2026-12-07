@@ -29,11 +29,19 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   workspace_protocol_unsupported: [],
   context_exhausted: [],
   busy: [],
+  payload_too_large: [],
+  json_body_too_large: [],
   scratch_not_recoverable: ["status", "next"],
 };
 
 function httpStatusForError(err: MaisterError): number {
   if (isRunUnavailableError(err)) return 404;
+  if (
+    err.details?.reason === "payload_too_large" ||
+    err.details?.reason === "json_body_too_large"
+  ) {
+    return 413;
+  }
 
   switch (err.code) {
     case "UNAUTHENTICATED":

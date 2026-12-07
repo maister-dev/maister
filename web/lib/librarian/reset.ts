@@ -8,6 +8,7 @@ import pino from "pino";
 import { lockOwnerConversation } from "./conversation";
 import { stopLibrarianTurn } from "./turn-recovery";
 
+import { clearDialogueAttachmentBytes } from "@/lib/attachments/dialogue-attachments";
 import { getDb } from "@/lib/db/client";
 import {
   librarianCards,
@@ -42,7 +43,7 @@ export async function requestLibrarianReset(
       .update(librarianConversations)
       .set({ resetState: "resetting", updatedAt: new Date() })
       .where(eq(librarianConversations.id, conversation.id));
-    await tx
+    const withdrawnRows = await tx
       .update(librarianMessages)
       .set({ deliveryState: "withdrawn_by_reset" })
       .where(
@@ -51,7 +52,14 @@ export async function requestLibrarianReset(
           eq(librarianMessages.segmentId, conversation.currentSegmentId!),
           eq(librarianMessages.deliveryState, "queued"),
         ),
-      );
+      )
+      .returning({ id: librarianMessages.id });
+    if (withdrawnRows.length > 0) {
+      await clearDialogueAttachmentBytes(tx, {
+        ownerKind: "librarian_message",
+        librarianMessageIds: withdrawnRows.map((row) => row.id),
+      });
+    }
     await tx
       .update(librarianTurns)
       .set({ status: "withdrawn", endedAt: new Date() })

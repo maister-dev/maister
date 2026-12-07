@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host";
+import type { SpecialistIntakeAttachmentOptions } from "./intake";
 import type { SpecialistIntakeReceipt } from "./intake-types";
 import type { AssignmentOrigin } from "./types";
 
@@ -25,6 +26,7 @@ export async function reserveCompanyManualAssignment(
   userId: string,
   value: unknown,
   hosts: ExecutionHosts = createExecutionHosts({ db }),
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt> {
   const parsed = companyManualAssignmentRequestSchema.safeParse(value);
 
@@ -52,6 +54,7 @@ export async function reserveCompanyManualAssignment(
     origin,
     "manual",
     hosts,
+    attachmentOptions,
   );
 }
 
@@ -60,8 +63,15 @@ export async function submitCompanyManualAssignment(
   db: Db,
   userId: string,
   value: unknown,
+  attachmentOptions?: SpecialistIntakeAttachmentOptions,
 ): Promise<SpecialistIntakeReceipt> {
-  const receipt = await reserveCompanyManualAssignment(db, userId, value);
+  const receipt = await reserveCompanyManualAssignment(
+    db,
+    userId,
+    value,
+    undefined,
+    attachmentOptions,
+  );
 
   await wakePendingSpecialistAssignment(db, receipt);
 

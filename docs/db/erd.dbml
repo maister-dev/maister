@@ -1117,6 +1117,40 @@ table consensus_round_verdicts {
   }
 }
 
+table dialogue_attachments {
+  id text [pk, not null]
+  owner_kind text [not null]
+  librarian_message_id text
+  space_discussion_id text
+  space_message_id text
+  specialist_assignment_id text
+  specialist_input_revision integer
+  gate_chat_message_id text
+  ordinal integer [not null]
+  file_name text [not null]
+  verified_media_type text [not null]
+  byte_size integer [not null]
+  sha256 text [not null]
+  width integer [not null]
+  height integer [not null]
+  content_bytes bytea
+  created_by_user_id text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+
+
+
+
+
+    (librarian_message_id, ordinal) [name: 'dialogue_attachments_librarian_ord_uq', unique]
+    (space_discussion_id, space_message_id, ordinal) [name: 'dialogue_attachments_space_ord_uq', unique]
+    (specialist_assignment_id, specialist_input_revision, ordinal) [name: 'dialogue_attachments_specialist_ord_uq', unique]
+    (gate_chat_message_id, ordinal) [name: 'dialogue_attachments_gate_chat_ord_uq', unique]
+    created_by_user_id [name: 'dialogue_attachments_created_by_idx']
+  }
+}
+
 table domain_event_consumers {
   consumer_id text [pk, not null]
   cursor_event_id bigint [not null, default: 0]
@@ -2750,6 +2784,7 @@ table librarian_messages {
   source_project_ids text[] [not null, default: `'{}'::text[]`]
   card_id text
   update_id text
+  attachment_digest text
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
@@ -4775,6 +4810,8 @@ table space_discussion_messages {
   structured_ask_recipient_id text
   structured_ask_answer jsonb
   ask_response_to_id text
+  has_attachments boolean [not null, default: false]
+  attachment_digest text
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
@@ -7207,6 +7244,16 @@ ref consensus_round_verdicts_run_id_runs_id_fk: consensus_round_verdicts.run_id 
 ref consensus_round_verdicts_node_attempt_id_node_attempts_id_fk: consensus_round_verdicts.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
 
 ref consensus_round_verdicts_raw_output_artifact_id_artifact_instances_id_fk: consensus_round_verdicts.raw_output_artifact_id > artifact_instances.id [delete: set null, update: no action]
+
+ref dialogue_attachments_librarian_message_id_librarian_messages_id_fk: dialogue_attachments.librarian_message_id > librarian_messages.id [delete: cascade, update: no action]
+
+ref dialogue_attachments_gate_chat_message_id_gate_chat_messages_id_fk: dialogue_attachments.gate_chat_message_id > gate_chat_messages.id [delete: cascade, update: no action]
+
+ref dialogue_attachments_created_by_user_id_users_id_fk: dialogue_attachments.created_by_user_id > users.id [delete: restrict, update: no action]
+
+ref dialogue_attachments_space_message_fk: dialogue_attachments.(space_discussion_id, space_message_id) > space_discussion_messages.(discussion_id, id) [delete: cascade, update: no action]
+
+ref dialogue_attachments_specialist_input_fk: dialogue_attachments.(specialist_assignment_id, specialist_input_revision) > specialist_input_revisions.(assignment_id, revision) [delete: cascade, update: no action]
 
 ref domain_events_project_id_projects_id_fk: domain_events.project_id > projects.id [delete: cascade, update: no action]
 

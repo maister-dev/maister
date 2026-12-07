@@ -72,6 +72,10 @@ export function spaceStatusForCode(
   if (code === "PRECONDITION") {
     const reason = details?.reason;
 
+    if (reason === "invalid_media") {
+      return 422;
+    }
+
     if (typeof reason === "string" && REFUSAL_REASON_SET.has(reason)) {
       return 409;
     }
@@ -83,6 +87,12 @@ export function spaceStatusForCode(
     case "CONFLICT":
       return 409;
     case "CONFIG":
+      if (
+        details?.reason === "json_body_too_large" ||
+        details?.reason === "payload_too_large"
+      ) {
+        return 413;
+      }
       return 422;
     case "BUDGET_EXCEEDED":
       return 429;

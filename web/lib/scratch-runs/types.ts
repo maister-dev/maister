@@ -74,7 +74,7 @@ export const scratchLaunchInputSchema = z
 
 export const scratchMessageInputSchema = z
   .object({
-    content: z.string().min(1).max(60_000),
+    content: z.string().max(60_000),
     attachments: z.array(scratchAttachmentInputSchema).max(20).default([]),
   })
   .strict();

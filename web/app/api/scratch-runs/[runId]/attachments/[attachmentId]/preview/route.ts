@@ -1,0 +1,250 @@
+import { and, eq } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import { objectDigest } from "../../../../../../../../runtime/object-integrity";
+import { safeDownloadHeaders } from "@/lib/http/safe-download";
+
+import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
+import { sniffRasterMediaType } from "@/lib/attachments/dialogue-attachments";
+import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { getDb } from "@/lib/db/client";
+import { runs, scratchAttachments } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
+import {
+  mediaPreviewResponse,
+  validatePassiveMediaQueued,
+} from "@/lib/execution-host/media-representation";
+import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+
+const log = pino({
+  name: "scratch.attachment-preview",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+type Context = { params: Promise<{ runId: string; attachmentId: string }> };
+
+const unavailable = () =>
+  privateJson({ message: "Attachment unavailable" }, 404);
+
+export async function GET(request: Request, { params }: Context) {
+  let runId = "";
+  let attachmentId = "";
+
+  try {
+    const [resolvedParams, user] = await Promise.all([
+      params,
+      requireActiveSession(),
+    ]);
+
+    runId = resolvedParams.runId;
+    attachmentId = resolvedParams.attachmentId;
+    if (
+      !z.guid().safeParse(runId).success ||
+      !z.guid().safeParse(attachmentId).success
+    ) {
+      return unavailable();
+    }
+
+    const view =
+      new URL(request.url).searchParams.get("view") === "original"
+        ? "original"
+        : "preview";
+
+    log.debug({ runId, attachmentId, view }, "scratch attachment preview entry");
+
+    const db = getDb();
+    const authorizeForRun = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+      const [run] = await tx
+        .select({
+          id: runs.id,
+          runKind: runs.runKind,
+          projectId: runs.projectId,
+          localPackageId: runs.localPackageId,
+          createdByUserId: runs.createdByUserId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId));
+
+      if (!run || run.runKind !== "scratch") return null;
+
+      if (run.projectId) {
+        await authorizeProjectScratchRun(tx, runId, user.id, "readScratchRun", {
+          authMode: "session",
+        });
+        await authorizeRunMediaReader(runId, user.id)(tx);
+        await assertRunKnowledgeDisclosure(
+          tx,
+          { kind: "user", userId: user.id },
+          runId,
+        );
+      } else if (run.localPackageId) {
+        if (!hasActiveGlobalRole(user, "member")) return null;
+        await assertLocalPackageAssistantActor(
+          run,
+          user.id,
+          { requireLock: false },
+          tx,
+        );
+      } else {
+        return null;
+      }
+
+      return run;
+    };
+
+    const attachment = await db.transaction(async (tx) => {
+      const run = await authorizeForRun(tx);
+
+      if (!run) return null;
+      const [row] = await tx
+        .select()
+        .from(scratchAttachments)
+        .where(
+          and(
+            eq(scratchAttachments.id, attachmentId),
+            eq(scratchAttachments.runId, runId),
+          ),
+        );
+
+      return row ?? null;
+    });
+
+    if (!attachment || attachment.kind !== "uploaded_file") {
+      log.warn(
+        { runId, attachmentId, reason: "attachment_not_found" },
+        "scratch attachment preview refused",
+      );
+
+      return unavailable();
+    }
+
+    const { object, content } = await readRuntimeObjectContent({
+      db,
+      runId,
+      objectId: attachment.value,
+      signal: request.signal,
+    });
+
+    if (
+      (attachment.sha256 && object.sha256 !== attachment.sha256) ||
+      (attachment.byteSize !== null &&
+        content.bytes.byteLength !== attachment.byteSize)
+    ) {
+      log.warn(
+        { runId, attachmentId, reason: "integrity_mismatch" },
+        "scratch attachment integrity mismatch",
+      );
+
+      return unavailable();
+    }
+
+    if (view === "original") {
+      // Re-check current authorization immediately before emitting original bytes.
+      const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
+
+      if (!stillAuthorized) return unavailable();
+      const headers = new Headers(
+        safeDownloadHeaders({
+          fileName: attachment.fileName ?? "attachment",
+          mediaClass: "opaque",
+        }),
+      );
+
+      if (attachment.sha256) {
+        headers.set("Repr-Digest", objectDigest(attachment.sha256));
+      }
+      headers.set("Content-Length", String(content.bytes.byteLength));
+      headers.set("Vary", "Cookie, Authorization");
+      headers.set("Referrer-Policy", "no-referrer");
+      log.info(
+        {
+          runId,
+          attachmentId,
+          view,
+          byteSize: content.bytes.byteLength,
+        },
+        "served scratch attachment download",
+      );
+
+      return new Response(new Uint8Array(content.bytes), { headers });
+    }
+
+    const rawBytes = Buffer.from(content.bytes);
+    const rasterMediaType = sniffRasterMediaType(rawBytes);
+
+    if (!rasterMediaType) {
+      log.warn(
+        { runId, attachmentId, reason: "unsupported_preview_type" },
+        "scratch attachment is not a previewable passive image",
+      );
+
+      return privateJson(
+        {
+          code: "PRECONDITION",
+          message: "Attachment cannot be previewed inline; use view=original",
+        },
+        415,
+      );
+    }
+
+    const representation = await validatePassiveMediaQueued(
+      rawBytes,
+      rasterMediaType,
+      request.signal,
+    );
+
+    // Re-check current authorization after any decode-queue wait before emitting bytes.
+    const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
+
+    if (!stillAuthorized) return unavailable();
+
+    log.info(
+      {
+        runId,
+        attachmentId,
+        view,
+        verifiedMediaType: representation.mediaType,
+        byteSize: representation.bytes.byteLength,
+      },
+      "served scratch attachment preview",
+    );
+
+    return mediaPreviewResponse(representation);
+  } catch (error) {
+    const reason = isMaisterError(error) ? error.details?.reason : undefined;
+    if (
+      isRunUnavailableError(error) ||
+      (isMaisterError(error) &&
+        (error.code === "UNAUTHORIZED" ||
+          reason === "resource_unavailable" ||
+          reason === "knowledge_reference_unavailable" ||
+          reason === "runtime_object_missing" ||
+          reason === "runtime_object_deleted"))
+    ) {
+      log.warn(
+        { runId, attachmentId, reason: reason ?? (isMaisterError(error) ? error.code : "unavailable") },
+        "scratch attachment preview unavailable",
+      );
+
+      return unavailable();
+    }
+    log.error(
+      {
+        runId,
+        attachmentId,
+        errorCode: isMaisterError(error) ? error.code : "UNKNOWN",
+      },
+      "scratch attachment preview failed",
+    );
+
+    return privateErrorResponse(error, "Read Scratch attachment preview");
+  }
+}

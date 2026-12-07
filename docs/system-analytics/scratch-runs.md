@@ -905,11 +905,11 @@ Point checks gate the initial read. Scratch detail checks again after assembling
 | --- | --- |
 | Invisible project or project without membership | `409 PRECONDITION`; no filesystem or supervisor side effects. |
 | Missing/unready runner override or unsupported runner profile | `409 PRECONDITION` or `503 EXECUTOR_UNAVAILABLE` depending on validation vs runtime availability. |
-| Empty prompt or malformed JSON/multipart payload | `400 CONFIG`; no launch/message side effects. |
+| Empty prompt (or empty `application/json` message without uploaded files) or malformed JSON/multipart payload | `400 CONFIG`; no launch/message side effects. Image-only follow-up messages are accepted over `multipart/form-data` with at least one `files` part ([`clipboard-image-paste.md`](clipboard-image-paste.md)). |
 | Invalid base branch or branch name | `409 PRECONDITION`; no worktree is created. |
 | Scratch branch already exists or worktree path is occupied | `409 PRECONDITION` or `409 CONFLICT`; no supervisor session is started. |
 | Shared live-session capacity is full | `409 CONFLICT` or `409 PRECONDITION`; launch capacity is not queued (the message queue is per dialog and server-side — ADR-182). |
-| Too many files, oversized file, or oversized multipart payload | `409 PRECONDITION`; no DB attachment row is committed. |
+| Too many files or oversized file/multipart payload | `413 CONFIG` (`reason: "payload_too_large"` or `"json_body_too_large"`) for streaming/payload byte caps, or `409 PRECONDITION` for per-file/count limits; no DB attachment row is committed. |
 | Unsafe upload filename/path after sanitization | `409 PRECONDITION`; no file is written outside the run artifact tree. |
 | File write failure | `503 EXECUTOR_UNAVAILABLE`; launch cleanup is best effort and message rows remain invisible. |
 | Second message while `Running` | `202` with `delivery: "steered"` or `"queued"`; the running prompt is untouched and the row is appended at once (Implemented — ADR-182). A message while `Starting` (no session yet), `NeedsInput` or a terminal state stays `409 CONFLICT`. |
@@ -1013,6 +1013,7 @@ localized feedback, not browser console diagnostics or raw server messages.
 
 - Execution-host contract (ADR-166, Implemented): [`execution-hosts.md`](execution-hosts.md) — scratch launch mints the `launch` assignment and adopts the worktree, the recover route mints `scratch_recover`, interrupt is a `session.cancel` command, and `scratch_runs.supervisor_session_id` is mirrored into `run_sessions.host_session_id` until Stage B.
 - Visibility decision (Implemented): [ADR-233](../decisions/adr-233.md).
+- Clipboard image paste & inline attachment previews (Implemented): [`clipboard-image-paste.md`](clipboard-image-paste.md) (`GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview`, same-origin multipart CSRF guard, launch empty-prompt-with-files `400 CONFIG`, and addressed-supervisor `409 PRECONDITION workspace_protocol_unsupported`).
 - Product model: [`../PRODUCT_VIEW.md`](../PRODUCT_VIEW.md).
 - Run lifecycle: [`runs.md`](runs.md).
 - Workspace lifecycle: [`workspaces.md`](workspaces.md).

@@ -1694,6 +1694,60 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
       }));
     }
   }, 90_000);
+
+  it("compensates published host runtime objects via deleteRuntimeObject when a subsequent upload fails in sendScratchUserMessage", async () => {
+    const gen = launchScratchRunStaged(
+      { body: launchBody(), userId: USER_ID },
+      { executionHosts: hosts },
+    );
+    let step = await gen.next();
+    while (!step.done) {
+      step = await gen.next();
+    }
+    const runId = step.value.runId;
+
+    const origPut = fake.transport.uploadRuntimeObject;
+    let putCalls = 0;
+    const putSpy = vi
+      .spyOn(fake.transport, "uploadRuntimeObject")
+      .mockImplementation(async (...args) => {
+        putCalls += 1;
+        if (putCalls === 2) {
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "simulated upload failure");
+        }
+        return origPut.apply(fake.transport, args);
+      });
+
+    const deleteCallsBefore = fake.callsOf("deleteRuntimeObject").length;
+    try {
+      await expect(
+        sendScratchUserMessage({
+          runId,
+          body: { content: "two files", attachments: [] },
+          uploadedFiles: [
+            {
+              fileName: "first.png",
+              mimeType: "image/png",
+              byteSize: 8,
+              bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+            },
+            {
+              fileName: "second.png",
+              mimeType: "image/png",
+              byteSize: 8,
+              bytes: new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]),
+            },
+          ],
+          executionHosts: hosts,
+        }),
+      ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+
+      const deleteCallsAfter = fake.callsOf("deleteRuntimeObject").length;
+      expect(deleteCallsAfter).toBe(deleteCallsBefore + 1);
+    } finally {
+      putSpy.mockRestore();
+    }
+  });
 });
 
 describe("Addressed Scratch preparation", () => {
@@ -1795,6 +1849,67 @@ describe("Addressed Scratch preparation", () => {
         expect.objectContaining({ kind: "workspace.prepare", state: "queued" }),
       ]);
       expect(fake.callsOf("createSession").filter((call) => call.envelope?.fence.runId === id)).toEqual([]);
+    } finally {
+      discovery.mockRestore();
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+    }
+  });
+
+  it("EDGE-CLIP-01 refuses empty prompt with uploadedFiles (CONFIG) and addressed-supervisor uploadedFiles (409 PRECONDITION workspace_protocol_unsupported) BEFORE first SSE yield", async () => {
+    const sampleUpload = {
+      fileName: "pasted-image-1.png",
+      mimeType: "image/png",
+      byteSize: 8,
+      bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    };
+
+    // 1. Empty prompt with uploadedFiles rejects before yielding launchProgress("precondition")
+    const emptyPromptGen = launchScratchRunStaged(
+      {
+        body: { ...launchBody(), prompt: "   " },
+        uploadedFiles: [sampleUpload],
+        userId: USER_ID,
+      },
+      { executionHosts: hosts },
+    );
+    await expect(emptyPromptGen.next()).rejects.toMatchObject({
+      code: "CONFIG",
+    });
+
+    // 2. Addressed remote supervisor (hostPreparesWorkspace = true) with uploadedFiles
+    // rejects BEFORE yielding launchProgress("precondition") so POST /api/scratch-runs returns 409 JSON (never 200 SSE)
+    const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
+      ...readyExecutionHostCapabilities(),
+      workspaceProtocol: [1],
+    });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    resetResolverForTests();
+
+    try {
+      const selectedHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            expect(repositoryId).toBe(projectId);
+            return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
+          },
+        },
+      });
+      const addressedGen = launchScratchRunStaged(
+        {
+          body: launchBody(),
+          uploadedFiles: [sampleUpload],
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+      await expect(addressedGen.next()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "workspace_protocol_unsupported" },
+      });
     } finally {
       discovery.mockRestore();
       vi.unstubAllEnvs();

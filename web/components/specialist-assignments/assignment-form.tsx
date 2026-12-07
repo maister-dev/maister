@@ -3,10 +3,16 @@
 import type { FormEvent, ReactElement } from "react";
 import type { SpecialistChoice } from "@/lib/specialist-assignments/workspace-view";
 
+import clsx from "clsx";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import {
+  ImageAttachButton,
+  PastedImageStrip,
+} from "@/components/attachments/pasted-image-strip";
+import { useImagePaste } from "@/components/attachments/use-image-paste";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField, TextareaField } from "@/components/ui/text-field";
@@ -33,6 +39,7 @@ export function SpecialistAssignmentForm({
   const [sending, setSending] = useState(false);
   const [selection, setSelection] = useState("");
   const selectedSpecialist = choices.find(({ id }) => id === selection);
+  const imagePaste = useImagePaste({ disabled: sending });
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -76,16 +83,26 @@ export function SpecialistAssignmentForm({
 
     setSending(true);
     setError(null);
+    const stagedFiles = imagePaste.files;
+    const deliveryPayload =
+      stagedFiles.length > 0
+        ? { ...request, filesFingerprint: imagePaste.fingerprint }
+        : request;
+    const idempotencyKey = knowledgeDeliveryKey(delivery, deliveryPayload);
     try {
       const assignment = await sendKnowledgeRequest(
         "/api/specialist-assignments",
         "POST",
         {
           ...request,
-          idempotencyKey: knowledgeDeliveryKey(delivery, request),
+          idempotencyKey,
         },
         specialistAssignmentSchema,
+        stagedFiles,
       );
+      if (stagedFiles.length > 0) {
+        imagePaste.clearFiles();
+      }
 
       router.push(
         `/specialist-assignments/${encodeURIComponent(assignment.id)}`,
@@ -98,7 +115,18 @@ export function SpecialistAssignmentForm({
 
   return (
     <form
-      className="grid gap-4 rounded-xl border border-line bg-paper p-5 sm:grid-cols-2"
+      className={clsx(
+        "grid gap-4 rounded-xl border border-line bg-paper p-5 sm:grid-cols-2",
+        imagePaste.isDragging && "ring-2 ring-inset ring-amber-line",
+      )}
+      onDragLeave={imagePaste.handleDragLeave}
+      onDragOver={imagePaste.handleDragOver}
+      onDrop={imagePaste.handleDrop}
+      onInput={() => {
+        imagePaste.clearError();
+        setError(null);
+      }}
+      onPaste={imagePaste.handlePaste}
       onSubmit={submit}
     >
       <SelectField
@@ -154,19 +182,35 @@ export function SpecialistAssignmentForm({
         rows={3}
         size="sm"
       />
+      <div className="flex flex-col gap-2 sm:col-span-2">
+        <PastedImageStrip
+          disabled={sending}
+          errorReason={imagePaste.errorReason}
+          files={imagePaste.files}
+          previews={imagePaste.previews}
+          onDismissError={imagePaste.clearError}
+          onRemove={imagePaste.removeFile}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <ImageAttachButton
+            disabled={sending}
+            onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+          />
+          <Button
+            className="w-fit"
+            isPending={sending}
+            type="submit"
+            variant="primary"
+          >
+            {t("submit")}
+          </Button>
+        </div>
+      </div>
       {error ? (
         <p className="text-sm text-danger sm:col-span-2" role="alert">
           {error}
         </p>
       ) : null}
-      <Button
-        className="w-fit"
-        isPending={sending}
-        type="submit"
-        variant="primary"
-      >
-        {t("submit")}
-      </Button>
     </form>
   );
 }

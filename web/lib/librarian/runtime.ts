@@ -38,6 +38,8 @@ import {
 } from "./instructions";
 import { applyLibrarianPark } from "./park";
 import { privateAnswerContext, privateQuestionFilesForTurn } from "./questions";
+import { materializeDialogueAttachmentsToHost } from "@/lib/attachments/dialogue-attachments";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { assertConversationQuestionMedia, prepareConversationQuestionMedia } from "@/lib/services/conversation-question-media";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { admitLibrarianPrompt, librarianPromptOwners } from "./prompt-owner";
@@ -113,6 +115,7 @@ export type LibrarianRuntimeDeps = {
 
 type PreparedStart = {
   turnId: string;
+  messageId: string | null;
   runId: string;
   assignmentId: string;
   conversationId: string;
@@ -628,6 +631,7 @@ async function prepareStart(
 
     return {
       turnId,
+      messageId: turn.messageId ?? null,
       runId,
       assignmentId: run.assignmentId,
       conversationId: locked.conversation.id,
@@ -798,7 +802,7 @@ export async function startLibrarianTurn(
   }, 15_000);
 
   lease.unref?.();
-  let promptIssued: { sessionId: string } | null = null;
+  const promptIssuedState: { sessionId: string | null } = { sessionId: null };
   let client: Awaited<ReturnType<ExecutionHosts["forAssignment"]>> | null =
     null;
   const deadline = setTimeout(
@@ -810,8 +814,8 @@ export async function startLibrarianTurn(
           prepared.startAttempt,
           prepared.assignmentId,
         );
-        if (promptIssued && client)
-          await client.cancelPrompt(promptIssued.sessionId).catch(() => {});
+        if (promptIssuedState.sessionId && client)
+          await client.cancelPrompt(promptIssuedState.sessionId).catch(() => {});
         await endLibrarianTurn(
           db,
           turnId,
@@ -940,9 +944,6 @@ export async function startLibrarianTurn(
       prepared.assignmentId,
     );
 
-    // Set BEFORE the call: a prompt call that fails may still have reached
-    // the host, and cancelling an idle session is harmless.
-    promptIssued = { sessionId: hostSessionId };
     const mediaRecipient = {
       client: bound, turnId,
       authorize: (tx: Db) => privateQuestionFilesForTurn(
@@ -950,20 +951,52 @@ export async function startLibrarianTurn(
       ),
     };
     const resources = await prepareConversationQuestionMedia(db, mediaRecipient);
+    const messageMedia =
+      prepared.variant !== "summary" && prepared.messageId
+        ? await materializeDialogueAttachmentsToHost(db, {
+            client: bound,
+            owner: {
+              ownerKind: "librarian_message",
+              librarianMessageId: prepared.messageId,
+            },
+            scopeKey: `librarian:${turnId}:${prepared.assignmentId}`,
+            existingBlockCount: 1 + resources.length,
+          })
+        : { contentBlocks: [], objectIds: [] };
+    if (messageMedia.contentBlocks.length > 0) {
+      log.info(
+        {
+          turnId,
+          runId: prepared.runId,
+          assignmentId: prepared.assignmentId,
+          messageAttachmentCount: messageMedia.contentBlocks.length,
+          questionAttachmentCount: resources.length,
+        },
+        "librarian turn message attachments materialized",
+      );
+    }
+    const allMediaBlocks = [...resources, ...messageMedia.contentBlocks];
     const handle = await bound.prompt(
       hostSessionId,
       {
         stepId: LIBRARIAN_STEP_ID, prompt,
-        ...(resources.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...resources] }),
+        ...(allMediaBlocks.length && { contentBlocks: [{ type: "text" as const, text: prompt }, ...allMediaBlocks] }),
       },
       {
         admitOwner: async (tx) => {
           if (prepared.mediaCardIds.length) await assertConversationQuestionMedia(tx, mediaRecipient, resources);
-          return admitLibrarianPrompt(tx, bound, hostSessionId, {
+          if (messageMedia.objectIds.length > 0) {
+            await assertRuntimeObjectsReferenceable(tx, messageMedia.objectIds);
+          }
+          const admitted = await admitLibrarianPrompt(tx, bound, hostSessionId, {
             turnId,
             variant: prepared.variant,
             startAttempt: prepared.startAttempt,
           });
+          // Mark issued only after pre-dispatch DB admission succeeds so
+          // admission failures do not trigger host_lost / cancelPrompt paths.
+          promptIssuedState.sessionId = hostSessionId;
+          return admitted;
         },
       },
     );
@@ -996,7 +1029,7 @@ export async function startLibrarianTurn(
       throw cause;
     }
     if (
-      !promptIssued &&
+      !promptIssuedState.sessionId &&
       prepared.hasUndeliveredAnswer &&
       prepared.startAttempt < LIBRARIAN_MAX_START_ATTEMPTS &&
       isMaisterError(err) &&
@@ -1025,15 +1058,15 @@ export async function startLibrarianTurn(
         runId: prepared.runId,
         code: isMaisterError(err) ? err.code : "UNKNOWN",
         err: err instanceof Error ? err.message : String(err),
-        promptIssued: promptIssued !== null,
+        promptIssued: promptIssuedState.sessionId !== null,
       },
       "librarian turn failed",
     );
     // Deferred release: a prompt already on the host is cancelled BEFORE the
     // turn is given up, and the token dies whatever else fails below.
-    if (promptIssued && client)
+    if (promptIssuedState.sessionId && client)
       await client
-        .cancelPrompt(promptIssued.sessionId)
+        .cancelPrompt(promptIssuedState.sessionId)
         .catch((cause: unknown) =>
           log.warn(
             {
@@ -1048,7 +1081,7 @@ export async function startLibrarianTurn(
       turnId,
       {
         status: "failed",
-        reason: promptIssued ? "host_lost" : "start_failed",
+        reason: promptIssuedState.sessionId ? "host_lost" : "start_failed",
       },
       ["running"],
       prepared.assignmentId,

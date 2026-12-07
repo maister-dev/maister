@@ -130,7 +130,7 @@ Regions, top to bottom:
    conversation. Errors use localized instructions.
 4. **Queued messages** — chips for messages waiting behind the running turn,
    each with **Withdraw** while still queued.
-5. **Composer** — text area, **Send**, and **Stop response** (stops the
+5. **Composer** — text area, clipboard image paste (`Ctrl+V` / `Cmd+V`), drag-and-drop, and **Attach image** picker (up to 6 PNG/JPEG images, 8 MiB each, 24 MiB combined; image-only messages allowed; staged thumbnails rendered in `PastedImageStrip` and message thumbnails opened in a `z-[200]` lightbox that closes on `Escape` without closing the Librarian drawer), **Send**, and **Stop response** (stops the
    librarian's turn only). Stopping a launched run is a separate, named
    **Stop run** action on that run's chip. Every disabled control states its
    reason. The draft is kept per user in browser storage and survives collapse,
@@ -189,7 +189,8 @@ analytics documents linked below; this list names the feeds.
   on first call).
 - `GET /api/librarian/messages?beforeSeq&limit` — transcript pages, masked for
   lost visibility.
-- `POST /api/librarian/messages` (`clientMessageId`, `body`, `subject?`) ·
+- `POST /api/librarian/messages` (`application/json` or `multipart/form-data` with `payload` `{ clientMessageId, body?, subject? }` and up to 6 PNG/JPEG `files`) ·
+  `GET /api/librarian/attachments/{attachmentId}` (owner-only preview or `?view=original` download) ·
   `DELETE /api/librarian/messages/{id}` (withdraw a queued message) ·
   `POST /api/librarian/turns/current/stop` · `POST /api/librarian/read-cursor`.
 - `POST /api/librarian/cards/{id}/decide` (`accept | reject`,
@@ -252,7 +253,8 @@ In a Space discussion the Librarian responds using the selected repositories and
   [`../../system-analytics/librarian-authority.md`](../../system-analytics/librarian-authority.md),
   [`../../system-analytics/librarian-operations.md`](../../system-analytics/librarian-operations.md),
   [`../../system-analytics/librarian-memory.md`](../../system-analytics/librarian-memory.md),
-  [`../../system-analytics/task-clarifications.md`](../../system-analytics/task-clarifications.md).
+  [`../../system-analytics/task-clarifications.md`](../../system-analytics/task-clarifications.md),
+  [`../../system-analytics/clipboard-image-paste.md`](../../system-analytics/clipboard-image-paste.md).
 - Neighbouring chrome: [`top-nav.md`](top-nav.md),
   [`launch-dialog.md`](launch-dialog.md).
 - Source (planned): `web/components/librarian/`, `web/app/(app)/layout.tsx`,

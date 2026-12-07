@@ -14,6 +14,7 @@ export const CLIENT_NAMESPACES = [
   "agents",
   "agentsAttach",
   "apiErrors",
+  "attachments",
   "auth",
   "autoPromotion",
   "board",
