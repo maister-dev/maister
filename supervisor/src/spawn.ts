@@ -165,6 +165,7 @@ export async function spawnSession(
     const workspace = opts.workspace;
     const request = effectiveStartSessionRequest(opts.request, {
       readOnlyCheckout: workspace.readOnlyCheckout,
+      hasContextMounts: Boolean(workspace.contextMounts?.length),
     });
     const adapterRuntime = getAdapterRuntime(request.executor.agent);
     const binaryResolution = resolveAdapterBinary({

@@ -232,9 +232,9 @@ Space -> Discussion / Initiative -> Project -> Flow package -> Incoming / Task /
   a separate turn pool, delegated per-turn authority with live project RBAC,
   task and statement operations, addressed clarification, follow-up updates,
   memory controls, and reset and clear-history barriers.
-- ACP supervisor process with code-owned Claude, Codex, Gemini CLI, and
-  OpenCode/MiMo adapter families; Gemini/OpenCode/MiMo stay gated by diagnostics and
-  smoke-proven readiness before production launch.
+- ACP supervisor process with code-owned Claude, Codex, Gemini CLI, OpenCode,
+  MiMo, and Antigravity (`agy`) adapter families; Gemini/OpenCode/MiMo/Antigravity
+  stay gated by diagnostics and smoke-proven readiness before production launch.
 - Durable run SSE from manager-owned canonical Postgres events, ingested from
   the execution host's private replayable outbox.
 - HITL response route with row-level claim, atomic artifacts, permission
@@ -414,8 +414,8 @@ parked for now.
      ADR-220/221/222/223)*.
    - Writable competing-code consensus drafts only after the implemented
      read-only M41 consensus proves demand in qualified core processes.
-   - Deeper Gemini/OpenCode/MiMo ACP proof for permissions, MCP, model switching,
-     and resume semantics beyond the first adapter-family support.
+   - Deeper Gemini/OpenCode/MiMo/Antigravity (`agy`) ACP proof for permissions,
+     MCP, model switching, and resume semantics beyond the first adapter-family support.
    - CI/log intake and external board sync only after draft/publish, dedup,
      severity, cooldown, and human-feedback controls exist. (The background
      project-agent substrate itself shipped — M34: catalog, five triggers,

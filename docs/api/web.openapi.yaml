@@ -2483,6 +2483,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Invalid runner patch body, raw secret, or unsupported provider/permissionPolicy for the runner's adapter.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     delete:
       tags: [admin]
       summary: Delete a platform ACP runner

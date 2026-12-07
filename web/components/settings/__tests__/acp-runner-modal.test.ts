@@ -209,9 +209,79 @@ describe("AcpRunnerModal", () => {
     );
 
     expect(markup).toContain("agy-native");
+    expect(markup).toContain("Antigravity (agy)");
     expect(markup).toContain("agent_native");
     expect(markup).toContain('value="v:dangerously_skip_permissions"');
     expect(markup).toContain("setupHint.agy");
+  });
+
+  it("resets selected preset, provider fields, and permission policy when switching adapters", async () => {
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+
+    try {
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "create",
+            presets: [
+              {
+                id: "claude-router",
+                adapter: "claude",
+                model: "claude-sonnet-4-6",
+                provider: {
+                  kind: "anthropic_compatible",
+                  baseUrl: "https://router.example/anthropic",
+                  authToken: "env:ROUTER_TOKEN",
+                },
+                permissionPolicy: "dangerously_skip_permissions",
+              },
+            ],
+            initialPresetId: "claude-router",
+            onClose() {},
+            onSaved() {},
+          }),
+        ),
+      );
+
+      const selects = Array.from(document.querySelectorAll("select"));
+      const presetSelect = selects.find((el) =>
+        Array.from(el.options).some((opt) => opt.value === "v:claude-router"),
+      )!;
+      const adapterSelect = selects.find((el) =>
+        Array.from(el.options).some((opt) => opt.value === "v:agy"),
+      )!;
+
+      expect(presetSelect.value).toBe("v:claude-router");
+      expect(document.body.innerHTML).toContain("fieldBaseUrl");
+
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )?.set;
+
+      await act(async () => {
+        valueSetter?.call(adapterSelect, "v:agy");
+        adapterSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+
+      expect(presetSelect.value).not.toBe("v:claude-router");
+      expect(document.body.innerHTML).not.toContain("fieldBaseUrl");
+      expect(document.body.innerHTML).toContain('value="v:agent_native"');
+      const policySelect = Array.from(document.querySelectorAll("select")).find(
+        (el) =>
+          Array.from(el.options).some(
+            (opt) => opt.value === "v:dangerously_skip_permissions",
+          ),
+      )!;
+
+      expect(policySelect.value).toBe("v:default");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 });
 

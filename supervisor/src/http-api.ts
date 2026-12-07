@@ -612,12 +612,15 @@ async function probeAdapterVersion(
 
   return new Promise((resolveP) => {
     let settled = false;
+    let timedOut = false;
     let stdout = "";
     let stderr = "";
     let timer: ReturnType<typeof setTimeout>;
+    let killWaitTimer: ReturnType<typeof setTimeout> | undefined;
     const child = spawn(binary, [...args], {
       env: sanitizedProbeEnv(),
       stdio: ["ignore", "pipe", "pipe"],
+      ...(process.platform !== "win32" ? { detached: true } : {}),
     });
     const settle = (result: {
       version: string | null;
@@ -626,18 +629,43 @@ async function probeAdapterVersion(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killWaitTimer) clearTimeout(killWaitTimer);
       resolveP(result);
     };
 
     timer = setTimeout(() => {
+      timedOut = true;
       try {
-        child.kill("SIGKILL");
+        if (child.pid !== undefined && process.platform !== "win32") {
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
       } catch {
-        /* already exited */
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already exited */
+        }
       }
       child.stdout?.destroy();
       child.stderr?.destroy();
-      settle({ version: null, error: "version probe timed out" });
+      if (
+        child.pid === undefined ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      ) {
+        settle({ version: null, error: "version probe timed out" });
+
+        return;
+      }
+      child.once("exit", () => {
+        settle({ version: null, error: "version probe timed out" });
+      });
+      killWaitTimer = setTimeout(() => {
+        settle({ version: null, error: "version probe timed out" });
+      }, 500);
+      killWaitTimer.unref();
     }, 1_000);
     timer.unref();
 
@@ -651,6 +679,11 @@ async function probeAdapterVersion(
       settle({ version: null, error: redactEvidenceText(err.message).text });
     });
     child.once("close", (code, signal) => {
+      if (timedOut) {
+        settle({ version: null, error: "version probe timed out" });
+
+        return;
+      }
       if (code !== 0) {
         const safeStderr = redactEvidenceText(stderr.trim()).text.slice(0, 512);
         const exitDesc = signal
@@ -690,16 +723,29 @@ async function diagnoseAdapterBinary(
     const resolvedOverride = await findExecutablePath(resolution.binary);
 
     if (!resolvedOverride) {
-      return {
+      const diagnostic = {
         id: runtime.id,
         binary: resolution.binary,
-        source: "override",
+        source: "override" as const,
         path: resolution.binary,
         available: false,
         version: null,
         error: `adapter override is not executable: ${resolution.binary}`,
         smoke,
       };
+
+      logger.debug(
+        {
+          adapter: runtime.id,
+          source: "override",
+          available: false,
+          smokeStatus: smoke.status,
+          staleReason: smoke.readOnlySession.staleReason,
+        },
+        "adapter diagnostics computed",
+      );
+
+      return diagnostic;
     }
 
     const versionProbe = await probeAdapterVersion(runtime, resolvedOverride);

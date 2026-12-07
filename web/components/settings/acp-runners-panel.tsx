@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl";
 import { claudeContextWindow } from "../../../runtime/acp-context";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 import { apiErrorText, readApiError, readApiErrorBody } from "@/lib/api-error";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
@@ -283,7 +284,7 @@ export function AcpRunnersPanel({
           />
         </div>
         {error ? (
-          <p className="m-0 text-[12px] leading-[1.45] text-red-700">{error}</p>
+          <p className="m-0 text-[12px] leading-[1.45] text-danger">{error}</p>
         ) : null}
       </div>
 
@@ -310,7 +311,9 @@ export function AcpRunnersPanel({
                 <td className="px-4 py-3 font-mono font-semibold text-ink">
                   {runner.id}
                 </td>
-                <td className="px-4 py-3 text-ink-2">{runner.adapter}</td>
+                <td className="px-4 py-3 text-ink-2">
+                  {ADAPTER_UI[runner.adapter]?.label ?? runner.adapter}
+                </td>
                 <td className="px-4 py-3 font-mono text-ink-2">
                   {runner.model}
                 </td>

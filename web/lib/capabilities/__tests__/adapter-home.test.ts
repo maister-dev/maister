@@ -461,6 +461,12 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
         "utf8",
       ),
     ).toContain("flow-authoring");
+    // Studio local packages rely on `.git/info/exclude`; never mutate `.gitignore`.
+    await expect(
+      lstat(path.join(studioWork, ".gitignore")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     await releaseAgentMaterialization(studioWork, "r-agy-studio");
     await expect(
       lstat(path.join(studioWork, ".agents", "skills", "flow-authoring")),

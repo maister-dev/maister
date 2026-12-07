@@ -1358,6 +1358,88 @@ describe("supervisor lifecycle integration", () => {
         },
       });
 
+      // Adopted workspace with read-only contextMounts must also refuse agy dangerously_skip_permissions.
+      const mountWorkDir = join(booted.runtimeRoot, "workspaces", "run-agy-mount");
+      const mountSiblingDir = join(booted.runtimeRoot, "workspaces", "sibling-repo");
+
+      await mkdir(mountWorkDir, { recursive: true });
+      await mkdir(join(mountSiblingDir, ".git"), { recursive: true });
+      const adoptMountRes = await postJson(
+        `${booted.url}/workspaces/adopt`,
+        envelope(
+          "workspace.adopt",
+          fenceFor(booted, "run-agy-mount"),
+          {
+            runId: "run-agy-mount",
+            projectSlug: "demo",
+            kind: "directory",
+            path: mountWorkDir,
+            contextMounts: [
+              {
+                slug: "sibling",
+                path: mountSiblingDir,
+                ref: "main",
+                commit: "1234567",
+              },
+            ],
+          },
+        ),
+      );
+
+      expect(adoptMountRes.status).toBe(200);
+      const mountWorkspaceId = (
+        adoptMountRes.body as { executionWorkspaceId: string }
+      ).executionWorkspaceId;
+      const refusedMountRes = await postJson(
+        `${booted.url}/sessions`,
+        envelope("session.create", fenceFor(booted, "run-agy-mount"), {
+          executionWorkspaceId: mountWorkspaceId,
+          stepId: "step-1",
+          executor: { agent: "agy", model: "gemini-4-neon" },
+          runner: {
+            version: 1,
+            runnerId: "agy-dangerous",
+            adapter: "agy",
+            capabilityAgent: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "agent_native" },
+            permissionPolicy: "dangerously_skip_permissions",
+          },
+        }),
+      );
+
+      expect(refusedMountRes.status).toBe(409);
+      expect(refusedMountRes.body).toMatchObject({
+        code: "PRECONDITION",
+        details: {
+          reason: "dangerous_permissions_incompatible",
+          adapter: "agy",
+          sessionCreateQuiescence: { version: 1, process: "not_started" },
+        },
+      });
+
+      // Claude-only options on agy fail closed with command_invariant_conflict.
+      const refusedClaudeOnlyRes = await postJson(
+        `${booted.url}/sessions`,
+        await createEnvelope(
+          booted,
+          { runId: "run-agy-claude-opts" },
+          {
+            executor: { agent: "agy", model: "gemini-4-neon" },
+            claudePermissions: { defaultMode: "default" },
+          },
+        ),
+      );
+
+      expect(refusedClaudeOnlyRes.status).toBe(409);
+      expect(refusedClaudeOnlyRes.body).toMatchObject({
+        code: "PRECONDITION",
+        details: {
+          reason: "command_invariant_conflict",
+          sessionCreateQuiescence: { version: 1, process: "not_started" },
+        },
+      });
+
       const spawnedArgvs = (await readFile(argvLogPath, "utf8"))
         .trim()
         .split("\n")

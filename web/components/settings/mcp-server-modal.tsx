@@ -474,7 +474,7 @@ export function McpServerModal({
 
         <fieldset className="flex flex-col gap-1.5 border-0 p-0">
           <span className={FIELD_LABEL_CLASS}>{t("fieldSupportedAgents")}</span>
-          <div className="flex gap-4">
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
             {MCP_AGENTS.map((agent) => (
               <CheckboxField
                 key={agent}

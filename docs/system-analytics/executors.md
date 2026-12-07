@@ -178,7 +178,7 @@ families in this slice.
 | `gemini`   | `gemini`         | `gemini --acp`     | Implemented (smoke-gated), ADR-084: Google Gemini/Vertex/Gateway with binary/diagnostics and smoke readiness gates                                |
 | `opencode` | `opencode`       | `opencode acp`     | Implemented (smoke-gated), ADR-084: native OpenCode provider config with binary, writable-state, stdio ACP, and smoke readiness gates             |
 | `mimo`     | `mimo`           | `mimo acp`         | Implemented (smoke-gated), ADR-085: MiMo Code native provider config with binary, stdio ACP, `set_session_model`, and smoke readiness gates       |
-| `agy`      | `agy`            | `agy acp`          | Implemented, ADR-239: Antigravity CLI native Google login (`agent_native`), default safe permissions with opt-in `dangerously_skip_permissions`, ACP 1.x `set_session_model` |
+| `agy`      | `agy`            | `agy acp`          | Implemented (smoke-gated), ADR-239: Antigravity CLI native Google login (`agent_native`), default safe permissions with opt-in `dangerously_skip_permissions`, ACP 1.x `set_session_model`, and smoke readiness gates |
 
 The adapter registry is the only source for `capability_agent`. Capability
 selection, capability enforcement, native materialization, run detail, resume,

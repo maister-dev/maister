@@ -92,7 +92,7 @@ export async function AdapterSupportPanel({
           return (
             <article
               key={adapter.id}
-              className="rounded-[8px] border border-line bg-canvas px-4 py-3"
+              className="rounded-[8px] border border-line bg-paper-warm px-4 py-3"
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">

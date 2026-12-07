@@ -1496,6 +1496,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
   logger.info(
     {
       sessionId,
+      adapter: runner.adapter,
       configuredModel: configured,
       observedModelId: observed,
       channel,

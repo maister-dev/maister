@@ -306,7 +306,10 @@ export function provisionRunnerLaunch(
     executor,
     adapterLaunch: mergeAdapterLaunch(
       {
-        ...adapterLaunch,
+        ...(adapterLaunch?.env ? { env: adapterLaunch.env } : {}),
+        ...(adapterLaunch?.postArgs
+          ? { postArgs: adapterLaunch.postArgs }
+          : {}),
         ...(mergedPreArgs ? { preArgs: mergedPreArgs } : {}),
       },
       baseAdapterLaunch
@@ -323,7 +326,10 @@ export function provisionRunnerLaunch(
 
 export function effectiveStartSessionRequest(
   request: StartSessionRequest,
-  options?: { readonly readOnlyCheckout?: boolean },
+  options?: {
+    readonly readOnlyCheckout?: boolean;
+    readonly hasContextMounts?: boolean;
+  },
 ): StartSessionRequest {
   const effective = (() => {
     if (!request.runner) {
@@ -371,7 +377,8 @@ export function effectiveStartSessionRequest(
     const blockedByUnmaterializedGate =
       runtime.readOnlyMaterializer === "none" &&
       (Boolean(effective.hooksConfig?.pathGuard) ||
-        options?.readOnlyCheckout === true);
+        options?.readOnlyCheckout === true ||
+        options?.hasContextMounts === true);
 
     if (blockedBySessionGate || blockedByUnmaterializedGate) {
       throw new SupervisorError(

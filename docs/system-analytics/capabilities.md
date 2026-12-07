@@ -396,7 +396,7 @@ adapter discovery and progressive disclosure. An explicit empty list produces
 an empty packaged skill view. Legacy workspace sessions use their existing
 `packageSkillView` contract. Claude uses `CLAUDE_CONFIG_DIR`, Codex
 uses `CODEX_HOME` and Gemini, OpenCode and MiMo use their own configuration
-roots. `agy` does not expose an env-only skill-home redirect that preserves native login, so addressed `package-skill-home` explicitly refuses `agy` with `PRECONDITION` (ADR-239). The selected package skill discovery inventory matches the
+roots. `agy` does not expose an env-only skill-home redirect that preserves native login, so addressed `package-skill-home` explicitly refuses `agy` with `PRECONDITION` (`details.reason = "unsupported_adapter_skill_discovery"`, ADR-239). The selected package skill discovery inventory matches the
 progressive-disclosure prompt. Private homes link the supported credential
 files. For Claude, this supplies `.credentials.json` and starts without the
 user's settings, memory, plugins or skills. Operators configure execution
@@ -524,7 +524,10 @@ These are the steady-state invariants the materialization code MUST satisfy
   [ADR-021](../decisions.md#adr-021-flow-package-lifecycle-multi-revision-trust-and-compatibility)
   (flow lifecycle + setup.sh deferral),
   [ADR-008](../decisions.md#adr-008-typed-error-taxonomy-maistererror) (error
-  taxonomy).
+  taxonomy),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family)
+  (`agy` `.agents/skills` cwd-dir materialization and Stage C/D `package-skill-home`
+  `PRECONDITION` boundary).
 - Companion spec: [flow-settings.md](flow-settings.md) (the frozen
   `ENFORCEABILITY_BY_AGENT` table and `evaluateNodeEnforcement` truth table this
   domain flips).

@@ -484,13 +484,14 @@ export function defaultSmokeAdapters(): ExecutorAgent[] {
   return [...SMOKE_REQUIRED_ADAPTERS];
 }
 
-function parseArgs(): CliArgs {
+export function parseArgs(
+  argv: readonly string[] = process.argv.slice(2),
+): CliArgs {
   const requested: string[] = [];
   let cachePath: string | undefined;
   let readOnlySession = false;
   let capabilityEnforcement = false;
   let runnerPath: string | undefined;
-  const argv = process.argv.slice(2);
 
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
@@ -527,6 +528,12 @@ function parseArgs(): CliArgs {
     }
 
     requested.push(value);
+  }
+
+  if (readOnlySession && capabilityEnforcement) {
+    throw new Error(
+      "--read-only-session and --capability-enforcement cannot be combined in a single run",
+    );
   }
 
   if (requested.length === 0) {
@@ -646,6 +653,15 @@ function isMissingProcess(err: unknown): boolean {
 }
 
 function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+
+      return;
+    } catch (err) {
+      if (isMissingProcess(err)) return;
+    }
+  }
   try {
     child.kill(signal);
   } catch (err) {
@@ -740,6 +756,7 @@ export async function smokeAdapter(
       cwd,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      ...(process.platform !== "win32" ? { detached: true } : {}),
     });
 
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -915,7 +932,7 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
     ? runnerSmokeProfileDigest(args.runner) : undefined;
 
   for (const adapter of args.adapters) {
-    if (args.cachePath && args.readOnlySession) {
+    if (args.cachePath && args.readOnlySession && !args.capabilityEnforcement) {
       await invalidateAdapterReadOnlySmokeCache(args.cachePath, adapter);
     }
 

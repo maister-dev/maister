@@ -246,17 +246,21 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION thr
           runDir: path.join(root, "runs", runId),
           logPath: path.join(root, "runs", runId, "design.log"),
           ownershipKind: "host_owned",
-          baseCommit: null,
-          branch: null,
           contextMounts: [],
           addressedPackageSkills: [
             {
               slug: "design",
               treeDigest,
-              files: [{ relativePath: "SKILL.md", sourcePath: path.join(skillDir, "design", "SKILL.md") }],
+              instructionPath: "skills/design/SKILL.md",
+              async *readFiles() {
+                yield {
+                  path: "SKILL.md",
+                  bytes: Buffer.from("Design skill", "utf8"),
+                };
+              },
             },
           ],
-        } as never,
+        },
       ),
     ).rejects.toMatchObject({
       name: SupervisorError.name,

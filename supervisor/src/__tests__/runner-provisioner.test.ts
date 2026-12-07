@@ -297,7 +297,16 @@ describe("provisionRunnerLaunch", () => {
           },
           adapterLaunch,
         ),
-      ).toThrow(SupervisorError);
+      ).toThrow(
+        expect.objectContaining({
+          name: SupervisorError.name,
+          code: "PRECONDITION",
+          details: {
+            reason: "dangerous_permissions_incompatible",
+            adapter: "agy",
+          },
+        }),
+      );
 
       expect(() =>
         provisionRunnerLaunch(
@@ -312,7 +321,16 @@ describe("provisionRunnerLaunch", () => {
           },
           adapterLaunch,
         ),
-      ).toThrow(SupervisorError);
+      ).toThrow(
+        expect.objectContaining({
+          name: SupervisorError.name,
+          code: "PRECONDITION",
+          details: {
+            reason: "dangerous_permissions_incompatible",
+            adapter: "codex",
+          },
+        }),
+      );
 
       expect(() =>
         effectiveStartSessionRequest({
@@ -321,7 +339,16 @@ describe("provisionRunnerLaunch", () => {
           executor: { agent: "agy", model: "gemini-4-neon" },
           adapterLaunch,
         }),
-      ).toThrow(SupervisorError);
+      ).toThrow(
+        expect.objectContaining({
+          name: SupervisorError.name,
+          code: "PRECONDITION",
+          details: {
+            reason: "dangerous_permissions_incompatible",
+            adapter: "agy",
+          },
+        }),
+      );
     }
   });
 
@@ -364,7 +391,16 @@ describe("provisionRunnerLaunch", () => {
     };
 
     const blockedCases: Array<
-      [StartSessionRequest, { readonly readOnlyCheckout?: boolean } | undefined]
+      [
+        StartSessionRequest,
+        (
+          | {
+              readonly readOnlyCheckout?: boolean;
+              readonly hasContextMounts?: boolean;
+            }
+          | undefined
+        ),
+      ]
     > = [
       [{ ...baseReq, readOnlySession: true }, undefined],
       [
@@ -386,6 +422,7 @@ describe("provisionRunnerLaunch", () => {
         undefined,
       ],
       [baseReq, { readOnlyCheckout: true }],
+      [baseReq, { hasContextMounts: true }],
     ];
 
     for (const [req, opts] of blockedCases) {
@@ -400,21 +437,48 @@ describe("provisionRunnerLaunch", () => {
       );
     }
 
+    const claudeDangerousBase: StartSessionRequest = {
+      executionWorkspaceId: "ws_1",
+      stepId: "step-1",
+      executor: { agent: "claude", model: "sonnet" },
+      runner: {
+        version: 1,
+        runnerId: "claude-default",
+        adapter: "claude",
+        capabilityAgent: "claude",
+        model: "sonnet",
+        provider: { kind: "anthropic" },
+        permissionPolicy: "dangerously_skip_permissions",
+      },
+    };
+
+    // Claude still fails closed on readOnlySession and enforcementProfile.
+    for (const req of [
+      { ...claudeDangerousBase, readOnlySession: true },
+      {
+        ...claudeDangerousBase,
+        enforcementProfile: {
+          tools: { allow: ["Read"] },
+          enforcedClasses: ["tools" as const],
+          escalationThreshold: 3,
+        },
+      },
+    ]) {
+      expect(() => effectiveStartSessionRequest(req)).toThrow(
+        expect.objectContaining({
+          code: "PRECONDITION",
+          details: {
+            reason: "dangerous_permissions_incompatible",
+            adapter: "claude",
+          },
+        }),
+      );
+    }
+
     // Claude has a native PreToolUse hook materializer, so pathGuard remains allowed.
     expect(() =>
       effectiveStartSessionRequest({
-        executionWorkspaceId: "ws_1",
-        stepId: "step-1",
-        executor: { agent: "claude", model: "sonnet" },
-        runner: {
-          version: 1,
-          runnerId: "claude-default",
-          adapter: "claude",
-          capabilityAgent: "claude",
-          model: "sonnet",
-          provider: { kind: "anthropic" },
-          permissionPolicy: "dangerously_skip_permissions",
-        },
+        ...claudeDangerousBase,
         hooksConfig: { pathGuard: { allowedPaths: ["src/**"] } },
       }),
     ).not.toThrow();

@@ -566,10 +566,12 @@ async function copyBundleAgents(
  * docked local-package assistant session's per-adapter skill target, so the
  * agent discovers it as `/flow-authoring`. The assistant carries NO project
  * catalog and NO installed bundles, so this is the ONLY skill materialization on
- * its path. Reuses `materializeAdapterCapabilityHome` by staging the skill as a
- * synthetic single-skill bundle in a tmp dir (claude/gemini/agy → cwd skills,
- * codex/opencode/mimo → composed home + redirect env where required). Returns
- * the redirect env to merge into the session's adapterLaunch.
+ * its path. Stages the skill as a synthetic single-skill bundle in a tmp dir
+ * (claude/gemini/agy → cwd skills, codex/opencode/mimo → composed home +
+ * redirect env where required) without mutating `<worktreePath>/.gitignore`,
+ * because `ensureLocalPackageGitExclude` already excludes `.maister/` and all
+ * `cwd-dir` adapter roots via `.git/info/exclude`. Returns the redirect env to
+ * merge into the session's adapterLaunch.
  */
 export async function materializeFlowAuthoringSkill(args: {
   agent: AdapterId;
@@ -595,11 +597,11 @@ export async function materializeFlowAuthoringSkill(args: {
       installedPaths: [stageRoot],
     };
 
-    // Local package Git excludes already cover native homes and workspace skills under .maister/.
-    return await (getAdapterSupportById(args.agent)?.materialization?.mode ===
-    "cwd-dir"
-      ? materializeAdapterCapabilityHome(input)
-      : materializeAdapterCapabilities(input, args.worktreePath));
+    // Local package `.git/info/exclude` (ensureLocalPackageGitExclude) already
+    // covers `.maister/` and all `cwd-dir` adapter roots (`.claude/`, `.gemini/`,
+    // `.agents/`), so avoid creating/mutating a tracked/untracked `.gitignore`
+    // inside Studio local-package working dirs.
+    return await materializeAdapterCapabilities(input, args.worktreePath);
   } finally {
     await rm(stageRoot, { recursive: true, force: true }).catch((err) =>
       log.debug(

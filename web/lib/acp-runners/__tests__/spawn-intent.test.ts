@@ -217,5 +217,19 @@ describe("runner spawn intent", () => {
     ).toEqual({
       preArgs: ["--dangerously-skip-permissions"],
     });
+
+    // Non-supporting adapters must never receive --dangerously-skip-permissions.
+    for (const adapter of ["codex", "mimo"] as const) {
+      expect(
+        mergeRunnerAdapterLaunch({
+          id: `${adapter}-runner`,
+          adapter,
+          capabilityAgent: adapter,
+          model: "model-x",
+          providerKind: adapter === "codex" ? "openai" : "agent_native",
+          permissionPolicy: "dangerously_skip_permissions",
+        }),
+      ).toBeUndefined();
+    }
   });
 });

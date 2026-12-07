@@ -30,6 +30,7 @@ const capIds = {
   authoredSkillDefault: randomUUID(),
   pkgSkillSubset: randomUUID(),
   projectManualMcp: randomUUID(),
+  partialRecordAgents: randomUUID(),
 };
 
 beforeAll(async () => {
@@ -79,7 +80,8 @@ beforeAll(async () => {
       (${capIds.platformMcpDefault}, ${projectId}, 'mcp-default-5', 'mcp', 'Platform MCP', 'platform', ${JSON.stringify(FIVE_ADAPTERS)}::jsonb, '{}'::jsonb, ${SEED_UPDATED_AT}::timestamptz),
       (${capIds.authoredSkillDefault}, ${projectId}, 'authored-skill-5', 'skill', 'Authored Skill', 'project', ${JSON.stringify(FIVE_ADAPTERS)}::jsonb, '{"origin":"authored"}'::jsonb, ${SEED_UPDATED_AT}::timestamptz),
       (${capIds.pkgSkillSubset}, ${projectId}, 'pkg-skill-2', 'skill', 'Pkg Skill Subset', 'flow-package', ${JSON.stringify(["claude", "codex"])}::jsonb, '{}'::jsonb, ${SEED_UPDATED_AT}::timestamptz),
-      (${capIds.projectManualMcp}, ${projectId}, 'project-manual-mcp', 'mcp', 'Project Manual MCP', 'project', ${JSON.stringify(FIVE_ADAPTERS)}::jsonb, '{"origin":"project-config"}'::jsonb, ${SEED_UPDATED_AT}::timestamptz)
+      (${capIds.projectManualMcp}, ${projectId}, 'project-manual-mcp', 'mcp', 'Project Manual MCP', 'project', ${JSON.stringify(FIVE_ADAPTERS)}::jsonb, ${JSON.stringify({ origin: "project-mcp", supportedAgents: FIVE_ADAPTERS })}::jsonb, ${SEED_UPDATED_AT}::timestamptz),
+      (${capIds.partialRecordAgents}, ${projectId}, 'pkg-skill-obj', 'skill', 'Pkg Skill Partial Record', 'flow-package', '{"claude":"custom"}'::jsonb, '{}'::jsonb, ${SEED_UPDATED_AT}::timestamptz)
   `);
 }, 180_000);
 
@@ -161,7 +163,7 @@ describe("migration 0484: agy supported_agents default and idempotent backfill (
       );
     }
 
-    // Custom subset and non-authored project MCP capability_records stay untouched.
+    // Custom subset, non-authored project-mcp, and partial-record object agents stay untouched.
     expect(pass1CapById.get(capIds.pkgSkillSubset)?.agents).toEqual([
       "claude",
       "codex",
@@ -174,6 +176,12 @@ describe("migration 0484: agy supported_agents default and idempotent backfill (
     );
     expect(
       pass1CapById.get(capIds.projectManualMcp)!.updated_at.toISOString(),
+    ).toBe(SEED_UPDATED_AT);
+    expect(pass1CapById.get(capIds.partialRecordAgents)?.agents).toEqual({
+      claude: "custom",
+    });
+    expect(
+      pass1CapById.get(capIds.partialRecordAgents)!.updated_at.toISOString(),
     ).toBe(SEED_UPDATED_AT);
 
     // project_mcp_bindings row preserved verbatim.

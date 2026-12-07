@@ -200,6 +200,7 @@ export function AcpRunnerModal({
   }
 
   function changeAdapter(adapter: AdapterId): void {
+    setSelectedPresetId("");
     patchDraft({
       adapter,
       providerKind: providerKindsForAdapter(adapter)[0],
@@ -430,9 +431,9 @@ export function AcpRunnerModal({
               onChange={(nextValue) => changeAdapter(nextValue as AdapterId)}
             />
           ) : (
-            <code className="font-mono text-[12px] text-ink">
-              {draft.adapter}
-            </code>
+            <span className="text-[12px] font-medium text-ink">
+              {ADAPTER_UI[draft.adapter]?.label ?? draft.adapter}
+            </span>
           )}
           {unavailableAdapters?.includes(draft.adapter) ? (
             <span className="rounded-lg border border-amber-line bg-amber-soft px-2.5 py-1.5 text-[11px] leading-[1.45] text-ink-2">
@@ -672,7 +673,7 @@ export function AcpRunnerModal({
         {error ? (
           <div
             aria-live="assertive"
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber-2"
             role="alert"
           >
             {error}

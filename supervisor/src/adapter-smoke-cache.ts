@@ -179,10 +179,9 @@ function errorMessage(err: unknown): string {
 }
 
 export function adapterSmokeCachePath(runtimeRoot: string): string {
-  return (
-    process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH ??
-    join(runtimeRoot, "adapter-smoke-cache.json")
-  );
+  const configured = process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH?.trim();
+
+  return configured || join(runtimeRoot, "adapter-smoke-cache.json");
 }
 
 export async function readAdapterSmokeCache(

@@ -11,6 +11,7 @@ import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile"
 import { readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
   defaultSmokeAdapters,
+  parseArgs,
   smokeAdapter,
   summarizeCapabilityEnforcementProbe,
 } from "../../scripts/smoke-acp-adapter";
@@ -392,4 +393,10 @@ describe("smoke ACP adapter CLI helpers", () => {
       else process.env.MAISTER_ADAPTER_BINARY_AGY = prevAgy;
     }
   }, 15_000);
+
+  it("rejects combining --read-only-session and --capability-enforcement", () => {
+    expect(() =>
+      parseArgs(["--read-only-session", "--capability-enforcement", "agy"]),
+    ).toThrow(/cannot be combined/);
+  });
 });

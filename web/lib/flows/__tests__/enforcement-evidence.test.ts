@@ -12,6 +12,7 @@ import { assertEnforcementEvidence } from "@/lib/flows/enforcement-evidence";
 
 function diagnostics(
   capEnforcement: "ok" | "pending" | "error" | undefined,
+  id: "claude" | "agy" = "claude",
 ): () => Promise<SupervisorDiagnosticsStatus> {
   return async () =>
     ({
@@ -19,7 +20,7 @@ function diagnostics(
       diagnostics: {
         adapters: [
           {
-            id: "claude",
+            id,
             smoke: {
               capabilityEnforcement: capEnforcement
                 ? { status: capEnforcement, reason: null }
@@ -117,6 +118,31 @@ describe("assertEnforcementEvidence", () => {
       expect((err as Error).message).toMatch(/skip_permissions/);
       expect(check).not.toHaveBeenCalled();
     }
+  });
+
+  it("passes for agy default policy when capabilityEnforcement smoke is ok and refuses when pending", async () => {
+    await expect(
+      assertEnforcementEvidence({
+        settings: strictTools,
+        agent: "agy",
+        permissionPolicy: "default",
+        checkDiagnostics: diagnostics("ok", "agy"),
+      }),
+    ).resolves.toBeUndefined();
+
+    const err = await capture(() =>
+      assertEnforcementEvidence({
+        settings: strictTools,
+        agent: "agy",
+        permissionPolicy: "default",
+        checkDiagnostics: diagnostics("pending", "agy"),
+      }),
+    );
+
+    expect(isMaisterError(err) && err.code).toBe("EXECUTOR_UNAVAILABLE");
+    expect((err as Error).message).toMatch(
+      /capabilityEnforcement smoke is pending/,
+    );
   });
 
   it("refuses EXECUTOR_UNAVAILABLE when diagnostics are unavailable", async () => {

@@ -2234,9 +2234,9 @@ paths:
         when `runner` is omitted or `permissionPolicy !== "dangerously_skip_permissions"`.
         Combining `dangerously_skip_permissions` with `readOnlySession` or
         `enforcementProfile` (or, for adapters with `readOnlyMaterializer: "none"`
-        such as `agy`, with `hooksConfig.pathGuard` or `readOnlyCheckout`) is
-        rejected before spawn with `409 PRECONDITION`
-        (`details.reason = "dangerous_permissions_incompatible"`).
+        such as `agy`, with `hooksConfig.pathGuard`, `readOnlyCheckout`, or
+        read-only `contextMounts`) is rejected before spawn with
+        `409 PRECONDITION` (`details.reason = "dangerous_permissions_incompatible"`).
         Returns after the adapter process starts and the ACP handshake returns
         an `acpSessionId`; everything after that is observable via the SSE
         stream.

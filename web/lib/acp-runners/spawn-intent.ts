@@ -8,6 +8,7 @@ import type {
 } from "@/lib/execution-host";
 import {
   permissionPoliciesForAdapter,
+  providerKindsForAdapter,
   type AdapterId,
 } from "@/lib/acp-runners/adapter-support";
 import type {
@@ -76,12 +77,13 @@ function providerFromSnapshot(
       return { kind: "google_gateway" };
     case "agent_native":
       return { kind: "agent_native" };
-    default:
-      if (snapshot.adapter === "claude") return { kind: "anthropic" };
-      if (snapshot.adapter === "codex") return { kind: "openai" };
-      if (snapshot.adapter === "gemini") return { kind: "google_gemini" };
+    default: {
+      const fallbackKind =
+        providerKindsForAdapter(snapshot.adapter as AdapterId)[0] ??
+        "agent_native";
 
-      return { kind: "agent_native" };
+      return { kind: fallbackKind };
+    }
   }
 }
 

@@ -164,51 +164,97 @@ describe("createAcpProbeSource", () => {
     expect(children).toHaveLength(0);
   });
 
-  it("probes Gemini, OpenCode, and MiMo now that the compatibility smoke gate is lifted", async () => {
+  it("probes Gemini, OpenCode, MiMo, and agy end-to-end through ACP now that the smoke gate is lifted", async () => {
+    vi.stubEnv("MOCK_ACP_MODELS_MODE", "ok");
+    const wrapperDir = await mkdtemp(join(tmpdir(), "maister-all-probes-"));
+    const wrapperPath = join(wrapperDir, "acp-wrapper.sh");
+
+    await writeFile(
+      wrapperPath,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "acp" ] || [ "$1" = "--acp" ]; then shift; fi',
+        `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)} "$@"`,
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(wrapperPath, 0o755);
+
+    try {
+      const { spawnImpl, children } = spyingSpawn();
+      const source = createAcpProbeSource({
+        spawnImpl,
+        binaryOverride: wrapperPath,
+        timeoutMs: 5_000,
+      });
+
+      const results = await Promise.all([
+        source.resolve(
+          { adapter: "gemini", provider: { kind: "google_gemini" } },
+          ctx,
+        ),
+        source.resolve(
+          { adapter: "opencode", provider: { kind: "agent_native" } },
+          ctx,
+        ),
+        source.resolve(
+          { adapter: "mimo", provider: { kind: "agent_native" } },
+          ctx,
+        ),
+        source.resolve(
+          { adapter: "agy", provider: { kind: "agent_native" } },
+          ctx,
+        ),
+      ]);
+
+      expect(children).toHaveLength(4);
+      for (const result of results) {
+        expect(result.status).toEqual({
+          kind: "acp_probe",
+          status: "ok",
+          count: 2,
+        });
+        expect(result.models.map((m) => m.id)).toEqual(["glm-5.1", "glm-5"]);
+      }
+    } finally {
+      await rm(wrapperDir, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts secret tokens in probe error reasons and aborts when ctx.signal fires", async () => {
+    const missingWithSecret = "/nonexistent/Bearer sk-probe-secret-value/agy";
+    const redactSource = createAcpProbeSource({
+      binaryOverride: missingWithSecret,
+      timeoutMs: 2_000,
+    });
+    const failed = await redactSource.resolve(
+      { adapter: "agy", provider: { kind: "agent_native" } },
+      ctx,
+    );
+
+    expect(failed.status.status).toBe("error");
+    expect(failed.status.reason).toContain("[REDACTED_SECRET]");
+    expect(failed.status.reason).not.toContain("sk-probe-secret-value");
+
+    vi.stubEnv("MOCK_ACP_MODELS_MODE", "hang-newsession");
+    const controller = new AbortController();
     const { spawnImpl, children } = spyingSpawn();
-    const source = createAcpProbeSource({
+    const abortSource = createAcpProbeSource({
       spawnImpl,
       binaryOverride: "node",
       preArgs: [fixture],
-      timeoutMs: 1_000,
+      timeoutMs: 10_000,
     });
 
-    // Keyless Gemini provisions without an env ref, so the probe runs.
-    const gemini = await source.resolve(
-      {
-        adapter: "gemini",
-        provider: { kind: "google_gemini" },
-      },
-      ctx,
-    );
-    const opencode = await source.resolve(
-      {
-        adapter: "opencode",
-        provider: { kind: "agent_native" },
-      },
-      ctx,
-    );
-    const mimo = await source.resolve(
-      {
-        adapter: "mimo",
-        provider: { kind: "agent_native" },
-      },
-      ctx,
-    );
-    const agy = await source.resolve(
-      {
-        adapter: "agy",
-        provider: { kind: "agent_native" },
-      },
-      ctx,
-    );
+    setTimeout(() => controller.abort(), 150);
+    const aborted = await abortSource.resolve(claudeDraft, {
+      ...ctx,
+      signal: controller.signal,
+    });
 
-    // The gate is lifted: each adapter now attempts a real spawn instead of
-    // short-circuiting to "skipped: pending compatibility smoke".
-    expect(children).toHaveLength(4);
-    for (const result of [gemini, opencode, mimo, agy]) {
-      expect(result.status.status).not.toBe("skipped");
-    }
+    expect(aborted.status.status).toBe("error");
+    expect(aborted.status.reason).toContain("aborted");
+    expect(children[0]?.kill).toHaveBeenCalledWith("SIGTERM");
   });
 
   it("validates agy draft, honors MAISTER_ADAPTER_BINARY_AGY with ['acp'], and discovers models", async () => {

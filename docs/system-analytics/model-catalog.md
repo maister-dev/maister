@@ -173,8 +173,8 @@ sequenceDiagram
     alt success
         Child-->>Src: NewSessionResponse.models {availableModels, currentModelId}
         Src->>Src: map to ModelEntry list, status ok
-    else initialize/session-new reject, parse error, timeout 15s
-        Src->>Src: status error
+    else initialize/session-new reject, parse error, timeout (MAISTER_ACP_HANDSHAKE_TIMEOUT_MS, default 30s)
+        Src->>Src: status error (redacted reason)
     else codex without non-interactive auth
         Src->>Src: status skipped (reason)
     end
@@ -256,11 +256,13 @@ while hosted live-provider CI verification remains pending.)
   appear in any response or log.
 - A resolve response MUST NEVER contain a secret value — only model `id`,
   `displayName`, `origins`, and per-source `status`/`reason`.
-- The ACP probe MUST send NO `session/prompt` (zero-token discovery) and MUST
-  tear the child process down **and** close the ACP connection on EVERY exit path
-  (success, `initialize`/`session/new` reject, parse error, timeout ≤ 15 s) —
-  `SIGTERM`, escalating to `SIGKILL` after a bounded grace when the child has not
-  exited; no orphaned child MUST remain.
+- The ACP probe MUST send NO `session/prompt` (zero-token discovery), MUST redact
+  and bound any error `reason` returned to callers, and MUST tear the child process
+  group down **and** close the ACP connection on EVERY exit path (success,
+  `initialize`/`session/new` reject, parse error, abort, or timeout up to
+  `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS`, default 30 s) — `SIGTERM`, escalating to
+  `SIGKILL` after a bounded grace when the child has not exited; no orphaned child
+  MUST remain.
 - A single source's failure MUST surface as that source's `status` (`error` |
   `skipped`) and MUST NOT fail the resolve; the resolve MUST still return every
   other source's models with HTTP 200.

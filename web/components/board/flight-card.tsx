@@ -106,7 +106,7 @@ const AGENT_PILL: Record<NonNullable<FlightCardData["agent"]>, string> = {
   opencode: ADAPTER_UI.opencode.pillClass,
   mimo: ADAPTER_UI.mimo.pillClass,
   agy: ADAPTER_UI.agy.pillClass,
-  dev: "text-accent-4 bg-accent-4-soft border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))]",
+  dev: "text-body bg-accent-4-soft border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))]",
 };
 
 const BADGE =
