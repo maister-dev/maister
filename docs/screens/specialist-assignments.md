@@ -65,7 +65,7 @@ identity grid (specialist, owner, revisions); a collapsed **Configuration**
 block with package revision, definition digest and a readable authority summary
 (submitter, execution policy, grant witnesses). Then, when present:
 
-- **Input & Attachments** (when text input or pasted screenshots were supplied): displays the initial input text and inline image thumbnails backed by `GET /api/specialist-assignments/{assignmentId}/attachments/{attachmentId}` with a `z-[200]` preview lightbox;
+- **Input** (when text input or pasted screenshots were supplied): displays the initial input text and inline image thumbnails backed by `GET /api/specialist-assignments/{assignmentId}/attachments/{attachmentId}` with a `z-[200]` preview lightbox;
 - pending-input notice linking to the Inbox, and blockers;
 - working context with named authors;
 - stand incidents and **operations**: each operation shows effect, verification

@@ -12,6 +12,7 @@ const {
   authorizeAssistantRef,
   authorizeMediaRef,
   authorizeDisclosureRef,
+  readRuntimeObjectErrorRef,
 } = vi.hoisted(() => ({
   sessionUserRef: {
     value: {
@@ -49,6 +50,7 @@ const {
   authorizeAssistantRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
   authorizeMediaRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
   authorizeDisclosureRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
+  readRuntimeObjectErrorRef: { value: null as Error | null },
 }));
 
 vi.mock("@/lib/authz", async (original) => {
@@ -84,10 +86,15 @@ vi.mock("@/lib/db/client", () => ({
   }),
 }));
 
-vi.mock("@/lib/scratch-runs/visibility", () => ({
-  authorizeProjectScratchRun: (...args: unknown[]) =>
-    authorizeProjectRef.value(...args),
-}));
+vi.mock("@/lib/scratch-runs/visibility", async (original) => {
+  const actual =
+    await original<typeof import("@/lib/scratch-runs/visibility")>();
+  return {
+    ...actual,
+    authorizeProjectScratchRun: (...args: unknown[]) =>
+      authorizeProjectRef.value(...args),
+  };
+});
 
 vi.mock("@/lib/scratch-runs/authorization", () => ({
   assertLocalPackageAssistantActor: (...args: unknown[]) =>
@@ -105,12 +112,17 @@ vi.mock("@/lib/brain/knowledge-run-disclosure", () => ({
 }));
 
 vi.mock("@/lib/execution-host/runtime-objects", () => ({
-  readRuntimeObjectContent: async () => ({
-    object: {
-      sha256: createHash("sha256").update(objectBytesRef.value).digest("hex"),
-    },
-    content: { bytes: objectBytesRef.value },
-  }),
+  readRuntimeObjectContent: async () => {
+    if (readRuntimeObjectErrorRef.value) {
+      throw readRuntimeObjectErrorRef.value;
+    }
+    return {
+      object: {
+        sha256: createHash("sha256").update(objectBytesRef.value).digest("hex"),
+      },
+      content: { bytes: objectBytesRef.value },
+    };
+  },
 }));
 
 import { GET } from "@/app/api/scratch-runs/[runId]/attachments/[attachmentId]/preview/route";
@@ -167,6 +179,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     authorizeAssistantRef.value = vi.fn(async () => {});
     authorizeMediaRef.value = vi.fn(async () => {});
     authorizeDisclosureRef.value = vi.fn(async () => {});
+    readRuntimeObjectErrorRef.value = null;
   });
 
   it("IT-CLIP-05 serves authorized PNG previews with sandboxed CSP headers and supports ?view=original download", async () => {
@@ -197,11 +210,12 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
       "attachment",
     );
 
-    // Unauthorized reader receives 404
+    // Unauthorized reader on a private Scratch run throws unavailableScratchRun() (run_unavailable) -> MUST return 404, never 409 oracle
+    const { unavailableScratchRun } = await import(
+      "@/lib/scratch-runs/visibility"
+    );
     authorizeProjectRef.value = vi.fn(async () => {
-      throw new MaisterError("PRECONDITION", "Not found", {
-        details: { reason: "resource_unavailable" },
-      });
+      throw unavailableScratchRun();
     });
     const unauthRes = await GET(
       new Request(
@@ -210,6 +224,25 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
       { params: Promise.resolve({ runId, attachmentId }) },
     );
     expect(unauthRes.status).toBe(404);
+    expect(await unauthRes.json()).toEqual({ message: "Attachment unavailable" });
+
+    // Knowledge disclosure refusal with knowledge_reference_unavailable also normalizes to identical 404 shape
+    authorizeProjectRef.value = vi.fn(async () => {});
+    authorizeDisclosureRef.value = vi.fn(async () => {
+      throw new MaisterError("PRECONDITION", "Knowledge unavailable", {
+        details: { reason: "knowledge_reference_unavailable" },
+      });
+    });
+    const disclosure404 = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(disclosure404.status).toBe(404);
+    expect(await disclosure404.json()).toEqual({
+      message: "Attachment unavailable",
+    });
   });
 
   it("IT-EDGE-CLIP-02 handles 4 concurrent Scratch preview requests without 503 decoder_busy and returns 415 for opaque files", async () => {
@@ -283,6 +316,25 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     );
     expect(memberRes.status).toBe(200);
     expect(memberRes.headers.get("content-type")).toBe("image/png");
+    expect(authorizeAssistantRef.value).toHaveBeenCalledWith(
+      expect.objectContaining({ id: runId, localPackageId: "pkg-1" }),
+      "user-1",
+      expect.objectContaining({ requireLock: false }),
+      expect.anything(),
+    );
+
+    // Non-owner active member refused by assertLocalPackageAssistantActor -> 404
+    authorizeAssistantRef.value = vi.fn(async () => {
+      throw new MaisterError("UNAUTHORIZED", "assistant owned by another member");
+    });
+    const nonOwnerMemberRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(nonOwnerMemberRes.status).toBe(404);
+    authorizeAssistantRef.value = vi.fn(async () => {});
 
     // Demote to global viewer -> must receive 404 even though createdByUserId matches
     sessionUserRef.value = { ...sessionUserRef.value, role: "viewer" };
@@ -348,6 +400,72 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
         )
       ).status,
     ).toBe(404);
+
+    // 3. Post-wait authorization revocation after readRuntimeObjectContent/decode -> 404
+    const validSha = createHash("sha256").update(objectBytesRef.value).digest("hex");
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value,
+      sha256: validSha,
+    };
+    let authCalls = 0;
+    authorizeProjectRef.value = vi.fn(async () => {
+      authCalls += 1;
+      if (authCalls >= 2) {
+        throw new MaisterError("UNAUTHORIZED", "revoked during decode wait");
+      }
+    });
+    expect(
+      (
+        await GET(
+          new Request(
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+          ),
+          { params: Promise.resolve({ runId, attachmentId }) },
+        )
+      ).status,
+    ).toBe(404);
+    expect(authCalls).toBe(2);
+    authorizeProjectRef.value = vi.fn(async () => {});
+
+    // 4. byteSize mismatch -> 404
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value,
+      byteSize: objectBytesRef.value.byteLength + 10,
+    };
+    expect(
+      (
+        await GET(
+          new Request(
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+          ),
+          { params: Promise.resolve({ runId, attachmentId }) },
+        )
+      ).status,
+    ).toBe(404);
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value,
+      byteSize: objectBytesRef.value.byteLength,
+    };
+
+    // 5. runtime_object_missing and runtime_object_deleted normalize to uniform 404
+    for (const reason of ["runtime_object_missing", "runtime_object_deleted"] as const) {
+      readRuntimeObjectErrorRef.value = new MaisterError(
+        "PRECONDITION",
+        `Object ${reason}`,
+        { details: { reason } },
+      );
+      expect(
+        (
+          await GET(
+            new Request(
+              `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+            ),
+            { params: Promise.resolve({ runId, attachmentId }) },
+          )
+        ).status,
+      ).toBe(404);
+    }
+    readRuntimeObjectErrorRef.value = null;
   });
 
   it("validatePassiveMediaQueued rejects aborted signals immediately without failing active decodes", async () => {

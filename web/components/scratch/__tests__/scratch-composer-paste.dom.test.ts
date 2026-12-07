@@ -58,12 +58,16 @@ describe("UT-CLIP-04 ScratchComposer clipboard image paste, busy-state attach, a
           onRecover,
         }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    const input = container.querySelector<HTMLElement>(
-      '[data-testid="capability-composer-input"]',
-    )!;
+    let input!: HTMLElement;
+    await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        '[data-testid="capability-composer-input"]',
+      );
+      expect(found).not.toBeNull();
+      input = found!;
+    });
     const pastePng = async () => {
       const file = new File([new Uint8Array(64)], "image.png", {
         type: "image/png",
@@ -109,6 +113,31 @@ describe("UT-CLIP-04 ScratchComposer clipboard image paste, busy-state attach, a
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend.mock.calls[0]?.[0]?.content).toBe("");
     expect(onSend.mock.calls[0]?.[0]?.files).toHaveLength(2);
+
+    // Failed onSend (returning false) restores staged files into PastedImageStrip
+    onSend.mockResolvedValueOnce(false);
+    await pastePng();
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(1);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="scratch-composer-send"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(1);
+    // Clear restored file before next check
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="pasted-image-remove"]')!
+        .click();
+    });
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(0);
 
     // Busy with sendsWhileBusy=true still allows pasting and sending
     await act(async () => {

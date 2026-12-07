@@ -1104,6 +1104,8 @@ export function startStubSupervisor(): Promise<Server> {
     );
 
     if (runtimeObjDeleteMatch && req.method === "DELETE") {
+      // Drain JSON envelope body before responding so HTTP/1.1 keep-alive connections stay clean.
+      await readJsonBody(req).catch(() => undefined);
       const objectId = decodeURIComponent(runtimeObjDeleteMatch[1]);
       const existing = stubRuntimeObjects.get(objectId);
       const now = new Date().toISOString();

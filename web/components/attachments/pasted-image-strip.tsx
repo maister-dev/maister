@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import type { PasteRejectionReason } from "@/lib/attachments/clipboard-images";
 
 import {
@@ -105,6 +105,8 @@ export type PastedImageStripProps = Readonly<{
   onDismissError?: () => void;
   limits?: PastedImageStripLimits;
   disabled?: boolean;
+  /** Optional container used to restore keyboard focus when the last item is removed outside a `<form>`. */
+  returnFocusContainerRef?: RefObject<HTMLElement | null>;
   className?: string;
 }>;
 
@@ -116,6 +118,7 @@ export function PastedImageStrip({
   onDismissError,
   limits,
   disabled = false,
+  returnFocusContainerRef,
   className,
 }: PastedImageStripProps): ReactElement | null {
   const t = useTranslations("attachments");
@@ -132,7 +135,11 @@ export function PastedImageStrip({
   if (files.length === 0 && !errorReason) return null;
 
   function handleRemoveClick(index: number): void {
-    const form = listRef.current?.closest("form");
+    const fallbackRoot =
+      returnFocusContainerRef?.current ??
+      listRef.current?.closest("form") ??
+      listRef.current?.parentElement ??
+      null;
     onRemove(index);
     // Keep keyboard focus within the strip on the adjacent remove control, or
     // return focus to the nearest composer control when the last item is removed.
@@ -148,7 +155,7 @@ export function PastedImageStrip({
 
         return;
       }
-      const fallback = form?.querySelector<HTMLElement>(
+      const fallback = fallbackRoot?.querySelector<HTMLElement>(
         'textarea:not([disabled]), [contenteditable="true"]',
       );
 
@@ -169,7 +176,7 @@ export function PastedImageStrip({
 
             return (
               <div
-                key={`${file.name}-${file.size}-${index}`}
+                key={`${file.name}-${file.size}-${file.lastModified}`}
                 className="group relative flex max-w-[220px] items-center gap-2 rounded-lg border border-line bg-paper p-1.5 pr-7 text-xs text-ink"
                 data-testid="pasted-image-item"
               >

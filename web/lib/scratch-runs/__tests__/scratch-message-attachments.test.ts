@@ -133,5 +133,42 @@ describe("IT-CLIP-04 & IT-EDGE-CLIP-01 Scratch multipart message parsing, CSRF g
       code: "CONFIG",
       details: { reason: "payload_too_large" },
     });
+
+    // Rejects oversized multipart JSON payload (>512 KiB) before JSON.parse
+    const bigPayloadForm = new FormData();
+    bigPayloadForm.set(
+      "payload",
+      JSON.stringify({ content: "x".repeat(600 * 1024), attachments: [] }),
+    );
+    const bigPayloadReq = new Request(
+      "http://localhost:3000/api/scratch-runs/run/messages",
+      {
+        method: "POST",
+        headers: { origin: "http://localhost:3000" },
+        body: bigPayloadForm,
+      },
+    ) as NextRequest;
+    await expect(
+      parseScratchRequest(bigPayloadReq, scratchMessageInputSchema),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "json_body_too_large" },
+    });
+
+    // Rejects duplicate multipart payload parts
+    const dupPayloadForm = new FormData();
+    dupPayloadForm.append("payload", JSON.stringify({ content: "a", attachments: [] }));
+    dupPayloadForm.append("payload", JSON.stringify({ content: "b", attachments: [] }));
+    const dupPayloadReq = new Request(
+      "http://localhost:3000/api/scratch-runs/run/messages",
+      {
+        method: "POST",
+        headers: { origin: "http://localhost:3000" },
+        body: dupPayloadForm,
+      },
+    ) as NextRequest;
+    await expect(
+      parseScratchRequest(dupPayloadReq, scratchMessageInputSchema),
+    ).rejects.toMatchObject({ code: "CONFIG" });
   });
 });

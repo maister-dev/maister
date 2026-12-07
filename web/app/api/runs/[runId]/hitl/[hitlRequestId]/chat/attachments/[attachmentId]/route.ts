@@ -13,15 +13,10 @@ import {
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { gateChatMessages, hitlRequests, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { gateChatMessages, hitlRequests, runs } = schemaModule as unknown as Record<
-  string,
-  any
->;
 
 const log = pino({
   name: "api-hitl-chat-attachments",
@@ -49,75 +44,107 @@ export async function GET(
     if (isMaisterError(err) && err.code === "UNAUTHENTICATED") {
       return privateJson({ code: err.code, message: err.message }, 401);
     }
-    return privateJson({ message: "Forbidden" }, 403);
+    if (
+      isMaisterError(err) &&
+      (err.code === "UNAUTHORIZED" ||
+        err.code === "ACCOUNT_INACTIVE" ||
+        err.code === "PASSWORD_CHANGE_REQUIRED")
+    ) {
+      return privateJson({ code: err.code, message: "Forbidden" }, 403);
+    }
+    log.error(
+      { runId, hitlRequestId, attachmentId, ...queryErrorDiagnostics(err) },
+      "gate-chat attachment preview session check failed",
+    );
+    return privateJson({ code: "CRASH", message: "internal error" }, 500);
   }
 
   const db = getDb();
 
   try {
-    const [runRows, hitlRows] = await Promise.all([
-      db.select().from(runs).where(eq(runs.id, runId)),
-      db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId)),
-    ]);
-    const run = runRows[0];
-    const hitl = hitlRows[0];
+    const record = await db.transaction(async (tx) => {
+      const runRows = await tx
+        .select({
+          id: runs.id,
+          projectId: runs.projectId,
+          runKind: runs.runKind,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .limit(1);
+      const hitlRows = await tx
+        .select({
+          id: hitlRequests.id,
+          runId: hitlRequests.runId,
+        })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, hitlRequestId))
+        .limit(1);
+      const run = runRows[0];
+      const hitl = hitlRows[0];
 
-    if (!run || !hitl || hitl.runId !== runId) {
-      log.warn(
-        { runId, hitlRequestId, attachmentId, reason: "run_or_hitl_missing" },
-        "gate-chat attachment preview refused",
+      if (!run || !hitl || hitl.runId !== runId) {
+        log.warn(
+          { runId, hitlRequestId, attachmentId, reason: "run_or_hitl_missing" },
+          "gate-chat attachment preview refused",
+        );
+        return null;
+      }
+
+      if (run.runKind === "scratch") {
+        await authorizeProjectScratchRun(tx, runId, user.id, "answerHitl", {
+          authMode: "session",
+        });
+      } else {
+        if (!run.projectId) {
+          return null;
+        }
+        await requireProjectAction(run.projectId, "answerHitl");
+      }
+      await assertRunKnowledgeDisclosure(
+        tx,
+        { kind: "user", userId: user.id },
+        runId,
       );
-      return privateJson({ message: "Not found" }, 404);
-    }
 
-    if (run.runKind === "scratch") {
-      await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
-        authMode: "session",
-      });
-    } else {
-      await requireProjectAction(run.projectId, "answerHitl");
-    }
-    await assertRunKnowledgeDisclosure(
-      db,
-      { kind: "user", userId: user.id },
-      runId,
-    );
+      const ownerMeta = await readDialogueAttachmentOwner(tx, attachmentId);
+      if (
+        !ownerMeta ||
+        ownerMeta.owner.ownerKind !== "gate_chat_message" ||
+        !ownerMeta.hasContent
+      ) {
+        log.warn(
+          { runId, hitlRequestId, attachmentId, reason: "attachment_missing" },
+          "gate-chat attachment preview refused",
+        );
+        return null;
+      }
 
-    const ownerMeta = await readDialogueAttachmentOwner(db, attachmentId);
-    if (
-      !ownerMeta ||
-      ownerMeta.owner.ownerKind !== "gate_chat_message" ||
-      !ownerMeta.hasContent
-    ) {
-      log.warn(
-        { runId, hitlRequestId, attachmentId, reason: "attachment_missing" },
-        "gate-chat attachment preview refused",
-      );
-      return privateJson({ message: "Not found" }, 404);
-    }
+      const [msg] = await tx
+        .select({ id: gateChatMessages.id })
+        .from(gateChatMessages)
+        .where(
+          and(
+            eq(gateChatMessages.id, ownerMeta.owner.gateChatMessageId),
+            eq(gateChatMessages.runId, runId),
+            eq(gateChatMessages.hitlRequestId, hitlRequestId),
+          ),
+        )
+        .limit(1);
 
-    const [msg] = await db
-      .select({ id: gateChatMessages.id })
-      .from(gateChatMessages)
-      .where(
-        and(
-          eq(gateChatMessages.id, ownerMeta.owner.gateChatMessageId),
-          eq(gateChatMessages.runId, runId),
-          eq(gateChatMessages.hitlRequestId, hitlRequestId),
-        ),
-      )
-      .limit(1);
+      if (!msg) {
+        log.warn(
+          { runId, hitlRequestId, attachmentId, reason: "owner_mismatch" },
+          "gate-chat attachment preview refused",
+        );
+        return null;
+      }
 
-    if (!msg) {
-      log.warn(
-        { runId, hitlRequestId, attachmentId, reason: "owner_mismatch" },
-        "gate-chat attachment preview refused",
-      );
-      return privateJson({ message: "Not found" }, 404);
-    }
+      const full = await readDialogueAttachmentContent(tx, attachmentId);
+      return full?.contentBytes ? full : null;
+    });
 
-    const record = await readDialogueAttachmentContent(db, attachmentId);
-    if (!record || !record.contentBytes) {
+    if (!record) {
       return privateJson({ message: "Not found" }, 404);
     }
 
@@ -141,7 +168,7 @@ export async function GET(
         runId,
         hitlRequestId,
         attachmentId,
-        err: err instanceof Error ? err.message : String(err),
+        ...queryErrorDiagnostics(err),
       },
       "gate-chat attachment preview failed",
     );

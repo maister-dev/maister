@@ -118,6 +118,31 @@ import {
 } from "@/lib/capabilities/package-skills";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
+
+export async function prepareFlowSpecialistInputMedia(
+  db: Parameters<typeof materializeSpecialistInputAttachments>[0],
+  input: {
+    promptOwner: { variant: string; promptOrdinal?: number };
+    client: Parameters<typeof materializeSpecialistInputAttachments>[1]["client"];
+    runId: string;
+    existingBlockCount: number;
+    signal?: AbortSignal;
+  },
+) {
+  if (
+    input.promptOwner.variant !== "node" ||
+    input.promptOwner.promptOrdinal !== 0
+  ) {
+    return { contentBlocks: [], objectIds: [] };
+  }
+  return materializeSpecialistInputAttachments(db, {
+    client: input.client,
+    runId: input.runId,
+    scopeKey: `specialist-input:${input.runId}`,
+    existingBlockCount: input.existingBlockCount,
+    signal: input.signal,
+  });
+}
 import { readWaitPromptBlocks } from "@/lib/waits/prompt-data";
 import { appendCapped } from "@/lib/flows/capped-text";
 import {
@@ -2233,16 +2258,16 @@ async function runNewSession(
       const packageMedia = packageRecipient && mediaDelivery
         ? await mediaDelivery.preparePackageAnswerMedia(ctx.db ?? getDb(), packageRecipient, ctx.signal)
         : [];
-      const specialistMedia =
-        promptOwner.variant === "node" && promptOwner.promptOrdinal === 0
-          ? await materializeSpecialistInputAttachments(ctx.db ?? getDb(), {
-              client,
-              runId: ctx.runId,
-              scopeKey: `specialist-input:${ctx.runId}`,
-              existingBlockCount: 1 + answerMedia.length + packageMedia.length,
-              signal: ctx.signal,
-            })
-          : { contentBlocks: [], objectIds: [] };
+      const specialistMedia = await prepareFlowSpecialistInputMedia(
+        ctx.db ?? getDb(),
+        {
+          promptOwner,
+          client,
+          runId: ctx.runId,
+          existingBlockCount: 1 + answerMedia.length + packageMedia.length,
+          signal: ctx.signal,
+        },
+      );
       const attachments = [
         ...answerMedia,
         ...packageMedia.map(({ objectId, mimeType, name }) => ({

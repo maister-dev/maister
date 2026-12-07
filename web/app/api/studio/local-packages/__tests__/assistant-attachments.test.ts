@@ -140,6 +140,8 @@ describe("IT-CLIP-06 Flow Studio AI Assistant multipart launch and follow-up upl
       }),
     );
 
+    const locksBeforeEvil = assertLockMock.mock.calls.length;
+    const sendsBeforeEvil = sendMock.mock.calls.length;
     const evilRes = await messagePost(
       new Request(
         "http://localhost:3000/api/studio/local-packages/pkg-1/assistant/run-studio-1/messages",
@@ -156,6 +158,39 @@ describe("IT-CLIP-06 Flow Studio AI Assistant multipart launch and follow-up upl
     );
 
     expect(evilRes.status).toBe(403);
+    expect(assertLockMock).toHaveBeenCalledTimes(locksBeforeEvil);
+    expect(sendMock).toHaveBeenCalledTimes(sendsBeforeEvil);
+
+    // Cross-site multipart launch is also refused with 403 before lock/service
+    const evilLaunchForm = new FormData();
+    evilLaunchForm.set(
+      "payload",
+      JSON.stringify({ sessionId: "lock-1", prompt: "hi", intent: "auto" }),
+    );
+    evilLaunchForm.append(
+      "files",
+      new File([new Uint8Array([137, 80, 78, 71])], "evil.png", {
+        type: "image/png",
+      }),
+    );
+    const launchesBeforeEvil = launchMock.mock.calls.length;
+    const evilLaunchRes = await launchPost(
+      new Request(
+        "http://localhost:3000/api/studio/local-packages/pkg-1/assistant",
+        {
+          method: "POST",
+          headers: {
+            origin: "https://evil.example",
+            "sec-fetch-site": "cross-site",
+          },
+          body: evilLaunchForm,
+        },
+      ) as NextRequest,
+      { params: Promise.resolve({ id: "pkg-1" }) },
+    );
+    expect(evilLaunchRes.status).toBe(403);
+    expect(assertLockMock).toHaveBeenCalledTimes(locksBeforeEvil);
+    expect(launchMock).toHaveBeenCalledTimes(launchesBeforeEvil);
 
     // Invalid JSON body on follow-up maps to 422 CONFIG (matching launch route)
     const badRes = await messagePost(

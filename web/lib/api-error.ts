@@ -31,6 +31,7 @@ const SCRATCH_VISIBILITY_ERROR_CODES: Readonly<
   project_git_source_unavailable: "PRECONDITION",
   invalid_media: "PRECONDITION",
   workspace_protocol_unsupported: "PRECONDITION",
+  payload_too_large: "CONFIG",
 };
 
 type Translate = (
@@ -65,6 +66,13 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
     return t("configPublicationBusy");
 
   const reason = body?.details?.reason;
+
+  if (
+    code === "CONFIG" &&
+    (reason === "payload_too_large" || reason === "json_body_too_large")
+  ) {
+    return t("payload_too_large");
+  }
 
   if (
     reason &&

@@ -138,6 +138,63 @@ describe("dialogue-attachments unit service", () => {
       code: "CONFIG",
       details: { reason: "payload_too_large" },
     });
+
+    // Headerless streaming overflow (no Content-Length) aborts at streaming byte cap
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const streamingBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 26) {
+          controller.close();
+          return;
+        }
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+    });
+    const streamingReq = new Request("http://localhost:3000/api/librarian/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "multipart/form-data; boundary=----stream",
+        origin: "http://localhost:3000",
+      },
+      body: streamingBody,
+      duplex: "half",
+    } as RequestInit);
+    await expect(
+      parseDialogueMultipartRequest(streamingReq, (raw) => raw),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "payload_too_large" },
+    });
+
+    // Oversized multipart payload JSON (>256 KiB) fails with json_body_too_large before JSON.parse
+    const bigPayloadForm = new FormData();
+    bigPayloadForm.set("payload", JSON.stringify({ pad: "x".repeat(300 * 1024) }));
+    const bigPayloadReq = new Request("http://localhost:3000/api/librarian/messages", {
+      method: "POST",
+      headers: { origin: "http://localhost:3000" },
+      body: bigPayloadForm,
+    });
+    await expect(
+      parseDialogueMultipartRequest(bigPayloadReq, (raw) => raw),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "json_body_too_large" },
+    });
+
+    // Duplicate multipart payload fields are rejected as CONFIG
+    const dupPayloadForm = new FormData();
+    dupPayloadForm.append("payload", JSON.stringify({ a: 1 }));
+    dupPayloadForm.append("payload", JSON.stringify({ a: 2 }));
+    const dupPayloadReq = new Request("http://localhost:3000/api/librarian/messages", {
+      method: "POST",
+      headers: { origin: "http://localhost:3000" },
+      body: dupPayloadForm,
+    });
+    await expect(
+      parseDialogueMultipartRequest(dupPayloadReq, (raw) => raw),
+    ).rejects.toMatchObject({ code: "CONFIG" });
   });
 
   it("IT-EDGE-CLIP-02 validates 6 PNGs sequentially without decoder_busy, strips EXIF, dedups filenames, and rejects corrupt/0-byte media with invalid_media", async () => {
@@ -187,6 +244,62 @@ describe("dialogue-attachments unit service", () => {
     await expect(validateDialogueImages([corruptFile])).rejects.toMatchObject({
       details: { reason: "invalid_media" },
     });
+
+    // Dimension > 4096px fails with 422 invalid_media (EDGE-CLIP-02)
+    const widePng = await makePngBuffer(4097, 2);
+    const wideFile = new File([new Uint8Array(widePng)], "wide.png", {
+      type: "image/png",
+    });
+    await expect(validateDialogueImages([wideFile])).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "invalid_media" },
+    });
+
+    // Total pixel count > 12_000_000 (both dims <= 4096) fails with 422 invalid_media
+    const densePng = await makePngBuffer(3500, 3500);
+    const denseFile = new File([new Uint8Array(densePng)], "dense.png", {
+      type: "image/png",
+    });
+    await expect(validateDialogueImages([denseFile])).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "invalid_media" },
+    });
+
+    // Aggregate size > DIALOGUE_MAX_TOTAL_BYTES (24 MiB) fails even when each file <= 8 MiB
+    const largeChunk = new Uint8Array(7 * 1024 * 1024);
+    const aggregateFiles = Array.from({ length: 4 }, (_, idx) =>
+      new File([largeChunk], `chunk-${idx}.png`, { type: "image/png" }),
+    );
+    await expect(validateDialogueImages(aggregateFiles)).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "invalid_media" },
+    });
+
+    // Duplicate 160-char dot-containing filenames stay <= 160 chars (satisfies DB CHECK)
+    const smallPng = await makePngBuffer(8, 8);
+    const longDotName = `a.${"b".repeat(158)}`;
+    expect(longDotName).toHaveLength(160);
+    const deduped = await validateDialogueImages([
+      new File([new Uint8Array(smallPng)], longDotName, { type: "image/png" }),
+      new File([new Uint8Array(smallPng)], longDotName, { type: "image/png" }),
+    ]);
+    expect(deduped.images).toHaveLength(2);
+    expect(deduped.images[0]!.fileName.length).toBeLessThanOrEqual(160);
+    expect(deduped.images[1]!.fileName.length).toBeLessThanOrEqual(160);
+    expect(deduped.images[1]!.fileName).not.toBe(deduped.images[0]!.fileName);
+
+    // Pre-aborted signal aborts immediately without decoding
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      validateDialogueImages(
+        [new File([new Uint8Array(smallPng)], "aborted.png", { type: "image/png" })],
+        ac.signal,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "aborted" },
+    });
   });
 
   it("IT-CLIP-08 serves canonical DB bytes via mediaPreviewResponse without calling sharp decode, and supports ?view=original", async () => {
@@ -199,6 +312,7 @@ describe("dialogue-attachments unit service", () => {
     expect(validated).toBeDefined();
 
     const validateSpy = vi.spyOn(mediaRepresentation, "validatePassiveMedia");
+    const queuedSpy = vi.spyOn(mediaRepresentation, "validatePassiveMediaQueued");
     try {
       const inlineReq = new Request("http://localhost:3000/api/librarian/attachments/att-1");
       const inlineRes = serveDialogueAttachmentResponse(
@@ -218,6 +332,7 @@ describe("dialogue-attachments unit service", () => {
       expect(inlineRes.headers.get("x-content-type-options")).toBe("nosniff");
       expect(inlineRes.headers.get("cache-control")).toBe("private, no-store");
       expect(validateSpy).not.toHaveBeenCalled();
+      expect(queuedSpy).not.toHaveBeenCalled();
 
       const downloadReq = new Request(
         "http://localhost:3000/api/librarian/attachments/att-1?view=original",
@@ -238,6 +353,7 @@ describe("dialogue-attachments unit service", () => {
       expect(validateSpy).not.toHaveBeenCalled();
     } finally {
       validateSpy.mockRestore();
+      queuedSpy.mockRestore();
     }
   });
 });

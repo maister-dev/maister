@@ -59,6 +59,7 @@ import {
 } from "@/lib/runs/context-snapshot";
 import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 import { isStaleViewErrorCode } from "@/lib/ui-error-message";
 import {
   canReplayHitlAnswer,
@@ -151,6 +152,7 @@ function ScratchConversationView({
   onHeaderInfo,
 }: ScratchConversationProps): ReactElement {
   const t = useTranslations("scratch");
+  const tApiErrors = useTranslations("apiErrors");
   const tRun = useTranslations("run");
   const tHistory = useTranslations("runPeek");
   const tPreview = useTranslations("livePreview");
@@ -558,7 +560,29 @@ function ScratchConversationView({
         const response = await fetch(resolvedMessageEndpoint, requestInit);
 
         if (!response.ok) {
-          setError(t(errorText(await response.json().catch(() => null))));
+          const errBody = await readApiErrorBody(response);
+          const errReason = errBody?.details?.reason;
+
+          if (
+            response.status === 413 ||
+            errReason === "invalid_media" ||
+            errReason === "payload_too_large" ||
+            errReason === "json_body_too_large" ||
+            errReason === "workspace_protocol_unsupported" ||
+            errReason === "decoder_busy"
+          ) {
+            setError(
+              apiErrorText(
+                errBody ??
+                  (response.status === 413
+                    ? { code: "CONFIG", details: { reason: "payload_too_large" } }
+                    : null),
+                tApiErrors,
+              ),
+            );
+          } else {
+            setError(t(errorText(errBody)));
+          }
 
           return false;
         }

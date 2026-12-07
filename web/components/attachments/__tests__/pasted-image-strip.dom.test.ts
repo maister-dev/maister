@@ -345,4 +345,86 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
     expect(result).toEqual([]);
     expect(createdUrls).toEqual([]);
   });
+
+  it("restores keyboard focus on remove (adjacent item and returnFocusContainerRef fallback), clears isDragging in addFiles, and guards restoreFiles after unmount", async () => {
+    let capturedPaste!: ReturnType<typeof useImagePaste>;
+
+    function FocusAndDragHarness() {
+      const containerRef = useRef<HTMLDivElement>(null);
+      const paste = useImagePaste({ limits: DIALOGUE_IMAGE_LIMITS });
+      capturedPaste = paste;
+
+      return createElement(
+        "div",
+        {
+          ref: containerRef,
+          "data-dragging": String(paste.isDragging),
+          onDragOver: paste.handleDragOver,
+        },
+        createElement(PastedImageStrip, {
+          files: paste.files,
+          previews: paste.previews,
+          errorReason: paste.errorReason,
+          returnFocusContainerRef: containerRef,
+          onRemove: paste.removeFile,
+        }),
+        createElement("textarea", { "data-testid": "non-form-composer" }),
+      );
+    }
+
+    await act(async () => {
+      root.render(createElement(FocusAndDragHarness));
+    });
+
+    const hostDiv = container.firstElementChild as HTMLDivElement;
+    const composer = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="non-form-composer"]',
+    )!;
+
+    // Simulate dragover setting isDragging=true, followed by direct addFiles (as when CapabilityComposer stops drop propagation)
+    const dragOver = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(dragOver, "dataTransfer", {
+      value: { types: ["Files"] },
+    });
+    await act(async () => {
+      hostDiv.dispatchEvent(dragOver);
+    });
+    expect(hostDiv.getAttribute("data-dragging")).toBe("true");
+
+    const f1 = new File([new Uint8Array(32)], "a.png", { type: "image/png" });
+    const f2 = new File([new Uint8Array(32)], "b.png", { type: "image/png" });
+    await act(async () => {
+      await capturedPaste.addFiles([f1, f2], "drop");
+    });
+    expect(hostDiv.getAttribute("data-dragging")).toBe("false");
+
+    // Remove first item -> focus moves to remaining remove button
+    const removeButtons = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pasted-image-remove"]',
+    );
+    expect(removeButtons).toHaveLength(2);
+    await act(async () => {
+      removeButtons[0]?.click();
+      await Promise.resolve();
+    });
+    const remainingRemove = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pasted-image-remove"]',
+    )!;
+    expect(document.activeElement).toBe(remainingRemove);
+
+    // Remove last item outside a <form> -> focus restores to composer via returnFocusContainerRef
+    await act(async () => {
+      remainingRemove.click();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(composer);
+
+    // Unmount and call restoreFiles -> MUST NOT create leaked blob URLs
+    const createdBeforeUnmount = createdUrls.length;
+    await act(async () => {
+      root.unmount();
+    });
+    capturedPaste.restoreFiles([f1]);
+    expect(createdUrls.length).toBe(createdBeforeUnmount);
+  });
 });

@@ -4873,6 +4873,27 @@ export async function agentFacadeMcpServerForRun(
   return agentFacadeDescriptor(tokenSecret, toolset, origin);
 }
 
+export async function prepareAgentSpecialistInputMedia(
+  db: ExecutionDb,
+  input: {
+    turn: Pick<AgentTurn, "id" | "runId" | "variant" | "ordinal">;
+    client: AgentExecution["client"];
+    existingBlockCount: number;
+    signal?: AbortSignal;
+  },
+) {
+  if (input.turn.variant !== "initial" || input.turn.ordinal !== 0) {
+    return { contentBlocks: [], objectIds: [] };
+  }
+  return materializeSpecialistInputAttachments(db, {
+    client: input.client,
+    runId: input.turn.runId,
+    scopeKey: `agent-initial:${input.turn.runId}:${input.turn.id}`,
+    existingBlockCount: input.existingBlockCount,
+    signal: input.signal,
+  });
+}
+
 async function dispatchStoredAgentTurn(
   db: ExecutionDb,
   execution: AgentExecution,
@@ -4913,16 +4934,12 @@ async function dispatchStoredAgentTurn(
   }
   const recipient = { turn, client: execution.client };
   const resources = await prepareAgentQuestionMedia(db, recipient, signal);
-  const specialistMedia =
-    turn.variant === "initial" && turn.ordinal === 0
-      ? await materializeSpecialistInputAttachments(db, {
-          client: execution.client,
-          runId: turn.runId,
-          scopeKey: `agent-initial:${turn.runId}:${turn.id}`,
-          existingBlockCount: 1 + (resources?.length ?? 0),
-          signal,
-        })
-      : { contentBlocks: [], objectIds: [] };
+  const specialistMedia = await prepareAgentSpecialistInputMedia(db, {
+    turn,
+    client: execution.client,
+    existingBlockCount: 1 + (resources?.length ?? 0),
+    signal,
+  });
   const allMediaBlocks = [
     ...(resources ?? []).map(({ objectId, name, mimeType }) => ({
       type: "runtime_object" as const,

@@ -185,4 +185,108 @@ describe("UT-CLIP-02 StructuredAskUploadField clipboardData.items fallback and p
       ),
     ).toHaveLength(0);
   });
+
+  it("cancels upload if field becomes disabled during async image normalization", async () => {
+    let resolveImgLoad!: () => void;
+    const origCreateImageBitmap = globalThis.createImageBitmap;
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveImgLoad = () =>
+              resolve({ width: 10, height: 10, close: () => undefined });
+          }),
+      ),
+    );
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.getContext = vi.fn(
+      () => ({ drawImage: vi.fn() }),
+    ) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) =>
+      cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" })),
+    );
+
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(
+        JSON.stringify({ uploadId: null, draftVersion: 0, state: "empty" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(StructuredAskUploadField, {
+            label: "Screenshot",
+            image: true,
+            required: false,
+            disabled: false,
+            url: "/api/runs/run-1/hitl/hitl-1/fields/f1/uploads",
+            onAnswer: vi.fn(),
+            onPending: vi.fn(),
+          }),
+        );
+      });
+
+      const group = container.querySelector<HTMLDivElement>('[role="group"]')!;
+      const webp = new File([new Uint8Array([1, 2, 3, 4])], "clip.webp", {
+        type: "image/webp",
+      });
+      const pasteEvent = new Event("paste", {
+        bubbles: true,
+        cancelable: true,
+      }) as ClipboardEvent;
+      Object.defineProperty(pasteEvent, "clipboardData", {
+        value: {
+          files: [webp],
+          items: [],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+
+      await act(async () => {
+        group.dispatchEvent(pasteEvent);
+      });
+
+      // Controls are disabled while async normalization is in flight
+      const pickBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("pickFile"),
+      );
+      expect(pickBtn?.disabled).toBe(true);
+
+      // Flip disabled=true before normalization finishes
+      await act(async () => {
+        root.render(
+          createElement(StructuredAskUploadField, {
+            label: "Screenshot",
+            image: true,
+            required: false,
+            disabled: true,
+            url: "/api/runs/run-1/hitl/hitl-1/fields/f1/uploads",
+            onAnswer: vi.fn(),
+            onPending: vi.fn(),
+          }),
+        );
+      });
+
+      await act(async () => {
+        resolveImgLoad();
+        await Promise.resolve();
+      });
+
+      expect(
+        fetchMock.mock.calls.filter(
+          ([, init]) => (init as RequestInit | undefined)?.method === "POST",
+        ),
+      ).toHaveLength(0);
+    } finally {
+      vi.stubGlobal("createImageBitmap", origCreateImageBitmap);
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toBlob = origToBlob;
+    }
+  });
 });

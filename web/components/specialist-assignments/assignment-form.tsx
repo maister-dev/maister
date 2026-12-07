@@ -122,6 +122,10 @@ export function SpecialistAssignmentForm({
       onDragLeave={imagePaste.handleDragLeave}
       onDragOver={imagePaste.handleDragOver}
       onDrop={imagePaste.handleDrop}
+      onInput={() => {
+        imagePaste.clearError();
+        setError(null);
+      }}
       onPaste={imagePaste.handlePaste}
       onSubmit={submit}
     >

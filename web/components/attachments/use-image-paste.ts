@@ -6,7 +6,7 @@ import type {
   PasteRejectionReason,
 } from "@/lib/attachments/clipboard-images";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   DIALOGUE_IMAGE_LIMITS,
@@ -69,15 +69,12 @@ export function useImagePaste(
   }, [files]);
 
   useEffect(() => {
-    previewsRef.current = previews;
-  }, [previews]);
-
-  useEffect(() => {
     limitsRef.current = limits;
   }, [limits]);
 
   useEffect(() => {
     disabledRef.current = disabled;
+    if (disabled) setIsDragging(false);
   }, [disabled]);
 
   // Track mount lifecycle and revoke any remaining blob URLs on unmount.
@@ -94,6 +91,7 @@ export function useImagePaste(
   }, []);
 
   const syncPreviews = useCallback((nextFiles: readonly File[]): void => {
+    if (!mountedRef.current) return;
     const keep = new Set(nextFiles);
     const nextMap = new Map<File, string>();
 
@@ -123,6 +121,7 @@ export function useImagePaste(
       if (disabledRef.current || !mountedRef.current) {
         return Promise.resolve([]);
       }
+      setIsDragging(false);
       const incomingList = Array.isArray(incoming)
         ? incoming
         : Array.from(incoming);
@@ -144,8 +143,12 @@ export function useImagePaste(
           },
         );
 
-        // Discard results if unmounted or cleared/mutated while normalizing.
-        if (!mountedRef.current || generationRef.current !== generation) {
+        // Discard results if unmounted, disabled, or cleared/mutated while normalizing.
+        if (
+          !mountedRef.current ||
+          disabledRef.current ||
+          generationRef.current !== generation
+        ) {
           return [];
         }
 
@@ -222,7 +225,13 @@ export function useImagePaste(
 
   const restoreFiles = useCallback(
     (previous: readonly File[]): void => {
-      if (filesRef.current.length > 0 || previous.length === 0) return;
+      if (
+        !mountedRef.current ||
+        filesRef.current.length > 0 ||
+        previous.length === 0
+      ) {
+        return;
+      }
       generationRef.current += 1;
       const nextFiles = [...previous];
 
@@ -252,10 +261,11 @@ export function useImagePaste(
   );
 
   const handleDragOver = useCallback((event: DragEvent<HTMLElement>): void => {
-    if (disabledRef.current) return;
     if (event.dataTransfer?.types?.includes("Files")) {
       event.preventDefault();
-      setIsDragging(true);
+      if (!disabledRef.current) {
+        setIsDragging(true);
+      }
     }
   }, []);
 
@@ -271,34 +281,56 @@ export function useImagePaste(
   const handleDrop = useCallback(
     (event: DragEvent<HTMLElement>): void => {
       setIsDragging(false);
-      if (disabledRef.current) return;
       const dropped = event.dataTransfer?.files;
 
       if (!dropped || dropped.length === 0) return;
       event.preventDefault();
+      if (disabledRef.current) return;
       void addFiles(dropped, "drop");
     },
     [addFiles],
   );
 
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  const fingerprint = filesFingerprint(files);
+  const totalBytes = useMemo(
+    () => files.reduce((sum, file) => sum + file.size, 0),
+    [files],
+  );
+  const fingerprint = useMemo(() => filesFingerprint(files), [files]);
 
-  return {
-    files,
-    previews,
-    totalBytes,
-    fingerprint,
-    isDragging,
-    errorReason,
-    addFiles,
-    removeFile,
-    clearFiles,
-    restoreFiles,
-    clearError,
-    handlePaste,
-    handleDragOver,
-    handleDragLeave,
-    handleDrop,
-  };
+  return useMemo(
+    () => ({
+      files,
+      previews,
+      totalBytes,
+      fingerprint,
+      isDragging,
+      errorReason,
+      addFiles,
+      removeFile,
+      clearFiles,
+      restoreFiles,
+      clearError,
+      handlePaste,
+      handleDragOver,
+      handleDragLeave,
+      handleDrop,
+    }),
+    [
+      files,
+      previews,
+      totalBytes,
+      fingerprint,
+      isDragging,
+      errorReason,
+      addFiles,
+      removeFile,
+      clearFiles,
+      restoreFiles,
+      clearError,
+      handlePaste,
+      handleDragOver,
+      handleDragLeave,
+      handleDrop,
+    ],
+  );
 }

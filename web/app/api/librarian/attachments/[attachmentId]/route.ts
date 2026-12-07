@@ -23,7 +23,7 @@ const log = pino({
 
 function notFound(): NextResponse {
   return NextResponse.json(
-    { code: "NOT_FOUND", message: "Attachment not found" },
+    { code: "PRECONDITION", message: "Attachment not found" },
     {
       status: 404,
       headers: {
@@ -43,48 +43,52 @@ export async function GET(
     const { attachmentId } = await context.params;
     const db = getDb() as unknown as Db;
 
-    const ownerMeta = await readDialogueAttachmentOwner(db, attachmentId);
-    if (
-      !ownerMeta ||
-      ownerMeta.owner.ownerKind !== "librarian_message" ||
-      !ownerMeta.hasContent
-    ) {
-      log.warn(
-        { attachmentId, actorUserId: user.id, reason: "attachment_unavailable" },
-        "librarian attachment preview unavailable",
-      );
-      return notFound();
-    }
+    const attachment = await db.transaction(async (tx) => {
+      const ownerMeta = await readDialogueAttachmentOwner(tx, attachmentId);
+      if (
+        !ownerMeta ||
+        ownerMeta.owner.ownerKind !== "librarian_message" ||
+        !ownerMeta.hasContent
+      ) {
+        log.warn(
+          { attachmentId, actorUserId: user.id, reason: "attachment_unavailable" },
+          "librarian attachment preview unavailable",
+        );
+        return null;
+      }
 
-    const [row] = await db
-      .select({
-        ownerUserId: librarianConversations.userId,
-        deliveryState: librarianMessages.deliveryState,
-      })
-      .from(librarianMessages)
-      .innerJoin(
-        librarianConversations,
-        eq(librarianConversations.id, librarianMessages.conversationId),
-      )
-      .where(eq(librarianMessages.id, ownerMeta.owner.librarianMessageId))
-      .limit(1);
+      const [row] = await tx
+        .select({
+          ownerUserId: librarianConversations.userId,
+          deliveryState: librarianMessages.deliveryState,
+        })
+        .from(librarianMessages)
+        .innerJoin(
+          librarianConversations,
+          eq(librarianConversations.id, librarianMessages.conversationId),
+        )
+        .where(eq(librarianMessages.id, ownerMeta.owner.librarianMessageId))
+        .limit(1);
 
-    // Strictly owner-only: even global admins cannot read another user's private Librarian attachments.
-    if (
-      !row ||
-      row.ownerUserId !== user.id ||
-      row.deliveryState === "withdrawn" ||
-      row.deliveryState === "withdrawn_by_reset"
-    ) {
-      log.warn(
-        { attachmentId, actorUserId: user.id, reason: "owner_mismatch_or_withdrawn" },
-        "librarian attachment preview refused",
-      );
-      return notFound();
-    }
+      // Strictly owner-only: even global admins cannot read another user's private Librarian attachments.
+      if (
+        !row ||
+        row.ownerUserId !== user.id ||
+        row.deliveryState === "withdrawn" ||
+        row.deliveryState === "withdrawn_by_reset"
+      ) {
+        log.warn(
+          { attachmentId, actorUserId: user.id, reason: "owner_mismatch_or_withdrawn" },
+          "librarian attachment preview refused",
+        );
+        return null;
+      }
 
-    const attachment = await readDialogueAttachmentContent(db, attachmentId);
-    if (!attachment || !attachment.contentBytes) {
+      const record = await readDialogueAttachmentContent(tx, attachmentId);
+      return record?.contentBytes ? record : null;
+    });
+
+    if (!attachment) {
       return notFound();
     }
 

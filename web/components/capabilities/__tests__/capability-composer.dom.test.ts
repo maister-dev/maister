@@ -34,11 +34,25 @@ describe("UT-CLIP-03 CapabilityComposer image paste and drop hooks", () => {
     const onDropFiles = vi.fn();
     const onChange = vi.fn();
 
+    const sampleCatalog = [
+      {
+        kind: "skill" as const,
+        refId: "skill-plan",
+        slug: "plan",
+        displayName: "plan",
+        description: "Create a plan",
+        argHint: null,
+        canonicalToken: "@skill:plan",
+        surfaceForm: "/plan",
+        supported: true,
+      },
+    ];
+
     await act(async () => {
       root.render(
         createElement(CapabilityComposer, {
           agent: "claude",
-          catalog: [],
+          catalog: sampleCatalog,
           labels: {
             placeholder: "Write a prompt",
             unsupportedBadge: "unsupported",
@@ -49,14 +63,16 @@ describe("UT-CLIP-03 CapabilityComposer image paste and drop hooks", () => {
           onDropFiles,
         }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    const editorEl = container.querySelector<HTMLElement>(
-      '[data-testid="capability-composer-input"]',
-    )!;
-
-    expect(editorEl).not.toBeNull();
+    let editorEl!: HTMLElement;
+    await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        '[data-testid="capability-composer-input"]',
+      );
+      expect(found).not.toBeNull();
+      editorEl = found!;
+    });
 
     // 1. Pasting an image invokes onPasteFiles and prevents default ProseMirror handling
     const png = new File([new Uint8Array(64)], "image.png", {
@@ -103,6 +119,7 @@ describe("UT-CLIP-03 CapabilityComposer image paste and drop hooks", () => {
     });
 
     expect(onPasteFiles).toHaveBeenCalledTimes(1);
+    expect(editorEl.textContent).toContain("/plan check");
 
     // 3. Dropping files invokes onDropFiles and prevents default
     const dropEvent = new Event("drop", {
@@ -121,7 +138,43 @@ describe("UT-CLIP-03 CapabilityComposer image paste and drop hooks", () => {
     expect(onDropFiles).toHaveBeenCalledWith([png]);
     expect(dropEvent.defaultPrevented).toBe(true);
 
-    // 4. Disabled composer ignores paste & drop
+    // 3b. Re-rendering with a new onPasteFiles callback invokes the latest handler (useLatestRef)
+    const nextOnPasteFiles = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(CapabilityComposer, {
+          agent: "claude",
+          catalog: sampleCatalog,
+          labels: {
+            placeholder: "Write a prompt",
+            unsupportedBadge: "unsupported",
+          },
+          value: "",
+          onChange,
+          onPasteFiles: nextOnPasteFiles,
+          onDropFiles,
+        }),
+      );
+    });
+    const refreshedPaste = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(refreshedPaste, "clipboardData", {
+      value: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => png }],
+        files: [],
+        types: ["Files"],
+        getData: () => "",
+      },
+    });
+    await act(async () => {
+      editorEl.dispatchEvent(refreshedPaste);
+    });
+    expect(onPasteFiles).toHaveBeenCalledTimes(1);
+    expect(nextOnPasteFiles).toHaveBeenCalledTimes(1);
+
+    // 4. Disabled composer ignores paste & drop (while still preventing default on file drops)
     await act(async () => {
       root.render(
         createElement(CapabilityComposer, {
@@ -157,6 +210,19 @@ describe("UT-CLIP-03 CapabilityComposer image paste and drop hooks", () => {
       editorEl.dispatchEvent(disabledPaste);
     });
 
+    const disabledDrop = new Event("drop", {
+      bubbles: true,
+      cancelable: true,
+    }) as DragEvent;
+    Object.defineProperty(disabledDrop, "dataTransfer", {
+      value: { files: [png], types: ["Files"] },
+    });
+    await act(async () => {
+      editorEl.dispatchEvent(disabledDrop);
+    });
+
     expect(onPasteFiles).toHaveBeenCalledTimes(1);
+    expect(onDropFiles).toHaveBeenCalledTimes(1);
+    expect(disabledDrop.defaultPrevented).toBe(true);
   });
 });

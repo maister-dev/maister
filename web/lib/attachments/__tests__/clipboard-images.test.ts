@@ -273,6 +273,18 @@ describe("UT-CLIP-01 clipboard image extraction, normalization and bounds", () =
       ),
     ).toBe("workspace_protocol_unsupported");
     expect(
+      apiErrorText(
+        { code: "CONFIG", details: { reason: "payload_too_large" } },
+        t,
+      ),
+    ).toBe("payload_too_large");
+    expect(
+      apiErrorText(
+        { code: "CONFIG", details: { reason: "json_body_too_large" } },
+        t,
+      ),
+    ).toBe("payload_too_large");
+    expect(
       resolveSpaceErrorKey(422, {
         code: "PRECONDITION",
         details: { reason: "invalid_media" },

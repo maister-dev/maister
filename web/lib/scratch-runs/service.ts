@@ -1513,6 +1513,17 @@ export async function* launchScratchRunStaged(
       "An initial prompt is required when attaching files at launch",
     );
   }
+  if (
+    hostPreparesWorkspace &&
+    (uploadedFiles.length > 0 ||
+      validatedAttachments.some(({ kind }) => kind === "file_path"))
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Selected supervisor preparation requires staged workspace attachments",
+      { details: { reason: "workspace_protocol_unsupported" } },
+    );
+  }
   let worktreeCreated = false;
   let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];
 
@@ -1712,15 +1723,6 @@ export async function* launchScratchRunStaged(
     });
 
   if (hostPreparesWorkspace) {
-    if (
-      uploadedFiles.length > 0 ||
-      validatedAttachments.some(({ kind }) => kind === "file_path")
-    )
-      throw new MaisterError(
-        "PRECONDITION",
-        "Selected supervisor preparation requires staged workspace attachments",
-        { details: { reason: "workspace_protocol_unsupported" } },
-      );
     const reserveAddressedScratch = async () => {
       for (let attempt = 1; ; attempt++) {
         opts.signal?.throwIfAborted();
@@ -2537,6 +2539,15 @@ export async function* launchLocalPackageAssistantStaged(
   const placementHost = await localHost({ db, transport: hosts.transport });
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
 
+  const rawPrompt = args.body.prompt.trim();
+  const hasInitialPrompt = rawPrompt.length > 0;
+  if ((args.uploadedFiles?.length ?? 0) > 0 && !hasInitialPrompt) {
+    throw new MaisterError(
+      "CONFIG",
+      "An initial prompt is required when attaching files at launch",
+    );
+  }
+
   await assertAssistantCapacityAvailable({ db });
 
   // Every precondition has passed; the route turns this first yield into the
@@ -2553,8 +2564,6 @@ export async function* launchLocalPackageAssistantStaged(
   const baseCommit = await headCommit({ worktreePath: workingDir });
 
   const runId = randomUUID();
-  const rawPrompt = args.body.prompt.trim();
-  const hasInitialPrompt = rawPrompt.length > 0;
   const prompt = hasInitialPrompt
     ? decoratePromptForPlanMode({
         planMode: policy.planMode,

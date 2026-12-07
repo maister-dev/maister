@@ -12,6 +12,8 @@ import {
   parseDialogueMultipartRequest,
   validateDialogueImages,
 } from "@/lib/attachments/dialogue-attachments";
+import { isMultipartContentType } from "@/lib/http/bounded-multipart";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -204,6 +206,9 @@ export async function POST(
 
   try {
     const user = await requireActiveSession();
+    if (isMultipartContentType(req.headers.get("content-type"))) {
+      assertInteractiveLaunchOrigin(req);
+    }
 
     const db = getDb();
     const { run, hitl } = await loadRunAndHitl(db, runId, hitlRequestId);
@@ -253,6 +258,21 @@ export async function POST(
     }
 
     const { images } = await validateDialogueImages(files, req.signal);
+
+    if (images.length > 0) {
+      if (run.runKind === "scratch") {
+        await authorizeProjectScratchRun(db, runId, user.id, "answerHitl", {
+          authMode: "session",
+        });
+      } else {
+        await requireProjectAction(run.projectId, "answerHitl");
+      }
+      await assertRunKnowledgeDisclosure(
+        db,
+        { kind: "user", userId: user.id },
+        runId,
+      );
+    }
 
     const result = await sendGateChatTurn({
       runId,

@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { isMultipartContentType } from "@/lib/http/bounded-multipart";
 import {
+  assertSpaceDiscussionCreatePrecheck,
   createSpaceDiscussion,
   listSpaceDiscussions,
 } from "@/lib/spaces/conversations";
@@ -90,8 +91,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       bodyData = parsed.data;
     }
 
-    const validated = await validateDialogueImages(files, req.signal);
     const db = getDb();
+    if (files.length > 0) {
+      // Verify scope membership/write authority before decoding uploaded images.
+      await assertSpaceDiscussionCreatePrecheck(db, actor, bodyData);
+    }
+    const validated = await validateDialogueImages(files, req.signal);
     const created = await createSpaceDiscussion(
       db,
       actor,

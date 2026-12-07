@@ -13,7 +13,7 @@ import {
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
-import { getVisibleSpecialistAssignment } from "@/lib/specialist-assignments/store";
+import { getSpecialistAssignmentInputInTransaction } from "@/lib/specialist-assignments/store";
 
 const log = pino({
   name: "specialist-assignments.attachment-preview",
@@ -33,45 +33,48 @@ export async function GET(
     const { assignmentId, attachmentId } = await params;
     const db = getDb();
 
-    const ownerMeta = await readDialogueAttachmentOwner(db, attachmentId);
-    if (
-      !ownerMeta ||
-      ownerMeta.owner.ownerKind !== "specialist_input" ||
-      ownerMeta.owner.specialistAssignmentId !== assignmentId ||
-      !ownerMeta.hasContent
-    ) {
-      log.warn(
-        { assignmentId, attachmentId, reason: "attachment_unavailable" },
-        "specialist assignment attachment preview unavailable",
-      );
-      return privateJson(
-        { code: "PRECONDITION", message: "Attachment not found" },
-        404,
-      );
-    }
-
-    try {
-      await getVisibleSpecialistAssignment(db, user.id, assignmentId);
-    } catch (authError) {
+    const attachment = await db.transaction(async (tx) => {
+      const ownerMeta = await readDialogueAttachmentOwner(tx, attachmentId);
       if (
-        isMaisterError(authError) &&
-        (authError.code === "UNAUTHORIZED" ||
-          authError.code === "PRECONDITION")
+        !ownerMeta ||
+        ownerMeta.owner.ownerKind !== "specialist_input" ||
+        ownerMeta.owner.specialistAssignmentId !== assignmentId ||
+        !ownerMeta.hasContent
       ) {
         log.warn(
-          { assignmentId, attachmentId, reason: "unauthorized" },
-          "specialist assignment attachment preview refused",
+          { assignmentId, attachmentId, reason: "attachment_unavailable" },
+          "specialist assignment attachment preview unavailable",
         );
-        return privateJson(
-          { code: "PRECONDITION", message: "Attachment not found" },
-          404,
-        );
+        return null;
       }
-      throw authError;
-    }
 
-    const attachment = await readDialogueAttachmentContent(db, attachmentId);
-    if (!attachment || !attachment.contentBytes) {
+      try {
+        await getSpecialistAssignmentInputInTransaction(
+          tx,
+          user.id,
+          assignmentId,
+          ownerMeta.owner.specialistInputRevision,
+        );
+      } catch (authError) {
+        if (
+          isMaisterError(authError) &&
+          (authError.code === "UNAUTHORIZED" ||
+            authError.code === "PRECONDITION")
+        ) {
+          log.warn(
+            { assignmentId, attachmentId, reason: "unauthorized" },
+            "specialist assignment attachment preview refused",
+          );
+          return null;
+        }
+        throw authError;
+      }
+
+      const record = await readDialogueAttachmentContent(tx, attachmentId);
+      return record?.contentBytes ? record : null;
+    });
+
+    if (!attachment) {
       return privateJson(
         { code: "PRECONDITION", message: "Attachment not found" },
         404,

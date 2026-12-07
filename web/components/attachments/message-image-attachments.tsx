@@ -66,23 +66,38 @@ function ImagePreviewLightbox({
     closeButtonRef.current?.focus();
   }, []);
 
+  // Close cleanly if the underlying list shrinks past the active index.
+  useEffect(() => {
+    if (attachments.length === 0 || activeIndex >= attachments.length) {
+      onClose();
+    }
+  }, [activeIndex, attachments.length, onClose]);
+
+  const selectIndex = useCallback(
+    (nextIndex: number) => {
+      setFailedId(null);
+      onSelectIndex(nextIndex);
+    },
+    [onSelectIndex],
+  );
+
   useEffect(() => {
     if (attachments.length <= 1) return;
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key === "ArrowLeft") {
         event.preventDefault();
-        onSelectIndex(
+        selectIndex(
           (activeIndex - 1 + attachments.length) % attachments.length,
         );
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
-        onSelectIndex((activeIndex + 1) % attachments.length);
+        selectIndex((activeIndex + 1) % attachments.length);
       }
     }
     document.addEventListener("keydown", onKeyDown);
 
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeIndex, attachments.length, onSelectIndex]);
+  }, [activeIndex, attachments.length, selectIndex]);
 
   if (typeof document === "undefined" || !attachment) return null;
 
@@ -106,11 +121,17 @@ function ImagePreviewLightbox({
         data-testid="message-image-lightbox"
         role="dialog"
       >
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+          <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium text-ink">
               {attachment.fileName}
             </div>
+            <span aria-live="polite" className="sr-only">
+              {attachment.fileName}
+              {attachments.length > 1
+                ? ` (${activeIndex + 1}/${attachments.length})`
+                : ""}
+            </span>
             <div className="font-mono text-[11px] text-mute">
               {formatAttachmentBytes(attachment.byteSize, byteUnits)}
               {attachment.width && attachment.height
@@ -121,7 +142,7 @@ function ImagePreviewLightbox({
                 : ""}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {attachments.length > 1 ? (
               <>
                 <button
@@ -133,7 +154,7 @@ function ImagePreviewLightbox({
                   data-testid="message-image-lightbox-prev"
                   type="button"
                   onClick={() =>
-                    onSelectIndex(
+                    selectIndex(
                       (activeIndex - 1 + attachments.length) %
                         attachments.length,
                     )
@@ -150,7 +171,7 @@ function ImagePreviewLightbox({
                   data-testid="message-image-lightbox-next"
                   type="button"
                   onClick={() =>
-                    onSelectIndex((activeIndex + 1) % attachments.length)
+                    selectIndex((activeIndex + 1) % attachments.length)
                   }
                 >
                   <ChevronRightIcon aria-hidden="true" className="h-4 w-4" />
@@ -224,10 +245,13 @@ export type MessageImageAttachmentsProps = Readonly<{
 
 export function MessageImageAttachments({
   attachments,
-  className,
+  className = "mt-2",
 }: MessageImageAttachmentsProps): ReactElement | null {
   const t = useTranslations("attachments");
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [failedThumbIds, setFailedThumbIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const close = useCallback(() => setActiveIndex(null), []);
   const byteUnits = {
     b: t("unitBytes"),
@@ -241,7 +265,6 @@ export function MessageImageAttachments({
     <>
       <div
         className={clsx(
-          !className && "mt-2",
           "flex flex-wrap items-center gap-2",
           className,
         )}
@@ -259,12 +282,32 @@ export function MessageImageAttachments({
             type="button"
             onClick={() => setActiveIndex(index)}
           >
-            <img
-              alt=""
-              className="h-12 w-12 shrink-0 rounded object-cover"
-              loading="lazy"
-              src={attachment.previewUrl}
-            />
+            {failedThumbIds.has(attachment.id) ? (
+              <span
+                aria-hidden="true"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded border border-line bg-ivory font-mono text-[10px] font-semibold uppercase text-mute"
+                data-testid="message-image-thumb-fallback"
+              >
+                IMG
+              </span>
+            ) : (
+              <img
+                alt=""
+                className="h-12 w-12 shrink-0 rounded object-cover"
+                loading="lazy"
+                src={attachment.previewUrl}
+                onError={() =>
+                  setFailedThumbIds((prev) => {
+                    if (prev.has(attachment.id)) return prev;
+                    const next = new Set(prev);
+
+                    next.add(attachment.id);
+
+                    return next;
+                  })
+                }
+              />
+            )}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-ink">
                 {attachment.fileName}

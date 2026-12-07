@@ -177,19 +177,20 @@ function deduplicateFileName(name: string, usedLower: Set<string>): string {
   }
 
   const dot = name.lastIndexOf(".");
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : "";
+  const hasShortExt = dot > 0 && name.length - dot <= 8;
+  const stem = hasShortExt ? name.slice(0, dot) : name;
+  const ext = hasShortExt ? name.slice(dot) : "";
   for (let suffix = 2; suffix < 10_000; suffix += 1) {
     const tail = `-${suffix}${ext}`;
     const trimmedStem = stem.slice(0, Math.max(1, MAX_FILE_NAME_LENGTH - tail.length));
-    const candidate = `${trimmedStem}${tail}`;
+    const candidate = `${trimmedStem}${tail}`.slice(0, MAX_FILE_NAME_LENGTH);
     const candidateLower = candidate.toLowerCase();
     if (!usedLower.has(candidateLower)) {
       usedLower.add(candidateLower);
       return candidate;
     }
   }
-  const fallback = `pasted-image-${usedLower.size + 1}${ext}`;
+  const fallback = `pasted-image-${usedLower.size + 1}${ext}`.slice(0, MAX_FILE_NAME_LENGTH);
   usedLower.add(fallback.toLowerCase());
   return fallback;
 }
@@ -250,9 +251,20 @@ export async function parseDialogueMultipartRequest<T>(
     invalidMessage: "Invalid multipart/form-data body",
   });
 
-  const rawPayloadField = formData.get("payload");
+  const payloadEntries = formData.getAll("payload");
+  if (payloadEntries.length > 1) {
+    throw new MaisterError("CONFIG", "Multipart request must contain at most one payload field");
+  }
+  const rawPayloadField = payloadEntries[0] ?? null;
   let rawPayload: unknown = {};
   if (typeof rawPayloadField === "string" && rawPayloadField.trim().length > 0) {
+    if (Buffer.byteLength(rawPayloadField, "utf8") > DIALOGUE_MAX_JSON_BYTES) {
+      throw new MaisterError(
+        "CONFIG",
+        "Multipart payload JSON exceeds the 256 KiB limit",
+        { details: { reason: "json_body_too_large" } },
+      );
+    }
     try {
       rawPayload = JSON.parse(rawPayloadField);
     } catch {
@@ -896,10 +908,10 @@ export async function materializeDialogueAttachmentsToHost(
   }
 
   const existing = input.existingBlockCount ?? 0;
-  if (existing + available.length >= ACP_CONTENT_BLOCK_LIMIT) {
+  if (existing + available.length > ACP_CONTENT_BLOCK_LIMIT) {
     throw new MaisterError(
       "PRECONDITION",
-      `Prompt content blocks (${existing + available.length}) would reach or exceed the ${ACP_CONTENT_BLOCK_LIMIT}-block ACP limit`,
+      `Prompt content blocks (${existing + available.length}) would exceed the ${ACP_CONTENT_BLOCK_LIMIT}-block ACP limit`,
       { details: { reason: "content_block_limit_exceeded" } },
     );
   }
@@ -913,7 +925,9 @@ export async function materializeDialogueAttachmentsToHost(
     const bytes = row.contentBytes!;
     const objectId = deterministicRuntimeObjectId({
       runId: input.client.assignment.runId,
-      sourceKey: `dialogue-attachment:${input.scopeKey}:${row.id}`,
+      // Scope by execution assignment ID so retries/resumes on a replacement
+      // assignment reserve cleanly instead of colliding with prior assignment bindings.
+      sourceKey: `dialogue-attachment:${input.client.assignment.id}:${input.scopeKey}:${row.id}`,
       sha256: row.sha256,
     });
 
@@ -938,6 +952,17 @@ export async function materializeDialogueAttachmentsToHost(
         },
         "failed to publish dialogue attachment runtime object",
       );
+      const isFenced =
+        isMaisterError(error) &&
+        error.code === "CONFLICT" &&
+        error.details?.reason === "assignment_fenced";
+      if (!isFenced && objectIds.length > 0) {
+        for (const publishedId of objectIds) {
+          await input.client
+            .deleteRuntimeObject({ objectId: publishedId, generation: 1 })
+            .catch(() => undefined);
+        }
+      }
       throw error;
     }
 
@@ -978,7 +1003,7 @@ export function serveDialogueAttachmentResponse(
   req: Request,
 ): Response {
   if (!attachment.contentBytes) {
-    return privateJson({ code: "NOT_FOUND", message: "Attachment not found" }, 404);
+    return privateJson({ code: "PRECONDITION", message: "Attachment not found" }, 404);
   }
 
   const view = new URL(req.url).searchParams.get("view");

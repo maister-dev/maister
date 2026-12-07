@@ -155,7 +155,33 @@ export function GateChatPanel(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const composerContainerRef = useRef<HTMLDivElement>(null);
+  const scopeGenerationRef = useRef(0);
+  const sendAbortRef = useRef<AbortController | null>(null);
   const paste = useImagePaste({ disabled: busy });
+  const { clearFiles: clearPastedFiles, clearError: clearPasteError } = paste;
+
+  useEffect(() => {
+    scopeGenerationRef.current += 1;
+    sendAbortRef.current?.abort();
+    sendAbortRef.current = null;
+    setState({
+      availability: null,
+      idleResumeCost: false,
+      messages: [],
+    });
+    setBusy(false);
+    setDraft("");
+    setError(null);
+    clearPastedFiles();
+    clearPasteError();
+
+    return () => {
+      scopeGenerationRef.current += 1;
+      sendAbortRef.current?.abort();
+      sendAbortRef.current = null;
+    };
+  }, [props.runId, props.hitlRequestId, clearPastedFiles, clearPasteError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,17 +223,30 @@ export function GateChatPanel(props: {
     const stagedFiles = paste.files;
 
     if ((message === "" && stagedFiles.length === 0) || busy) return;
+    const scopeGeneration = scopeGenerationRef.current;
+    const controller = new AbortController();
+
+    sendAbortRef.current?.abort();
+    sendAbortRef.current = controller;
     setBusy(true);
     setError(null);
     paste.clearError();
     try {
       const res = await fetch(
         `/api/runs/${props.runId}/hitl/${props.hitlRequestId}/chat`,
-        buildMultipartOrJsonInit({ message }, stagedFiles),
+        {
+          ...buildMultipartOrJsonInit({ message }, stagedFiles),
+          signal: controller.signal,
+        },
       );
 
+      if (scopeGenerationRef.current !== scopeGeneration) return;
       if (!res.ok) {
-        setError(await readApiError(res, tApiErrors));
+        const messageText = await readApiError(res, tApiErrors);
+
+        if (scopeGenerationRef.current === scopeGeneration) {
+          setError(messageText);
+        }
 
         return;
       }
@@ -217,6 +256,7 @@ export function GateChatPanel(props: {
         resumed: boolean;
       };
 
+      if (scopeGenerationRef.current !== scopeGeneration) return;
       setState((prev) => ({
         ...prev,
         // A resumed pause is live again — the cost warning applied once.
@@ -226,9 +266,16 @@ export function GateChatPanel(props: {
       setDraft("");
       paste.clearFiles();
     } catch {
-      setError(tApiErrors("requestFailed"));
+      if (scopeGenerationRef.current === scopeGeneration) {
+        setError(tApiErrors("requestFailed"));
+      }
     } finally {
-      setBusy(false);
+      if (sendAbortRef.current === controller) {
+        sendAbortRef.current = null;
+      }
+      if (scopeGenerationRef.current === scopeGeneration) {
+        setBusy(false);
+      }
     }
   }
 
@@ -280,6 +327,7 @@ export function GateChatPanel(props: {
       ) : null}
       {props.canAct ? (
         <div
+          ref={composerContainerRef}
           className={clsx(
             "space-y-2",
             paste.isDragging && "rounded-lg ring-2 ring-inset ring-amber-line",
@@ -294,6 +342,7 @@ export function GateChatPanel(props: {
             errorReason={paste.errorReason}
             files={paste.files}
             previews={paste.previews}
+            returnFocusContainerRef={composerContainerRef}
             onDismissError={paste.clearError}
             onRemove={paste.removeFile}
           />
@@ -306,7 +355,11 @@ export function GateChatPanel(props: {
               placeholder={props.labels.placeholder}
               testId="gate-chat-input"
               value={draft}
-              onChange={setDraft}
+              onChange={(nextValue) => {
+                setDraft(nextValue);
+                setError(null);
+                paste.clearError();
+              }}
             />
             <div className="flex items-end gap-1.5">
               <ImageAttachButton
@@ -330,7 +383,7 @@ export function GateChatPanel(props: {
         </div>
       ) : null}
       {error ? (
-        <p className="mt-2 font-mono text-[11px] text-red-600" role="alert">
+        <p className="mt-2 font-mono text-[11px] text-danger" role="alert">
           {props.labels.error}: {error}
         </p>
       ) : null}

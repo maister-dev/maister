@@ -133,10 +133,22 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
     invalidMessage: "malformed multipart body",
   });
 
-  const payloadEntry = formData.get("payload");
+  const payloadEntries = formData.getAll("payload");
+
+  if (payloadEntries.length > 1) {
+    throw new MaisterError("CONFIG", "multipart request must contain only one payload field");
+  }
+
+  const payloadEntry = payloadEntries[0] ?? null;
 
   if (typeof payloadEntry !== "string") {
     throw new MaisterError("CONFIG", "multipart payload field is required");
+  }
+
+  if (Buffer.byteLength(payloadEntry, "utf8") > MAX_JSON_BODY_BYTES) {
+    throw new MaisterError("CONFIG", "multipart payload JSON exceeds byte limit", {
+      details: { reason: "json_body_too_large" },
+    });
   }
 
   let payload: unknown;

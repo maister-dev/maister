@@ -802,7 +802,7 @@ export async function startLibrarianTurn(
   }, 15_000);
 
   lease.unref?.();
-  let promptIssued: { sessionId: string } | null = null;
+  const promptIssuedState: { sessionId: string | null } = { sessionId: null };
   let client: Awaited<ReturnType<ExecutionHosts["forAssignment"]>> | null =
     null;
   const deadline = setTimeout(
@@ -814,8 +814,8 @@ export async function startLibrarianTurn(
           prepared.startAttempt,
           prepared.assignmentId,
         );
-        if (promptIssued && client)
-          await client.cancelPrompt(promptIssued.sessionId).catch(() => {});
+        if (promptIssuedState.sessionId && client)
+          await client.cancelPrompt(promptIssuedState.sessionId).catch(() => {});
         await endLibrarianTurn(
           db,
           turnId,
@@ -976,9 +976,6 @@ export async function startLibrarianTurn(
       );
     }
     const allMediaBlocks = [...resources, ...messageMedia.contentBlocks];
-    // Set right BEFORE bound.prompt: attachment upload failures must not trip
-    // prompt-cancellation cleanup or skip deferPrivateAnswerStart recovery.
-    promptIssued = { sessionId: hostSessionId };
     const handle = await bound.prompt(
       hostSessionId,
       {
@@ -991,11 +988,15 @@ export async function startLibrarianTurn(
           if (messageMedia.objectIds.length > 0) {
             await assertRuntimeObjectsReferenceable(tx, messageMedia.objectIds);
           }
-          return admitLibrarianPrompt(tx, bound, hostSessionId, {
+          const admitted = await admitLibrarianPrompt(tx, bound, hostSessionId, {
             turnId,
             variant: prepared.variant,
             startAttempt: prepared.startAttempt,
           });
+          // Mark issued only after pre-dispatch DB admission succeeds so
+          // admission failures do not trigger host_lost / cancelPrompt paths.
+          promptIssuedState.sessionId = hostSessionId;
+          return admitted;
         },
       },
     );
@@ -1028,7 +1029,7 @@ export async function startLibrarianTurn(
       throw cause;
     }
     if (
-      !promptIssued &&
+      !promptIssuedState.sessionId &&
       prepared.hasUndeliveredAnswer &&
       prepared.startAttempt < LIBRARIAN_MAX_START_ATTEMPTS &&
       isMaisterError(err) &&
@@ -1057,15 +1058,15 @@ export async function startLibrarianTurn(
         runId: prepared.runId,
         code: isMaisterError(err) ? err.code : "UNKNOWN",
         err: err instanceof Error ? err.message : String(err),
-        promptIssued: promptIssued !== null,
+        promptIssued: promptIssuedState.sessionId !== null,
       },
       "librarian turn failed",
     );
     // Deferred release: a prompt already on the host is cancelled BEFORE the
     // turn is given up, and the token dies whatever else fails below.
-    if (promptIssued && client)
+    if (promptIssuedState.sessionId && client)
       await client
-        .cancelPrompt(promptIssued.sessionId)
+        .cancelPrompt(promptIssuedState.sessionId)
         .catch((cause: unknown) =>
           log.warn(
             {
@@ -1080,7 +1081,7 @@ export async function startLibrarianTurn(
       turnId,
       {
         status: "failed",
-        reason: promptIssued ? "host_lost" : "start_failed",
+        reason: promptIssuedState.sessionId ? "host_lost" : "start_failed",
       },
       ["running"],
       prepared.assignmentId,

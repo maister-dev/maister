@@ -10877,8 +10877,11 @@ paths:
         the parked agent at a `human`/`form` pause and waits for the reply: the
         response returns both persisted turns synchronously. The reply is also
         emitted as a `session.chat_turn` SSE event for streaming chat surfaces
-        (see the supervisor AsyncAPI). The body carries ONLY `{message}`; the
-        supervisor session id, run slug, and the server-derived `stepId`
+        (see the supervisor AsyncAPI). The body carries `{message}` on
+        `application/json`, or `multipart/form-data` with optional JSON
+        `payload` (`{message?}`) and up to 6 PNG/JPEG `files` parts (message may
+        be empty when at least one image is attached). The supervisor session
+        id, run slug, and the server-derived `stepId`
         (`gate-chat-<hitlRequestId>`, dash not colon) are server-state.
 
         **Availability (DD2):** `runs.status ∈ {NeedsInput, NeedsInputIdle}` AND
@@ -17469,7 +17472,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StudioAssistantLaunchBody"
           multipart/form-data:
-            schema: { $ref: "#/components/schemas/ScratchRunMultipartBody" }
+            schema: { $ref: "#/components/schemas/StudioAssistantLaunchMultipartBody" }
       responses:
         "200":
           description: |
@@ -17488,6 +17491,7 @@ paths:
                   not durable). See the operation description for the frame
                   union; the `scratch.launch_result` frame's `result` is a
                   `StudioAssistantLaunchResponse`.
+        "400": { $ref: "#/components/responses/Config" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -17573,7 +17577,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StudioAssistantMessageBody"
           multipart/form-data:
-            schema: { $ref: "#/components/schemas/ScratchMessageMultipartBody" }
+            schema: { $ref: "#/components/schemas/StudioAssistantMessageMultipartBody" }
       responses:
         "200":
           description: Turn sent; returns dialog status, stop reason, and optional sanitized action result.
@@ -17581,6 +17585,7 @@ paths:
             application/json:
               schema:
                 { $ref: "#/components/schemas/StudioAssistantMessageResponse" }
+        "400": { $ref: "#/components/responses/Config" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -21315,13 +21320,21 @@ paths:
       tags: [librarian]
       summary: (ADR-185 — Designed) Send a message to the librarian
       description: |
-        (Designed — ADR-185, `LCV-02`, `LCV-03`, `LCV-05`, `LCV-10`, `LCV-11`,
-        `LUI-04`.) Commits the owner's message, then admits or queues one turn
-        for it. `clientMessageId` is the dedup key within the owner's
-        conversation (partial UNIQUE `librarian_messages_client_id_uq`): a
-        repeat — including two tabs racing — returns the stored message and its
-        turn with `200`, never a second message, and is answered before any
-        refusal below is considered.
+        (Implemented — ADR-185, `LCV-02`, `LCV-03`, `LCV-05`, `LCV-10`, `LCV-11`,
+        `LUI-04`, `CLIP-09`.) Accepts `application/json` or `multipart/form-data`
+        (up to 6 PNG/JPEG images; `body` may be empty when `files` are attached;
+        cookie-backed multipart requests enforce same-origin `Origin` /
+        `Sec-Fetch-Site` with `403 UNAUTHORIZED`,
+        `reason: "launch_interactive_origin_required"`). Commits the owner's
+        message and attachments atomically, then admits or queues one turn for it.
+        `subject` visibility (`404`) and uploaded image validation (`422`
+        `invalid_media`, `413` `payload_too_large` / `json_body_too_large`, `503`
+        `decoder_busy`) run before admission. `clientMessageId` is the dedup key
+        within the owner's conversation (partial UNIQUE
+        `librarian_messages_client_id_uq`): an exact repeat — including two tabs
+        racing — returns the stored message and its turn with `200`, while
+        reusing `clientMessageId` with different attachments returns `409
+        CONFLICT` (`details.reason: client_message_id_conflict`).
 
         `subject` is captured at send time and a later route change never
         retargets it; every id in it is visibility-checked against the owner,
@@ -21373,7 +21386,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
-        "422": { $ref: "#/components/responses/Config" }
+        "422":
+          description: 'Invalid payload (`CONFIG`) or invalid, corrupt, oversized, or unsupported image attachment (`PRECONDITION`, `reason: "invalid_media"`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "429": { $ref: "#/components/responses/BudgetExceeded" }
         "503": { $ref: "#/components/responses/ExecutorUnavailable" }
 
@@ -28335,10 +28352,20 @@ paths:
             schema: { $ref: "#/components/schemas/DialogueMultipartBody" }
       responses:
         "201":
-          description: Created discussion (and created message + queued initial turn receipt when initialMessage was supplied)
+          description: Created discussion (and created message + queued initial turn receipt when initialMessage or image files were supplied)
           content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionCreateResult" } } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "403":
+          description: 'Insufficient authority on a visible Space resource (`UNAUTHORIZED` 403), or cross-site multipart origin rejected (`reason: "launch_interactive_origin_required"`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SpaceErrorBody"
+                  - $ref: "#/components/schemas/DialogueAttachmentErrorBody"
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "409": { $ref: "#/components/responses/SpaceConflict" }
         "413":
@@ -28346,7 +28373,28 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
-        "422": { $ref: "#/components/responses/SpaceConfig" }
+        "422":
+          description: 'Malformed Space input (`CONFIG` 422), or invalid/unsupported image attachment (`PRECONDITION`, `reason: "invalid_media"`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SpaceErrorBody"
+                  - $ref: "#/components/schemas/DialogueAttachmentErrorBody"
+        "503":
+          description: 'Scoped `space_librarian` runner disabled/unavailable or image decoder queue saturated (`EXECUTOR_UNAVAILABLE` 503, `reason: "decoder_busy"`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SpaceErrorBody"
+                  - $ref: "#/components/schemas/DialogueAttachmentErrorBody"
 
   /api/space-discussions/{discussionId}:
     get:
@@ -28490,7 +28538,17 @@ paths:
           description: Committed message and queued scoped turn (or idempotent replay)
           content: { application/json: { schema: { $ref: "#/components/schemas/SpaceDiscussionTurnResult" } } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "403":
+          description: 'Insufficient authority on a visible Space resource (`UNAUTHORIZED` 403), or cross-site multipart origin rejected (`reason: "launch_interactive_origin_required"`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SpaceErrorBody"
+                  - $ref: "#/components/schemas/DialogueAttachmentErrorBody"
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "409": { $ref: "#/components/responses/SpaceConflict" }
         "413":
@@ -28498,9 +28556,29 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
-        "422": { $ref: "#/components/responses/SpaceConfig" }
+        "422":
+          description: 'Malformed Space input (`CONFIG` 422), or invalid/unsupported image attachment (`PRECONDITION`, `reason: "invalid_media"`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SpaceErrorBody"
+                  - $ref: "#/components/schemas/DialogueAttachmentErrorBody"
         "429": { $ref: "#/components/responses/SpaceBudgetExceeded" }
-        "503": { $ref: "#/components/responses/SpaceExecutorUnavailable" }
+        "503":
+          description: 'Scoped `space_librarian` runner disabled/unavailable or image decoder queue saturated (`EXECUTOR_UNAVAILABLE` 503, `reason: "decoder_busy"`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SpaceErrorBody"
+                  - $ref: "#/components/schemas/DialogueAttachmentErrorBody"
 
   /api/space-discussions/{discussionId}/turns/{turnId}/actions:
     post:
@@ -32211,8 +32289,13 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
             application/octet-stream: { schema: { type: string, format: binary } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "415": { description: Attachment is not a previewable passive image (use `view=original`). }
+        "415":
+          description: 'Attachment is not a previewable passive image (use `view=original`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: 'Stored attachment failed passive image validation (`PRECONDITION`, `reason: "invalid_media"`).'
           content:
@@ -32240,7 +32323,12 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
             application/octet-stream: { schema: { type: string, format: binary } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: 'Attachment unavailable, not owned by caller, or withdrawn (`PRECONDITION`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/space-discussions/{discussionId}/attachments/{attachmentId}:
     parameters:
       - { name: discussionId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -32259,6 +32347,7 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
             application/octet-stream: { schema: { type: string, format: binary } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
   /api/specialist-assignments/{assignmentId}/attachments/{attachmentId}:
     parameters:
@@ -32266,7 +32355,6 @@ paths:
       - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
       - { name: view, in: query, schema: { type: string, enum: [preview, original] } }
     get:
-      tags: [assignments]
       operationId: readSpecialistAssignmentAttachment
       summary: Read an authorized preview or download of a specialist assignment input image attachment
       security: [{ sessionCookie: [] }]
@@ -32278,7 +32366,12 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
             application/octet-stream: { schema: { type: string, format: binary } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: 'Attachment unavailable or caller lacks current assignment/source visibility (`PRECONDITION`).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/runs/{runId}/hitl/{hitlRequestId}/chat/attachments/{attachmentId}:
     parameters:
       - { name: runId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -32298,7 +32391,9 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
             application/octet-stream: { schema: { type: string, format: binary } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunOrResourceNotFound" }
+        "503": { $ref: "#/components/responses/ExecutorUnavailable" }
 components:
   securitySchemes:
     cbHelperCredential:
@@ -33213,7 +33308,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceConflictBody" }
     SpaceConfig:
-      description: Malformed Space input, cursor, header, or bounds violation (`CONFIG` 422).
+      description: 'Malformed Space input, cursor, header, bounds violation (`CONFIG` 422), or invalid/unsupported image attachment (`PRECONDITION`, `reason: "invalid_media"`).'
       headers:
         Cache-Control:
           schema: { type: string, enum: ["private, no-store"] }
@@ -43470,8 +43565,10 @@ components:
         `runId`, `projectSlug`, `worktreePath`, `stepId`,
         `supervisorSessionId`, `acpSessionId`, and capability profile paths;
         the server derives those values after authz and validation. When
-        `prompt` is omitted or empty, launch still prepares the worktree-backed
-        ACP session and leaves the dialog waiting for the first user message.
+        `prompt` is omitted or empty without uploaded files, launch still
+        prepares the worktree-backed ACP session and leaves the dialog waiting
+        for the first user message; attaching `files` at launch with an empty
+        `prompt` is refused (`400 CONFIG`).
       properties:
         projectId: { type: string, format: uuid }
         launchKey:
@@ -43534,10 +43631,11 @@ components:
     ScratchRunMultipartBody:
       type: object
       required: [payload]
+      description: 'Cookie-backed `multipart/form-data` launch requires a same-origin `Origin` or `Sec-Fetch-Site` header (`403 UNAUTHORIZED`, `reason: "launch_interactive_origin_required"`).'
       properties:
         payload:
           type: string
-          description: JSON-encoded PostScratchRunBody. Its attachments are metadata-only; binary files are supplied by `files`.
+          description: JSON-encoded PostScratchRunBody (max 512 KiB). Its attachments are metadata-only; binary files are supplied by `files`.
         files:
           type: array
           maxItems: 10
@@ -43554,9 +43652,9 @@ components:
       properties:
         content:
           type: string
-          minLength: 0
+          minLength: 1
           maxLength: 60000
-          description: Message text; may be empty only when one or more binary `files` parts are uploaded via `multipart/form-data`.
+          description: Non-empty message text for `application/json` requests. For `multipart/form-data` with one or more `files`, `payload.content` may be empty (`""`).
         attachments:
           type: array
           maxItems: 20
@@ -43650,11 +43748,11 @@ components:
     ScratchMessageMultipartBody:
       type: object
       required: [payload]
-      description: For a captured frame, submit its signed receipt in the part named livePreviewCapture.N where N is the zero-based index of the corresponding files entry.
+      description: 'For a captured frame, submit its signed receipt in the part named livePreviewCapture.N where N is the zero-based index of the corresponding files entry. Cookie-backed multipart requests require a same-origin `Origin` or `Sec-Fetch-Site` header (`403 UNAUTHORIZED`, `reason: "launch_interactive_origin_required"`).'
       properties:
         payload:
           type: string
-          description: JSON-encoded PostScratchMessageBody. Its attachments are metadata-only; binary files are supplied by `files`.
+          description: JSON-encoded PostScratchMessageBody (max 512 KiB). Its attachments are metadata-only; binary files are supplied by `files`.
         files:
           type: array
           maxItems: 10
@@ -43904,11 +44002,48 @@ components:
           description: Body-controlled editor lock token, compared with server lock state.
         content:
           type: string
-          minLength: 0
+          minLength: 1
           maxLength: 60000
-          description: Message text; may be empty only when one or more binary `files` parts are uploaded via `multipart/form-data`.
+          description: Non-empty message text for `application/json` requests. For `multipart/form-data` with one or more `files`, `payload.content` may be empty (`""`).
+        attachments:
+          type: array
+          maxItems: 0
+          items: {}
+          description: Reserved empty metadata attachment list; binary files are uploaded via `multipart/form-data` `files` parts.
         intent: { $ref: "#/components/schemas/StudioAssistantIntent" }
         focus: { $ref: "#/components/schemas/StudioAssistantFocus" }
+    StudioAssistantLaunchMultipartBody:
+      type: object
+      additionalProperties: false
+      required: [payload]
+      description: 'Cookie-backed multipart launch requires a same-origin `Origin` or `Sec-Fetch-Site` header (`403 UNAUTHORIZED`, `reason: "launch_interactive_origin_required"`).'
+      properties:
+        payload:
+          type: string
+          description: JSON-encoded `StudioAssistantLaunchBody` (max 512 KiB).
+        files:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            format: binary
+          description: Up to 10 binary file parts (max 25 MiB each, 100 MiB combined).
+    StudioAssistantMessageMultipartBody:
+      type: object
+      additionalProperties: false
+      required: [payload]
+      description: 'Cookie-backed multipart follow-up requires a same-origin `Origin` or `Sec-Fetch-Site` header (`403 UNAUTHORIZED`, `reason: "launch_interactive_origin_required"`).'
+      properties:
+        payload:
+          type: string
+          description: JSON-encoded `StudioAssistantMessageBody` (max 512 KiB); `content` may be empty (`""`) when one or more `files` parts are attached.
+        files:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            format: binary
+          description: Up to 10 binary file parts (max 25 MiB each, 100 MiB combined).
     StudioAssistantActionOperation:
       type: object
       additionalProperties: false
@@ -59939,10 +60074,12 @@ components:
         downloadUrl: { type: string, minLength: 1, maxLength: 512 }
     DialogueMultipartBody:
       type: object
+      additionalProperties: false
+      description: 'Cookie-backed `multipart/form-data` mutations enforce same-origin `Origin` / `Sec-Fetch-Site` before buffering bytes (`403 UNAUTHORIZED`, `reason: "launch_interactive_origin_required"`).'
       properties:
         payload:
           type: string
-          description: Optional JSON-encoded payload matching the endpoint's JSON request schema (defaults to `{}` when omitted on image-only turns).
+          description: JSON-encoded request payload (max 256 KiB) carrying the endpoint's required metadata fields (e.g. `clientMessageId`, `scopeKind`, `expectedScopeGeneration`, or specialist intake fields). Message text (`body`, `initialMessage`, or `message`) may be empty when one or more `files` parts are attached; `payload` itself may be omitted only on HITL Gate Chat image-only turns.
         files:
           type: array
           maxItems: 6
@@ -59950,3 +60087,25 @@ components:
             type: string
             format: binary
           description: Up to 6 PNG/JPEG binary image parts (max 8 MiB each, 24 MiB combined) attached via clipboard paste, drag-and-drop, or file picker.
+    DialogueAttachmentErrorBody:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      description: Typed attachment validation, CSRF origin, streaming-cap, or decoder-capacity error returned on multipart dialogue routes.
+      properties:
+        code:
+          type: string
+          enum: [PRECONDITION, CONFIG, UNAUTHORIZED, EXECUTOR_UNAVAILABLE]
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        details:
+          type: object
+          additionalProperties: true
+          properties:
+            reason:
+              type: string
+              enum:
+                - invalid_media
+                - launch_interactive_origin_required
+                - decoder_busy
+                - payload_too_large
+                - json_body_too_large

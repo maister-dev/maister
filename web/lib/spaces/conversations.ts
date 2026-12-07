@@ -895,9 +895,9 @@ async function isSpaceMessageRestrictedForViewerInTx(
   return false;
 }
 
-/** Authorizes a Space Discussion attachment preview against both discussion membership and message dual-restriction rules. */
-export async function authorizeSpaceDiscussionAttachment(
-  db: SpaceDb,
+/** Authorizes a Space Discussion attachment preview inside an existing transaction. */
+export async function authorizeSpaceDiscussionAttachmentInTx(
+  tx: SpaceDb,
   viewer: SessionUser,
   discussionId: string,
   messageId: string,
@@ -908,49 +908,148 @@ export async function authorizeSpaceDiscussionAttachment(
   ) {
     return { allowed: false, reason: "invalid_id" };
   }
-  return runDiscussionTx(db, async (tx) => {
-    let discussion: DiscussionRow;
-    try {
-      ({ discussion } = await authorizeDiscussionAccessInTx(
-        tx,
-        viewer,
-        discussionId,
-      ));
-    } catch (err) {
-      if (
-        isMaisterError(err) &&
-        (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
-      ) {
-        return { allowed: false, reason: "access_denied" };
-      }
-      throw err;
-    }
-
-    const [msg] = await tx
-      .select({
-        authorUserId: spaceDiscussionMessages.authorUserId,
-        restrictedOnBind: spaceDiscussionMessages.restrictedOnBind,
-        visibilityRefs: spaceDiscussionMessages.visibilityRefs,
-      })
-      .from(spaceDiscussionMessages)
-      .where(
-        and(
-          eq(spaceDiscussionMessages.discussionId, discussion.id),
-          eq(spaceDiscussionMessages.id, messageId),
-        ),
-      )
-      .limit(1);
-    if (!msg) return { allowed: false, reason: "message_missing" };
-    const restricted = await isSpaceMessageRestrictedForViewerInTx(
+  let discussion: DiscussionRow;
+  try {
+    ({ discussion } = await authorizeDiscussionAccessInTx(
       tx,
       viewer,
-      discussion,
-      msg,
-    );
-    if (restricted) {
-      return { allowed: false, reason: "message_restricted" };
+      discussionId,
+    ));
+  } catch (err) {
+    if (
+      isMaisterError(err) &&
+      (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
+    ) {
+      return { allowed: false, reason: "access_denied" };
     }
-    return { allowed: true };
+    throw err;
+  }
+
+  const [msg] = await tx
+    .select({
+      authorUserId: spaceDiscussionMessages.authorUserId,
+      restrictedOnBind: spaceDiscussionMessages.restrictedOnBind,
+      visibilityRefs: spaceDiscussionMessages.visibilityRefs,
+    })
+    .from(spaceDiscussionMessages)
+    .where(
+      and(
+        eq(spaceDiscussionMessages.discussionId, discussion.id),
+        eq(spaceDiscussionMessages.id, messageId),
+      ),
+    )
+    .limit(1);
+  if (!msg) return { allowed: false, reason: "message_missing" };
+  const restricted = await isSpaceMessageRestrictedForViewerInTx(
+    tx,
+    viewer,
+    discussion,
+    msg,
+  );
+  if (restricted) {
+    return { allowed: false, reason: "message_restricted" };
+  }
+  return { allowed: true };
+}
+
+/** Authorizes a Space Discussion attachment preview against both discussion membership and message dual-restriction rules. */
+export async function authorizeSpaceDiscussionAttachment(
+  db: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  messageId: string,
+): Promise<{ allowed: boolean; reason?: string }> {
+  return runDiscussionTx(db, (tx) =>
+    authorizeSpaceDiscussionAttachmentInTx(tx, viewer, discussionId, messageId),
+  );
+}
+
+/**
+ * Lightweight pre-upload authority check so unauthorized callers cannot stream
+ * 24.5 MiB or occupy the process-wide sharp decode queue on Space discussion posts.
+ */
+export async function assertSpaceDiscussionWritePrecheck(
+  db: SpaceDb,
+  actor: SessionUser,
+  discussionId: string,
+): Promise<void> {
+  if (!spaceUuidSchema.safeParse(discussionId).success) {
+    throw discussionNotFound();
+  }
+  await runDiscussionTx(db, async (tx) => {
+    await assertActiveSpaceActorInTx(tx, actor.id);
+    await authorizeDiscussionAccessInTx(tx, actor, discussionId, {
+      requireWrite: true,
+    });
+  });
+}
+
+/**
+ * Lightweight pre-decode authority check for discussion creation with uploaded images.
+ */
+export async function assertSpaceDiscussionCreatePrecheck(
+  db: SpaceDb,
+  actor: SessionUser,
+  input: Pick<SpaceDiscussionCreateBody, "scopeKind" | "spaceId" | "projectId">,
+): Promise<void> {
+  if (input.scopeKind === "unbound") {
+    if (input.spaceId || input.projectId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Unbound discussion must not specify spaceId or projectId",
+      );
+    }
+    if (!hasActiveGlobalRole(actor, "member")) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Creating a discussion requires an active member or admin account",
+      );
+    }
+    return;
+  }
+  if (input.scopeKind === "project") {
+    if (!input.projectId || input.spaceId) {
+      throw new MaisterError(
+        "CONFIG",
+        "Project discussion requires projectId and must not specify spaceId",
+      );
+    }
+  } else if (!input.spaceId || input.projectId) {
+    throw new MaisterError(
+      "CONFIG",
+      "Space discussion requires spaceId and must not specify projectId",
+    );
+  }
+  await runDiscussionTx(db, async (tx) => {
+    await assertActiveSpaceActorInTx(tx, actor.id);
+    if (input.scopeKind === "space") {
+      const { space } = await requireSpaceRole(
+        tx,
+        input.spaceId!,
+        actor.id,
+        "contributor",
+      );
+      assertSpaceWritable(space);
+    } else {
+      const granted = await lockProjectWriteGrant(
+        tx,
+        input.projectId!,
+        actor.id,
+        ["createTask"],
+      );
+      if (!granted) {
+        const visible = await isProjectVisibleToActorInTx(
+          tx,
+          input.projectId!,
+          actor,
+        );
+        if (!visible) throw discussionNotFound();
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Project write permission is required to create a discussion",
+        );
+      }
+    }
   });
 }
 

@@ -208,17 +208,19 @@ describe("Space Discussions clipboard image paste UI", () => {
     });
     await act(async () => {
       composer.dispatchEvent(makeClipboardPasteEvent(file1));
-      await new Promise((r) => setTimeout(r, 10));
     });
-    expect(sendBtn.disabled).toBe(false);
+    await vi.waitFor(() => {
+      expect(sendBtn.disabled).toBe(false);
+    });
 
     // First send fails (422) -> sends FormData, preserves staged files
     await act(async () => {
       sendBtn.click();
-      await new Promise((r) => setTimeout(r, 20));
+    });
+    await vi.waitFor(() => {
+      expect(sentIdemKeys).toHaveLength(1);
     });
     expect(sentBodies[0]).toBeInstanceOf(FormData);
-    expect(sentIdemKeys).toHaveLength(1);
 
     // Paste a second PNG -> changes file fingerprint -> next send MUST mint a fresh Idempotency-Key
     const file2 = new File([new Uint8Array([137, 80, 78, 71, 2, 3])], "second.png", {
@@ -226,14 +228,19 @@ describe("Space Discussions clipboard image paste UI", () => {
     });
     await act(async () => {
       composer.dispatchEvent(makeClipboardPasteEvent(file2));
-      await new Promise((r) => setTimeout(r, 10));
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelectorAll('[data-testid="pasted-image-item"]'),
+      ).toHaveLength(2);
     });
     await act(async () => {
       sendBtn.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
-    expect(sentIdemKeys).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(sentIdemKeys).toHaveLength(2);
+      expect(container.querySelector('[data-testid="pasted-image-strip"]')).toBeNull();
+    });
     expect(sentIdemKeys[1]).not.toBe(sentIdemKeys[0]);
-    expect(container.querySelector('[data-testid="pasted-image-strip"]')).toBeNull();
   });
 });

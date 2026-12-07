@@ -189,9 +189,14 @@ export function ScratchComposer({
   // the next message instead of waiting for the turn.
   const composerEditable =
     disabledReason === null && (canUseComposer || agentBusy);
-  function attachCapture(file: File, receipt: string): void {
-    rememberLivePreviewDraftReceipt(file, receipt);
-    void filePaste.addFiles([file], "picker");
+  async function attachCapture(file: File, receipt: string): Promise<void> {
+    if (!canAttachFiles) return;
+    const accepted = await filePaste.addFiles([file], "picker");
+    const staged = accepted[0];
+
+    if (staged) {
+      rememberLivePreviewDraftReceipt(staged, receipt);
+    }
   }
   const showStop = agentBusy && !!onInterrupt;
   const hasMessagePayload = recovering
@@ -271,6 +276,7 @@ export function ScratchComposer({
         <ImageAttachButton
           accept="*/*"
           disabled={!canAttachFiles}
+          variant="file"
           onFiles={(picked) => void filePaste.addFiles(picked, "picker")}
         />
       ) : null}
@@ -362,7 +368,10 @@ export function ScratchComposer({
       }}
       testId="scratch-message-composer"
       value={content}
-      onChange={setContent}
+      onChange={(nextValue) => {
+        filePaste.clearError();
+        setContent(nextValue);
+      }}
       onDropFiles={
         canAttachFiles
           ? (dropped) => void filePaste.addFiles(dropped, "drop")
@@ -389,6 +398,7 @@ export function ScratchComposer({
       onDragLeave={filePaste.handleDragLeave}
       onDragOver={filePaste.handleDragOver}
       onDrop={filePaste.handleDrop}
+      onPaste={canAttachFiles ? filePaste.handlePaste : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -520,7 +530,16 @@ export function ScratchComposer({
 
   return <>
     {showLivePreview && runId && !compact && attachmentsEnabled ? (
-      <LivePreviewPanel runId={runId} onAttachCapture={composerEditable ? attachCapture : undefined} />
+      <LivePreviewPanel
+        runId={runId}
+        onAttachCapture={
+          canAttachFiles
+            ? (file, receipt) => {
+                void attachCapture(file, receipt);
+              }
+            : undefined
+        }
+      />
     ) : null}
     {form}
   </>;

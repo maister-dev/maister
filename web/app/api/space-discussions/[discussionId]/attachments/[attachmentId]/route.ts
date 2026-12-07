@@ -12,7 +12,7 @@ import {
 } from "@/lib/attachments/dialogue-attachments";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import { authorizeSpaceDiscussionAttachment } from "@/lib/spaces/conversations";
+import { authorizeSpaceDiscussionAttachmentInTx } from "@/lib/spaces/conversations";
 import { spaceErrorResponse, spaceJson } from "@/lib/spaces/http";
 
 const log = pino({
@@ -33,42 +33,46 @@ export async function GET(
     const { discussionId, attachmentId } = await params;
     const db = getDb();
 
-    const ownerMeta = await readDialogueAttachmentOwner(
-      db as unknown as Db,
-      attachmentId,
-    );
-    if (
-      !ownerMeta ||
-      ownerMeta.owner.ownerKind !== "space_message" ||
-      ownerMeta.owner.spaceDiscussionId !== discussionId ||
-      !ownerMeta.hasContent
-    ) {
-      log.warn(
-        { discussionId, attachmentId, reason: "attachment_unavailable" },
-        "space discussion attachment preview unavailable",
+    const attachment = await db.transaction(async (tx) => {
+      const ownerMeta = await readDialogueAttachmentOwner(
+        tx as unknown as Db,
+        attachmentId,
       );
-      return spaceJson({ code: "PRECONDITION", message: "Attachment not found" }, 404);
-    }
+      if (
+        !ownerMeta ||
+        ownerMeta.owner.ownerKind !== "space_message" ||
+        ownerMeta.owner.spaceDiscussionId !== discussionId ||
+        !ownerMeta.hasContent
+      ) {
+        log.warn(
+          { discussionId, attachmentId, reason: "attachment_unavailable" },
+          "space discussion attachment preview unavailable",
+        );
+        return null;
+      }
 
-    const auth = await authorizeSpaceDiscussionAttachment(
-      db,
-      actor,
-      discussionId,
-      ownerMeta.owner.spaceMessageId,
-    );
-    if (!auth.allowed) {
-      log.warn(
-        { discussionId, attachmentId, reason: auth.reason ?? "access_denied" },
-        "space discussion attachment preview refused",
+      const auth = await authorizeSpaceDiscussionAttachmentInTx(
+        tx,
+        actor,
+        discussionId,
+        ownerMeta.owner.spaceMessageId,
       );
-      return spaceJson({ code: "PRECONDITION", message: "Attachment not found" }, 404);
-    }
+      if (!auth.allowed) {
+        log.warn(
+          { discussionId, attachmentId, reason: auth.reason ?? "access_denied" },
+          "space discussion attachment preview refused",
+        );
+        return null;
+      }
 
-    const attachment = await readDialogueAttachmentContent(
-      db as unknown as Db,
-      attachmentId,
-    );
-    if (!attachment || !attachment.contentBytes) {
+      const record = await readDialogueAttachmentContent(
+        tx as unknown as Db,
+        attachmentId,
+      );
+      return record?.contentBytes ? record : null;
+    });
+
+    if (!attachment) {
       return spaceJson({ code: "PRECONDITION", message: "Attachment not found" }, 404);
     }
 

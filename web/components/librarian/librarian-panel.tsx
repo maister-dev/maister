@@ -380,7 +380,7 @@ function SpaceDiscussionLibrarianPanel({
     return (
       <LibrarianPanelBody
         key={librarian.ownerId}
-        onReturnToSpace={() => setPersonalMode(false)}
+        onReturnToSpace={() => { imagePaste.clearError(); setPersonalMode(false); }}
       />
     );
   }
@@ -413,7 +413,7 @@ function SpaceDiscussionLibrarianPanel({
         id="librarian-panel"
         role={modal ? "dialog" : "complementary"}
         onKeyDown={(event) => {
-          if (!modal && event.key === "Escape") {
+          if (!modal && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
             event.stopPropagation();
             closePanel();
           }
@@ -551,7 +551,7 @@ function SpaceDiscussionLibrarianPanel({
                       {message.attachments && message.attachments.length > 0 ? (
                         <MessageImageAttachments
                           attachments={message.attachments}
-                          className={message.body ? "mt-2" : undefined}
+                          className={message.body ? "mt-2" : ""}
                         />
                       ) : null}
                     </>
@@ -775,7 +775,7 @@ function SpaceNewLibrarianPanel({
     return (
       <LibrarianPanelBody
         key={librarian.ownerId}
-        onReturnToSpace={() => setPersonalMode(false)}
+        onReturnToSpace={() => { imagePaste.clearError(); setPersonalMode(false); }}
       />
     );
   }
@@ -870,7 +870,7 @@ function SpaceNewLibrarianPanel({
         id="librarian-panel"
         role={modal ? "dialog" : "complementary"}
         onKeyDown={(event) => {
-          if (!modal && event.key === "Escape") {
+          if (!modal && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
             event.stopPropagation();
             closePanel();
           }
@@ -1570,7 +1570,7 @@ function LibrarianPanelBody({
         onKeyDown={(event) => {
           // Docked Escape lives on the panel root, never on `window`, so an
           // Escape meant for another dialog cannot collapse the librarian.
-          if (!modal && event.key === "Escape") {
+          if (!modal && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
             event.stopPropagation();
             closePanel();
           }
@@ -1721,7 +1721,7 @@ function LibrarianPanelBody({
           </p>
         ) : null}
         {loadFailed ? (
-          <p className="m-0 px-4 py-2 text-[12px] text-red-700" role="alert">
+          <p className="m-0 px-4 py-2 text-[12px] text-danger" role="alert">
             {t("errorLoad")}
           </p>
         ) : null}
@@ -2007,7 +2007,7 @@ function LibrarianPanelBody({
             value={draft}
             onChange={(event) => {
               pendingClientIdRef.current = null;
-              imagePaste.clearError();
+              imagePaste.clearError(); setErrorKey(null);
               setDraft(event.target.value);
             }}
             onKeyDown={(event) => {
@@ -2068,7 +2068,7 @@ function LibrarianPanelBody({
           )}
           {errorKey ? (
             <p
-              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-red-700"
+              className="m-0 mt-1.5 text-[12px] leading-[1.45] text-danger"
               data-testid="librarian-error"
               role="alert"
             >

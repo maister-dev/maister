@@ -102,6 +102,7 @@ export function StudioAiTab({
   const [runId, setRunId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
   const [launching, setLaunching] = useState(false);
+  const composerContainerRef = useRef<HTMLDivElement>(null);
   const [launchStage, setLaunchStage] = useState<LaunchStage | null>(null);
   const [dropping, setDropping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -286,43 +287,53 @@ export function StudioAiTab({
       }
 
       // Clear optimistically once the stream is accepted, but snapshot the
-      // draft and files so a pre-session stream error restores them without loss.
+      // draft and files so any pre-session failure or truncated stream restores them.
       const savedPrompt = trimmed;
       const savedFiles = filePaste.clearFiles();
       let sessionReady = false;
+      const restoreOptimistic = () => {
+        if (sessionReady) return;
+        setPrompt((current) => (current.length > 0 ? current : savedPrompt));
+        filePaste.restoreFiles(savedFiles);
+      };
 
       setPrompt("");
 
-      // `session_ready` surfaces `runId` BEFORE the first turn streams — set it
-      // immediately so the conversation view (live SSE + working badge) mounts
-      // while turn 1 is still running, instead of after the whole turn.
-      const streamed = await readLaunchStream<{ runId: string }>(
-        res,
-        (stage, event) => {
-          setLaunchStage(stage);
-          if (stage !== "session_ready" || !event.runId) return;
-          sessionReady = true;
-          setRunId(event.runId);
-          // The first turn is already running against the working dir at
-          // session_ready; mark the editor read-only NOW so user edits cannot
-          // race turn 1, instead of waiting for the first run-SSE refresh tick.
-          onBusyChange(true);
-          onActivity();
-        },
-      );
+      try {
+        // `session_ready` surfaces `runId` BEFORE the first turn streams — set it
+        // immediately so the conversation view (live SSE + working badge) mounts
+        // while turn 1 is still running, instead of after the whole turn.
+        const streamed = await readLaunchStream<{ runId: string }>(
+          res,
+          (stage, event) => {
+            setLaunchStage(stage);
+            if (stage !== "session_ready" || !event.runId) return;
+            sessionReady = true;
+            setRunId(event.runId);
+            // The first turn is already running against the working dir at
+            // session_ready; mark the editor read-only NOW so user edits cannot
+            // race turn 1, instead of waiting for the first run-SSE refresh tick.
+            onBusyChange(true);
+            onActivity();
+          },
+        );
 
-      if (streamed.error) {
-        if (!sessionReady) {
-          setPrompt((current) => (current.length > 0 ? current : savedPrompt));
-          filePaste.restoreFiles(savedFiles);
+        if (streamed.error) {
+          restoreOptimistic();
+          setError(apiErrorText(streamed.error, t));
+
+          return;
         }
-        setError(apiErrorText(streamed.error, t));
-
-        return;
-      }
-      if (streamed.result?.runId) {
-        setRunId(streamed.result.runId);
-        onActivity();
+        if (streamed.result?.runId) {
+          setRunId(streamed.result.runId);
+          onActivity();
+        } else if (!sessionReady) {
+          restoreOptimistic();
+          setError(t("requestFailed"));
+        }
+      } catch {
+        restoreOptimistic();
+        setError(t("requestFailed"));
       }
     } catch {
       setError(t("requestFailed"));
@@ -487,10 +498,12 @@ export function StudioAiTab({
         files={filePaste.files}
         limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
         previews={filePaste.previews}
+        returnFocusContainerRef={composerContainerRef}
         onDismissError={filePaste.clearError}
         onRemove={filePaste.removeFile}
       />
       <div
+        ref={composerContainerRef}
         className={clsx(
           "relative flex min-h-0 flex-1 flex-col gap-2",
           filePaste.isDragging && "rounded-lg ring-2 ring-inset ring-amber-line",
@@ -498,6 +511,7 @@ export function StudioAiTab({
         onDragLeave={filePaste.handleDragLeave}
         onDragOver={filePaste.handleDragOver}
         onDrop={filePaste.handleDrop}
+        onPaste={filePaste.handlePaste}
       >
         <CapabilityComposer
           agent={adapter}
@@ -511,7 +525,10 @@ export function StudioAiTab({
           }}
           testId="studio-ai-prompt"
           value={prompt}
-          onChange={setPrompt}
+          onChange={(nextValue) => {
+            filePaste.clearError();
+            setPrompt(nextValue);
+          }}
           onDropFiles={(dropped) => void filePaste.addFiles(dropped, "drop")}
           onPasteFiles={(pasted) => void filePaste.addFiles(pasted, "paste")}
           onSubmitShortcut={() => {

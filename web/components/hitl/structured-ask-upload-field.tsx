@@ -213,11 +213,13 @@ export function StructuredAskUploadField({
   }
 
   async function start(candidate: File): Promise<void> {
-    if (disabled || busy) return;
+    if (disabledRef.current || busyRef.current) return;
     actionRevision.current++;
     setFile(candidate);
     setProgress(0);
     setError(false);
+    setRejectError(false);
+    busyRef.current = true;
     setBusy(true);
     onPending(true);
     try {
@@ -273,15 +275,18 @@ export function StructuredAskUploadField({
         retry.current = null;
       setError(true);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function remove(): Promise<void> {
-    if (busy || disabled) return;
+    if (busyRef.current || disabledRef.current || normalizingRef.current) return;
     actionRevision.current++;
+    busyRef.current = true;
     setBusy(true);
     setError(false);
+    setRejectError(false);
     onPending(true);
     try {
       if (draft?.uploadId) {
@@ -308,14 +313,17 @@ export function StructuredAskUploadField({
       }
       setError(true);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function checkUpload(): Promise<void> {
-    if (busy || disabled) return;
+    if (busyRef.current || disabledRef.current || normalizingRef.current) return;
     actionRevision.current++;
+    busyRef.current = true;
     setBusy(true);
+    setRejectError(false);
     onPending(true);
     try {
       const current = await requireDraft(await fetch(`${url}?settle=1`, { cache: "no-store" }));
@@ -323,42 +331,112 @@ export function StructuredAskUploadField({
     } catch {
       setError(true);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   const [isDragging, setIsDragging] = useState(false);
+  const [normalizing, setNormalizing] = useState(false);
+  const [rejectError, setRejectError] = useState(false);
+  const mountedRef = useRef(true);
+  const normalizingRef = useRef(false);
+  const disabledRef = useRef(disabled);
+  const busyRef = useRef(busy);
+  const controlsBusy = busy || normalizing;
+
+  disabledRef.current = disabled;
+  busyRef.current = busy;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (disabled || busy || normalizing) setIsDragging(false);
+  }, [disabled, busy, normalizing]);
+
+  function receiveCandidate(candidate: File): void {
+    if (disabledRef.current || busyRef.current || normalizingRef.current) return;
+    normalizingRef.current = true;
+    setNormalizing(true);
+    setRejectError(false);
+    const startRevision = actionRevision.current;
+
+    void (async () => {
+      let prepared = candidate;
+      let readyToUpload = false;
+
+      try {
+        const shouldNormalize =
+          image || (!prepared.name.trim() && prepared.type.startsWith("image/"));
+
+        if (shouldNormalize) {
+          const normalized = await normalizePastedImageFiles([prepared], [], {
+            maxFiles: 1,
+            maxFileBytes: 8 * 1024 * 1024,
+            maxTotalBytes: 8 * 1024 * 1024,
+            allowedMimeTypes: image ? ["image/png", "image/jpeg"] : null,
+          });
+
+          if (
+            !mountedRef.current ||
+            disabledRef.current ||
+            busyRef.current ||
+            actionRevision.current !== startRevision
+          ) {
+            return;
+          }
+          if (normalized.accepted.length === 0) {
+            setRejectError(true);
+
+            return;
+          }
+          prepared = normalized.accepted[0]!;
+        }
+        if (
+          !mountedRef.current ||
+          disabledRef.current ||
+          busyRef.current ||
+          actionRevision.current !== startRevision
+        ) {
+          return;
+        }
+        readyToUpload = true;
+      } finally {
+        normalizingRef.current = false;
+        if (mountedRef.current) setNormalizing(false);
+      }
+
+      if (readyToUpload) {
+        await start(prepared);
+      }
+    })();
+  }
 
   function receive(
     event: ClipboardEvent<HTMLDivElement> | DragEvent<HTMLDivElement>,
     incoming: readonly File[] | FileList,
   ): void {
     setIsDragging(false);
+    // Always prevent default on file drops so dropping while busy/disabled never navigates the tab.
+    if (event.type === "drop") {
+      event.preventDefault();
+    }
     const candidate = incoming[0];
-    if (!candidate || disabled || busy) return;
+    if (
+      !candidate ||
+      disabledRef.current ||
+      busyRef.current ||
+      normalizingRef.current
+    ) {
+      return;
+    }
     event.preventDefault();
-    void (async () => {
-      let prepared = candidate;
-      const shouldNormalize =
-        image || (!prepared.name.trim() && prepared.type.startsWith("image/"));
-
-      if (shouldNormalize) {
-        const normalized = await normalizePastedImageFiles([prepared], [], {
-          maxFiles: 1,
-          maxFileBytes: 8 * 1024 * 1024,
-          maxTotalBytes: 8 * 1024 * 1024,
-          allowedMimeTypes: image ? ["image/png", "image/jpeg"] : null,
-        });
-
-        if (normalized.accepted.length === 0) {
-          setError(true);
-
-          return;
-        }
-        prepared = normalized.accepted[0]!;
-      }
-      await start(prepared);
-    })();
+    receiveCandidate(candidate);
   }
 
   function handlePaste(event: ClipboardEvent<HTMLDivElement>): void {
@@ -384,7 +462,7 @@ export function StructuredAskUploadField({
 
   return (
     <div
-      className={`grid gap-2 rounded-lg border border-line bg-paper p-3${isDragging ? " ring-2 ring-inset ring-amber-line" : ""}`}
+      className={`grid gap-2 rounded-lg border border-line bg-paper p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber${isDragging ? " ring-2 ring-inset ring-amber-line" : ""}`}
       tabIndex={disabled ? -1 : 0}
       role="group"
       aria-labelledby={`${inputId}-label`}
@@ -396,9 +474,11 @@ export function StructuredAskUploadField({
         setIsDragging(false);
       }}
       onDragOver={(event) => {
-        if (!disabled && event.dataTransfer.types.includes("Files")) {
+        if (event.dataTransfer.types.includes("Files")) {
           event.preventDefault();
-          setIsDragging(true);
+          if (!disabled && !controlsBusy) {
+            setIsDragging(true);
+          }
         }
       }}
       onDrop={(event) => receive(event, event.dataTransfer.files)}
@@ -414,13 +494,13 @@ export function StructuredAskUploadField({
         type="file"
         className="sr-only"
         tabIndex={-1}
-        disabled={disabled || busy}
+        disabled={disabled || controlsBusy}
         aria-labelledby={`${inputId}-label`}
-        accept={image ? "image/png,image/jpeg" : undefined}
+        accept={image ? "image/png,image/jpeg,image/webp" : undefined}
         onChange={(event) => {
           const selected = event.target.files?.[0];
           event.target.value = "";
-          if (selected) void start(selected);
+          if (selected) receiveCandidate(selected);
         }}
       />
       <div className="flex flex-wrap items-center gap-2">
@@ -428,7 +508,7 @@ export function StructuredAskUploadField({
           type="button"
           variant="secondary"
           size="sm"
-          disabled={disabled || busy}
+          disabled={disabled || controlsBusy}
           onClick={() => fileInput.current?.click()}
         >
           {t("pickFile")}
@@ -438,7 +518,7 @@ export function StructuredAskUploadField({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={disabled || busy}
+            disabled={disabled || controlsBusy}
             onClick={() => void remove()}
           >
             {t("removeFile")}
@@ -449,13 +529,13 @@ export function StructuredAskUploadField({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={disabled || busy}
+            disabled={disabled || controlsBusy}
             onClick={() => void start(file)}
           >
             {t("retryFile")}
           </Button>
         ) : null}
-        {(draft?.state === "uploading" || error) && !busy ? (
+        {(draft?.state === "uploading" || error) && !controlsBusy ? (
           <Button
             type="button"
             variant="secondary"
@@ -491,7 +571,7 @@ export function StructuredAskUploadField({
           {selection?.uploadId === draft.uploadId && selection.file.name ? selection.file.name : t("fileReady")}
         </span>
       ) : null}
-      {error ? (
+      {error || rejectError ? (
         <span role="alert" className="text-sm text-danger">
           {t("uploadFailed")}
         </span>

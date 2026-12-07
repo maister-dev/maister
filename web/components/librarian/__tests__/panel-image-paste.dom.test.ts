@@ -54,6 +54,11 @@ function makeClipboardPasteEvent(file: File): Event {
 
 describe("LibrarianPanelBody clipboard image paste", () => {
   beforeEach(() => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -206,14 +211,18 @@ describe("LibrarianPanelBody clipboard image paste", () => {
           LibrarianProvider,
           { ownerId: "user-1", initialIndicator: "none", children: null },
           createElement(LibrarianTrigger, null),
-          createElement(LibrarianPanel, { ownerId: "user-1" }),
+          createElement(LibrarianPanel, null),
         ),
       );
     });
     const trigger = container.querySelector('[data-testid="librarian-trigger"]') as HTMLButtonElement;
     await act(async () => {
       trigger.click();
-      await new Promise((r) => setTimeout(r, 20));
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('img[src="/api/librarian/attachments/att-hist-1"]'),
+      ).not.toBeNull();
     });
 
     // Existing page-subject Paperclip button AND new image attach button coexist
@@ -224,6 +233,31 @@ describe("LibrarianPanelBody clipboard image paste", () => {
     const imgs = Array.from(container.querySelectorAll("img"));
     expect(imgs.some((img) => img.getAttribute("src") === "/api/librarian/attachments/att-hist-1")).toBe(true);
     expect(imgs.some((img) => img.getAttribute("src") === "/api/librarian/attachments/att-queued-1")).toBe(true);
+
+    // Opening lightbox inside docked LibrarianPanel and pressing Escape on focused Close button
+    // MUST close only the lightbox and keep the docked LibrarianPanel open (no synthetic portal bubble)
+    const histThumb = container.querySelector<HTMLButtonElement>(
+      '[data-testid="message-image-thumb"]',
+    )!;
+    await act(async () => {
+      histThumb.click();
+    });
+    const lightboxClose = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="message-image-lightbox"] button[aria-label="closePreview"]',
+    )!;
+    expect(lightboxClose).not.toBeNull();
+    expect(document.activeElement).toBe(lightboxClose);
+    await act(async () => {
+      lightboxClose.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(
+      document.body.querySelector('[data-testid="message-image-lightbox"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="librarian-panel"]'),
+    ).not.toBeNull();
 
     // Send button starts disabled when draft is empty and no files staged
     const sendBtn = container.querySelector('[data-testid="librarian-send"]') as HTMLButtonElement;
@@ -236,19 +270,21 @@ describe("LibrarianPanelBody clipboard image paste", () => {
     });
     await act(async () => {
       composer.dispatchEvent(makeClipboardPasteEvent(pngFile));
-      await new Promise((r) => setTimeout(r, 10));
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="pasted-image-strip"]')).not.toBeNull();
     });
 
     // Thumbnail preview renders & Send button becomes enabled even with empty text
-    expect(container.querySelector('[data-testid="pasted-image-strip"]')).not.toBeNull();
     expect(sendBtn.disabled).toBe(false);
 
     // Submit when server fails -> FormData sent AND staged files preserved
     await act(async () => {
       sendBtn.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
-    expect(sentRequests).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sentRequests).toHaveLength(1);
+    });
     expect(sentRequests[0]?.body).toBeInstanceOf(FormData);
     const fd = sentRequests[0]?.body as FormData;
     expect(fd.getAll("files")).toHaveLength(1);
@@ -258,9 +294,142 @@ describe("LibrarianPanelBody clipboard image paste", () => {
     shouldFailPost = false;
     await act(async () => {
       sendBtn.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
-    expect(sentRequests).toHaveLength(2);
-    expect(container.querySelector('[data-testid="pasted-image-strip"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(sentRequests).toHaveLength(2);
+      expect(container.querySelector('[data-testid="pasted-image-strip"]')).toBeNull();
+    });
+  });
+
+  it("SpaceDiscussionLibrarianPanel switches to personal mode and back without React hook-order crashes", async () => {
+    const prevPath = pathnameRef.value;
+    pathnameRef.value = "/product/discussions/00000000-0000-4000-8000-000000000020";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/space-discussions/")) {
+          if (url.includes("/messages")) {
+            return new Response(
+              JSON.stringify({ items: [], hasMoreBefore: false }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              discussion: {
+                id: "00000000-0000-4000-8000-000000000020",
+                scopeKind: "space",
+                spaceId: "00000000-0000-4000-8000-000000000010",
+                projectId: null,
+                title: "Space Thread",
+                status: "open",
+                scopeGeneration: 1,
+                contextEpoch: 1,
+                selectedProjectIds: [],
+                lastSeq: "0",
+                createdAt: "2026-12-06T12:00:00.000Z",
+                updatedAt: "2026-12-06T12:00:00.000Z",
+                archivedAt: null,
+              },
+              canSend: true,
+              canBind: false,
+              activeTurn: null,
+              proposals: [],
+              participants: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/api/librarian/conversation")) {
+          return new Response(
+            JSON.stringify({
+              conversation: {
+                id: "conv-1",
+                runId: "run-1",
+                resetState: "none",
+                readThroughSeq: "0",
+                lastSeq: "0",
+                historyGeneration: 1,
+                memoryEnabledNextSegment: true,
+                createdAt: "2026-12-06T12:00:00.000Z",
+              },
+              segment: { id: "seg-1", ordinal: 1, startedAt: "2026-12-06T12:00:00.000Z" },
+              indicator: { state: "none" },
+              availability: { state: "ready" },
+              queuedMessages: [],
+              activeTurn: null,
+              currentWork: [],
+              attention: { count: 0, items: [] },
+              pendingOperations: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            historyGeneration: 1,
+            currentSegmentId: "seg-1",
+            messages: [],
+            hasMore: false,
+            receiptAttachments: {},
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            LibrarianProvider,
+            { ownerId: "user-1", initialIndicator: "none", children: null },
+            createElement(LibrarianTrigger, null),
+            createElement(LibrarianPanel, null),
+          ),
+        );
+      });
+
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="librarian-trigger"]',
+      )!;
+      await act(async () => {
+        trigger.click();
+      });
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector('[data-testid="librarian-switch-personal"]'),
+        ).not.toBeNull();
+      });
+
+      const switchPersonal = container.querySelector<HTMLButtonElement>(
+        '[data-testid="librarian-switch-personal"]',
+      )!;
+      await act(async () => {
+        switchPersonal.click();
+      });
+      const findReturnToSpace = () =>
+        Array.from(container.querySelectorAll("button")).find((btn) =>
+          btn.textContent?.includes("switchToSpace"),
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findReturnToSpace()).not.toBeNull();
+      });
+
+      const returnSpace = findReturnToSpace()!;
+      await act(async () => {
+        returnSpace.click();
+      });
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector('[data-testid="librarian-panel"]')?.getAttribute("data-context"),
+        ).toBe("space_discussion");
+      });
+    } finally {
+      pathnameRef.value = prevPath;
+    }
   });
 });

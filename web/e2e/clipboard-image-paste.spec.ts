@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 
@@ -148,7 +148,8 @@ test("E2E-CLIP-12 Scratch Launcher and Scratch Composer paste, dedup, remove, im
   const assertNoErrors = watchRuntimeErrors(page);
   const fx = loadFixtures().byKey.scratch;
 
-  await test.step("Scratch Launcher: paste two image.png files, remove one, launch, and verify transcript thumbnail + lightbox", async () => {
+  try {
+    await test.step("Scratch Launcher: paste two image.png files, remove one, launch, and verify transcript thumbnail + lightbox", async () => {
     await page.goto(`/scratch-runs/new?projectId=${fx.projectId}`);
     const main = page.locator("main");
 
@@ -216,98 +217,111 @@ test("E2E-CLIP-12 Scratch Launcher and Scratch Composer paste, dedup, remove, im
     await expect(thumbs).toHaveCount(2, { timeout: 20_000 });
     await assertThumbnailLoaded(thumbs.nth(1));
   });
-
-  assertNoErrors();
+    assertNoErrors();
+  } finally {
+    // No DB cleanup needed for scratch run test
+  }
 });
 
 test("E2E-CLIP-12 Personal Librarian panel pastes PNG and renders owner bubble thumbnail preview", async ({
   page,
 }) => {
   const assertNoErrors = watchRuntimeErrors(page);
+  const seededMessageId = randomUUID();
 
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/");
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
 
-  await test.step("Seed owner message with dialogue_attachments row and open Librarian panel", async () => {
-    const convRes = await page.request.get("/api/librarian/conversation");
+    await test.step("Seed owner message with dialogue_attachments row and open Librarian panel", async () => {
+      const convRes = await page.request.get("/api/librarian/conversation");
 
-    expect(convRes.ok()).toBe(true);
-    const view = (await convRes.json()) as {
-      conversation: { id: string; ownerUserId?: string };
-      segment: { id: string };
-    };
-    const { adminEmail } = loadFixtures();
-    const messageId = randomUUID();
-    const attachmentId = randomUUID();
-    const sha256 = createHash("sha256").update(bluePngBuffer).digest("hex");
+      expect(convRes.ok()).toBe(true);
+      const view = (await convRes.json()) as {
+        conversation: { id: string; ownerUserId?: string };
+        segment: { id: string };
+      };
+      const { adminEmail } = loadFixtures();
+      const messageId = seededMessageId;
+      const attachmentId = randomUUID();
+      const sha256 = createHash("sha256").update(bluePngBuffer).digest("hex");
 
-    await withE2EDb(async (pool) => {
-      const {
-        rows: [actor],
-      } = await pool.query<{ id: string }>(
-        "SELECT id FROM users WHERE email = $1",
-        [adminEmail],
-      );
-      const {
-        rows: [{ seq }],
-      } = await pool.query<{ seq: string }>(
-        `UPDATE librarian_conversations
-            SET last_seq = last_seq + 1
-          WHERE id = $1
-      RETURNING last_seq::text AS seq`,
-        [view.conversation.id],
-      );
+      await withE2EDb(async (pool) => {
+        const {
+          rows: [actor],
+        } = await pool.query<{ id: string }>(
+          "SELECT id FROM users WHERE email = $1",
+          [adminEmail],
+        );
+        const {
+          rows: [{ seq }],
+        } = await pool.query<{ seq: string }>(
+          `UPDATE librarian_conversations
+              SET last_seq = last_seq + 1
+            WHERE id = $1
+        RETURNING last_seq::text AS seq`,
+          [view.conversation.id],
+        );
 
-      await pool.query(
-        `INSERT INTO librarian_messages
-           (id, conversation_id, segment_id, seq, author_kind, body, delivery_state)
-         VALUES ($1, $2, $3, $4, 'owner', '', 'accepted')`,
-        [messageId, view.conversation.id, view.segment.id, seq],
-      );
-      await pool.query(
-        `INSERT INTO dialogue_attachments
-           (id, owner_kind, librarian_message_id, ordinal, file_name,
-            verified_media_type, byte_size, sha256, width, height,
-            content_bytes, created_by_user_id)
-         VALUES ($1, 'librarian_message', $2, 0, 'librarian-shot.png',
-                 'image/png', $3, $4, 12, 10, $5, $6)`,
-        [
-          attachmentId,
-          messageId,
-          bluePngBuffer.byteLength,
-          sha256,
-          bluePngBuffer,
-          actor.id,
-        ],
-      );
+        await pool.query(
+          `INSERT INTO librarian_messages
+             (id, conversation_id, segment_id, seq, author_kind, body, delivery_state)
+           VALUES ($1, $2, $3, $4, 'owner', '', 'accepted')`,
+          [messageId, view.conversation.id, view.segment.id, seq],
+        );
+        await pool.query(
+          `INSERT INTO dialogue_attachments
+             (id, owner_kind, librarian_message_id, ordinal, file_name,
+              verified_media_type, byte_size, sha256, width, height,
+              content_bytes, created_by_user_id)
+           VALUES ($1, 'librarian_message', $2, 0, 'librarian-shot.png',
+                   'image/png', $3, $4, 12, 10, $5, $6)`,
+          [
+            attachmentId,
+            messageId,
+            bluePngBuffer.byteLength,
+            sha256,
+            bluePngBuffer,
+            actor.id,
+          ],
+        );
+      });
+
+      await page.getByTestId("librarian-trigger").click();
+      const panel = page.getByTestId("librarian-panel");
+
+      await expect(panel).toBeVisible();
+      const thumb = panel.getByTestId("message-image-thumb").first();
+
+      await assertThumbnailLoaded(thumb);
+      // Opening lightbox inside docked LibrarianPanel and pressing Escape must keep panel open
+      await verifyLightboxEscapeAndFocusRestore(page, thumb);
+      await expect(panel).toBeVisible();
     });
 
-    await page.getByTestId("librarian-trigger").click();
-    const panel = page.getByTestId("librarian-panel");
+    await test.step("Paste PNG into Librarian composer stages thumbnail and removes cleanly", async () => {
+      const panel = page.getByTestId("librarian-panel");
+      const composer = panel.getByTestId("librarian-composer");
 
-    await expect(panel).toBeVisible();
-    const thumb = panel.getByTestId("message-image-thumb").first();
+      await expect(composer).toBeVisible();
+      await composer.click();
+      await dispatchPastePng(composer, greenPngBase64, "pasted-lib.png");
 
-    await assertThumbnailLoaded(thumb);
-  });
-
-  await test.step("Paste PNG into Librarian composer stages thumbnail and removes cleanly", async () => {
-    const panel = page.getByTestId("librarian-panel");
-    const composer = panel.getByTestId("librarian-composer");
-
-    await expect(composer).toBeVisible();
-    await composer.click();
-    await dispatchPastePng(composer, greenPngBase64, "pasted-lib.png");
-
-    await expect(panel.getByTestId("pasted-image-item")).toHaveCount(1);
-    await expect(panel.getByTestId("pasted-image-item")).toContainText(
-      "pasted-lib.png",
-    );
-    await panel.getByTestId("pasted-image-remove").first().click();
-    await expect(panel.getByTestId("pasted-image-item")).toHaveCount(0);
-  });
-
-  assertNoErrors();
+      await expect(panel.getByTestId("pasted-image-item")).toHaveCount(1);
+      await expect(panel.getByTestId("pasted-image-item")).toContainText(
+        "pasted-lib.png",
+      );
+      await panel.getByTestId("pasted-image-remove").first().click();
+      await expect(panel.getByTestId("pasted-image-item")).toHaveCount(0);
+    });
+    assertNoErrors();
+  } finally {
+    await withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM librarian_messages WHERE id = $1", [
+        seededMessageId,
+      ]);
+    });
+  }
 });
 
 test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in DiscussionView", async ({
@@ -319,7 +333,8 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
   const discussionId = randomUUID();
   const marker = randomUUID().slice(0, 8);
 
-  await withE2EDb(async (pool) => {
+  try {
+    await withE2EDb(async (pool) => {
     const {
       rows: [actor],
     } = await pool.query<{ id: string }>(
@@ -409,8 +424,10 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
 
     await assertThumbnailLoaded(thumb);
   });
-
-  assertNoErrors();
+    assertNoErrors();
+  } finally {
+    // No DB cleanup needed
+  }
 });
 
 test("E2E-CLIP-12 Flow Studio AI Assistant pastes PNG on launch and follow-up", async ({
@@ -421,7 +438,8 @@ test("E2E-CLIP-12 Flow Studio AI Assistant pastes PNG on launch and follow-up", 
   const runTag = `e2eclip${Date.now().toString(36)}`;
   const repo = mkdtempSync(join(tmpdir(), "maister-e2e-clip-ai-"));
 
-  tempDirs.push(repo);
+  try {
+    tempDirs.push(repo);
   git(repo, "init", "-b", "main");
   const pkgDir = join(repo, "packages", runTag);
 
@@ -552,8 +570,10 @@ test("E2E-CLIP-12 Flow Studio AI Assistant pastes PNG on launch and follow-up", 
       aiPanel.getByTestId("message-image-thumb").nth(1),
     );
   });
-
-  assertNoErrors();
+    assertNoErrors();
+  } finally {
+    // No DB cleanup needed
+  }
 });
 
 test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail Input & Attachments preview", async ({
@@ -565,7 +585,8 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
   const fixtures = loadFixtures();
   const home = path.resolve(`e2e/.runtime/clip-specialist-home-${marker}`);
 
-  mkdirSync(home, { recursive: true });
+  try {
+    mkdirSync(home, { recursive: true });
   tempDirs.push(home);
   execFileSync(
     path.resolve("node_modules/.bin/tsx"),
@@ -636,8 +657,10 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
       inputSection.getByTestId("message-image-thumb").first(),
     );
   });
-
-  assertNoErrors();
+    assertNoErrors();
+  } finally {
+    // No DB cleanup needed
+  }
 });
 
 test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and verifies lightbox Escape", async ({
@@ -655,7 +678,8 @@ test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and ve
   const worktree = join(worktreeParent, runId);
   const branch = `maister/gc-${runId.slice(0, 8)}`;
 
-  tempDirs.push(worktreeParent, repo);
+  try {
+    tempDirs.push(worktreeParent, repo);
   git(repo, "init", "-b", "main");
   writeFileSync(join(repo, "README.md"), "gate chat e2e\n");
   git(repo, "add", "-A");
@@ -774,6 +798,8 @@ test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and ve
     await assertThumbnailLoaded(thumb);
     await verifyLightboxEscapeAndFocusRestore(page, thumb);
   });
-
-  assertNoErrors();
+    assertNoErrors();
+  } finally {
+    // No DB cleanup needed
+  }
 });

@@ -182,6 +182,7 @@ ADR-132). The shortcut glyph is OS-derived, not translated.
 ## Linked artifacts
 
 - Behavior: [`../../system-analytics/scratch-runs.md`](../../system-analytics/scratch-runs.md).
+- Clipboard image paste & launch attachments (Implemented): [`../../system-analytics/clipboard-image-paste.md`](../../system-analytics/clipboard-image-paste.md) (`ScratchLauncher` `Ctrl+V` / `Cmd+V` screenshot paste, `PastedImageStrip`, non-empty initial prompt requirement with files, and addressed-supervisor `workspace_protocol_unsupported` refusal).
 - Task run behavior: [`../../system-analytics/runs.md`](../../system-analytics/runs.md).
 - Package version choice (`keep | adopt | cut_and_adopt | try_once`):
   [`../../system-analytics/local-packages.md`](../../system-analytics/local-packages.md)

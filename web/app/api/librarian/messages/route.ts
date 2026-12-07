@@ -126,11 +126,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return invalidBody("body or image attachments required");
     }
 
-    const validated = await validateDialogueImages(files, request.signal);
     const db = getDb() as unknown as Db;
     const subject = payload.subject ?? null;
 
+    // Authorize subject visibility before decoding uploaded images so unauthorized
+    // callers receive 404 and cannot occupy the process-wide sharp decode queue.
     await assertSubjectVisible(user.id, subject, db);
+    const validated = await validateDialogueImages(files, request.signal);
     const result = await submitOwnerMessage(
       user.id,
       {

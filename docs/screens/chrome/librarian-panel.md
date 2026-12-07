@@ -189,7 +189,8 @@ analytics documents linked below; this list names the feeds.
   on first call).
 - `GET /api/librarian/messages?beforeSeq&limit` — transcript pages, masked for
   lost visibility.
-- `POST /api/librarian/messages` (`clientMessageId`, `body`, `subject?`) ·
+- `POST /api/librarian/messages` (`application/json` or `multipart/form-data` with `payload` `{ clientMessageId, body?, subject? }` and up to 6 PNG/JPEG `files`) ·
+  `GET /api/librarian/attachments/{attachmentId}` (owner-only preview or `?view=original` download) ·
   `DELETE /api/librarian/messages/{id}` (withdraw a queued message) ·
   `POST /api/librarian/turns/current/stop` · `POST /api/librarian/read-cursor`.
 - `POST /api/librarian/cards/{id}/decide` (`accept | reject`,

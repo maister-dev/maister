@@ -260,5 +260,130 @@ describe("IT-CLIP-12 — GateChatPanel clipboard image paste", () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("invalid_media");
     expect(alert?.textContent).not.toContain("Raw English server message");
+    // Staged file is retained on failed send so user can edit/retry without re-pasting
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(1);
+  });
+
+  it("aborts and ignores stale in-flight send() responses when hitlRequestId changes", async () => {
+    let resolveStalePost!: (response: Response) => void;
+    const stalePostPromise = new Promise<Response>((resolve) => {
+      resolveStalePost = resolve;
+    });
+
+    fetchMock
+      // GET gate-1
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            availability: { available: true },
+            idleResumeCost: false,
+            messages: [
+              {
+                id: "m-g1-0",
+                role: "user",
+                body: "gate 1 message",
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      // POST gate-1 (held open)
+      .mockImplementationOnce(() => stalePostPromise)
+      // GET gate-2
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            availability: { available: true },
+            idleResumeCost: false,
+            messages: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    await act(async () => {
+      root.render(
+        createElement(GateChatPanel, {
+          runId: "run-1",
+          hitlRequestId: "hitl-1",
+          canAct: true,
+          labels,
+        }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("gate 1 message");
+    });
+
+    const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      dispatchImagePaste(textarea, makePngFile("gate1.png"));
+    });
+    const sendBtn = container.querySelector(
+      '[data-testid="gate-chat-send"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    // Switch to hitl-2 while gate-1 POST is still in flight
+    await act(async () => {
+      root.render(
+        createElement(GateChatPanel, {
+          runId: "run-1",
+          hitlRequestId: "hitl-2",
+          canAct: true,
+          labels,
+        }),
+      );
+    });
+    expect(container.textContent).not.toContain("gate 1 message");
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(0);
+
+    // Stage a new image in gate-2 before stale gate-1 response arrives
+    const textarea2 = container.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      dispatchImagePaste(textarea2, makePngFile("gate2.png"));
+    });
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(1);
+
+    // Resolve stale gate-1 POST -> must NOT append to gate-2 or wipe gate-2's staged file
+    await act(async () => {
+      resolveStalePost(
+        new Response(
+          JSON.stringify({
+            userMessage: {
+              id: "m-stale-u",
+              role: "user",
+              body: "stale gate 1 reply",
+              createdAt: new Date().toISOString(),
+            },
+            agentMessage: {
+              id: "m-stale-a",
+              role: "agent",
+              body: "stale agent reply",
+              createdAt: new Date().toISOString(),
+            },
+            resumed: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain("stale gate 1 reply");
+    expect(container.textContent).not.toContain("stale agent reply");
+    expect(
+      container.querySelectorAll('[data-testid="pasted-image-item"]'),
+    ).toHaveLength(1);
   });
 });

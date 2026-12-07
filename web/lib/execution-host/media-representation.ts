@@ -131,8 +131,12 @@ async function acquireDecodeSlot(signal?: AbortSignal): Promise<void> {
       details: { reason: "aborted" },
     });
   }
+  let wokeFromQueue = false;
   while (decoding >= decodeConcurrency) {
     if (signal?.aborted) {
+      if (wokeFromQueue && decoding < decodeConcurrency) {
+        decodeWaiters.shift()?.();
+      }
       throw new MaisterError("PRECONDITION", "Preview request aborted", {
         details: { reason: "aborted" },
       });
@@ -144,6 +148,7 @@ async function acquireDecodeSlot(signal?: AbortSignal): Promise<void> {
         { details: { reason: "decoder_busy" } },
       );
     }
+    wokeFromQueue = false;
     await new Promise<void>((resolve, reject) => {
       const onWake = () => {
         signal?.removeEventListener("abort", onAbort);
@@ -162,6 +167,15 @@ async function acquireDecodeSlot(signal?: AbortSignal): Promise<void> {
 
       decodeWaiters.push(onWake);
       signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    wokeFromQueue = true;
+  }
+  if (signal?.aborted) {
+    if (wokeFromQueue && decoding < decodeConcurrency) {
+      decodeWaiters.shift()?.();
+    }
+    throw new MaisterError("PRECONDITION", "Preview request aborted", {
+      details: { reason: "aborted" },
     });
   }
   // Claim synchronously before yielding so concurrent callers cannot overshoot.

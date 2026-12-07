@@ -28,7 +28,6 @@ import {
   installPackageRevision,
   trustPackageRevision,
 } from "@/lib/packages/attach";
-import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
 import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
@@ -302,12 +301,13 @@ describe("Specialist Assignments clipboard image attachments", () => {
     }
 
     const client = await testHosts.forRun(linkedRunId, { reason: "launch" });
+    const { prepareAgentSpecialistInputMedia } = await import("@/lib/agents/launch");
+    const { prepareFlowSpecialistInputMedia } = await import("@/lib/flows/runner-agent");
 
-    // Initial agent turn (ordinal 0) materializes attachments
-    const agentMat = await materializeSpecialistInputAttachments(db, {
+    // Initial agent turn (variant === "initial", ordinal === 0) materializes attachments
+    const agentMat = await prepareAgentSpecialistInputMedia(db, {
       client,
-      runId: linkedRunId,
-      scopeKey: `agent-initial:${linkedRunId}:turn-0`,
+      turn: { id: "turn-0", runId: linkedRunId, variant: "initial", ordinal: 0 },
       existingBlockCount: 1,
     });
     expect(agentMat.contentBlocks).toHaveLength(1);
@@ -315,6 +315,20 @@ describe("Specialist Assignments clipboard image attachments", () => {
     await db.transaction((tx) =>
       assertRuntimeObjectsReferenceable(tx, agentMat.objectIds),
     );
+
+    // Rework turns and ordinal > 0 turns MUST omit specialist input attachments
+    const reworkMat = await prepareAgentSpecialistInputMedia(db, {
+      client,
+      turn: { id: "turn-rework", runId: linkedRunId, variant: "rework", ordinal: 0 },
+      existingBlockCount: 1,
+    });
+    expect(reworkMat.contentBlocks).toHaveLength(0);
+    const ordinal1Mat = await prepareAgentSpecialistInputMedia(db, {
+      client,
+      turn: { id: "turn-1", runId: linkedRunId, variant: "initial", ordinal: 1 },
+      existingBlockCount: 1,
+    });
+    expect(ordinal1Mat.contentBlocks).toHaveLength(0);
 
     // Cross-site multipart request is refused with 403 CSRF
     const csrfRes = await postSpecialistAssignment(
@@ -325,20 +339,84 @@ describe("Specialist Assignments clipboard image attachments", () => {
     );
     expect(csrfRes.status).toBe(403);
 
-    // Coordinator Flow node attempts share per-run deterministic scopeKey so bytes are never duplicated across node attempts
-    const flowMat1 = await materializeSpecialistInputAttachments(db, {
+    // Unprivileged outsider with uploaded images is rejected BEFORE decoding images
+    const dialogueAttachmentsMod = await import(
+      "@/lib/attachments/dialogue-attachments"
+    );
+    const decodeSpy = vi.spyOn(dialogueAttachmentsMod, "validateDialogueImages");
+    sessionState.userId = outsiderId;
+    try {
+      const outsiderSubmitRes = await postSpecialistAssignment(
+        makeMultipartRequest(
+          { ...basePayload, idempotencyKey: `outsider-${randomUUID()}` },
+          [pngA],
+        ),
+      );
+      expect(outsiderSubmitRes.status).toBe(403);
+      expect(decodeSpy).not.toHaveBeenCalled();
+    } finally {
+      decodeSpy.mockRestore();
+      sessionState.userId = requesterId;
+    }
+
+    // Coordinator Flow node attempts share per-run deterministic scopeKey within an assignment
+    const flowMat1 = await prepareFlowSpecialistInputMedia(db, {
       client,
       runId: linkedRunId,
-      scopeKey: `specialist-input:${linkedRunId}`,
+      promptOwner: { variant: "node", promptOrdinal: 0 },
       existingBlockCount: 1,
     });
-    const flowMat2 = await materializeSpecialistInputAttachments(db, {
+    const flowMat2 = await prepareFlowSpecialistInputMedia(db, {
       client,
       runId: linkedRunId,
-      scopeKey: `specialist-input:${linkedRunId}`,
+      promptOwner: { variant: "node", promptOrdinal: 0 },
       existingBlockCount: 1,
     });
     expect(flowMat1.objectIds).toEqual(flowMat2.objectIds);
     expect(flowMat1.contentBlocks).toHaveLength(1);
+
+    // Non-zero promptOrdinal on Flow node MUST omit specialist input attachments
+    const flowOrdinal1 = await prepareFlowSpecialistInputMedia(db, {
+      client,
+      runId: linkedRunId,
+      promptOwner: { variant: "node", promptOrdinal: 1 },
+      existingBlockCount: 1,
+    });
+    expect(flowOrdinal1.contentBlocks).toHaveLength(0);
+
+    // Assignment rollover (A1 -> A2 on resume/recovery) MUST reserve a fresh assignment-bound objectId without CONFLICT
+    const { mintAssignment, releaseAssignmentForRun } = await import(
+      "@/lib/execution-host/assignments"
+    );
+    await releaseAssignmentForRun(db, linkedRunId, "idle");
+    await db.transaction((tx) =>
+      mintAssignment(tx, {
+        runId: linkedRunId,
+        hostId: client.assignment.executionHostId,
+        reason: "recover",
+      }),
+    );
+    const client2 = await testHosts.forRun(linkedRunId, { reason: "recover" });
+    expect(client2.assignment.id).not.toBe(client.assignment.id);
+    expect(client2.assignment.epoch).toBeGreaterThan(client.assignment.epoch);
+    const flowAfterResume = await prepareFlowSpecialistInputMedia(db, {
+      client: client2,
+      runId: linkedRunId,
+      promptOwner: { variant: "node", promptOrdinal: 0 },
+      existingBlockCount: 1,
+    });
+    expect(flowAfterResume.contentBlocks).toHaveLength(1);
+    expect(flowAfterResume.objectIds).not.toEqual(flowMat1.objectIds);
+    await db.transaction((tx) =>
+      assertRuntimeObjectsReferenceable(tx, flowAfterResume.objectIds),
+    );
+
+    const agentAfterRecover = await prepareAgentSpecialistInputMedia(db, {
+      client: client2,
+      turn: { id: "turn-0", runId: linkedRunId, variant: "initial", ordinal: 0 },
+      existingBlockCount: 1,
+    });
+    expect(agentAfterRecover.contentBlocks).toHaveLength(1);
+    expect(agentAfterRecover.objectIds).not.toEqual(agentMat.objectIds);
   });
 });

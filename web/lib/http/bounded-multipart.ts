@@ -16,7 +16,7 @@ function parseContentLength(req: Pick<Request, "headers">): number | null {
   const raw = req.headers.get("content-length")?.trim();
   if (!raw || !/^\d+$/u.test(raw)) return null;
   const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) ? parsed : null;
+  return Number.isSafeInteger(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -106,7 +106,11 @@ export async function readBoundedFormData(
       tooLargeMessage,
     });
     try {
-      return await new Response(new Uint8Array(bytes), {
+      const view =
+        bytes.buffer instanceof ArrayBuffer
+          ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : new Uint8Array(bytes);
+      return await new Response(view, {
         headers: { "content-type": contentType },
       }).formData();
     } catch (err) {

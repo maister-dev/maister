@@ -152,17 +152,19 @@ describe("SpecialistAssignmentForm clipboard image paste", () => {
     });
     await act(async () => {
       form.dispatchEvent(makeClipboardPasteEvent(file1));
-      await new Promise((r) => setTimeout(r, 10));
     });
-    expect(container.querySelector('[data-testid="pasted-image-strip"]')).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="pasted-image-strip"]')).not.toBeNull();
+    });
 
     // Submit 1 (fails 422) -> FormData sent
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await new Promise((r) => setTimeout(r, 20));
+    });
+    await vi.waitFor(() => {
+      expect(submittedKeys).toHaveLength(1);
     });
     expect(submittedBodies[0]).toBeInstanceOf(FormData);
-    expect(submittedKeys).toHaveLength(1);
 
     // Paste a second image -> fingerprint changes -> submit 2 mints a fresh idempotencyKey
     const file2 = new File([new Uint8Array([137, 80, 78, 71, 2, 3])], "ui-2.png", {
@@ -170,13 +172,18 @@ describe("SpecialistAssignmentForm clipboard image paste", () => {
     });
     await act(async () => {
       form.dispatchEvent(makeClipboardPasteEvent(file2));
-      await new Promise((r) => setTimeout(r, 10));
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelectorAll('[data-testid="pasted-image-item"]'),
+      ).toHaveLength(2);
     });
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await new Promise((r) => setTimeout(r, 20));
     });
-    expect(submittedKeys).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(submittedKeys).toHaveLength(2);
+    });
     expect(submittedKeys[1]).not.toBe(submittedKeys[0]);
     expect(pushMock).toHaveBeenCalledWith(
       "/specialist-assignments/00000000-0000-4000-8000-000000000099",

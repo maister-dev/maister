@@ -730,7 +730,7 @@ export function CapabilityComposer({
           return prevented;
         },
         dragover: (_view, event) => {
-          if (disabledRef.current || !dropFilesRef.current) return false;
+          if (!dropFilesRef.current) return false;
           if (event.dataTransfer?.types?.includes("Files")) {
             event.preventDefault();
 
@@ -740,12 +740,13 @@ export function CapabilityComposer({
           return false;
         },
         drop: (_view, event) => {
-          if (disabledRef.current || !dropFilesRef.current) return false;
+          if (!dropFilesRef.current) return false;
           const dropped = event.dataTransfer?.files;
 
           if (!dropped || dropped.length === 0) return false;
           event.preventDefault();
           event.stopPropagation();
+          if (disabledRef.current) return true;
           const list = Array.from(dropped);
 
           logPasteDebug("CapabilityComposer.drop", "debug", "dropped files", {

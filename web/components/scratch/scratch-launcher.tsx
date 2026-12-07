@@ -498,6 +498,7 @@ export function ScratchLauncher({
     !!baseBranch &&
     !!runnerId &&
     Boolean(selectedRunner?.enabled && selectedRunner.ready) &&
+    (files.length === 0 || prompt.trim().length > 0) &&
     !pending;
 
   const [adoptedProjectId, setAdoptedProjectId] = useState(requestedProjectId);
@@ -773,6 +774,7 @@ export function ScratchLauncher({
           onDragLeave={filePaste.handleDragLeave}
           onDragOver={filePaste.handleDragOver}
           onDrop={filePaste.handleDrop}
+          onPaste={filePaste.handlePaste}
         >
           {files.length > 0 ||
           filePaste.errorReason !== null ||
@@ -885,7 +887,10 @@ export function ScratchLauncher({
             }}
             testId="scratch-composer"
             value={prompt}
-            onChange={setPrompt}
+            onChange={(nextValue) => {
+              filePaste.clearError();
+              setPrompt(nextValue);
+            }}
             onDropFiles={(dropped) => void filePaste.addFiles(dropped, "drop")}
             onPasteFiles={(pasted) => void filePaste.addFiles(pasted, "paste")}
             onSubmitShortcut={() => {
@@ -930,8 +935,11 @@ export function ScratchLauncher({
               <input
                 ref={fileInputRef}
                 multiple
+                aria-hidden="true"
                 aria-label={t("files")}
                 className="sr-only"
+                disabled={pending}
+                tabIndex={-1}
                 type="file"
                 onChange={(event) => {
                   const picked = event.currentTarget.files;
@@ -944,6 +952,7 @@ export function ScratchLauncher({
               />
               <Button
                 aria-label={t("attachment")}
+                disabled={pending}
                 size="sm"
                 type="button"
                 variant="secondary"

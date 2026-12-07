@@ -18,7 +18,10 @@ import {
 } from "@/lib/execution-host/media-representation";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
-import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import {
+  authorizeProjectScratchRun,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 
 const log = pino({
@@ -143,12 +146,11 @@ export async function GET(request: Request, { params }: Context) {
       return unavailable();
     }
 
-    // Re-check current authorization before emitting bytes.
-    const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
-
-    if (!stillAuthorized) return unavailable();
-
     if (view === "original") {
+      // Re-check current authorization immediately before emitting original bytes.
+      const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
+
+      if (!stillAuthorized) return unavailable();
       const headers = new Headers(
         safeDownloadHeaders({
           fileName: attachment.fileName ?? "attachment",
@@ -199,6 +201,11 @@ export async function GET(request: Request, { params }: Context) {
       request.signal,
     );
 
+    // Re-check current authorization after any decode-queue wait before emitting bytes.
+    const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
+
+    if (!stillAuthorized) return unavailable();
+
     log.info(
       {
         runId,
@@ -212,14 +219,19 @@ export async function GET(request: Request, { params }: Context) {
 
     return mediaPreviewResponse(representation);
   } catch (error) {
+    const reason = isMaisterError(error) ? error.details?.reason : undefined;
     if (
-      isMaisterError(error) &&
-      (error.details?.reason === "resource_unavailable" ||
-        error.code === "UNAUTHORIZED")
+      isRunUnavailableError(error) ||
+      (isMaisterError(error) &&
+        (error.code === "UNAUTHORIZED" ||
+          reason === "resource_unavailable" ||
+          reason === "knowledge_reference_unavailable" ||
+          reason === "runtime_object_missing" ||
+          reason === "runtime_object_deleted"))
     ) {
       log.warn(
-        { runId, attachmentId, reason: error.details?.reason ?? error.code },
-        "scratch attachment preview unauthorized",
+        { runId, attachmentId, reason: reason ?? (isMaisterError(error) ? error.code : "unavailable") },
+        "scratch attachment preview unavailable",
       );
 
       return unavailable();

@@ -174,6 +174,12 @@ export function DiscussionView({
 
   const pasteDisabled = !detail.canSend || thread.accessLost || thread.sending;
   const imagePaste = useImagePaste({ disabled: pasteDisabled });
+  const { clearFiles: clearPastedFiles, clearError: clearPasteError } = imagePaste;
+
+  useEffect(() => {
+    clearPastedFiles();
+    clearPasteError();
+  }, [initialDetail.discussion.id, clearPastedFiles, clearPasteError]);
 
   async function handleSend(): Promise<void> {
     if (pasteDisabled) return;
@@ -389,7 +395,7 @@ export function DiscussionView({
                     {message.attachments && message.attachments.length > 0 ? (
                       <MessageImageAttachments
                         attachments={message.attachments}
-                        className={message.body ? "mt-2" : undefined}
+                        className={message.body ? "mt-2" : ""}
                       />
                     ) : null}
                   </>
@@ -595,6 +601,7 @@ export function DiscussionView({
           value={thread.draft}
           onChange={(nextValue) => {
             thread.clearError();
+            imagePaste.clearError();
             thread.setDraft(nextValue);
           }}
           onKeyDown={(event) => {
@@ -617,7 +624,7 @@ export function DiscussionView({
             />
             {thread.errorKey ? (
               <p
-                className="m-0 text-xs font-medium text-amber"
+                className="m-0 text-xs font-medium text-danger"
                 data-testid="discussion-error"
                 role="alert"
               >

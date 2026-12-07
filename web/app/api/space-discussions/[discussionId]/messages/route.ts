@@ -10,8 +10,10 @@ import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { isMultipartContentType } from "@/lib/http/bounded-multipart";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import {
   appendSpaceDiscussionMessage,
+  assertSpaceDiscussionWritePrecheck,
   listSpaceDiscussionMessages,
 } from "@/lib/spaces/conversations";
 import {
@@ -76,10 +78,15 @@ export async function POST(
     const actor = await requireActiveSession();
     const { discussionId } = await params;
     const idempotencyKey = requireSpaceIdempotencyKey(req);
+    const db = getDb();
     let bodyData;
     let files: File[] = [];
 
     if (isMultipartContentType(req.headers.get("content-type"))) {
+      // Reject cross-site multipart requests before probing discussion state,
+      // then enforce discussion write access before buffering 24.5 MiB or decoding images.
+      assertInteractiveLaunchOrigin(req);
+      await assertSpaceDiscussionWritePrecheck(db, actor, discussionId);
       const parsedMultipart = await parseDialogueMultipartRequest(req, (raw) => {
         const check =
           spaceDiscussionMessageCreateBodyWithAttachmentsSchema.safeParse(raw);
@@ -104,7 +111,6 @@ export async function POST(
     }
 
     const validated = await validateDialogueImages(files, req.signal);
-    const db = getDb();
     const result = await appendSpaceDiscussionMessage(
       db,
       actor,
