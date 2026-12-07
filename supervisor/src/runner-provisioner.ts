@@ -44,8 +44,14 @@ function assertNoUnauthorizedDangerousFlag(
   if (!args || policy === "dangerously_skip_permissions") return;
   if (args.some(isDangerousSkipPermissionsArg)) {
     throw new SupervisorError(
-      "EXECUTOR_UNAVAILABLE",
+      "PRECONDITION",
       `runner ${runnerId} cannot inject ${DANGEROUS_SKIP_PERMISSIONS_FLAG} under ${policy} policy for ${adapter}`,
+      {
+        details: {
+          reason: "dangerous_permissions_incompatible",
+          adapter,
+        },
+      },
     );
   }
 }
@@ -97,7 +103,7 @@ function mergeAdapterLaunch(
     ...(base?.env || patch?.env
       ? { env: { ...(base?.env ?? {}), ...(patch?.env ?? {}) } }
       : {}),
-    ...(preArgs ? { preArgs } : {}),
+    ...(preArgs && preArgs.length > 0 ? { preArgs } : {}),
     ...(postArgs && postArgs.length > 0 ? { postArgs } : {}),
   };
 

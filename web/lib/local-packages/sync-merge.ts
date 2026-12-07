@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { gitMergeFile } from "./git";
-import { LOCAL_PACKAGE_INTERNAL_EXCLUDES } from "./paths";
+import {
+  isLocalPackageInternalEntryName,
+  LOCAL_PACKAGE_INTERNAL_EXCLUDES,
+} from "./paths";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -61,6 +64,7 @@ async function walkFiles(
   const entries = await readdir(join(root, rel), { withFileTypes: true });
 
   for (const entry of entries) {
+    if (rel === "" && isLocalPackageInternalEntryName(entry.name)) continue;
     const entryRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
 
     if (MERGE_EXCLUDES.some((prefix) => entryRel.startsWith(prefix))) continue;

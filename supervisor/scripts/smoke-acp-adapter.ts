@@ -559,8 +559,9 @@ function parseArgs(): CliArgs {
 }
 
 async function executablePath(binary: string): Promise<string | null> {
-  const candidates = binary.includes("/")
-    ? [binary]
+  const candidates =
+    binary.includes("/") || binary.includes("\\")
+      ? [binary]
     : (process.env.PATH ?? "")
         .split(delimiter)
         .filter(Boolean)

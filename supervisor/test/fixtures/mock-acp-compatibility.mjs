@@ -118,7 +118,7 @@ class CompatibilityAgent {
   async newSession(params) {
     if (emitStderrAndFail) {
       process.stderr.write(
-        `fatal auth error Authorization: Bearer sk-smoke-secret-value ${"x".repeat(900)}\n`,
+        `${"x".repeat(900)} fatal auth error Authorization: Bearer sk-smoke-secret-value\n`,
       );
       throw new Error("simulated newSession failure");
     }

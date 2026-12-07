@@ -1326,6 +1326,38 @@ describe("supervisor lifecycle integration", () => {
       const dangerousSessionId = (dangerousRes.body as { sessionId: string })
         .sessionId;
 
+      // Combining agy dangerously_skip_permissions with readOnlySession fails closed on POST /sessions.
+      const refusedRes = await postJson(
+        `${booted.url}/sessions`,
+        await createEnvelope(
+          booted,
+          { runId: "run-agy-refused" },
+          {
+            readOnlySession: true,
+            executor: { agent: "agy", model: "gemini-4-neon" },
+            runner: {
+              version: 1,
+              runnerId: "agy-dangerous",
+              adapter: "agy",
+              capabilityAgent: "agy",
+              model: "gemini-4-neon",
+              provider: { kind: "agent_native" },
+              permissionPolicy: "dangerously_skip_permissions",
+            },
+          },
+        ),
+      );
+
+      expect(refusedRes.status).toBe(409);
+      expect(refusedRes.body).toMatchObject({
+        code: "PRECONDITION",
+        details: {
+          reason: "dangerous_permissions_incompatible",
+          adapter: "agy",
+          sessionCreateQuiescence: { version: 1, process: "not_started" },
+        },
+      });
+
       const spawnedArgvs = (await readFile(argvLogPath, "utf8"))
         .trim()
         .split("\n")

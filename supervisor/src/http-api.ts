@@ -639,6 +639,7 @@ async function probeAdapterVersion(
       child.stderr?.destroy();
       settle({ version: null, error: "version probe timed out" });
     }, 1_000);
+    timer.unref();
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout = appendBounded(stdout, chunk, VERSION_PROBE_MAX_OUTPUT_BYTES);
@@ -666,7 +667,8 @@ async function probeAdapterVersion(
         return;
       }
 
-      const rawVersion = (stdout || stderr).split("\n")[0]?.trim() || null;
+      const rawVersion =
+        (stdout.trim() || stderr.trim()).split(/\r?\n/)[0]?.trim() || null;
       const version = rawVersion
         ? redactEvidenceText(rawVersion).text.slice(0, 256)
         : null;

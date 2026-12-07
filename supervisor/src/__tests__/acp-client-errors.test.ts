@@ -1,7 +1,10 @@
 import { RequestError } from "@agentclientprotocol/sdk/unstable";
 import { describe, expect, it } from "vitest";
 
-import { classifyAcpMethodError } from "../acp-client";
+import {
+  classifyAcpMethodError,
+  resolveAcpHandshakeTimeoutMs,
+} from "../acp-client";
 import { SupervisorError } from "../types";
 
 describe("classifyAcpMethodError", () => {
@@ -88,5 +91,18 @@ describe("classifyAcpMethodError", () => {
     });
 
     expect(err).toBe(original);
+  });
+
+  it("caps MAISTER_ACP_HANDSHAKE_TIMEOUT_MS at the 32-bit timer limit", () => {
+    expect(
+      resolveAcpHandshakeTimeoutMs({
+        MAISTER_ACP_HANDSHAKE_TIMEOUT_MS: "2147483647",
+      }),
+    ).toBe(2_147_483_647);
+    expect(() =>
+      resolveAcpHandshakeTimeoutMs({
+        MAISTER_ACP_HANDSHAKE_TIMEOUT_MS: "2147483648",
+      }),
+    ).toThrow(SupervisorError);
   });
 });

@@ -1,6 +1,5 @@
 import type { StatusChipTone } from "@/components/ui/status-chip";
-import type { AdapterId } from "@/lib/acp-runners/adapter-support";
-import type { PortfolioProject } from "@/lib/queries/portfolio";
+import type { AgentRole, PortfolioProject } from "@/lib/queries/portfolio";
 import type { VisibleSpaceRef } from "@/lib/queries/visible-projects";
 import type { CSSProperties, ReactElement } from "react";
 
@@ -49,7 +48,7 @@ const ACCENT_VARS: Record<1 | 2 | 3 | 4, CSSProperties> = {
   } as CSSProperties,
 };
 
-const agentIcoColor: Record<string, string> = {
+const agentIcoColor: Record<AgentRole, string> = {
   claude: ADAPTER_UI.claude.dotClass,
   codex: ADAPTER_UI.codex.dotClass,
   gemini: ADAPTER_UI.gemini.dotClass,
@@ -66,7 +65,7 @@ const wsDotByStatus: Record<string, string> = {
   done: "bg-accent-4 opacity-[0.55]",
 };
 
-const AGENT_TONE: Record<string, StatusChipTone> = {
+const AGENT_TONE: Record<AgentRole, StatusChipTone> = {
   claude: "attention",
   codex: "info",
   gemini: "good",
@@ -76,14 +75,20 @@ const AGENT_TONE: Record<string, StatusChipTone> = {
   dev: "good",
 };
 
-function agentAvatar(agent: string): { avatarClass: string; initials: string } {
-  const ui = ADAPTER_UI[agent as AdapterId];
-
-  if (ui) {
-    return { avatarClass: ui.avatarClass, initials: ui.initials };
+function agentAvatar(agent: AgentRole): {
+  avatarClass: string;
+  initials: string;
+} {
+  if (agent === "dev") {
+    return {
+      avatarClass: "bg-accent-4 text-ink dark:text-paper",
+      initials: "dv",
+    };
   }
 
-  return { avatarClass: "bg-accent-4 text-white", initials: "dv" };
+  const ui = ADAPTER_UI[agent];
+
+  return { avatarClass: ui.avatarClass, initials: ui.initials };
 }
 
 export async function ProjectCard({

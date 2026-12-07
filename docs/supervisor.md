@@ -256,7 +256,7 @@ Request payload (`envelope.payload`):
   }],
   "adapterLaunch": {
     "env": { "MAISTER_PROFILE_MODE": "strict" },
-    "preArgs": ["--dangerously-skip-permissions"],
+    "preArgs": [],
     "postArgs": []
   },
   "resumeSessionId": "uuid-abc"             // optional, checkpoint-resume path (resumed via the ACP session/resume call, NOT a CLI flag)
@@ -598,7 +598,7 @@ Responses:
 | Status | Body                                                                | When                                                                                                                                                                                                                                                                                                                 |
 | ------ | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `201`  | `{ "sessionId": "<uuid>", "pid": 12345, "acpSessionId": "<uuid>", "steeringSupported": false }` — `steeringSupported` is the connection's `initialize` advertisement (Implemented — ADR-182) | Spawn succeeded; ACP handshake completed.                                                                                                                                                                                                                                                                            |
-| `409`  | `{ "code": "PRECONDITION", "message": "<zod path>: <issue>" }`      | Body failed Zod validation.                                                                                                                                                                                                                                                                                          |
+| `409`  | `{ "code": "PRECONDITION", "message": "...", "details"?: { ... } }` | Body failed Zod validation, or pre-spawn invariant refused (`dangerous_permissions_incompatible`, `unsupported_adapter_skill_discovery`, `package_skill_view_integrity`, fence/handle mismatch). |
 | `500`  | `{ "code": "SPAWN", "message": "spawn <bin> failed: ENOENT" }`      | Low-level spawn failed despite readiness: ENOENT, EACCES, first-run state failure, or OOM at fork.                                                                                                                                                                                                                   |
 | `503`  | `{ "code": "EXECUTOR_UNAVAILABLE", "message": "..." }`              | Runner, adapter, env-ref, or checkpoint strategy is not launchable before spawn: adapter unsupported, binary diagnostics unavailable, required env ref missing, unsupported provider or permission policy, or supervisor readiness failure. Web-tier translation: `MaisterError("EXECUTOR_UNAVAILABLE")` → HTTP 503. |
 

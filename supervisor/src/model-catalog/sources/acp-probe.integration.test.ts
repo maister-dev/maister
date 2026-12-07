@@ -269,6 +269,25 @@ describe("createAcpProbeSource", () => {
       expect(status).toEqual({ kind: "acp_probe", status: "ok", count: 2 });
       expect(models.map((m) => m.id)).toEqual(["glm-5.1", "glm-5"]);
       expect(children[0]?.kill).toHaveBeenCalledWith("SIGTERM");
+
+      // ENOEXEC spawn failure must fail fast without waiting on teardownGraceMs.
+      const badExec = join(wrapperDir, "bad-exec");
+
+      await writeFile(badExec, "", "utf8");
+      await chmod(badExec, 0o755);
+      process.env.MAISTER_ADAPTER_BINARY_AGY = badExec;
+      const fastFailSource = createAcpProbeSource({
+        timeoutMs: 5_000,
+        teardownGraceMs: 2_000,
+      });
+      const startedAt = Date.now();
+      const failed = await fastFailSource.resolve(
+        { adapter: "agy", provider: { kind: "agent_native" } },
+        ctx,
+      );
+
+      expect(failed.status.status).toBe("error");
+      expect(Date.now() - startedAt).toBeLessThan(1_500);
     } finally {
       if (prev === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
       else process.env.MAISTER_ADAPTER_BINARY_AGY = prev;

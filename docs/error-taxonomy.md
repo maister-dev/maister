@@ -926,6 +926,8 @@ and [`system-analytics/librarian-conversation.md`](system-analytics/librarian-co
 | `mcp_distribution_untrusted` | `PRECONDITION` | The current supervisor does not approve the reviewed npm descriptor digest. |
 | `mcp_distribution_integrity` | `PRECONDITION` | Archive, publisher, exact release, descriptor or cache integrity could not be verified. |
 | `package_skill_view_integrity` | `PRECONDITION` | The assigned supervisor could not verify the private skill tree. Session creation reports that the process did not start. |
+| `unsupported_adapter_skill_discovery` | `PRECONDITION` | The selected adapter (such as `agy`) does not support env-only Stage C/D `package-skill-home` isolation. Session creation reports that the process did not start. |
+| `dangerous_permissions_incompatible` | `PRECONDITION` | Caller-supplied `--dangerously-skip-permissions` under `default`/legacy policy, or `dangerously_skip_permissions` combined with `readOnlySession`, `enforcementProfile`, or (on `readOnlyMaterializer: "none"` adapters) `hooksConfig.pathGuard` / `readOnlyCheckout`. |
 
 ## Flow node question reasons (Implemented — ADR-220)
 

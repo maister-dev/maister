@@ -384,6 +384,7 @@ describe("smoke ACP adapter CLI helpers", () => {
         status: "error",
         reason: expect.stringContaining("stderr:"),
       });
+      expect(stderrResult.reason).toContain("[REDACTED_SECRET]");
       expect(stderrResult.reason).not.toContain("sk-smoke-secret-value");
       expect((stderrResult.reason ?? "").length).toBeLessThanOrEqual(700);
     } finally {

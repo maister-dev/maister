@@ -209,6 +209,7 @@ export function AcpRunnerModal({
       apiKey: undefined,
       projectId: undefined,
       location: undefined,
+      wireApi: undefined,
     });
   }
 

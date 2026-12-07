@@ -17,15 +17,15 @@ export const ADAPTER_UI: Readonly<Record<AdapterId, AdapterUiMeta>> = {
     mark: "*",
     dotClass: "bg-amber",
     avatarClass: "bg-amber text-on-amber",
-    pillClass: "text-amber bg-amber-soft border-amber-line",
-    markClass: "bg-amber-soft text-amber",
+    pillClass: "text-amber-2 bg-amber-soft border-amber-line",
+    markClass: "bg-amber-soft text-amber-2",
   },
   codex: {
     label: "Codex",
     initials: "cx",
     mark: "C",
     dotClass: "bg-accent-3",
-    avatarClass: "bg-accent-3 text-white",
+    avatarClass: "bg-accent-3 text-paper",
     pillClass:
       "text-accent-3 bg-accent-3-soft border-[color-mix(in_oklab,var(--accent-3)_30%,var(--line))]",
     markClass: "bg-accent-3-soft text-accent-3",
@@ -35,7 +35,7 @@ export const ADAPTER_UI: Readonly<Record<AdapterId, AdapterUiMeta>> = {
     initials: "gm",
     mark: "G",
     dotClass: "bg-accent-2",
-    avatarClass: "bg-accent-2 text-white",
+    avatarClass: "bg-accent-2 text-paper",
     pillClass:
       "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]",
     markClass: "bg-accent-2-soft text-accent-2",

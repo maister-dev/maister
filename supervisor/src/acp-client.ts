@@ -220,6 +220,7 @@ type AcpMethod = "initialize" | "newSession" | "resumeSession" | "setSessionConf
 const ACP_HANDSHAKE_TIMEOUT_ENV = "MAISTER_ACP_HANDSHAKE_TIMEOUT_MS";
 
 export const DEFAULT_ACP_HANDSHAKE_TIMEOUT_MS = 30_000;
+const MAX_ACP_HANDSHAKE_TIMEOUT_MS = 2_147_483_647;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -239,11 +240,12 @@ export function resolveAcpHandshakeTimeoutMs(
   if (
     !Number.isFinite(parsed) ||
     parsed <= 0 ||
+    parsed > MAX_ACP_HANDSHAKE_TIMEOUT_MS ||
     String(parsed) !== raw.trim()
   ) {
     throw new SupervisorError(
       "PRECONDITION",
-      `${ACP_HANDSHAKE_TIMEOUT_ENV} must be a positive integer number of milliseconds`,
+      `${ACP_HANDSHAKE_TIMEOUT_ENV} must be a positive integer number of milliseconds (<= ${MAX_ACP_HANDSHAKE_TIMEOUT_MS})`,
     );
   }
 
@@ -1417,6 +1419,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
   if (channel === "set_session_model") {
     if (models.configId) {
       const configId = models.configId;
+      const timeoutMs = args.timeoutMs ?? resolveAcpHandshakeTimeoutMs();
 
       try {
         const ack = await callAcpMethod({
@@ -1424,7 +1427,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
           method: "setSessionConfigOption",
           sessionId,
           logger,
-          timeoutMs: args.timeoutMs ?? resolveAcpHandshakeTimeoutMs(),
+          timeoutMs,
           run: () =>
             connection.setSessionConfigOption({
               sessionId: acpSessionId,

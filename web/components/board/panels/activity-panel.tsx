@@ -21,7 +21,7 @@ const AVA: Record<NonNullable<ActivityEvent["agent"]>, string> = {
   opencode: ADAPTER_UI.opencode.avatarClass,
   mimo: ADAPTER_UI.mimo.avatarClass,
   agy: ADAPTER_UI.agy.avatarClass,
-  dev: "bg-accent-4 text-paper",
+  dev: "bg-accent-4 text-ink dark:text-paper",
 };
 
 function avaInitials(agent: ActivityEvent["agent"]): string {
