@@ -1048,7 +1048,7 @@ agent_schedules {                  // rework (migration 0049) —
   cronExpr?, timezone?,            // cron rows: 5-field croner + IANA, NOT NULL
   nextFireAt?, lastFiredAt?,       // cron rows: atomic-claim key
   eventMatch?,                     // event rows: { kinds: string[], filters?: AgentEventMatchFilters }
-                                   //   subset of the ADR-086 taxonomy, NOT NULL (ADR-239, migration 0484:
+                                   //   subset of the ADR-086 taxonomy, NOT NULL (ADR-240, migration 0485:
                                    //   event_match object + optional non-empty filters object; checked in
                                    //   agent_schedules_event_shape_check, agent_trigger_attempt_shape_check,
                                    //   and project/company event guard + retry SQL functions)

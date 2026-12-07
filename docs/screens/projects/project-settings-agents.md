@@ -1,7 +1,7 @@
 # Project Settings → Agents
 
 - **Name / route:** Project **Agents** tab · `/projects/{slug}?tab=agents`
-- **Status:** Implemented (ADR-106, amended by ADR-239)
+- **Status:** Implemented (ADR-106, amended by ADR-240)
 - **Source:** `web/components/board/panels/agents-attach-panel.tsx` +
   `web/components/board/panels/agents-attach-edit-modal.tsx` — a second instance
   of the data-management-page pattern (precedent: admin
@@ -231,7 +231,7 @@ a partial run.
 
 `web/messages/{en,ru}.json` namespaces **`agentsAttach`** (table headers, the
 3-way control labels incl. the **с чел / без чел** captions, trigger editor,
-empty states, action `aria-label`s, modal) and **`scheduleBuilder`** (ADR-239
+empty states, action `aria-label`s, modal) and **`scheduleBuilder`** (ADR-240
 shared `CronScheduleBuilder`, `TimezoneCombobox`, and `EventTriggerPicker`
 labels, event catalog descriptions, and filter axes). EN + RU parity required — verified
 52 ≡ 52 keys on 2026-07-27. (Corrected: this doc previously named
@@ -244,7 +244,7 @@ and the flow-bound disabled-reason — all land in this namespace.
 ## Linked artifacts
 
 - ADR: [#adr-106](../../decisions.md#adr-106-package-based-platform-agents--package-identity-attachment-gating-optional-flow-enrichment-and-per-agent-runner-policy),
-  [#adr-239](../../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
+  [#adr-240](../../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Behavior: [`../../system-analytics/agents.md`](../../system-analytics/agents.md),
   [`../../system-analytics/execution-policy.md`](../../system-analytics/execution-policy.md).
 - API: [`../../api/web.openapi.yaml`](../../api/web.openapi.yaml)

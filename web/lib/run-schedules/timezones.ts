@@ -1,4 +1,4 @@
-// Pure client-safe IANA timezone catalog & offset formatter (ADR-239).
+// Pure client-safe IANA timezone catalog & offset formatter (ADR-240).
 
 import { Temporal } from "@js-temporal/polyfill";
 

@@ -3,7 +3,7 @@
 - **Type:** project board tab.
 - **Route:** `/projects/{slug}?tab=automations`; legacy
   `?tab=schedules` renders this tab.
-- **Status:** Implemented (ADR-139, migration 0104; unified Variant A UX amended by ADR-239).
+- **Status:** Implemented (ADR-139, migration 0104; unified Variant A UX amended by ADR-240).
 - **Source:** `web/components/automations/{automations-panel,automation-rows}.tsx`,
   `web/components/schedules/{automation-schedule-modal,schedule-edit-modal}.tsx`,
   `web/components/schedules/{cron-schedule-builder,one-time-schedule-fields,timezone-combobox}.tsx`,
@@ -57,7 +57,7 @@ documented future retirement, not a second surface.
   launch uses, forces `allowConcurrent=false`, uses `Confirm schedule` as the
   primary action and `Back to immediate launch` as secondary, and creates only
   an intent. It does not reserve capacity or create a Run before the due claim.
-- **Unified Automation Schedule modal (Variant A, ADR-239)** (`AutomationScheduleModal`,
+- **Unified Automation Schedule modal (Variant A, ADR-240)** (`AutomationScheduleModal`,
   `ModalSurface` `size="lg"`) is opened from the single primary CTA in the
   Automations header (pre-selecting `One-time` when on the One-time tab, else
   `Recurring`) as well as row Edit actions. In create mode it offers a segmented
@@ -137,7 +137,7 @@ message is displayed as user-facing text.
   normalized request replays; a key used for a different request is a conflict.
 - Recurring controls remain the existing `/schedules` contract, extended with
   `GET /api/projects/{slug}/schedules/{scheduleId}` for modal edit hydration and
-  optional/clearable `name` (ADR-239). Agent binding configuration remains the
+  optional/clearable `name` (ADR-240). Agent binding configuration remains the
   existing project-agent PATCH contract.
 
 Behavior, recovery, retry, and permissions live in

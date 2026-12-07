@@ -4528,7 +4528,7 @@ paths:
         full replacement of the agent's trigger bindings for this project
         (`schedules` — cron rows croner-validated, event rows validated against
         the ADR-086 kind taxonomy with optional structured `eventFilters`
-        per ADR-239), and **(Implemented — ADR-106)** the per-project
+        per ADR-240), and **(Implemented — ADR-106)** the per-project
         INSTANCE policy overrides `branchBase` and `executionPolicyOverride`
         (`{autoApply, onBudgetBreach}`; explicit `null` clears each → fall back to
         the agent `recommended`). Disabling the link cascades `enabled=false` onto
@@ -19629,7 +19629,7 @@ paths:
       tags: [run-schedules]
       summary: (M28) Create a run schedule
       description: |
-        (M28 — Implemented; amended by ADR-239.) Authenticates, resolves the project,
+        (M28 — Implemented; amended by ADR-240.) Authenticates, resolves the project,
         and enforces `requireProjectAction("manageSchedules")` (`member` or above)
         **before** JSON body parsing or validation. The `projectId` is resolved from
         the URL `slug` (server-state). `name` is optional, nullable, or blank-tolerant;
@@ -19694,9 +19694,9 @@ paths:
   /api/projects/{slug}/schedules/{scheduleId}:
     get:
       tags: [run-schedules]
-      summary: (ADR-239) Get a single run schedule for a project
+      summary: (ADR-240) Get a single run schedule for a project
       description: |
-        (ADR-239 — Implemented.) Authenticates, resolves the project, and enforces
+        (ADR-240 — Implemented.) Authenticates, resolves the project, and enforces
         `requireProjectAction("readBoard")` (`viewer` or above) before lookup.
         Returns the project-scoped `ScheduleDTO`. A missing schedule or one
         belonging to a different project than `slug` returns a bare `404`.
@@ -19728,7 +19728,7 @@ paths:
       tags: [run-schedules]
       summary: (M28) Update a run schedule (single aggregating PATCH)
       description: |
-        (M28 — Implemented; amended by ADR-239.) Authenticates, resolves the
+        (M28 — Implemented; amended by ADR-240.) Authenticates, resolves the
         project, and enforces `manageSchedules` (`member` or above) **before**
         JSON body parsing or validation. ONE aggregating transactional PATCH
         accepting any subset of `name`, `cronExpr`, `timezone`, `overlapPolicy`,
@@ -40424,7 +40424,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        (ADR-239 — Implemented) Optional structured, bounded, secret-free attribute
+        (ADR-240 — Implemented) Optional structured, bounded, secret-free attribute
         filters for `triggerType = 'event'` bindings. Evaluated with AND across
         axes, OR within each axis, and fail-closed when the event context lacks
         a filtered attribute. Each string token (`flowIds`, `causes`) is trimmed
@@ -40466,7 +40466,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Implemented (ADR-239) — structured event match filters for company event
+        Implemented (ADR-240) — structured event match filters for company event
         schedules. Identical to `AgentEventMatchFilters` except `taskStatuses` is
         disallowed (refused with `CONFIG`).
       properties:
@@ -40498,7 +40498,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Implemented (amended by ADR-239) — one trigger binding. Cron requires
+        Implemented (amended by ADR-240) — one trigger binding. Cron requires
         cronExpr/timezone; event requires eventKinds (up to 32) and optionally
         accepts eventFilters; mention accepts none of them. Request is cron-only.
         Normalize CRLF/CR to LF and trim outer whitespace; empty becomes null.
@@ -42458,7 +42458,7 @@ components:
           anyOf:
             - $ref: "#/components/schemas/AgentEventMatchFilters"
             - { type: object, nullable: true, enum: [null] }
-          description: Optional structured event match filters when configured on the binding (ADR-239).
+          description: Optional structured event match filters when configured on the binding (ADR-240).
         timezone: { type: string, nullable: true }
         nextActionAt: { type: string, format: date-time, nullable: true }
         latestOutcome: { type: string, nullable: true }
@@ -57628,7 +57628,7 @@ components:
           anyOf:
             - $ref: "#/components/schemas/CompanyAgentEventMatchFilters"
             - { type: object, nullable: true, enum: [null] }
-          description: Optional structured event match filters (ADR-239; `taskStatuses` is disallowed and refused with `CONFIG`). Normalized and omitted from receipt digest when empty/null.
+          description: Optional structured event match filters (ADR-240; `taskStatuses` is disallowed and refused with `CONFIG`). Normalized and omitted from receipt digest when empty/null.
         enabled:
           type: boolean
           default: false

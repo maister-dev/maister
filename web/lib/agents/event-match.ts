@@ -1,4 +1,4 @@
-// Structured event match filter contract & pure matcher (ADR-239).
+// Structured event match filter contract & pure matcher (ADR-240).
 // Client-import-safe (zero `server-only`, zero DB imports).
 
 import { z } from "zod";

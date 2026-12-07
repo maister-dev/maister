@@ -194,8 +194,8 @@ erDiagram
   [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-089](../decisions.md#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model),
   [ADR-139](../decisions.md#adr-139-project-automations--one-time-task-launch-reservation-and-truthful-agent-binding-telemetry),
-  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
-- Migration (Implemented): `web/lib/db/migrations/0484_agent_event_match_filters.sql` (structured `agent_schedules.event_match.filters` and snapshot guards).
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
+- Migration (Implemented): `web/lib/db/migrations/0485_agent_event_match_filters.sql` (structured `agent_schedules.event_match.filters` and snapshot guards).
 - Implemented: [ADR-134](../decisions.md#adr-134-observatory-agentization-and-commit-provenance).
 - Implemented: [ADR-140](../decisions.md#adr-140-pr-lifecycle-tracking).
 

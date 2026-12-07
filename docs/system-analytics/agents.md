@@ -141,12 +141,12 @@ They preserve this domain's existing code-delivery behavior.
   package slugs are not portable across installations, so a definition can never
   bind a real project by itself (the same convention as the ADR-089
   `recommended` bindings).
-- **`agent_schedules`** (Implemented; amended by ADR-239) — trigger bindings per (agent, project):
+- **`agent_schedules`** (Implemented; amended by ADR-240) — trigger bindings per (agent, project):
   `trigger_type='cron'` rows carry `cron_expr + timezone + next_fire_at +
   last_fired_at`; `trigger_type='event'` rows carry `event_match` JSONB with
   `kinds` (up to 32 values from `AGENT_TRIGGER_EVENT_KINDS`) and optional
   structured `filters` (`flowIds`, `actorTypes`, `causes`, `taskStatuses`,
-  `runKinds`, migration `0484_agent_event_match_filters.sql`). Filters are
+  `runKinds`, migration `0485_agent_event_match_filters.sql`). Filters are
   normalized (deduplicated, sorted, empty axes omitted so filterless rows
   serialize identically as `{ kinds }`) and refused on `cron`/`mention` bindings
   with `CONFIG`. Package frontmatter `recommended` also supports optional
@@ -387,7 +387,7 @@ safe suppressed/deduplicated outcome instead of falsely reporting a separate
 Run. The project Automations aggregate is read-only for these rows and links to
 the single Settings editor.
 
-**Structured event filters, fan-out ownership, and review digest (Implemented — ADR-239).**
+**Structured event filters, fan-out ownership, and review digest (Implemented — ADR-240).**
 When an event binding carries `event_match.filters` (bounded to 4096 serialized
 UTF-8 JSON bytes and valid PostgreSQL text tokens; `taskStatuses` capped at 4
 and disallowed on company schedules), both project (`triggers.ts`) and company
@@ -802,11 +802,11 @@ The reviewed company binding grants explicit installation reach as described in 
   fan-out ownership, and `claimEventAgentAttempt` MUST revalidate `event_match`,
   `triggerType`, and `projectSourceReview` under `FOR UPDATE` on the caller's
   transaction handle `tx` before advancing `lastAttemptFence` or capturing
-  `binding_snapshot`. *(Implemented — ADR-239.)*
+  `binding_snapshot`. *(Implemented — ADR-240.)*
 - Canonical `eventFilters` MUST be omitted from `event_match`,
   `binding_snapshot`, and `projectSourceContentDigest` when empty or absent so
   pre-existing filterless `{ kinds }` bindings retain byte-identical review
-  digests and guard compatibility across migration `0484`. *(Implemented — ADR-239.)*
+  digests and guard compatibility across migration `0485`. *(Implemented — ADR-240.)*
 
 ## Edge cases
 
@@ -902,16 +902,16 @@ The reviewed company binding grants explicit installation reach as described in 
   *(Implemented — ADR-157, ADR-195.)*
 - **`eventFilters` sent on a `cron` or `mention` schedule row (including explicit
   `null`) via `PATCH /api/projects/{slug}/agents/{agentId}`** → `422 CONFIG`;
-  the transaction writes nothing. *(Implemented — ADR-239.)*
+  the transaction writes nothing. *(Implemented — ADR-240.)*
 - **`recommended.eventFilters` declared without non-empty `recommended.events`
   (including `{}`), or `taskStatuses` passed on a company event schedule** →
-  rejected with `CONFIG` at schema validation. *(Implemented — ADR-239.)*
+  rejected with `CONFIG` at schema validation. *(Implemented — ADR-240.)*
 - **Malformed stored `event_match.filters` (or non-matching narrowed filters
   discovered under `FOR UPDATE`)** → malformed rows refuse without throwing
   (`last_error_code = 'project_event_source_kinds_invalid'` on project rows,
   `'CONFIG'` on company rows); concurrent filter narrowing or in-place
   `triggerType` change skips cleanly under `FOR UPDATE` with no telemetry write.
-  *(Implemented — ADR-239.)*
+  *(Implemented — ADR-240.)*
 
 ## Implemented: worktree-agent delivery attribution (ADR-134)
 
@@ -964,12 +964,12 @@ single-active-run guards.
   cross-project facade reach, scope subset, agent chain depth),
   [ADR-157](../decisions.md#adr-157-read-only-sibling-repo-context-mounts)
   (Implemented — read-only sibling context mounts);
-  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux)
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux)
   (structured `event_match.filters`, package `recommended.eventFilters`, `eventKinds` cap 32); boundary kept from
   ADR-041/043 (materialize-only); policy axes ADR-095/101/102.
 - **DB:** [`db/agents-domain.md`](../db/agents-domain.md),
   [`db/runs-domain.md`](../db/runs-domain.md),
-  [`database-schema.md`](../database-schema.md) (migrations `0049`/`0050`/`0068`/`0484`).
+  [`database-schema.md`](../database-schema.md) (migrations `0049`/`0050`/`0068`/`0485`).
 - **Execution policy:** [`execution-policy.md`](execution-policy.md) (preset + axis
   model, budget terminal path, `*FromSnapshot` resolvers).
 - **Triggers:** [`scheduler.md`](scheduler.md) (`agent_tick.dispatcher`),

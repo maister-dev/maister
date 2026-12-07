@@ -49,7 +49,7 @@ incompatible_disabled | dispatching`,
   task, and last run. It links to `/runs/{lastRunId}` when a last run exists,
   and to `/projects/{slug}?tab=automations` for edits instead of creating global
   schedule CRUD.
-- **Schedule builder & presets** (project Automations tab, Implemented — ADR-239) —
+- **Schedule builder & presets** (project Automations tab, Implemented — ADR-240) —
   guided Variant A visual builder (`Interval · Daily · Weekly · Monthly · Cron`)
   backed by a pure client-safe preview helper (`web/lib/run-schedules/cron-builder.ts`)
   tested for next-fire parity against `web/lib/run-schedules/cron.ts`. The builder
@@ -206,7 +206,7 @@ flowchart TD
     Mode -- Cron tab --> Manual["Preserve manual cronExpr"]
 ```
 
-### Optional name, auth-first ordering, and single-schedule read (Implemented — ADR-239)
+### Optional name, auth-first ordering, and single-schedule read (Implemented — ADR-240)
 
 - **Optional / clearable `name`:** `run_schedules.name` remains `NOT NULL` (zero
   migration on `run_schedules`). On `POST /api/projects/{slug}/schedules`,
@@ -351,7 +351,7 @@ flowchart TD
 - ADR: [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
   [ADR-009](../decisions.md#adr-009-global-concurrency-cap--3),
-  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Engine domain: [`scheduler.md`](scheduler.md); board retry rules:
   [`tasks.md`](tasks.md).
 - Source seams: `web/lib/run-schedules/{cron,cron-builder,timezones,service,queries,dispatch}.ts`,

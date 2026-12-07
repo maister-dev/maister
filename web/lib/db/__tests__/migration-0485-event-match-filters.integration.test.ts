@@ -42,11 +42,11 @@ import {
 import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 
-describe("migration 0484 & structured event_match.filters (integration)", () => {
-  it("preserves existing filterless { kinds } bindings and exact legacy SHA-256 review digest across upgrade from 0483", async () => {
-    const predecessor = "0483_stage_d_interactive_runner_demand";
+describe("migration 0485 & structured event_match.filters (integration)", () => {
+  it("preserves existing filterless { kinds } bindings and exact legacy SHA-256 review digest across upgrade from 0484", async () => {
+    const predecessor = "0484_mcp_supported_agents_agy";
     const database = await startMainPostgresTestDbUpTo(
-      { databaseName: "event_match_0484_upgrade" },
+      { databaseName: "event_match_0485_upgrade" },
       predecessor,
     );
 
@@ -572,7 +572,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
     const database = await startMainPostgresTestDb({
       databaseName: "event_match_filters_dispatch",
     });
-    const pkgRoot = await mkdtemp(path.join(os.tmpdir(), "maister-0484-pkg-"));
+    const pkgRoot = await mkdtemp(path.join(os.tmpdir(), "maister-0485-pkg-"));
 
     try {
       const { db, pool } = database;
@@ -943,7 +943,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
 
       expect("filters" in rawCleared.event_match).toBe(false);
 
-      // Single-enabled-owner-per-eventKind refusal (ADR-239 Decision #3) even with disjoint filters
+      // Single-enabled-owner-per-eventKind refusal (ADR-240 Decision #3) even with disjoint filters
       await expect(
         updateAgentLink(
           {
@@ -1002,10 +1002,10 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
 
   it("evaluates company event_match.filters against coordinatorFlowBinding / causes and enforces company SQL guards", async () => {
     const database = await startMainPostgresTestDb({
-      databaseName: "event_match_company_0484",
+      databaseName: "event_match_company_0485",
     });
     const tmpRoot = await mkdtemp(
-      path.join(os.tmpdir(), "event-match-company-0484-"),
+      path.join(os.tmpdir(), "event-match-company-0485-"),
     );
     const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(tmpRoot);
 
@@ -1500,7 +1500,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         coCheckClient.release();
       }
 
-      // createCompanyEventSchedule filterless creation_digest idempotency (ADR-239 Decision #2):
+      // createCompanyEventSchedule filterless creation_digest idempotency (ADR-240 Decision #2):
       // omitted, null, and {} eventFilters produce identical creation_digest -> duplicate: true;
       // differing eventFilters under the same idempotencyKey -> CONFLICT; invalid -> CONFIG.
       const idemKey = randomUUID();

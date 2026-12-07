@@ -1,5 +1,5 @@
 // Shared client-safe one-time scheduled launch draft normalization & stable
-// per-draft Idempotency-Key helper (ADR-239). Reused by `LaunchPopover` and
+// per-draft Idempotency-Key helper (ADR-240). Reused by `LaunchPopover` and
 // `AutomationScheduleModal`.
 
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";

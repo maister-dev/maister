@@ -1,4 +1,4 @@
-// Structured catalog for `AGENT_TRIGGER_EVENT_KINDS` (ADR-239).
+// Structured catalog for `AGENT_TRIGGER_EVENT_KINDS` (ADR-240).
 // Exhaustive 1:1 membership with `AGENT_TRIGGER_EVENT_KINDS` is enforced by
 // `web/lib/domain-events/__tests__/event-catalog.test.ts`.
 

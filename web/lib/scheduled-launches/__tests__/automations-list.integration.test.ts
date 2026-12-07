@@ -289,7 +289,7 @@ describe("listProjectAutomations — the statement actually runs", () => {
     expect(second.nextCursor).toBeNull();
   });
 
-  it("projects recurring overlapPolicy/queueOnePending/queuedFireAt and agent_event eventFilters (ADR-239)", async () => {
+  it("projects recurring overlapPolicy/queueOnePending/queuedFireAt and agent_event eventFilters (ADR-240)", async () => {
     const fixture = await seed();
     const queuedAt = new Date("2026-06-10T09:15:00.000Z");
     const nextFireAt = new Date("2026-06-11T09:00:00.000Z");

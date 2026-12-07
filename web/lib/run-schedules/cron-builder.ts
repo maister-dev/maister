@@ -1,4 +1,4 @@
-// Pure client-safe 5-field cron builder & Temporal preview engine (ADR-239).
+// Pure client-safe 5-field cron builder & Temporal preview engine (ADR-240).
 // Deliberately has ZERO `server-only` and ZERO `croner` imports so it runs in
 // both Server and Client Components while maintaining parity with `cron.ts`.
 

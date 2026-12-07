@@ -50,7 +50,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-239)", () => {
+describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-240)", () => {
   it("accepts all 19 AGENT_TRIGGER_EVENT_KINDS (max 32) and structured eventFilters on event schedules", async () => {
     expect(AGENT_TRIGGER_EVENT_KINDS.length).toBeGreaterThan(16);
 

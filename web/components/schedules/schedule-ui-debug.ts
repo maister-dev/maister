@@ -1,4 +1,4 @@
-// Dev/debug-gated structured UI diagnostics for schedule & event builders (ADR-239).
+// Dev/debug-gated structured UI diagnostics for schedule & event builders (ADR-240).
 // Silent in production unless `NEXT_PUBLIC_DEBUG` (browser) or `DEBUG` (Node) is enabled;
 // never logs prompts or secrets.
 
