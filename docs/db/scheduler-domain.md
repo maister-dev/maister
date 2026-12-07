@@ -11,7 +11,10 @@ job lifecycle, tick route, and catch-up policy.
 > user-facing cron schedule table fired by the seeded `run_schedule.dispatcher`
 > job — see [`../system-analytics/run-schedules.md`](../system-analytics/run-schedules.md)
 > and [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock).
-> Cron expressions live ONLY here; `scheduler_jobs` stays fixed-interval.
+> **(ADR-241, migration `0488` — Implemented):** `scheduler_jobs` now supports
+> either fixed-interval (`cadence_interval_seconds`) or cron + IANA timezone
+> (`cron_expr`, `timezone`) scheduling via `scheduler_jobs_schedule_shape_check`,
+> while the 9 global seeded system singletons remain interval-only.
 >
 > **Project Automations: Implemented (ADR-139, migration `0104`).** One-time
 > task launches use their own intent/reservation/event ledger, but are driven
@@ -40,7 +43,9 @@ erDiagram
         text project_id FK "nullable projects(id) ON DELETE CASCADE"
         text job_kind "system_sweep|command|agent_tick|flow_run|run_schedule|webhook_delivery|domain_event_dispatch|auto_launch_triaged|auto_promote|repo_delivery_scan|pr_state_scan"
         jsonb target "validated per job_kind"
-        integer cadence_interval_seconds
+        integer cadence_interval_seconds "nullable; positive in interval mode, NULL in cron mode (ADR-241, migration 0488)"
+        text cron_expr "nullable; 5-field croner expression in cron mode (ADR-241, migration 0488)"
+        text timezone "nullable; IANA timezone in cron mode (ADR-241, migration 0488)"
         timestamp next_run_at
         timestamp last_fired_at
         timestamp lease_expires_at
@@ -194,8 +199,9 @@ erDiagram
   [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-089](../decisions.md#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model),
   [ADR-139](../decisions.md#adr-139-project-automations--one-time-task-launch-reservation-and-truthful-agent-binding-telemetry),
-  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
-- Migration (Implemented): `web/lib/db/migrations/0485_agent_event_match_filters.sql` (structured `agent_schedules.event_match.filters` and snapshot guards).
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux),
+  [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management).
+- Migrations (Implemented): `web/lib/db/migrations/0485_agent_event_match_filters.sql` (structured `agent_schedules.event_match.filters` and snapshot guards), `web/lib/db/migrations/0488_scheduler_jobs_cron_timezone.sql` (optional `cron_expr` + `timezone` scheduling on `scheduler_jobs`).
 - Implemented: [ADR-134](../decisions.md#adr-134-observatory-agentization-and-commit-provenance).
 - Implemented: [ADR-140](../decisions.md#adr-140-pr-lifecycle-tracking).
 

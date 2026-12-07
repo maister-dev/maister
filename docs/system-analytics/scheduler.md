@@ -28,9 +28,11 @@ They preserve this domain's existing code-delivery behavior.
 
 ## Domain entities
 
-- **Scheduler job** (`scheduler_jobs`, Implemented) — durable schedule
-  definition for one `job_kind`, fixed interval, target payload, next fire time,
-  failure counters, and disable state.
+- **Scheduler job** (`scheduler_jobs`, Implemented; amended by ADR-241 migration
+  `0488`) — durable schedule definition for one `job_kind`, either fixed-interval
+  (`cadence_interval_seconds`) or 5-field cron + IANA timezone (`cron_expr`,
+  `timezone`), target payload, next fire time, failure counters, and disable
+  state. Seeded global system singletons remain interval-only.
 - **Scheduler job run** (`scheduler_job_runs`, Implemented) — attempt ledger
   with claim token, terminal status, lease expiry, summary, and error fields.
 - **Agent trigger bindings** (`agent_schedules`, Implemented — ADR-089 rework
@@ -93,11 +95,15 @@ They preserve this domain's existing code-delivery behavior.
   flow target, ADR-163) and dispatches on its kind — this kind launches ordinary
   triaged FLOW tasks. See
   [triage.md](triage.md).
-- **Scheduler admin** (`/admin/scheduler` page + `/api/admin/scheduler-jobs[/{jobId}]`,
-  Implemented) — admin-only scheduler
-  management. The refined surface separates Engine jobs from Task schedules,
-  keeps task schedules read-only with project links, and edits scheduler
-  targets through typed fields instead of a primary raw-JSON textarea.
+- **Scheduler admin** (`/admin/scheduler` page +
+  `/api/admin/scheduler-jobs[/{jobId}]` + `/api/admin/run-schedules*`,
+  Implemented; amended by [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management)) —
+  admin-only scheduler management. Places the 9 global seeded system singletons
+  in `SchedulerClockCard` (interval-only editing), unifies non-singleton engine
+  jobs (supporting cron + timezone), project task schedules (`run_schedules`,
+  with global-admin CRUD via `/api/admin/run-schedules*`), and one-time launches
+  in one filterable table with project filter, and moves queue diagnostics to
+  the bottom.
 - **Run-schedule dispatcher** (`run_schedule.dispatcher` job, `job_kind =
   'run_schedule'`, Implemented) — the ONE seeded job whose handler claims due
   `run_schedules` rows and fires them through `launchRun`. Cron expressions and

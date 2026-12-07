@@ -4587,7 +4587,9 @@ table scheduler_jobs {
   project_id text
   job_kind text [not null]
   target jsonb [not null, default: `{}`]
-  cadence_interval_seconds integer [not null]
+  cadence_interval_seconds integer
+  cron_expr text
+  timezone text
   next_run_at "timestamp with time zone" [not null]
   last_fired_at "timestamp with time zone"
   lease_expires_at "timestamp with time zone"
@@ -4601,6 +4603,7 @@ table scheduler_jobs {
     (disabled_at, next_run_at) [name: 'scheduler_jobs_due_idx']
     (job_kind, next_run_at) [name: 'scheduler_jobs_kind_due_idx']
     (project_id, job_kind) [name: 'scheduler_jobs_project_kind_idx']
+
   }
 }
 

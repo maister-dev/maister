@@ -3389,6 +3389,13 @@
       "when": 1796651341633,
       "tag": "0487_dialogue_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 488,
+      "version": "7",
+      "when": 1796658021023,
+      "tag": "0488_scheduler_jobs_cron_timezone",
+      "breakpoints": true
     }
   ]
 }

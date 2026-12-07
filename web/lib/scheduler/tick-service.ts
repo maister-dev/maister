@@ -486,16 +486,21 @@ async function runSystemSweepWithLease(
 
   timer.unref();
 
+  const effectiveCadenceMs =
+    job.cadenceIntervalSeconds !== null
+      ? job.cadenceIntervalSeconds * 1_000
+      : Math.max(
+          60_000,
+          job.nextRunAt.getTime() - job.previousNextRunAt.getTime(),
+        );
+
   try {
     const summary = await runSystemSweep({
       executionObservation: {
         attemptId: job.attemptId,
         observerId: SCHEDULER_OBSERVER_ID,
         previous,
-        maxSampleGapMs: Math.max(
-          120_000,
-          2 * job.cadenceIntervalSeconds * 1_000,
-        ),
+        maxSampleGapMs: Math.max(120_000, 2 * effectiveCadenceMs),
       },
     });
 

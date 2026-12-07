@@ -344,14 +344,15 @@ flowchart TD
 ## Linked artifacts
 
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml)
-  (`/api/projects/{slug}/schedules` family).
+  (`/api/projects/{slug}/schedules` and global-admin `/api/admin/run-schedules` families).
 - DB: [`../database-schema.md`](../database-schema.md),
   [`../db/scheduler-domain.md`](../db/scheduler-domain.md), and
   [`../db/erd.md`](../db/erd.md).
 - ADR: [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
   [ADR-009](../decisions.md#adr-009-global-concurrency-cap--3),
-  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux),
+  [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management).
 - Engine domain: [`scheduler.md`](scheduler.md); board retry rules:
   [`tasks.md`](tasks.md).
 - Source seams: `web/lib/run-schedules/{cron,cron-builder,timezones,service,queries,dispatch}.ts`,

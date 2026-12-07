@@ -68,6 +68,8 @@ export async function PATCH(
     await updateSchedulerJob(jobId, {
       target: parsed.data.target,
       cadenceIntervalSeconds: parsed.data.cadenceIntervalSeconds,
+      cronExpr: parsed.data.cronExpr,
+      timezone: parsed.data.timezone,
       maxFailures: parsed.data.maxFailures,
       nextRunAt: parsed.data.nextRunAt
         ? new Date(parsed.data.nextRunAt)

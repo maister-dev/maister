@@ -116,6 +116,27 @@ const SEEDED_SINGLETON_IDS: Partial<Record<SchedulerJobKind, string>> = {
   webhook_delivery: "webhook_delivery.default",
 };
 
+/**
+ * Ordered list of all 9 global seeded singleton system dispatchers (ADR-241).
+ * Displayed and configured exclusively in `SchedulerClockCard` (interval-only)
+ * and excluded from the unified non-singleton Schedules & Jobs table.
+ */
+export const SEEDED_SINGLETON_JOB_IDS = [
+  "system_sweep.default",
+  "domain_event_dispatch.default",
+  "run_schedule.dispatcher",
+  "agent_tick.dispatcher",
+  "webhook_delivery.default",
+  "auto_launch_triaged.default",
+  "auto_promote.default",
+  "evaluation_dispatch.dispatcher",
+  "evaluation_suite_scan.dispatcher",
+] as const;
+
+export const SEEDED_SINGLETON_JOB_ID_SET: ReadonlySet<string> = new Set(
+  SEEDED_SINGLETON_JOB_IDS,
+);
+
 export function isCreatableSchedulerJobKind(
   jobKind: SchedulerJobKind,
 ): boolean {

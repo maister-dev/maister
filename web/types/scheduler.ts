@@ -2,6 +2,7 @@ import type {
   RunScheduleFireOutcome,
   RunScheduleOverlapPolicy,
   RunStatus,
+  SchedulerJobKind,
 } from "@/lib/db/schema";
 
 export type SchedulerRunScheduleOverviewShape<TDate> = {
@@ -68,6 +69,10 @@ export type SchedulerClockStatus = SchedulerClockConfiguration & {
 
 export type SchedulerCoreJobClockRow = {
   id: string;
+  jobKind?: SchedulerJobKind;
+  cadenceIntervalSeconds?: number | null;
+  maxFailures?: number;
+  consecutiveFailures?: number;
   // `scheduler_jobs.next_run_at` is NOT NULL, so a core row always carries one
   // — an optional type here would invite a dead "never scheduled" branch.
   nextRunAt: string;

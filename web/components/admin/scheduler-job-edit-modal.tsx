@@ -2,11 +2,24 @@
 
 import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
 import type { SchedulerJobKind } from "@/lib/db/schema";
+import type { SchedulerProjectOption } from "@/lib/queries/scheduler";
 import type { ReactElement } from "react";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { Tabs } from "@/components/navigation/tabs";
+import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+import { readApiError } from "@/lib/api-error";
+import { previewCronSchedule } from "@/lib/run-schedules/cron-builder";
+import { getBrowserTimezone } from "@/lib/run-schedules/timezones";
 import {
   CREATABLE_SCHEDULER_JOB_KINDS,
   isSeededSingletonSchedulerJob,
@@ -16,25 +29,26 @@ import {
   normalizeSchedulerTargetDraft,
   type SchedulerCommandKind,
 } from "@/lib/scheduler/job-targets";
-import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
-import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
-import { Button } from "@/components/ui/button";
-import { readApiError } from "@/lib/api-error";
-import { CheckboxField } from "@/components/ui/checkbox-field";
-import { ModalSurface } from "@/components/ui/modal";
-import { SelectField } from "@/components/ui/select-field";
-import { TextField } from "@/components/ui/text-field";
+
+const DEFAULT_JOB_CRON = "0 9 * * 1-5";
+
+export type SchedulerJobScheduleMode = "cron" | "interval";
 
 export type CreateSchedulerJobMutationBody = {
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds?: number;
+  cronExpr?: string;
+  timezone?: string;
   id?: string;
   jobKind: SchedulerJobKind;
   maxFailures: number;
+  projectId?: string | null;
   target: Record<string, unknown>;
 };
 
 export type UpdateSchedulerJobMutationBody = {
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds?: number;
+  cronExpr?: string;
+  timezone?: string;
   enabled: boolean;
   maxFailures: number;
   target?: Record<string, unknown>;
@@ -42,26 +56,59 @@ export type UpdateSchedulerJobMutationBody = {
 
 export interface SchedulerJobEditModalProps {
   job: SchedulerJobRow | null;
+  /** Lock editor to interval-only cadence (used for the 9 global system singletons in SchedulerClockCard). */
+  forceIntervalMode?: boolean;
+  /** Optional active projects list for scoping newly created engine jobs. */
+  projects?: SchedulerProjectOption[];
+  /** Optional initial projectId when creating from a project-filtered view. */
+  initialProjectId?: string;
   onClose: () => void;
   onSaved: () => void;
 }
 
 export function SchedulerJobEditModal({
   job,
+  forceIntervalMode = false,
+  projects = [],
+  initialProjectId = "",
   onClose,
   onSaved,
 }: SchedulerJobEditModalProps): ReactElement {
   const tApiErrors = useTranslations("apiErrors");
   const t = useTranslations("adminScheduler");
   const isCreate = job === null;
+  const isSingleton = job !== null && isSeededSingletonSchedulerJob(job);
+  const intervalOnly = forceIntervalMode || isSingleton;
 
   const [id, setId] = useState(job?.id ?? "");
   const [jobKind, setJobKind] = useState<SchedulerJobKind>(
     job?.jobKind ?? "system_sweep",
   );
+  const [projectId, setProjectId] = useState<string>(
+    job?.projectId ??
+      (initialProjectId && initialProjectId !== "__global__"
+        ? initialProjectId
+        : ""),
+  );
+  const [scheduleMode, setScheduleMode] = useState<SchedulerJobScheduleMode>(
+    () => {
+      if (intervalOnly) return "interval";
+      if (isCreate) return "cron";
+
+      return job.cronExpr ? "cron" : "interval";
+    },
+  );
   const [cadence, setCadence] = useState(
     String(job?.cadenceIntervalSeconds ?? 60),
   );
+  const [cronExpr, setCronExpr] = useState(
+    job?.cronExpr?.trim() || DEFAULT_JOB_CRON,
+  );
+  const [timezone, setTimezone] = useState(
+    () => job?.timezone?.trim() || getBrowserTimezone(),
+  );
+  const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
+
   const [maxFailures, setMaxFailures] = useState(String(job?.maxFailures ?? 3));
   const [commandKind, setCommandKind] = useState<SchedulerCommandKind>(
     job?.target.commandKind === "console_ping" ? "console_ping" : "http_ping",
@@ -95,6 +142,13 @@ export function SchedulerJobEditModal({
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const cronValid = useMemo(() => {
+    if (scheduleMode !== "cron") return true;
+    if (cronDraftInvalid || cronExpr.trim().length === 0) return false;
+
+    return previewCronSchedule(cronExpr, timezone, { count: 1 }).ok;
+  }, [cronDraftInvalid, cronExpr, scheduleMode, timezone]);
+
   function buildTarget(): Record<string, unknown> | null {
     try {
       return normalizeSchedulerTargetDraft({
@@ -127,18 +181,35 @@ export function SchedulerJobEditModal({
 
     if (target === null) return;
 
-    const cadenceNum = Number.parseInt(cadence, 10);
     const maxFailuresNum = Number.parseInt(maxFailures, 10);
 
-    if (!Number.isInteger(cadenceNum) || cadenceNum < 1) {
-      setError(t("cadenceInvalid"));
-
-      return;
-    }
     if (!Number.isInteger(maxFailuresNum) || maxFailuresNum < 1) {
       setError(t("maxFailuresInvalid"));
 
       return;
+    }
+
+    let cadenceNum: number | undefined;
+    let resolvedCron: string | undefined;
+    let resolvedTz: string | undefined;
+
+    if (scheduleMode === "interval") {
+      const parsedCadence = Number.parseInt(cadence, 10);
+
+      if (!Number.isInteger(parsedCadence) || parsedCadence < 1) {
+        setError(t("cadenceInvalid"));
+
+        return;
+      }
+      cadenceNum = parsedCadence;
+    } else {
+      if (!cronValid || cronExpr.trim().length === 0 || timezone.trim().length === 0) {
+        setError(t("cronInvalid"));
+
+        return;
+      }
+      resolvedCron = cronExpr.trim();
+      resolvedTz = timezone.trim();
     }
 
     setBusy(true);
@@ -149,9 +220,12 @@ export function SchedulerJobEditModal({
             body: JSON.stringify(
               buildCreateSchedulerJobMutationBody({
                 cadenceIntervalSeconds: cadenceNum,
+                cronExpr: resolvedCron,
+                timezone: resolvedTz,
                 id,
                 jobKind,
                 maxFailures: maxFailuresNum,
+                projectId: projectId.trim() || null,
                 target: target ?? {},
               }),
             ),
@@ -162,6 +236,8 @@ export function SchedulerJobEditModal({
             body: JSON.stringify(
               buildUpdateSchedulerJobMutationBody({
                 cadenceIntervalSeconds: cadenceNum,
+                cronExpr: resolvedCron,
+                timezone: resolvedTz,
                 enabled,
                 maxFailures: maxFailuresNum,
                 target,
@@ -245,7 +321,7 @@ export function SchedulerJobEditModal({
                 {t("cancel")}
               </Button>
               <Button
-                disabled={busy}
+                disabled={busy || (scheduleMode === "cron" && !cronValid)}
                 type="button"
                 variant="primary"
                 onClick={() => void save()}
@@ -287,27 +363,102 @@ export function SchedulerJobEditModal({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-3">
-            <TextField
+          {isCreate && projects.length > 0 ? (
+            <SelectField
               disabled={busy}
-              label={t("cadence")}
-              min={1}
-              step={1}
-              type="number"
-              value={cadence}
-              onChange={setCadence}
+              label={t("projectLabel")}
+              options={[
+                { label: t("projectOptionalPlaceholder"), value: "" },
+                ...projects.map((project) => ({
+                  label: project.name,
+                  value: project.id,
+                })),
+              ]}
+              testId="scheduler-job-project-select"
+              value={projectId}
+              onChange={setProjectId}
             />
+          ) : null}
 
-            <TextField
-              disabled={busy}
-              label={t("maxFailures")}
-              min={1}
-              step={1}
-              type="number"
-              value={maxFailures}
-              onChange={setMaxFailures}
-            />
-          </div>
+          {!intervalOnly ? (
+            <div className="flex flex-col gap-2">
+              <span className={FIELD_LABEL_CLASS}>
+                {t("scheduleModeLabel")}
+              </span>
+              <Tabs
+                activeKey={scheduleMode}
+                ariaLabel={t("scheduleModeLabel")}
+                disabled={busy}
+                items={[
+                  {
+                    key: "cron",
+                    label: t("scheduleModeCron"),
+                    testId: "scheduler-job-mode-cron",
+                  },
+                  {
+                    key: "interval",
+                    label: t("scheduleModeInterval"),
+                    testId: "scheduler-job-mode-interval",
+                  },
+                ]}
+                layout="fill"
+                mode="group"
+                size="sm"
+                tone="sans"
+                onSelect={(nextKey) => {
+                  setError(null);
+                  setScheduleMode(nextKey as SchedulerJobScheduleMode);
+                }}
+              />
+            </div>
+          ) : null}
+
+          {scheduleMode === "cron" && !intervalOnly ? (
+            <div className="flex flex-col gap-3">
+              <CronScheduleBuilder
+                cronExpr={cronExpr}
+                disabled={busy}
+                timezone={timezone}
+                variant="full"
+                onCronChange={setCronExpr}
+                onDraftInvalidChange={setCronDraftInvalid}
+                onTimezoneChange={setTimezone}
+              />
+              <div className="max-w-[240px]">
+                <TextField
+                  disabled={busy}
+                  label={t("maxFailures")}
+                  min={1}
+                  step={1}
+                  type="number"
+                  value={maxFailures}
+                  onChange={setMaxFailures}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <TextField
+                disabled={busy}
+                label={t("cadence")}
+                min={1}
+                step={1}
+                type="number"
+                value={cadence}
+                onChange={setCadence}
+              />
+
+              <TextField
+                disabled={busy}
+                label={t("maxFailures")}
+                min={1}
+                step={1}
+                type="number"
+                value={maxFailures}
+                onChange={setMaxFailures}
+              />
+            </div>
+          )}
 
           <div className="flex flex-col gap-3">
             <span className={FIELD_LABEL_CLASS}>{t("targetLabel")}</span>
@@ -447,29 +598,45 @@ export function SchedulerJobEditModal({
 }
 
 export function buildCreateSchedulerJobMutationBody(args: {
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds?: number;
+  cronExpr?: string;
+  timezone?: string;
   id: string;
   jobKind: SchedulerJobKind;
   maxFailures: number;
+  projectId?: string | null;
   target: Record<string, unknown>;
 }): CreateSchedulerJobMutationBody {
   return {
-    cadenceIntervalSeconds: args.cadenceIntervalSeconds,
+    ...(args.cadenceIntervalSeconds !== undefined
+      ? { cadenceIntervalSeconds: args.cadenceIntervalSeconds }
+      : {}),
+    ...(args.cronExpr !== undefined ? { cronExpr: args.cronExpr } : {}),
+    ...(args.timezone !== undefined ? { timezone: args.timezone } : {}),
     id: args.id.trim() || undefined,
     jobKind: args.jobKind,
     maxFailures: args.maxFailures,
+    ...(args.projectId !== undefined && args.projectId !== null
+      ? { projectId: args.projectId }
+      : {}),
     target: args.target,
   };
 }
 
 export function buildUpdateSchedulerJobMutationBody(args: {
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds?: number;
+  cronExpr?: string;
+  timezone?: string;
   enabled: boolean;
   maxFailures: number;
   target?: Record<string, unknown>;
 }): UpdateSchedulerJobMutationBody {
   return {
-    cadenceIntervalSeconds: args.cadenceIntervalSeconds,
+    ...(args.cadenceIntervalSeconds !== undefined
+      ? { cadenceIntervalSeconds: args.cadenceIntervalSeconds }
+      : {}),
+    ...(args.cronExpr !== undefined ? { cronExpr: args.cronExpr } : {}),
+    ...(args.timezone !== undefined ? { timezone: args.timezone } : {}),
     enabled: args.enabled,
     maxFailures: args.maxFailures,
     ...(args.target === undefined ? {} : { target: args.target }),

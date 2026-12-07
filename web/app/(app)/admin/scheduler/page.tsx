@@ -3,43 +3,39 @@ import type { ReactElement } from "react";
 import type {
   BrainIndexQueueViewData,
   SchedulerCoreJobClockRow,
+  SchedulerRunScheduleOverviewViewRow,
 } from "@/types/scheduler";
 
 import { getTranslations } from "next-intl/server";
 
 import { SchedulerBrainIndexQueue } from "@/components/admin/scheduler-brain-index-queue";
 import { SchedulerClockCard } from "@/components/admin/scheduler-clock-card";
+import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+import type { SchedulerScheduledLaunchOverviewView } from "@/components/admin/scheduler-scheduled-launches-overview";
+import {
+  SchedulerUnifiedTable,
+  type SchedulerUnifiedRowType,
+} from "@/components/admin/scheduler-unified-table";
 import { WorkspaceReconciliationFindings } from "@/components/admin/workspace-reconciliation-findings";
-import {
-  SchedulerJobsTable,
-  type SchedulerJobRow,
-} from "@/components/admin/scheduler-jobs-table";
-import {
-  SchedulerRunSchedulesOverview,
-  type SchedulerRunScheduleOverviewRow,
-} from "@/components/admin/scheduler-run-schedules-overview";
-import {
-  SchedulerScheduledLaunchesOverview,
-  type SchedulerScheduledLaunchOverviewView,
-} from "@/components/admin/scheduler-scheduled-launches-overview";
-import { parsePageParam } from "@/lib/numbered-page";
 import { requireGlobalRole } from "@/lib/authz";
+import { parsePageParam } from "@/lib/numbered-page";
 import {
   getSchedulerClockStatus,
+  listActiveSchedulerProjects,
   listBrainIndexQueueRows,
-  listCoreSchedulerStatusRows,
   listSchedulerRunScheduleOverviewRows,
   listSchedulerScheduledLaunchOverviewRows,
   listSchedulerStatusPage,
+  listSystemSingletonSchedulerStatusRows,
 } from "@/lib/queries/scheduler";
 import { listWorkspaceReconciliationFindings } from "@/lib/queries/workspace-reconciliation-findings";
-import { FILTERABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
 import {
-  DEFAULT_DOMAIN_EVENT_DISPATCH_JOB_ID,
-  DEFAULT_SYSTEM_SWEEP_JOB_ID,
-} from "@/lib/scheduler/jobs";
+  FILTERABLE_SCHEDULER_JOB_KINDS,
+  SEEDED_SINGLETON_JOB_IDS,
+} from "@/lib/scheduler/job-catalog";
 
 const STATES = ["active", "disabled"] as const;
+const ROW_TYPES = ["run_schedule", "engine_job", "one_time"] as const;
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
@@ -63,32 +59,61 @@ export default async function AdminSchedulerPage({
     (kind) => kind === sp.jobKind,
   );
   const state = STATES.find((value) => value === sp.state);
+  const rowType: SchedulerUnifiedRowType =
+    ROW_TYPES.find((value) => value === sp.type) ?? "all";
+  const projectId =
+    typeof sp.projectId === "string" && sp.projectId.trim().length > 0
+      ? sp.projectId.trim()
+      : "";
 
   const clock = getSchedulerClockStatus();
   const [
+    projects,
     jobs,
-    coreJobs,
+    singletonJobs,
     schedules,
     scheduledLaunches,
     brainQueue,
     reconciliation,
   ] = await Promise.all([
-    listSchedulerStatusPage({ jobKind, state, page: parsePageParam(sp.page) }),
-    listCoreSchedulerStatusRows(),
-    listSchedulerRunScheduleOverviewRows({ limit: 200 }),
-    listSchedulerScheduledLaunchOverviewRows({ limit: 200 }),
+    listActiveSchedulerProjects(),
+    listSchedulerStatusPage({
+      jobKind,
+      state,
+      projectId: projectId || undefined,
+      excludeSeededSingletons: true,
+      page: parsePageParam(sp.page),
+    }),
+    listSystemSingletonSchedulerStatusRows(),
+    listSchedulerRunScheduleOverviewRows({
+      limit: 200,
+      projectId: projectId || undefined,
+      state,
+    }),
+    listSchedulerScheduledLaunchOverviewRows({
+      limit: 200,
+      projectId: projectId || undefined,
+    }),
     listBrainIndexQueueRows({ limit: 50 }),
     listWorkspaceReconciliationFindings({ limit: 50 }),
   ]);
-  const coreClockRows: SchedulerCoreJobClockRow[] = coreJobs.map((job) => ({
-    id: job.id,
-    nextRunAt: job.nextRunAt.toISOString(),
-    disabledAt: job.disabledAt?.toISOString() ?? null,
-    lastStartedAt: job.lastStartedAt?.toISOString() ?? null,
-    lastFinishedAt: job.lastFinishedAt?.toISOString() ?? null,
-    lastStatus: job.lastStatus,
-    lastErrorCode: job.lastErrorCode,
-  }));
+
+  const singletonClockRows: SchedulerCoreJobClockRow[] = singletonJobs.map(
+    (job) => ({
+      id: job.id,
+      jobKind: job.jobKind,
+      cadenceIntervalSeconds: job.cadenceIntervalSeconds,
+      maxFailures: job.maxFailures,
+      consecutiveFailures: job.consecutiveFailures,
+      nextRunAt: job.nextRunAt.toISOString(),
+      disabledAt: job.disabledAt?.toISOString() ?? null,
+      lastStartedAt: job.lastStartedAt?.toISOString() ?? null,
+      lastFinishedAt: job.lastFinishedAt?.toISOString() ?? null,
+      lastStatus: job.lastStatus,
+      lastErrorCode: job.lastErrorCode,
+    }),
+  );
+
   const rows: SchedulerJobRow[] = jobs.rows.map((job) => ({
     id: job.id,
     projectId: job.projectId,
@@ -97,6 +122,8 @@ export default async function AdminSchedulerPage({
     jobKind: job.jobKind,
     target: job.target,
     cadenceIntervalSeconds: job.cadenceIntervalSeconds,
+    cronExpr: job.cronExpr,
+    timezone: job.timezone,
     nextRunAt: job.nextRunAt.toISOString(),
     lastFiredAt: job.lastFiredAt?.toISOString() ?? null,
     disabledAt: job.disabledAt?.toISOString() ?? null,
@@ -106,7 +133,8 @@ export default async function AdminSchedulerPage({
     lastFinishedAt: job.lastFinishedAt?.toISOString() ?? null,
     lastErrorCode: job.lastErrorCode,
   }));
-  const scheduleRows: SchedulerRunScheduleOverviewRow[] = schedules.map(
+
+  const scheduleRows: SchedulerRunScheduleOverviewViewRow[] = schedules.map(
     (schedule) => ({
       scheduleId: schedule.scheduleId,
       scheduleName: schedule.scheduleName,
@@ -132,6 +160,22 @@ export default async function AdminSchedulerPage({
       lastRunStatus: schedule.lastRunStatus,
     }),
   );
+
+  const scheduledLaunchRows: SchedulerScheduledLaunchOverviewView[] =
+    scheduledLaunches.map((launch) => ({
+      scheduledLaunchId: launch.scheduledLaunchId,
+      projectSlug: launch.projectSlug,
+      projectName: launch.projectName,
+      taskKey: launch.taskKey,
+      taskNumber: launch.taskNumber,
+      taskTitle: launch.taskTitle,
+      state: launch.state,
+      nextAttemptAt: launch.nextAttemptAt?.toISOString() ?? null,
+      attemptCount: launch.attemptCount,
+      latestOutcome: launch.latestOutcome,
+      errorCode: launch.errorCode,
+    }));
+
   const brainQueueRows: BrainIndexQueueViewData = {
     rows: brainQueue.rows.map((row) => ({
       createdAt: row.createdAt.toISOString(),
@@ -151,20 +195,6 @@ export default async function AdminSchedulerPage({
     schemaApplied: brainQueue.schemaApplied,
     summary: brainQueue.summary,
   };
-  const scheduledLaunchRows: SchedulerScheduledLaunchOverviewView[] =
-    scheduledLaunches.map((launch) => ({
-      scheduledLaunchId: launch.scheduledLaunchId,
-      projectSlug: launch.projectSlug,
-      projectName: launch.projectName,
-      taskKey: launch.taskKey,
-      taskNumber: launch.taskNumber,
-      taskTitle: launch.taskTitle,
-      state: launch.state,
-      nextAttemptAt: launch.nextAttemptAt?.toISOString() ?? null,
-      attemptCount: launch.attemptCount,
-      latestOutcome: launch.latestOutcome,
-      errorCode: launch.errorCode,
-    }));
 
   return (
     <div className="flex w-full flex-col gap-6">
@@ -182,23 +212,30 @@ export default async function AdminSchedulerPage({
         </div>
       </header>
 
+      {/* Layer 1: Clock telemetry + all 9 editable global system singletons */}
       <SchedulerClockCard
         clock={clock}
-        coreJobIds={[
-          DEFAULT_SYSTEM_SWEEP_JOB_ID,
-          DEFAULT_DOMAIN_EVENT_DISPATCH_JOB_ID,
-        ]}
-        coreJobs={coreClockRows}
+        coreJobIds={SEEDED_SINGLETON_JOB_IDS}
+        coreJobs={singletonClockRows}
       />
-      <SchedulerJobsTable
+
+      {/* Layer 2: Unified Schedules & Engine Jobs table */}
+      <SchedulerUnifiedTable
         filters={{
+          type: rowType,
+          projectId,
           jobKind: jobKind ?? "all",
           state: state ?? "all",
         }}
         jobs={rows}
+        launches={scheduledLaunchRows}
         page={jobs.page}
         pageCount={jobs.pageCount}
+        projects={projects}
+        schedules={scheduleRows}
       />
+
+      {/* Layer 3: Diagnostic queues */}
       <SchedulerBrainIndexQueue queue={brainQueueRows} />
       <WorkspaceReconciliationFindings
         findings={reconciliation.findings}
@@ -212,16 +249,6 @@ export default async function AdminSchedulerPage({
           error: t("reconciliation.error"),
           rescueRef: t("reconciliation.rescueRef"),
         }}
-      />
-      <SchedulerRunSchedulesOverview schedules={scheduleRows} />
-      <SchedulerScheduledLaunchesOverview
-        labels={{
-          attempt: t("scheduledLaunches.attempt"),
-          empty: t("scheduledLaunches.empty"),
-          subtitle: t("scheduledLaunches.subtitle"),
-          title: t("scheduledLaunches.title"),
-        }}
-        launches={scheduledLaunchRows}
       />
     </div>
   );

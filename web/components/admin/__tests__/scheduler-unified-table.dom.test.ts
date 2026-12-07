@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+
+import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+import type { SchedulerRunScheduleOverviewViewRow } from "@/types/scheduler";
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next-intl", () => ({
+  useLocale: () => "en-US",
+  useTranslations: () => (key: string) => key,
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/admin/scheduler",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+import { SchedulerUnifiedTable } from "@/components/admin/scheduler-unified-table";
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function render(element: React.ReactElement): void {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root.render(element));
+}
+
+const sampleSchedule: SchedulerRunScheduleOverviewViewRow = {
+  scheduleId: "sched-1",
+  scheduleName: "Nightly QA",
+  projectId: "proj-1",
+  projectSlug: "alpha",
+  projectName: "Alpha",
+  taskId: "task-1",
+  taskNumber: 12,
+  taskTitle: "Run smoke suite",
+  taskStatus: "Backlog",
+  cronExpr: "0 3 * * *",
+  timezone: "UTC",
+  overlapPolicy: "skip",
+  runnerId: null,
+  enabled: true,
+  nextFireAt: "2026-12-08T03:00:00.000Z",
+  queueOnePending: false,
+  queuedFireAt: null,
+  lastFiredAt: null,
+  lastFireOutcome: "launched",
+  lastFireError: null,
+  lastRunId: "run-1",
+  lastRunStatus: "Done",
+};
+
+const sampleJob: SchedulerJobRow = {
+  id: "healthcheck-cron",
+  projectId: "proj-1",
+  projectSlug: "alpha",
+  projectName: "Alpha",
+  jobKind: "command",
+  target: { commandKind: "http_ping", url: "https://example.com/healthz" },
+  cadenceIntervalSeconds: null,
+  cronExpr: "*/15 * * * *",
+  timezone: "Europe/Berlin",
+  nextRunAt: "2026-12-08T03:15:00.000Z",
+  lastFiredAt: null,
+  disabledAt: null,
+  consecutiveFailures: 0,
+  maxFailures: 3,
+  lastStatus: "Succeeded",
+  lastFinishedAt: "2026-12-08T03:00:00.000Z",
+  lastErrorCode: null,
+};
+
+describe("SchedulerUnifiedTable (ADR-241)", () => {
+  it("renders schedules, cron engine jobs, and one-time launches in one unified table", () => {
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: { type: "all", projectId: "", jobKind: "all", state: "all" },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [sampleSchedule],
+        jobs: [sampleJob],
+        launches: [
+          {
+            scheduledLaunchId: "launch-1",
+            projectSlug: "alpha",
+            projectName: "Alpha",
+            taskKey: "ALP-12",
+            taskNumber: 12,
+            taskTitle: "Run smoke suite",
+            state: "Scheduled",
+            nextAttemptAt: "2026-12-08T04:00:00.000Z",
+            attemptCount: 0,
+            latestOutcome: null,
+            errorCode: null,
+          },
+        ],
+        page: 1,
+        pageCount: 1,
+      }),
+    );
+
+    expect(
+      document.querySelector('[data-testid="unified-schedule-row-sched-1"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-testid="unified-job-row-healthcheck-cron"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="unified-launch-row-launch-1"]'),
+    ).not.toBeNull();
+    expect(document.body.textContent).toContain("Nightly QA");
+    expect(document.body.textContent).toContain("*/15 * * * *");
+    expect(document.body.textContent).toContain("Europe/Berlin");
+  });
+
+  it("opens AdminRunScheduleModal when clicking Edit on a project task schedule row", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        project: { id: "proj-1", slug: "alpha", name: "Alpha" },
+        tasks: [],
+        runners: [{ id: "codex-default", label: "codex-default (codex · gpt-5)" }],
+      }),
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: { type: "all", projectId: "", jobKind: "all", state: "all" },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [sampleSchedule],
+        jobs: [],
+        launches: [],
+        page: 1,
+        pageCount: 1,
+      }),
+    );
+
+    const row = document.querySelector(
+      '[data-testid="unified-schedule-row-sched-1"]',
+    )!;
+    const editBtn = row.querySelector<HTMLButtonElement>("button")!;
+
+    await act(async () => editBtn.click());
+
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/admin/run-schedules/options?projectId=proj-1",
+    );
+  });
+
+  it("opens Cron + Timezone SchedulerJobEditModal when clicking New engine job", async () => {
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: { type: "all", projectId: "", jobKind: "all", state: "all" },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [],
+        jobs: [],
+        launches: [],
+        page: 1,
+        pageCount: 1,
+      }),
+    );
+
+    const btn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="admin-new-job-button"]',
+    )!;
+
+    await act(async () => btn.click());
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+
+    expect(dialog).not.toBeNull();
+    expect(
+      dialog.querySelector('[data-testid="cron-builder-full"]'),
+    ).not.toBeNull();
+  });
+});

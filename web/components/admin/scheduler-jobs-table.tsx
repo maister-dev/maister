@@ -25,7 +25,9 @@ export interface SchedulerJobRow {
   projectSlug?: string | null;
   jobKind: SchedulerJobKind;
   target: Record<string, unknown>;
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds: number | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
   nextRunAt: string;
   lastFiredAt: string | null;
   disabledAt: string | null;
@@ -293,8 +295,9 @@ function JobRow({
         </div>
       </td>
       <td className="px-4 py-3.5 font-mono text-[11px] tabular-nums text-ink-2">
-        {job.cadenceIntervalSeconds}
-        {secondsSuffix}
+        {job.cronExpr
+          ? `${job.cronExpr}${job.timezone ? ` (${job.timezone})` : ""}`
+          : `${job.cadenceIntervalSeconds ?? "—"}${secondsSuffix}`}
       </td>
       <td
         suppressHydrationWarning

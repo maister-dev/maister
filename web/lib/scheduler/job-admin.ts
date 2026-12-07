@@ -6,12 +6,16 @@ import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
+import { nextFireAt, validateCronExpression } from "@/lib/run-schedules/cron";
 import { schedulerJobError } from "@/lib/scheduler/job-error";
 import {
   schedulerAgentTickMaxFailures,
   type SchedulerJobKind,
 } from "@/lib/scheduler/jobs";
-import { isSystemManagedSchedulerJobKind } from "@/lib/scheduler/job-catalog";
+import {
+  isSeededSingletonSchedulerJob,
+  isSystemManagedSchedulerJobKind,
+} from "@/lib/scheduler/job-catalog";
 import { normalizeSchedulerTargetDraft } from "@/lib/scheduler/job-targets";
 
 type AdminDb = {
@@ -22,7 +26,9 @@ export type CreateSchedulerJobInput = {
   id?: string;
   jobKind: SchedulerJobKind;
   target?: Record<string, unknown>;
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds?: number;
+  cronExpr?: string;
+  timezone?: string;
   maxFailures?: number;
   nextRunAt?: Date;
   projectId?: string | null;
@@ -31,6 +37,8 @@ export type CreateSchedulerJobInput = {
 export type UpdateSchedulerJobInput = {
   target?: Record<string, unknown>;
   cadenceIntervalSeconds?: number;
+  cronExpr?: string;
+  timezone?: string;
   maxFailures?: number;
   nextRunAt?: Date;
   enabled?: boolean;
@@ -53,16 +61,70 @@ export async function createSchedulerJob(
     input.target ?? {},
   );
 
-  if (input.cadenceIntervalSeconds <= 0) {
+  const hasInterval = input.cadenceIntervalSeconds !== undefined;
+  const hasCron = input.cronExpr !== undefined;
+  const hasTz = input.timezone !== undefined;
+
+  if (hasInterval && (hasCron || hasTz)) {
     throw schedulerJobError(
       "scheduler_job_cadence_invalid",
-      `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
+      "cannot combine cadenceIntervalSeconds with cronExpr/timezone",
+    );
+  }
+
+  let cadenceIntervalSeconds: number | null = null;
+  let cronExpr: string | null = null;
+  let timezone: string | null = null;
+  let defaultNextRunAt: Date = new Date();
+
+  if (hasInterval) {
+    if (
+      !Number.isInteger(input.cadenceIntervalSeconds) ||
+      input.cadenceIntervalSeconds! <= 0
+    ) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
+      );
+    }
+    cadenceIntervalSeconds = input.cadenceIntervalSeconds!;
+  } else if (hasCron && hasTz) {
+    const trimmedCron = input.cronExpr!.trim();
+    const trimmedTz = input.timezone!.trim();
+
+    if (trimmedCron.length === 0 || trimmedCron.length > 100) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        "scheduler cron_expr must be 1..100 characters",
+      );
+    }
+    if (trimmedTz.length === 0 || trimmedTz.length > 64) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        "scheduler timezone must be 1..64 characters",
+      );
+    }
+    try {
+      validateCronExpression(trimmedCron, trimmedTz);
+      defaultNextRunAt = nextFireAt(trimmedCron, trimmedTz, new Date());
+    } catch (err) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        err instanceof Error ? err.message : "invalid cron expression",
+      );
+    }
+    cronExpr = trimmedCron;
+    timezone = trimmedTz;
+  } else {
+    throw schedulerJobError(
+      "scheduler_job_cadence_invalid",
+      "must provide either cadenceIntervalSeconds or both cronExpr and timezone",
     );
   }
 
   const id = input.id ?? randomUUID();
   const maxFailures = input.maxFailures ?? defaultMaxFailures(input.jobKind);
-  const nextRunAt = input.nextRunAt ?? new Date();
+  const nextRunAt = input.nextRunAt ?? defaultNextRunAt;
   const result = await database.execute(sql`
     INSERT INTO scheduler_jobs (
       id,
@@ -70,6 +132,8 @@ export async function createSchedulerJob(
       job_kind,
       target,
       cadence_interval_seconds,
+      cron_expr,
+      timezone,
       next_run_at,
       max_failures,
       created_at,
@@ -80,7 +144,9 @@ export async function createSchedulerJob(
       ${input.projectId ?? null},
       ${input.jobKind},
       ${JSON.stringify(target)}::jsonb,
-      ${input.cadenceIntervalSeconds},
+      ${cadenceIntervalSeconds},
+      ${cronExpr},
+      ${timezone},
       ${nextRunAt},
       ${maxFailures},
       now(),
@@ -109,9 +175,18 @@ export async function updateSchedulerJob(
 ): Promise<void> {
   const database = db ?? (getDb() as unknown as AdminDb);
   const existing = await database.execute(sql`
-    SELECT job_kind FROM scheduler_jobs WHERE id = ${jobId} LIMIT 1
+    SELECT id, job_kind, cadence_interval_seconds, cron_expr, timezone
+    FROM scheduler_jobs
+    WHERE id = ${jobId}
+    LIMIT 1
   `);
-  const row = rowsOf<{ job_kind: SchedulerJobKind }>(existing)[0];
+  const row = rowsOf<{
+    id: string;
+    job_kind: SchedulerJobKind;
+    cadence_interval_seconds: number | null;
+    cron_expr: string | null;
+    timezone: string | null;
+  }>(existing)[0];
 
   if (!row) {
     throw schedulerJobError(
@@ -124,10 +199,18 @@ export async function updateSchedulerJob(
       ? undefined
       : normalizeAdminSchedulerTarget(row.job_kind, input.target);
 
-  if (
-    input.cadenceIntervalSeconds !== undefined &&
-    input.cadenceIntervalSeconds <= 0
-  ) {
+  const hasInterval = input.cadenceIntervalSeconds !== undefined;
+  const hasCronPatch =
+    input.cronExpr !== undefined || input.timezone !== undefined;
+
+  if (hasInterval && hasCronPatch) {
+    throw schedulerJobError(
+      "scheduler_job_cadence_invalid",
+      "cannot combine cadenceIntervalSeconds with cronExpr/timezone",
+    );
+  }
+
+  if (hasInterval && input.cadenceIntervalSeconds! <= 0) {
     throw schedulerJobError(
       "scheduler_job_cadence_invalid",
       `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
@@ -135,18 +218,79 @@ export async function updateSchedulerJob(
   }
 
   const sets: SQL[] = [sql`updated_at = now()`];
+  let computedCronNextRunAt: Date | null = null;
 
   if (target !== undefined) {
     sets.push(sql`target = ${JSON.stringify(target)}::jsonb`);
   }
-  if (input.cadenceIntervalSeconds !== undefined) {
+  if (hasInterval) {
     sets.push(sql`cadence_interval_seconds = ${input.cadenceIntervalSeconds}`);
+    sets.push(sql`cron_expr = NULL`);
+    sets.push(sql`timezone = NULL`);
+  } else if (hasCronPatch) {
+    if (
+      isSeededSingletonSchedulerJob({
+        id: row.id ?? jobId,
+        jobKind: row.job_kind,
+      })
+    ) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        `seeded singleton scheduler job must use interval cadence: ${jobId}`,
+      );
+    }
+
+    const nextCron = (input.cronExpr ?? row.cron_expr ?? "").trim();
+    const nextTz = (input.timezone ?? row.timezone ?? "").trim();
+
+    if (
+      nextCron.length === 0 ||
+      nextCron.length > 100 ||
+      nextTz.length === 0 ||
+      nextTz.length > 64
+    ) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        "cron schedule requires valid cronExpr (1..100) and timezone (1..64)",
+      );
+    }
+
+    try {
+      validateCronExpression(nextCron, nextTz);
+      computedCronNextRunAt = nextFireAt(nextCron, nextTz, new Date());
+    } catch (err) {
+      throw schedulerJobError(
+        "scheduler_job_cadence_invalid",
+        err instanceof Error ? err.message : "invalid cron expression",
+      );
+    }
+
+    sets.push(sql`cadence_interval_seconds = NULL`);
+    sets.push(sql`cron_expr = ${nextCron}`);
+    sets.push(sql`timezone = ${nextTz}`);
+  } else if (
+    input.enabled === true &&
+    input.nextRunAt === undefined &&
+    row.cron_expr !== null &&
+    row.timezone !== null
+  ) {
+    try {
+      computedCronNextRunAt = nextFireAt(
+        row.cron_expr,
+        row.timezone,
+        new Date(),
+      );
+    } catch {
+      // Let existing next_run_at stand; claimDueJobs safely disables invalid cron.
+    }
   }
   if (input.maxFailures !== undefined) {
     sets.push(sql`max_failures = ${input.maxFailures}`);
   }
   if (input.nextRunAt !== undefined) {
     sets.push(sql`next_run_at = ${input.nextRunAt}`);
+  } else if (computedCronNextRunAt !== null) {
+    sets.push(sql`next_run_at = ${computedCronNextRunAt}`);
   }
   if (input.enabled === true) {
     sets.push(sql`disabled_at = NULL`);

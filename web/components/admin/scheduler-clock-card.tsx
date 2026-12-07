@@ -12,6 +12,7 @@ import {
   formatDuration,
   formatInstant,
 } from "@/components/admin/observability-format";
+import { SchedulerSingletonEditButton } from "@/components/admin/scheduler-singleton-edit-button";
 
 const DRIVER_TONE: Record<SchedulerClockDriver, string> = {
   external_tick: "border-amber-line bg-amber-soft text-amber",
@@ -147,15 +148,17 @@ export async function SchedulerClockCard({
       </p>
 
       <div className="overflow-x-auto border-t border-line">
-        <table className="w-full min-w-[640px] text-left text-sm">
+        <table className="w-full min-w-[780px] text-left text-sm">
           <thead>
             <tr className="text-mute">
               <th className="px-5 py-3">{t("job")}</th>
+              <th className="px-3 py-3">{t("cadence")}</th>
               <th className="px-3 py-3">{t("status")}</th>
               <th className="px-3 py-3">{t("lastRun")}</th>
               <th className="px-3 py-3">{t("duration")}</th>
               <th className="px-3 py-3">{t("errorCode")}</th>
-              <th className="px-5 py-3">{t("nextRun")}</th>
+              <th className="px-3 py-3">{t("nextRun")}</th>
+              <th className="px-5 py-3 text-right">{t("actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -176,6 +179,11 @@ export async function SchedulerClockCard({
               return (
                 <tr key={id} className="border-t border-line">
                   <td className="px-5 py-3 font-mono text-xs">{id}</td>
+                  <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
+                    {typeof job?.cadenceIntervalSeconds === "number"
+                      ? `${job.cadenceIntervalSeconds}s`
+                      : "—"}
+                  </td>
                   <td className="px-3 py-3">
                     {job?.disabledAt
                       ? t("disabled")
@@ -196,7 +204,7 @@ export async function SchedulerClockCard({
                   <td className="px-3 py-3 font-mono text-xs">
                     {job?.lastErrorCode ?? "—"}
                   </td>
-                  <td className="px-5 py-3">
+                  <td className="px-3 py-3">
                     <span>
                       {formatInstant(
                         job?.nextRunAt ?? null,
@@ -209,6 +217,9 @@ export async function SchedulerClockCard({
                         {t("overdue")}
                       </span>
                     ) : null}
+                  </td>
+                  <td className="px-5 py-3 text-right">
+                    {job ? <SchedulerSingletonEditButton job={job} /> : null}
                   </td>
                 </tr>
               );

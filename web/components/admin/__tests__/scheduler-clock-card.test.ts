@@ -7,6 +7,13 @@ vi.mock("next-intl/server", () => ({
   getLocale: async () => "en-US",
   getTranslations: async () => (key: string) => key,
 }));
+vi.mock("next-intl", () => ({
+  useLocale: () => "en-US",
+  useTranslations: () => (key: string) => key,
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 import { SchedulerClockCard } from "@/components/admin/scheduler-clock-card";
 
@@ -39,6 +46,8 @@ describe("SchedulerClockCard", () => {
         coreJobs: [
           {
             id: "system_sweep.default",
+            jobKind: "system_sweep",
+            cadenceIntervalSeconds: 60,
             nextRunAt: "2026-09-22T09:59:30.000Z",
             disabledAt: null,
             lastStartedAt: "2026-09-22T09:59:00.000Z",
@@ -52,6 +61,8 @@ describe("SchedulerClockCard", () => {
 
     expect(markup).toContain("system_sweep.default");
     expect(markup).toContain("domain_event_dispatch.default");
+    expect(markup).toContain("60s");
+    expect(markup).toContain("edit");
     expect(markup).toContain("outcomes.partial");
     expect(markup).toContain("missingJob");
     expect(markup).toContain("SYSTEM_SWEEP_FAILED");

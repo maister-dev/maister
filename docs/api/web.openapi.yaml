@@ -2615,20 +2615,18 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [admin]
-      summary: (M24) Create a scheduler job
+      summary: (M24; amended by ADR-241) Create a scheduler job
       description: |
-        Admin-only. Creates a scheduler job. Per-kind `target` shape is
-        validated: `command` uses `http_ping` or `console_ping`; `flow_run`
-        requires `taskId`; no-target jobs use `{}`. `run_schedule`,
-        `domain_event_dispatch`, and `agent_tick` are deliberately NOT
-        creatable here — the singletons `run_schedule.dispatcher` (M28,
-        ADR-071), `domain_event_dispatch.default` (ADR-086), and
-        `agent_tick.dispatcher` (M34 — Implemented, ADR-089),
-        `auto_launch_triaged.default` (ADR-112), `auto_promote.default`
-        (ADR-126), and `repo_delivery_scan.<projectId>` (Implemented, ADR-134)
-        are system-managed and not creatable here. The tick creates or
-        maintains their rows; the admin-create schema rejects every
-        system-managed kind.
+        Admin-only. Creates a scheduler job using either fixed-interval
+        (`cadenceIntervalSeconds`) or 5-field cron + IANA timezone
+        (`cronExpr` + `timezone`, ADR-241 migration `0488`). Mixing
+        `cadenceIntervalSeconds` with `cronExpr`/`timezone` returns `422 CONFIG`.
+        Per-kind `target` shape is validated: `command` uses `http_ping` or
+        `console_ping`; `flow_run` requires `taskId`; no-target jobs use `{}`.
+        `run_schedule`, `domain_event_dispatch`, `agent_tick`,
+        `auto_launch_triaged`, `auto_promote`, `repo_delivery_scan`,
+        `pr_state_scan`, `evaluation_dispatch`, and `evaluation_suite_scan` are
+        system-managed and not creatable here.
       operationId: postAdminSchedulerJob
       requestBody:
         required: true
@@ -2636,7 +2634,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [jobKind, cadenceIntervalSeconds]
+              required: [jobKind]
               additionalProperties: false
               properties:
                 id: { type: string }
@@ -2648,6 +2646,8 @@ paths:
                 target:
                   $ref: "#/components/schemas/SchedulerJobTarget"
                 cadenceIntervalSeconds: { type: integer, minimum: 1 }
+                cronExpr: { type: string, minLength: 1, maxLength: 100 }
+                timezone: { type: string, minLength: 1, maxLength: 64 }
                 maxFailures: { type: integer, minimum: 1 }
                 nextRunAt: { type: string, format: date-time }
                 projectId: { type: string, nullable: true }
@@ -2709,13 +2709,15 @@ paths:
   /api/admin/scheduler-jobs/{jobId}:
     patch:
       tags: [admin]
-      summary: (M24) Update a scheduler job
+      summary: (M24; amended by ADR-241) Update a scheduler job
       description: |
-        Admin-only. Mutates cadence, target, maxFailures, nextRunAt, or
-        enabled state. `enabled=true` clears `disabledAt` and resets
-        `consecutiveFailures`. The refined `/admin/scheduler` UI builds
-        `target` through typed controls; raw JSON is not the primary write
-        path.
+        Admin-only. Mutates schedule (`cadenceIntervalSeconds` OR `cronExpr` +
+        `timezone`), target, maxFailures, nextRunAt, or enabled state.
+        `enabled=true` clears `disabledAt` and resets `consecutiveFailures`.
+        Switching a seeded global singleton to cron mode is refused with `422`.
+        The `/admin/scheduler` UI uses interval-only controls for the 9 global
+        system singletons in the Clock Card and `CronScheduleBuilder` for
+        non-singleton engine jobs.
       operationId: patchAdminSchedulerJob
       parameters:
         - name: jobId
@@ -2734,6 +2736,8 @@ paths:
                 target:
                   $ref: "#/components/schemas/SchedulerJobTarget"
                 cadenceIntervalSeconds: { type: integer, minimum: 1 }
+                cronExpr: { type: string, minLength: 1, maxLength: 100 }
+                timezone: { type: string, minLength: 1, maxLength: 64 }
                 maxFailures: { type: integer, minimum: 1 }
                 nextRunAt: { type: string, format: date-time }
                 enabled: { type: boolean }
@@ -2795,6 +2799,232 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/admin/run-schedules:
+    get:
+      tags: [admin]
+      summary: (ADR-241) List project run schedules across projects
+      description: |
+        Global-admin-only. Lists recurring project `run_schedules` with optional
+        `projectId` and `state` (`active` | `disabled`) filters for the unified
+        `/admin/scheduler` cockpit.
+      operationId: getAdminRunSchedules
+      parameters:
+        - name: projectId
+          in: query
+          required: false
+          schema: { type: string }
+        - name: state
+          in: query
+          required: false
+          schema: { type: string, enum: [active, disabled] }
+      responses:
+        "200":
+          description: Project run schedules overview list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedules]
+                properties:
+                  schedules:
+                    type: array
+                    items: { $ref: "#/components/schemas/ScheduleDTO" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [admin]
+      summary: (ADR-241) Create a project run schedule as global admin
+      description: |
+        Global-admin-only (auth-first before JSON parsing). Creates a recurring
+        task schedule in any non-archived project, delegating to the canonical
+        `run-schedules` service. Optional/null/blank `name` derives from the
+        target task title (ADR-240).
+      operationId: postAdminRunSchedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projectId, taskId, cronExpr, timezone]
+              additionalProperties: false
+              properties:
+                projectId: { type: string, minLength: 1 }
+                taskId: { type: string, minLength: 1 }
+                name: { type: string, maxLength: 120, nullable: true }
+                cronExpr: { type: string, minLength: 1, maxLength: 100 }
+                timezone: { type: string, minLength: 1, maxLength: 64 }
+                overlapPolicy: { type: string, enum: [skip, queue_one, start_anyway] }
+                runnerId: { type: string, minLength: 1, maxLength: 128, nullable: true }
+                enabled: { type: boolean }
+      responses:
+        "201":
+          description: Created schedule.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedule]
+                properties:
+                  schedule: { $ref: "#/components/schemas/ScheduleDTO" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: Project/task missing, archived, or terminal task.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Validation error (invalid cron, timezone, or runner).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/admin/run-schedules/options:
+    get:
+      tags: [admin]
+      summary: (ADR-241) List non-terminal tasks and enabled runners for a project
+      description: |
+        Global-admin-only. Returns selectable non-terminal tasks and enabled
+        platform ACP runners for `projectId` so `/admin/scheduler` can populate
+        `AutomationScheduleModal` dynamically when creating or editing a
+        project task schedule.
+      operationId: getAdminRunScheduleOptions
+      parameters:
+        - name: projectId
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Project schedule options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project, tasks, runners]
+                properties:
+                  project:
+                    type: object
+                    required: [id, slug, name]
+                    properties:
+                      id: { type: string }
+                      slug: { type: string }
+                      name: { type: string }
+                  tasks:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, number, title, status]
+                      properties:
+                        id: { type: string }
+                        number: { type: integer }
+                        title: { type: string }
+                        status: { type: string }
+                  runners:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, label]
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/admin/run-schedules/{scheduleId}:
+    get:
+      tags: [admin]
+      summary: (ADR-241) Get a single project run schedule as global admin
+      description: Global-admin-only. Returns one `run_schedules` row by ID.
+      operationId: getAdminRunSchedule
+      parameters:
+        - name: scheduleId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Schedule details.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedule]
+                properties:
+                  schedule: { $ref: "#/components/schemas/ScheduleDTO" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [admin]
+      summary: (ADR-241) Update a project run schedule as global admin
+      description: |
+        Global-admin-only (auth-first before JSON parsing). Updates any
+        project's recurring run schedule (name, cronExpr, timezone,
+        overlapPolicy, runnerId, enabled) via the canonical `run-schedules`
+        service.
+      operationId: patchAdminRunSchedule
+      parameters:
+        - name: scheduleId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, maxLength: 120, nullable: true }
+                cronExpr: { type: string, minLength: 1, maxLength: 100 }
+                timezone: { type: string, minLength: 1, maxLength: 64 }
+                overlapPolicy: { type: string, enum: [skip, queue_one, start_anyway] }
+                runnerId: { type: string, minLength: 1, maxLength: 128, nullable: true }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated schedule.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedule]
+                properties:
+                  schedule: { $ref: "#/components/schemas/ScheduleDTO" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+    delete:
+      tags: [admin]
+      summary: (ADR-241) Delete a project run schedule as global admin
+      description: Global-admin-only. Permanently deletes a `run_schedules` row.
+      operationId: deleteAdminRunSchedule
+      parameters:
+        - name: scheduleId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Schedule deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/admin/agents:
     get:
       tags: [admin]

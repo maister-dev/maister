@@ -10,6 +10,7 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { nextFireAt } from "@/lib/run-schedules/cron";
 import {
   schedulerBudgetLimits,
   type SchedulerBudgetKey,
@@ -35,7 +36,9 @@ export type ClaimedSchedulerJob = {
   target: Record<string, unknown>;
   previousNextRunAt: Date;
   nextRunAt: Date;
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds: number | null;
+  cronExpr: string | null;
+  timezone: string | null;
   leaseExpiresAt: Date;
 };
 
@@ -130,7 +133,9 @@ type SchedulerRow = {
   target: Record<string, unknown> | null;
   previous_next_run_at: Date | string;
   next_run_at: Date | string;
-  cadence_interval_seconds: number;
+  cadence_interval_seconds: number | null;
+  cron_expr: string | null;
+  timezone: string | null;
   lease_expires_at: Date | string;
 };
 
@@ -727,7 +732,7 @@ export async function claimDueJobs(
           LEFT JOIN active_budget active USING (job_kind)
           LEFT JOIN kind_history history USING (job_kind)
           CROSS JOIN LATERAL (
-            SELECT j.id, j.next_run_at, j.cadence_interval_seconds
+            SELECT j.id, j.next_run_at, j.cadence_interval_seconds, j.cron_expr, j.timezone
             FROM scheduler_jobs j
             WHERE j.job_kind = budget.job_kind AND j.disabled_at IS NULL
               AND j.next_run_at <= ${dueThrough}
@@ -746,20 +751,23 @@ export async function claimDueJobs(
           SET
             last_fired_at = ${now},
             lease_expires_at = ${leaseExpiresAt},
-            next_run_at = (
-              candidate.next_run_at
-              + (
-                (
-                  floor(
-                    greatest(
-                      extract(epoch from (${now}::timestamptz - candidate.next_run_at)),
-                      0
-                    ) / candidate.cadence_interval_seconds
-                  )::int + 1
-                )
-                * candidate.cadence_interval_seconds
-              ) * interval '1 second'
-            ),
+            next_run_at = CASE
+              WHEN candidate.cadence_interval_seconds IS NOT NULL THEN (
+                candidate.next_run_at
+                + (
+                  (
+                    floor(
+                      greatest(
+                        extract(epoch from (${now}::timestamptz - candidate.next_run_at)),
+                        0
+                      ) / candidate.cadence_interval_seconds
+                    )::int + 1
+                  )
+                  * candidate.cadence_interval_seconds
+                ) * interval '1 second'
+              )
+              ELSE j.next_run_at
+            END,
             updated_at = ${now}
           FROM candidate
           WHERE j.id = candidate.id
@@ -774,6 +782,8 @@ export async function claimDueJobs(
             candidate.next_run_at AS previous_next_run_at,
             j.next_run_at,
             j.cadence_interval_seconds,
+            j.cron_expr,
+            j.timezone,
             j.lease_expires_at
         ),
         inserted AS (
@@ -805,7 +815,63 @@ export async function claimDueJobs(
                  updated.previous_next_run_at, updated.id
       `);
 
-      return rowsOf<SchedulerRow>(result).map(toClaimedSchedulerJob);
+      const rawRows = rowsOf<SchedulerRow>(result);
+      const ready: ClaimedSchedulerJob[] = [];
+
+      // ADR-241: advance claimed cron-mode rows inside the same transaction
+      // via the single-import croner helper (`nextFireAt`). If a stored cron
+      // expression or timezone is corrupted, disable the job safely and mark
+      // the attempt Failed instead of failing the whole tick.
+      for (const row of rawRows) {
+        if (row.cron_expr !== null) {
+          try {
+            const computedNext = nextFireAt(
+              row.cron_expr,
+              row.timezone ?? "",
+              now,
+            );
+
+            await tx.execute(sql`
+              UPDATE scheduler_jobs
+              SET next_run_at = ${computedNext}
+              WHERE id = ${row.id}
+            `);
+            row.next_run_at = computedNext;
+            ready.push(toClaimedSchedulerJob(row));
+          } catch (err) {
+            const message =
+              err instanceof Error ? err.message : "invalid cron schedule";
+
+            log.warn(
+              { jobId: row.id, cronExpr: row.cron_expr, timezone: row.timezone, err: message },
+              "disabling scheduler job with invalid stored cron expression",
+            );
+            await tx.execute(sql`
+              UPDATE scheduler_job_runs
+              SET
+                status = 'Failed',
+                finished_at = ${now},
+                error_code = 'CONFIG',
+                error_message = ${message.slice(0, 500)},
+                updated_at = ${now}
+              WHERE id = ${row.attempt_id}
+            `);
+            await tx.execute(sql`
+              UPDATE scheduler_jobs
+              SET
+                disabled_at = ${now},
+                lease_expires_at = NULL,
+                consecutive_failures = consecutive_failures + 1,
+                updated_at = ${now}
+              WHERE id = ${row.id}
+            `);
+          }
+        } else {
+          ready.push(toClaimedSchedulerJob(row));
+        }
+      }
+
+      return ready;
     },
     { isolationLevel: "read committed" },
   );
@@ -1055,6 +1121,8 @@ function toClaimedSchedulerJob(row: SchedulerRow): ClaimedSchedulerJob {
     previousNextRunAt: coerceDate(row.previous_next_run_at),
     nextRunAt: coerceDate(row.next_run_at),
     cadenceIntervalSeconds: row.cadence_interval_seconds,
+    cronExpr: row.cron_expr,
+    timezone: row.timezone,
     leaseExpiresAt: coerceDate(row.lease_expires_at),
   };
 }

@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "en-US",
   useTranslations: () => (key: string) => key,
 }));
 
@@ -330,4 +331,66 @@ it("UT-UIB-05 localizes a duplicate scheduler job ID without closing the draft",
     "schedulerJobIdInUse",
   );
   expect(onClose).not.toHaveBeenCalled();
+});
+
+it("defaults new non-singleton engine jobs to Cron + Timezone and submits cronExpr/timezone + projectId", async () => {
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const request = vi.fn<typeof fetch>(async () =>
+    Response.json({ ok: true, id: "nightly-sweep" }, { status: 201 }),
+  );
+
+  vi.stubGlobal("fetch", request);
+  render(
+    createElement(SchedulerJobEditModal, {
+      job: null,
+      projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+      initialProjectId: "proj-1",
+      onClose,
+      onSaved,
+    }),
+  );
+
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+  expect(
+    dialog.querySelector('[data-testid="cron-builder-full"]'),
+  ).not.toBeNull();
+  expect(
+    dialog.querySelector('[data-testid="scheduler-job-mode-cron"]'),
+  ).not.toBeNull();
+
+  await act(async () => action(dialog, "save").click());
+
+  expect(request).toHaveBeenCalledOnce();
+  const [url, init] = request.mock.calls[0]!;
+
+  expect(url).toBe("/api/admin/scheduler-jobs");
+  expect(init?.method).toBe("POST");
+  const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+  expect(body.cronExpr).toBe("0 9 * * 1-5");
+  expect(typeof body.timezone).toBe("string");
+  expect(body.cadenceIntervalSeconds).toBeUndefined();
+  expect(body.projectId).toBe("proj-1");
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("locks seeded singletons to interval-only mode without CronScheduleBuilder", () => {
+  render(
+    createElement(SchedulerJobEditModal, {
+      job: job({ id: "system_sweep.default", jobKind: "system_sweep" }),
+      forceIntervalMode: true,
+      onClose: vi.fn(),
+      onSaved: vi.fn(),
+    }),
+  );
+
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+  expect(dialog.querySelector('[data-testid="cron-builder-full"]')).toBeNull();
+  expect(
+    dialog.querySelector('[data-testid="scheduler-job-mode-cron"]'),
+  ).toBeNull();
 });

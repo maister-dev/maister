@@ -236,6 +236,11 @@ function formatQuotedEtag(etag: string | undefined, revision: number): string {
   return `"${revision}"`;
 }
 
+export interface AdminRecurringScheduleTarget {
+  projectId: string;
+  runners: Array<{ id: string; label: string }>;
+}
+
 export interface AutomationScheduleModalProps {
   slug: string;
   tasks: ScheduleTaskOption[];
@@ -244,6 +249,10 @@ export interface AutomationScheduleModalProps {
   editingRecurring?: ScheduleDTO | null;
   editingOneTime?: OneTimeLaunchEditSeed | null;
   lockRecurringMode?: boolean;
+  /** When set, recurring create/edit/delete use global-admin `/api/admin/run-schedules` endpoints (ADR-241). */
+  adminRecurringTarget?: AdminRecurringScheduleTarget;
+  /** Optional slot rendered above the Task selector (e.g. Project picker in Admin Scheduler). */
+  headerSlot?: ReactElement | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -256,6 +265,8 @@ export function AutomationScheduleModal({
   editingRecurring = null,
   editingOneTime = null,
   lockRecurringMode = false,
+  adminRecurringTarget,
+  headerSlot = null,
   onClose,
   onSaved,
 }: AutomationScheduleModalProps): ReactElement {
@@ -346,7 +357,9 @@ export function AutomationScheduleModal({
   } | null>(null);
   const [launchOptionsRetryNonce, setLaunchOptionsRetryNonce] = useState(0);
   const launchOptionsRequestKey =
-    !taskId || isEditOneTime ? null : `${taskId}:${launchOptionsRetryNonce}`;
+    adminRecurringTarget || !taskId || isEditOneTime
+      ? null
+      : `${taskId}:${launchOptionsRetryNonce}`;
 
   // Lifecycle state
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -430,9 +443,14 @@ export function AutomationScheduleModal({
   const launchOptionsReadyForTask = launchOptionsResolved;
 
   const runners = useMemo(() => {
-    const enabledRunners = (launchOptions?.runners ?? [])
-      .filter((r) => r.enabled)
-      .map((r) => ({ id: r.id, model: r.model }));
+    const enabledRunners = adminRecurringTarget
+      ? adminRecurringTarget.runners.map((r) => ({
+          id: r.id,
+          model: r.label,
+        }))
+      : (launchOptions?.runners ?? [])
+          .filter((r) => r.enabled)
+          .map((r) => ({ id: r.id, model: r.model }));
 
     if (
       runnerId !== null &&
@@ -442,7 +460,7 @@ export function AutomationScheduleModal({
     }
 
     return enabledRunners;
-  }, [launchOptions, runnerId]);
+  }, [adminRecurringTarget, launchOptions, runnerId]);
 
   const recurringPreview = useMemo(
     () =>
@@ -496,10 +514,23 @@ export function AutomationScheduleModal({
 
   const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
 
+  useEffect(() => {
+    if (
+      isCreate &&
+      taskId.length > 0 &&
+      !schedulableTasks.some((t) => t.id === taskId)
+    ) {
+      setTaskId("");
+    }
+  }, [isCreate, schedulableTasks, taskId]);
+
   const submitBlockedByValidation =
     busy ||
     oneTimeTerminal ||
-    (isCreate && taskId.length === 0) ||
+    (isCreate &&
+      (taskId.length === 0 ||
+        (adminRecurringTarget !== undefined &&
+          adminRecurringTarget.projectId.length === 0))) ||
     (mode === "recurring" &&
       (cronDraftInvalid ||
         cronExpr.trim().length === 0 ||
@@ -554,8 +585,12 @@ export function AutomationScheduleModal({
         return;
       }
 
+      const patchUrl = adminRecurringTarget
+        ? `/api/admin/run-schedules/${encodeURIComponent(editingRecurring.id)}`
+        : `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`;
+
       await submitJson(
-        `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`,
+        patchUrl,
         "PATCH",
         patch,
         { "content-type": "application/json" },
@@ -566,6 +601,9 @@ export function AutomationScheduleModal({
     }
 
     const payload: Record<string, unknown> = {
+      ...(adminRecurringTarget
+        ? { projectId: adminRecurringTarget.projectId }
+        : {}),
       taskId,
       cronExpr: draft.cronExpr,
       timezone: draft.timezone,
@@ -575,12 +613,13 @@ export function AutomationScheduleModal({
       ...(draft.name.length > 0 ? { name: draft.name } : {}),
     };
 
-    await submitJson(
-      `/api/projects/${encodeURIComponent(slug)}/schedules`,
-      "POST",
-      payload,
-      { "content-type": "application/json" },
-    );
+    const createUrl = adminRecurringTarget
+      ? "/api/admin/run-schedules"
+      : `/api/projects/${encodeURIComponent(slug)}/schedules`;
+
+    await submitJson(createUrl, "POST", payload, {
+      "content-type": "application/json",
+    });
   }
 
   async function refreshStaleOneTime(
@@ -844,10 +883,10 @@ export function AutomationScheduleModal({
     });
 
     try {
-      const res = await fetch(
-        `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`,
-        { method: "DELETE" },
-      );
+      const deleteUrl = adminRecurringTarget
+        ? `/api/admin/run-schedules/${encodeURIComponent(editingRecurring.id)}`
+        : `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`;
+      const res = await fetch(deleteUrl, { method: "DELETE" });
 
       if (!res.ok) {
         setDeleteError(await readApiError(res, tApiErrors));
@@ -986,6 +1025,8 @@ export function AutomationScheduleModal({
               ) : null}
             </div>
           ) : null}
+
+          {headerSlot}
 
           <div className="flex flex-col gap-1.5">
             {isCreate ? (

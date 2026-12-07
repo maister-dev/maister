@@ -15,24 +15,65 @@ export const createSchedulerJobSchema = z
       .optional(),
     jobKind: jobKindSchema,
     target: targetSchema.optional(),
-    cadenceIntervalSeconds: z.number().int().positive(),
+    cadenceIntervalSeconds: z.number().int().positive().optional(),
+    cronExpr: z.string().trim().min(1).max(100).optional(),
+    timezone: z.string().trim().min(1).max(64).optional(),
     maxFailures: z.number().int().positive().optional(),
     nextRunAt: z.string().datetime().optional(),
     projectId: z.string().min(1).nullable().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((body, ctx) => {
+    const hasInterval = body.cadenceIntervalSeconds !== undefined;
+    const hasCron = body.cronExpr !== undefined;
+    const hasTz = body.timezone !== undefined;
+
+    if (hasInterval && (hasCron || hasTz)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "cannot combine cadenceIntervalSeconds with cronExpr/timezone",
+      });
+      return;
+    }
+
+    if (!hasInterval && !(hasCron && hasTz)) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "must provide either cadenceIntervalSeconds or both cronExpr and timezone",
+      });
+    }
+  });
 
 export const updateSchedulerJobSchema = z
   .object({
     target: targetSchema.optional(),
     cadenceIntervalSeconds: z.number().int().positive().optional(),
+    cronExpr: z.string().trim().min(1).max(100).optional(),
+    timezone: z.string().trim().min(1).max(64).optional(),
     maxFailures: z.number().int().positive().optional(),
     nextRunAt: z.string().datetime().optional(),
     enabled: z.boolean().optional(),
   })
   .strict()
-  .refine((body) => Object.keys(body).length > 0, {
-    message: "no fields to update",
+  .superRefine((body, ctx) => {
+    if (Object.keys(body).length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: "no fields to update",
+      });
+      return;
+    }
+
+    if (
+      body.cadenceIntervalSeconds !== undefined &&
+      (body.cronExpr !== undefined || body.timezone !== undefined)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "cannot combine cadenceIntervalSeconds with cronExpr/timezone",
+      });
+    }
   });
 
 export type CreateSchedulerJobBody = z.infer<typeof createSchedulerJobSchema>;

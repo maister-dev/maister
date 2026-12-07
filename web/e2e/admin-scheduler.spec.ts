@@ -5,9 +5,18 @@ import { expect, test } from "@playwright/test";
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 
-test("admin scheduler exposes its recovery clock before scheduler queues", async ({
+test("admin scheduler exposes clock with editable singletons before unified table and diagnostics", async ({
   page,
 }) => {
+  // Ensure system_sweep.default exists so its Clock Card Edit action is exercised.
+  await withE2EDb(async (pool) => {
+    await pool.query(
+      `INSERT INTO scheduler_jobs(id,job_kind,target,cadence_interval_seconds,next_run_at)
+       VALUES ('system_sweep.default','system_sweep','{}'::jsonb,60,now())
+       ON CONFLICT (id) DO NOTHING`,
+    );
+  });
+
   await page.goto("/admin/scheduler");
 
   await expect(
@@ -15,9 +24,15 @@ test("admin scheduler exposes its recovery clock before scheduler queues", async
   ).toBeVisible();
 
   const clock = page.getByRole("heading", { name: "Scheduler clock" });
+  const unified = page.getByRole("heading", {
+    name: "Schedules & engine jobs",
+  });
   const brain = page.getByRole("heading", { name: "Brain index queue" });
 
   await expect(clock).toBeVisible();
+  await expect(unified).toBeVisible();
+  await expect(brain).toBeVisible();
+
   await expect(
     page.getByRole("cell", { name: "system_sweep.default", exact: true }),
   ).toBeVisible();
@@ -27,12 +42,20 @@ test("admin scheduler exposes its recovery clock before scheduler queues", async
       exact: true,
     }),
   ).toBeVisible();
-  await expect(brain).toBeVisible();
+  // Seeded singleton lives in Clock Card only — NOT duplicated in unified table
+  await expect(
+    page.getByTestId("unified-job-row-system_sweep.default"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Edit · system_sweep.default" }),
+  ).toBeVisible();
 
   const clockBox = await clock.boundingBox();
+  const unifiedBox = await unified.boundingBox();
   const brainBox = await brain.boundingBox();
 
-  expect(clockBox?.y).toBeLessThan(brainBox?.y ?? Number.POSITIVE_INFINITY);
+  expect(clockBox?.y).toBeLessThan(unifiedBox?.y ?? Number.POSITIVE_INFINITY);
+  expect(unifiedBox?.y).toBeLessThan(brainBox?.y ?? Number.POSITIVE_INFINITY);
 });
 
 test("C17 pages the filtered engine jobs and clears to the first page", async ({
@@ -51,12 +74,14 @@ test("C17 pages the filtered engine jobs and clears to the first page", async ({
   });
   try {
     await page.goto("/admin/scheduler?jobKind=system_sweep&state=disabled");
-    const filters = page.getByRole("region", { name: "Engine jobs" });
+    const filters = page.getByRole("region", {
+      name: "Schedules & engine jobs",
+    });
     const next = page.getByTestId("pagination-page-2");
 
     await next.click();
     await expect(
-      page.getByRole("cell", { name: `${prefix}-051`, exact: true }),
+      page.getByTestId(`unified-job-row-${prefix}-051`),
     ).toBeVisible();
     await expect(next).toHaveAttribute("aria-current", "page");
     await chooseSelectOption(filters, /All states$/u, { value: "active" });
@@ -75,6 +100,96 @@ test("C17 pages the filtered engine jobs and clears to the first page", async ({
     await withE2EDb(async (pool) => {
       await pool.query("DELETE FROM scheduler_jobs WHERE id LIKE $1", [
         `${prefix}%`,
+      ]);
+    });
+  }
+});
+
+test("ADR-241 creates a cron+tz engine job and manages a project task schedule directly from /admin/scheduler", async ({
+  page,
+}) => {
+  const jobId = `e2e-cron-job-${randomUUID().slice(0, 8)}`;
+  const scheduleName = `E2E Admin Schedule ${randomUUID().slice(0, 6)}`;
+
+  const targetRow = await withE2EDb(async (pool) => {
+    const { rows } = await pool.query<{
+      project_id: string;
+      task_id: string;
+    }>(
+      `SELECT p.id AS project_id, t.id AS task_id
+       FROM projects p
+       INNER JOIN tasks t ON t.project_id = p.id
+       WHERE p.archived_at IS NULL
+         AND t.status NOT IN ('Done', 'Abandoned')
+       ORDER BY p.name ASC, t.number ASC
+       LIMIT 1`,
+    );
+
+    return rows[0] ?? null;
+  });
+
+  expect(targetRow, "Expected at least one seeded active project task").not.toBeNull();
+
+  try {
+    await page.goto("/admin/scheduler");
+
+    // 1. Create a cron + timezone engine job
+    await page.getByTestId("admin-new-job-button").click();
+    const jobDialog = page.getByRole("dialog");
+
+    await expect(jobDialog).toBeVisible();
+    await expect(jobDialog.getByTestId("cron-builder-full")).toBeVisible();
+    await jobDialog.getByRole("textbox", { name: "ID", exact: true }).fill(jobId);
+    await jobDialog.getByRole("button", { name: "Save" }).click();
+
+    await expect(jobDialog).toBeHidden();
+    await expect(page.getByTestId(`unified-job-row-${jobId}`)).toBeVisible();
+    await expect(page.getByTestId(`unified-job-row-${jobId}`)).toContainText(
+      "0 9 * * 1-5",
+    );
+
+    // 2. Create a project task schedule directly from /admin/scheduler
+    await page.getByTestId("admin-new-schedule-button").click();
+    const schedDialog = page.getByRole("dialog");
+
+    await expect(schedDialog).toBeVisible();
+    await chooseSelectOption(
+      schedDialog,
+      { testId: "admin-schedule-project-select" },
+      { value: targetRow!.project_id },
+    );
+    await expect(
+      schedDialog.getByRole("button", { name: /Task$/u }),
+    ).toBeVisible();
+    await chooseSelectOption(schedDialog, /\bTask$/u, {
+      value: targetRow!.task_id,
+    });
+    await schedDialog
+      .locator('[data-testid="automation-name-input"] input')
+      .fill(scheduleName);
+    await schedDialog.getByTestId("automation-submit").click();
+
+    await expect(schedDialog).toBeHidden();
+    await expect(page.getByText(scheduleName)).toBeVisible();
+
+    // 3. Edit & delete the project task schedule directly from /admin/scheduler
+    await page
+      .getByRole("button", { name: `Edit · ${scheduleName}` })
+      .click();
+    const editDialog = page.getByRole("dialog");
+
+    await expect(editDialog).toBeVisible();
+    await editDialog.getByRole("button", { name: "Delete" }).click();
+    const confirm = page.getByTestId("run-schedule-delete-confirm");
+
+    await confirm.getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByText(scheduleName)).toHaveCount(0);
+  } finally {
+    await withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM scheduler_jobs WHERE id = $1", [jobId]);
+      await pool.query("DELETE FROM run_schedules WHERE name = $1", [
+        scheduleName,
       ]);
     });
   }
