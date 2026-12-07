@@ -850,14 +850,13 @@ async function loadPlanReviewParentSchema(
     );
   }
 
-  const worktreePath = ctx.worktreePath ?? loaded.workspace?.worktreePath;
-
-  if (!worktreePath) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `Plan-review node ${node.id} has no workspace for artifact verification`,
-    );
-  }
+  // Host-owned runs expose no web-visible worktree path. Plan-review
+  // artifacts are retained execution objects resolved through the host
+  // runtime plane, so a local worktree path is optional here — only
+  // worktree-bound locators (git-range, git-log) consume it, and
+  // resolveArtifactContent degrades per locator when it is absent.
+  const worktreePath =
+    ctx.worktreePath ?? loaded.workspace?.worktreePath ?? undefined;
 
   const content = await resolveArtifactContent(sourceArtifact, {
     runtimeRoot: ctx.runtimeRoot,
