@@ -5,15 +5,7 @@ import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 
 import { useTranslations } from "next-intl";
 
-const AGENT_LABELS: Readonly<
-  Record<NodeEnforcementRefusal["capabilityAgent"], string>
-> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini",
-  opencode: "OpenCode",
-  mimo: "MiMo",
-};
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 
 export function TaskEnforcementRefusalNotice({
   refusal,
@@ -27,7 +19,7 @@ export function TaskEnforcementRefusalNotice({
       {t("admission.enforcementRefused", {
         node: refusal.nodeId,
         capability: t(`admission.enforcementClass.${refusal.capabilityClass}`),
-        agent: AGENT_LABELS[refusal.capabilityAgent],
+        agent: ADAPTER_UI[refusal.capabilityAgent].label,
       })}
     </p>
   );

@@ -32,7 +32,7 @@
 > (ADR-108) gains a derived-only `capability_guard` rule that enforces
 > `enforcement.<class>: strict` on `tools` / `mcps` via tool-identity allow-lists.
 > Consequently `ENFORCEABILITY_BY_AGENT` flips **`tools` and `mcps` → `enforced`
-> for ALL five adapters** (the interceptor is adapter-agnostic; **per-adapter
+> for ALL six adapters** (the interceptor is adapter-agnostic; **per-adapter
 > admission moves to an async launch evidence gate**, not the static table), and
 > the `hooks` cell is corrected to `enforced` (seam-enforced since ADR-108).
 > The four remaining classes stay `instructed` with **documented** reasons — each
@@ -126,13 +126,13 @@ stateDiagram-v2
 
 ## FROZEN SPEC — `ENFORCEABILITY_BY_AGENT` (`tools`/`mcps`/`hooks` enforced, adapter-agnostic; evidence-gated at launch — ADR-130)
 
-`tools`, `mcps`, and `hooks` are **`enforced` for ALL five adapters**. The
+`tools`, `mcps`, and `hooks` are **`enforced` for ALL six adapters**. The
 enforcement point is the **adapter-agnostic** `capability_guard` interceptor at the
 supervisor↔ACP seam (ADR-130, [`guardrail-hooks.md`](guardrail-hooks.md)) — one code
 path, not a per-adapter flag — so the static table is **uniform** across adapters.
 **Per-adapter admission moves out of the table to an async launch evidence gate**
 (`assertEnforcementEvidence`): a strict-enforced launch refuses unless the resolved
-adapter's `capabilityEnforcement` smoke `=== "ok"`. So gemini/opencode/mimo (and
+adapter's `capabilityEnforcement` smoke `=== "ok"`. So gemini/opencode/mimo/agy (and
 claude/codex before their smoke is cached) **refuse launch via the evidence gate**,
 not via an `instructed` table cell — the honesty guarantee is the gate, never a
 false-enforce (ADR-032). The three other authorable classes and the retained
@@ -151,6 +151,7 @@ tool-identity seam mechanism.
 | `gemini`      | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
 | `opencode`    | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
 | `mimo`        | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
+| `agy`         | **enforced** | **enforced** | instructed | instructed | instructed | **enforced** |
 
 The runtime table also retains `skills: "instructed"` for legacy reads. The
 authoring validator rejects both `settings.skills` and
@@ -174,15 +175,16 @@ export const ENFORCEABILITY_BY_AGENT: EnforceabilityTable = {
   gemini: { ...SEAM_ENFORCED_ROW },
   opencode: { ...SEAM_ENFORCED_ROW },
   mimo: { ...SEAM_ENFORCED_ROW },
+  agy: { ...SEAM_ENFORCED_ROW },
 };
 ```
 
-## Gemini/OpenCode/MiMo enforcement extension (Designed, ADR-084/ADR-085)
+## Gemini/OpenCode/MiMo/Antigravity (`agy`) enforcement extension (Implemented, ADR-084/ADR-085/ADR-239)
 
-Gemini, OpenCode, and MiMo widen the agent axis only after the schema and
+Gemini, OpenCode, MiMo, and Antigravity CLI (`agy`) widen the agent axis only after the schema and
 enforcement table are updated together. The extension is conservative:
 
-Since ADR-130 (`capability_guard`, adapter-agnostic), gemini/opencode/mimo carry the
+Since ADR-130 (`capability_guard`, adapter-agnostic), gemini/opencode/mimo/agy carry the
 **same** `tools`/`mcps`/`hooks` = `enforced` cells as claude/codex (folded into the
 table above). Their per-adapter difference is **not** a table cell — it is the
 **launch evidence gate**: each refuses a strict-enforced launch until its own
@@ -326,6 +328,7 @@ by ADR-130.
 | `gemini`   | enforced |
 | `opencode` | enforced |
 | `mimo`     | enforced |
+| `agy`      | enforced |
 
 **Why `enforced` now (ADR-130 correction).** The supervisor's hook interceptor has
 enforced `hooks` *deterministically* at the ACP seam since it landed. ADR-108 modeled it
@@ -370,7 +373,7 @@ adapter registry's materialization descriptor (`supports`,
 
 **Surface forms (wire layer) — `surfaceForm(kind, slug, agent)`:**
 
-| Entity | claude | codex | gemini / opencode / mimo |
+| Entity | claude | codex | gemini / opencode / mimo / agy |
 | --- | --- | --- | --- |
 | skill | `/<slug>` (bare name; `/` added client-side) | `$<slug>` (`$` baked into the ACP name) | `/<slug>` *(T3.5)* |
 | subagent | `@<name>` | — unsupported → advisory (FR-E5) | — unsupported → advisory (FR-E5) |
@@ -517,7 +520,7 @@ flowchart TD
   on BOTH the pass and refusal paths and is append-only (never a mutable mirror).
 - `ENFORCEABILITY_BY_AGENT` MUST only ever flip `instructed → enforced` (the
   contract tightens, never loosens). Since ADR-130, `tools` / `mcps` / `hooks` are
-  `enforced` for **all five** adapters (adapter-agnostic `capability_guard` seam);
+  `enforced` for **all six** adapters (adapter-agnostic `capability_guard` seam);
   the four remaining classes stay `instructed` with documented reasons.
 - Per-adapter readiness for a `strict` `tools`/`mcps` launch MUST be the async
   **evidence gate** (`capabilityEnforcement` smoke `=== "ok"` +
@@ -573,7 +576,7 @@ flowchart TD
   `human`) → rejected by node-level validation, `MaisterError("CONFIG")`.
 - **Per-node executor override smuggling an unenforceable class** → caught by the
   per-node runtime gate even if the launch precondition passed.
-- **Gemini/OpenCode/MiMo strict capability before live proof** → refused exactly like
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) strict capability before live proof** → refused exactly like
   any other non-enforced cell; no adapter-specific fallback, warning-only pass,
   or implicit downgrade is allowed.
 - **Process dies after a refusal snapshot but before the run is marked terminal**
@@ -595,6 +598,8 @@ flowchart TD
   [ADR-032](../decisions.md) (refusal boundary), [ADR-008](../decisions.md) (error
   taxonomy), [ADR-026/027/028](../decisions.md) (graph manifest, ledger, gates),
   [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode),
+  [ADR-085](../decisions.md#adr-085-mimo-code-as-a-distinct-acp-adapter-family),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family),
   [ADR-157](../decisions.md#adr-157-read-only-sibling-repo-context-mounts)
   (Implemented — read-only sibling-repo context mounts).
 - Schema / validation: `web/lib/config.schema.ts`, `web/lib/config.ts`.

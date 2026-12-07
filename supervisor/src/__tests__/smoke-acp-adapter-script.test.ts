@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
+  defaultSmokeAdapters,
+  parseArgs,
   smokeAdapter,
   summarizeCapabilityEnforcementProbe,
 } from "../../scripts/smoke-acp-adapter";
@@ -77,6 +79,7 @@ describe("smoke ACP adapter CLI helpers", () => {
   const originalOpencodeBinary = process.env.MAISTER_ADAPTER_BINARY_OPENCODE;
   const originalSmokeChildPidPath = process.env.MAISTER_SMOKE_CHILD_PID_PATH;
   const originalSmokeChildTermPath = process.env.MAISTER_SMOKE_CHILD_TERM_PATH;
+  const originalHandshakeTimeout = process.env.MAISTER_ACP_HANDSHAKE_TIMEOUT_MS;
 
   afterEach(async () => {
     if (originalOpencodeBinary === undefined) {
@@ -93,6 +96,11 @@ describe("smoke ACP adapter CLI helpers", () => {
       delete process.env.MAISTER_SMOKE_CHILD_TERM_PATH;
     } else {
       process.env.MAISTER_SMOKE_CHILD_TERM_PATH = originalSmokeChildTermPath;
+    }
+    if (originalHandshakeTimeout === undefined) {
+      delete process.env.MAISTER_ACP_HANDSHAKE_TIMEOUT_MS;
+    } else {
+      process.env.MAISTER_ACP_HANDSHAKE_TIMEOUT_MS = originalHandshakeTimeout;
     }
 
     await Promise.all(cleanupPidPaths.splice(0).map(killFixtureChild));
@@ -222,6 +230,7 @@ describe("smoke ACP adapter CLI helpers", () => {
     process.env.MAISTER_ADAPTER_BINARY_OPENCODE = binaryPath;
     process.env.MAISTER_SMOKE_CHILD_PID_PATH = pidPath;
     process.env.MAISTER_SMOKE_CHILD_TERM_PATH = termPath;
+    process.env.MAISTER_ACP_HANDSHAKE_TIMEOUT_MS = "1500";
 
     const result = await smokeAdapter("opencode");
     const pid = Number.parseInt(await readFile(pidPath, "utf8"), 10);
@@ -235,4 +244,159 @@ describe("smoke ACP adapter CLI helpers", () => {
     expect(Number.isSafeInteger(pid)).toBe(true);
     expect(() => process.kill(pid, 0)).toThrow();
   }, 15_000);
+
+  it("includes agy in default smoke adapters, skips when missing, and probes read-only + capability-enforcement", async () => {
+    expect(defaultSmokeAdapters()).toContain("agy");
+
+    const prevAgy = process.env.MAISTER_ADAPTER_BINARY_AGY;
+
+    try {
+      process.env.MAISTER_ADAPTER_BINARY_AGY = "/nonexistent/maister-missing-agy";
+      const missing = await smokeAdapter("agy");
+
+      expect(missing).toMatchObject({
+        adapter: "agy",
+        status: "skipped",
+      });
+
+      const binaryPath = await fixtureBinary(fixturePath);
+
+      cleanupDirs.push(dirname(binaryPath));
+      process.env.MAISTER_ADAPTER_BINARY_AGY = binaryPath;
+
+      const readOnlyProbed = await smokeAdapter("agy", {
+        readOnlySession: true,
+      });
+      const capabilityProbed = await smokeAdapter("agy", {
+        capabilityEnforcement: true,
+      });
+
+      expect(readOnlyProbed).toMatchObject({
+        adapter: "agy",
+        status: "ok",
+        readOnlySession: { status: "ok" },
+      });
+      expect(capabilityProbed).toMatchObject({
+        adapter: "agy",
+        status: "ok",
+        capabilityEnforcement: { status: "ok" },
+      });
+
+      await expect(
+        smokeAdapter("agy", {
+          runner: {
+            version: 1,
+            runnerId: "agy-dangerous",
+            adapter: "agy",
+            capabilityAgent: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "agent_native" },
+            permissionPolicy: "dangerously_skip_permissions",
+          },
+        }),
+      ).rejects.toThrow(/default permissions/i);
+    } finally {
+      if (prevAgy === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
+      else process.env.MAISTER_ADAPTER_BINARY_AGY = prevAgy;
+    }
+  });
+
+  it("verifies agy setSessionConfigOption, clamp/missing-configId errors, redacted stderr, and spawn-failure cleanup", async () => {
+    const prevAgy = process.env.MAISTER_ADAPTER_BINARY_AGY;
+
+    try {
+      const binaryPath = await fixtureBinary(fixturePath);
+
+      cleanupDirs.push(dirname(binaryPath));
+
+      // Directory override must be treated as missing/skipped, not spawned.
+      process.env.MAISTER_ADAPTER_BINARY_AGY = dirname(binaryPath);
+      expect(await smokeAdapter("agy")).toMatchObject({
+        adapter: "agy",
+        status: "skipped",
+      });
+
+      // Spawn failure (ENOEXEC) must return structured error without throwing in terminate().
+      const unexecPath = join(dirname(binaryPath), "bad-exec");
+      await writeFile(unexecPath, "", "utf8");
+      await chmod(unexecPath, 0o755);
+      process.env.MAISTER_ADAPTER_BINARY_AGY = unexecPath;
+      expect(await smokeAdapter("agy")).toMatchObject({
+        adapter: "agy",
+        status: "error",
+      });
+
+      // setSessionConfigOption paths for agy --runner: happy path, missing configId, clamp error, redacted stderr.
+      const agyRunner = {
+        version: 1 as const,
+        runnerId: "agy-configured",
+        adapter: "agy" as const,
+        capabilityAgent: "agy" as const,
+        model: "configured-model",
+        provider: { kind: "agent_native" as const },
+        permissionPolicy: "default" as const,
+      };
+      const configOkBin = await fixtureBinary(fixturePath, [
+        "--config-options-model",
+        "--named-runner-access",
+      ]);
+      cleanupDirs.push(dirname(configOkBin));
+      process.env.MAISTER_ADAPTER_BINARY_AGY = configOkBin;
+      expect(
+        await smokeAdapter("agy", { runner: agyRunner }),
+      ).toMatchObject({ adapter: "agy", status: "ok" });
+
+      // Legacy fixture without configOptions exposes no configId.
+      process.env.MAISTER_ADAPTER_BINARY_AGY = binaryPath;
+      expect(
+        await smokeAdapter("agy", { runner: agyRunner }),
+      ).toMatchObject({
+        adapter: "agy",
+        status: "error",
+        reason: expect.stringContaining("no model configuration option"),
+      });
+
+      // Clamped model acknowledgement must fail smoke.
+      const clampedBin = await fixtureBinary(fixturePath, [
+        "--config-options-model",
+        "--clamp-model",
+        "observed-model",
+        "--named-runner-access",
+      ]);
+      cleanupDirs.push(dirname(clampedBin));
+      process.env.MAISTER_ADAPTER_BINARY_AGY = clampedBin;
+      expect(
+        await smokeAdapter("agy", { runner: agyRunner }),
+      ).toMatchObject({
+        adapter: "agy",
+        status: "error",
+        reason: expect.stringContaining("did not apply configured model"),
+      });
+
+      // Bounded & redacted stderrTail on failure.
+      const stderrBin = await fixtureBinary(fixturePath, [
+        "--emit-stderr-and-fail",
+      ]);
+      cleanupDirs.push(dirname(stderrBin));
+      process.env.MAISTER_ADAPTER_BINARY_AGY = stderrBin;
+      const stderrResult = await smokeAdapter("agy");
+      expect(stderrResult).toMatchObject({
+        adapter: "agy",
+        status: "error",
+        reason: expect.stringContaining("stderr:"),
+      });
+      expect(stderrResult.reason).toContain("[REDACTED_SECRET]");
+      expect(stderrResult.reason).not.toContain("sk-smoke-secret-value");
+      expect((stderrResult.reason ?? "").length).toBeLessThanOrEqual(700);
+    } finally {
+      if (prevAgy === undefined) delete process.env.MAISTER_ADAPTER_BINARY_AGY;
+      else process.env.MAISTER_ADAPTER_BINARY_AGY = prevAgy;
+    }
+  }, 15_000);
+
+  it("rejects combining --read-only-session and --capability-enforcement", () => {
+    expect(() =>
+      parseArgs(["--read-only-session", "--capability-enforcement", "agy"]),
+    ).toThrow(/cannot be combined/);
+  });
 });

@@ -21,6 +21,8 @@
 //     in the worktree, returns through the UI, and asserts the staled re-entry
 //     gate reruns to a fresh review — so the return route's
 //     resolveBaseRef/logRange/diffRange operate on real git state.
+import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -46,7 +48,7 @@ import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
 
 const execFileAsync = promisify(execFile);
 
-type SeedAdapterId = "claude" | "codex" | "gemini" | "opencode" | "mimo";
+type SeedAdapterId = AdapterId;
 
 const ADMIN_EMAIL = "e2e-admin@maister.local";
 const ADMIN_PASSWORD = "E2eReview!pass1";

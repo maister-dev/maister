@@ -1,5 +1,5 @@
 import type { StatusChipTone } from "@/components/ui/status-chip";
-import type { PortfolioProject } from "@/lib/queries/portfolio";
+import type { AgentRole, PortfolioProject } from "@/lib/queries/portfolio";
 import type { VisibleSpaceRef } from "@/lib/queries/visible-projects";
 import type { CSSProperties, ReactElement } from "react";
 
@@ -18,6 +18,7 @@ import { ActiveAgentExecutions } from "@/components/agents/active-agent-executio
 import { READINESS_BADGE } from "@/components/readiness-badge";
 import { StatusChip } from "@/components/ui/status-chip";
 import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 
 export interface ProjectCardProps {
   project: PortfolioProject;
@@ -47,9 +48,13 @@ const ACCENT_VARS: Record<1 | 2 | 3 | 4, CSSProperties> = {
   } as CSSProperties,
 };
 
-const agentIcoColor: Record<string, string> = {
-  claude: "bg-amber",
-  codex: "bg-accent-3",
+const agentIcoColor: Record<AgentRole, string> = {
+  claude: ADAPTER_UI.claude.dotClass,
+  codex: ADAPTER_UI.codex.dotClass,
+  gemini: ADAPTER_UI.gemini.dotClass,
+  opencode: ADAPTER_UI.opencode.dotClass,
+  mimo: ADAPTER_UI.mimo.dotClass,
+  agy: ADAPTER_UI.agy.dotClass,
   dev: "bg-accent-4",
 };
 
@@ -60,11 +65,31 @@ const wsDotByStatus: Record<string, string> = {
   done: "bg-accent-4 opacity-[0.55]",
 };
 
-const AGENT_TONE: Record<string, StatusChipTone> = {
+const AGENT_TONE: Record<AgentRole, StatusChipTone> = {
   claude: "attention",
   codex: "info",
+  gemini: "good",
+  opencode: "muted",
+  mimo: "muted",
+  agy: "info",
   dev: "good",
 };
+
+function agentAvatar(agent: AgentRole): {
+  avatarClass: string;
+  initials: string;
+} {
+  if (agent === "dev") {
+    return {
+      avatarClass: "bg-accent-4 text-ink dark:text-paper",
+      initials: "dv",
+    };
+  }
+
+  const ui = ADAPTER_UI[agent];
+
+  return { avatarClass: ui.avatarClass, initials: ui.initials };
+}
 
 export async function ProjectCard({
   project,
@@ -161,22 +186,22 @@ export async function ProjectCard({
               ) : null}
             </span>
           ))}
-          {project.agents.map((agent, idx) => (
-            <span
-              key={`${agent}-${idx}`}
-              className={clsx(
-                "-ml-1.5 inline-flex h-[22px] w-[22px] items-center justify-center rounded-full border-2 border-paper font-mono text-[8.5px] font-bold tracking-[0.02em]",
-                agent === "claude"
-                  ? "bg-amber text-on-amber"
-                  : agent === "codex"
-                    ? "bg-accent-3 text-white"
-                    : "bg-accent-4 text-white",
-              )}
-              title={agent}
-            >
-              {agent === "claude" ? "cl" : agent === "codex" ? "cx" : "dv"}
-            </span>
-          ))}
+          {project.agents.map((agent, idx) => {
+            const avatar = agentAvatar(agent);
+
+            return (
+              <span
+                key={`${agent}-${idx}`}
+                className={clsx(
+                  "-ml-1.5 inline-flex h-[22px] w-[22px] items-center justify-center rounded-full border-2 border-paper font-mono text-[8.5px] font-bold tracking-[0.02em]",
+                  avatar.avatarClass,
+                )}
+                title={agent}
+              >
+                {avatar.initials}
+              </span>
+            );
+          })}
         </div>
         <span className="font-mono text-[10.5px] tracking-[0.02em] text-mute">
           <b className="font-semibold text-ink-2">

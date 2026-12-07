@@ -6,10 +6,17 @@ import type {
   SupervisorExecutorInput,
   SupervisorRunnerInput,
 } from "@/lib/execution-host";
+import {
+  permissionPoliciesForAdapter,
+  providerKindsForAdapter,
+  type AdapterId,
+} from "@/lib/acp-runners/adapter-support";
 import type {
   PlatformRunnerProvider,
   RunnerSnapshot,
 } from "@/lib/acp-runners/resolve";
+
+const DANGEROUS_SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
 
 function envRefName(ref: string | undefined): string | undefined {
   if (!ref) return undefined;
@@ -70,12 +77,13 @@ function providerFromSnapshot(
       return { kind: "google_gateway" };
     case "agent_native":
       return { kind: "agent_native" };
-    default:
-      if (snapshot.adapter === "claude") return { kind: "anthropic" };
-      if (snapshot.adapter === "codex") return { kind: "openai" };
-      if (snapshot.adapter === "gemini") return { kind: "google_gemini" };
+    default: {
+      const fallbackKind =
+        providerKindsForAdapter(snapshot.adapter as AdapterId)[0] ??
+        "agent_native";
 
-      return { kind: "agent_native" };
+      return { kind: fallbackKind };
+    }
   }
 }
 
@@ -96,10 +104,13 @@ export function mergeRunnerAdapterLaunch(
   const env = userAdapterEnvironment(base?.env);
 
   if (
-    snapshot.adapter === "claude" &&
-    snapshot.permissionPolicy === "dangerously_skip_permissions"
+    snapshot.permissionPolicy === "dangerously_skip_permissions" &&
+    permissionPoliciesForAdapter(snapshot.adapter as AdapterId).includes(
+      "dangerously_skip_permissions",
+    ) &&
+    !preArgs.includes(DANGEROUS_SKIP_PERMISSIONS_FLAG)
   ) {
-    preArgs.push("--dangerously-skip-permissions");
+    preArgs.push(DANGEROUS_SKIP_PERMISSIONS_FLAG);
   }
 
   const merged: SupervisorAdapterLaunchInput = {

@@ -52,36 +52,80 @@ export function readSessionModels(response: unknown): SessionModelView {
     const flat: LegacyModelInfo[] = [];
 
     for (const entry of Array.isArray(option.options) ? option.options : []) {
-      const items = "group" in entry ? entry.options : [entry];
+      if (!entry || typeof entry !== "object") continue;
+      const items =
+        "group" in entry
+          ? Array.isArray(entry.options)
+            ? entry.options
+            : []
+          : [entry];
 
       for (const item of items) {
-        if (typeof item?.value === "string")
-          flat.push({ modelId: item.value, name: item.name });
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof item.value === "string" &&
+          item.value.length > 0
+        ) {
+          flat.push({
+            modelId: item.value,
+            ...(typeof item.name === "string" && item.name.length > 0
+              ? { name: item.name }
+              : {}),
+            ...(typeof item.description === "string" &&
+            item.description.length > 0
+              ? { description: item.description }
+              : {}),
+          });
+        }
       }
     }
 
     return {
-      configId: typeof option.id === "string" ? option.id : null,
+      configId:
+        typeof option.id === "string" && option.id.length > 0
+          ? option.id
+          : null,
       currentModelId:
-        typeof option.currentValue === "string" ? option.currentValue : null,
+        typeof option.currentValue === "string" &&
+        option.currentValue.length > 0
+          ? option.currentValue
+          : null,
       availableModels: flat,
     };
   }
 
   const legacy = Array.isArray(models?.availableModels)
-    ? (models.availableModels as unknown[]).flatMap((item) =>
-        item &&
-        typeof item === "object" &&
-        typeof (item as LegacyModelInfo).modelId === "string"
-          ? [item as LegacyModelInfo]
-          : [],
-      )
+    ? (models.availableModels as unknown[]).flatMap((item): LegacyModelInfo[] => {
+        if (!item || typeof item !== "object") return [];
+        const raw = item as Record<string, unknown>;
+
+        if (typeof raw.modelId !== "string" || raw.modelId.length === 0) {
+          return [];
+        }
+
+        return [
+          {
+            modelId: raw.modelId,
+            ...(typeof raw.name === "string" && raw.name.length > 0
+              ? { name: raw.name }
+              : {}),
+            ...(typeof raw.description === "string" &&
+            raw.description.length > 0
+              ? { description: raw.description }
+              : {}),
+          },
+        ];
+      })
     : [];
 
   return {
     configId: null,
     currentModelId:
-      typeof models?.currentModelId === "string" ? models.currentModelId : null,
+      typeof models?.currentModelId === "string" &&
+      models.currentModelId.length > 0
+        ? models.currentModelId
+        : null,
     availableModels: legacy,
   };
 }

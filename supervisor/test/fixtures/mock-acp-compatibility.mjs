@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,6 +10,20 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { serveAgent } from "./acp-agent-app.mjs";
+
+const useConfigOptionsModel = process.argv.includes("--config-options-model");
+const clampModelIdx = process.argv.indexOf("--clamp-model");
+const clampModelId =
+  clampModelIdx >= 0 ? process.argv[clampModelIdx + 1] : null;
+const emitStderrAndFail = process.argv.includes("--emit-stderr-and-fail");
+const noResume = process.argv.includes("--no-resume");
+const recordWireIdx = process.argv.indexOf("--record-wire");
+const recordWirePath =
+  recordWireIdx >= 0 ? process.argv[recordWireIdx + 1] : null;
+const wireTrace = {
+  initializeClientCapabilities: null,
+  newSessionMcpServers: null,
+};
 
 const mode = process.argv.includes("--gemini-load-only")
   ? "gemini-load-only"
@@ -49,6 +63,22 @@ function toolNameForPrompt(params) {
   return match?.[1] ?? "compat permission";
 }
 
+function configOptionsModelState(currentValue = "observed-model") {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: [
+        { value: "observed-model", name: "Observed Model" },
+        { value: "configured-model", name: "Configured Model" },
+      ],
+    },
+  ];
+}
+
 function modelState(currentModelId = "observed-model") {
   return {
     availableModels: [
@@ -66,18 +96,36 @@ class CompatibilityAgent {
     this.pendingQuestion = new Map();
   }
 
-  async initialize() {
+  async initialize(params) {
+    wireTrace.initializeClientCapabilities = params?.clientCapabilities ?? null;
+    if (recordWirePath) {
+      await writeFile(recordWirePath, JSON.stringify(wireTrace), "utf8");
+    }
+
     return {
       protocolVersion: acp.PROTOCOL_VERSION,
       agentCapabilities: {
         promptCapabilities: {},
-        sessionCapabilities:
-          mode === "gemini-load-only" ? { load: true } : { resume: true },
+        sessionCapabilities: noResume
+          ? {}
+          : mode === "gemini-load-only"
+            ? { load: true }
+            : { resume: true },
       },
     };
   }
 
   async newSession(params) {
+    if (emitStderrAndFail) {
+      process.stderr.write(
+        `${"x".repeat(900)} fatal auth error Authorization: Bearer sk-smoke-secret-value\n`,
+      );
+      throw new Error("simulated newSession failure");
+    }
+    wireTrace.newSessionMcpServers = params?.mcpServers ?? null;
+    if (recordWirePath) {
+      await writeFile(recordWirePath, JSON.stringify(wireTrace), "utf8");
+    }
     if (process.argv.includes("--require-capability-server") &&
         !params.mcpServers.some(server => server.name === "maister" && server.command && server.args.some(arg => arg.endsWith("smoke-capability-server.ts")))) {
       throw new Error("Capability probe requires its isolated MCP server");
@@ -88,10 +136,9 @@ class CompatibilityAgent {
 
     const sessionId = `compat-${randomUUID()}`;
     this.workspaces.set(sessionId, params);
-    return {
-      sessionId,
-      models: modelState(),
-    };
+    return useConfigOptionsModel
+      ? { sessionId, configOptions: configOptionsModelState() }
+      : { sessionId, models: modelState() };
   }
 
   async loadSession() {
@@ -125,7 +172,12 @@ class CompatibilityAgent {
     return {};
   }
 
-  async setSessionConfigOption() {
+  async setSessionConfigOption(params) {
+    if (useConfigOptionsModel && params?.configId === "model" && typeof params?.value === "string") {
+      return {
+        configOptions: configOptionsModelState(clampModelId ?? params.value),
+      };
+    }
     return { configOptions: [] };
   }
 

@@ -14,6 +14,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it } from "vitest";
 
+import { preparePackageSkillHome } from "../package-skill-home";
+import { SupervisorError, type StartSessionRequest } from "../types";
+
 import { packageSkillTreeDigest } from "../../../runtime/package-skill-tree";
 
 import {
@@ -172,6 +175,104 @@ it("IT-CAP-04 sends distinct ACP IDs, progressive discovery companions and selec
     await new Promise<void>((resolve, reject) =>
       endpoint.close((err) => (err ? reject(err) : resolve())),
     );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION through POST /sessions (ADR-239)", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "maister-agy-skill-home-"));
+  const host = await bootHost({ runtimeRoot: root });
+
+  try {
+    const runId = "run-agy-1";
+    const fence = fenceFor(host, runId);
+    const cwd = path.join(root, "checkout");
+    const skillDir = path.join(
+      cwd,
+      ".maister",
+      "capabilities",
+      runId,
+      "design",
+      "package-skills",
+    );
+
+    await mkdir(path.join(skillDir, "design"), { recursive: true });
+    await writeFile(path.join(skillDir, "design", "SKILL.md"), "Design skill");
+    await adoptDirectory(host, fence, { dir: cwd });
+
+    const res = await postJson(
+      `${host.url}/sessions`,
+      await createEnvelope(host, fence, {
+        nodeAttemptId: "design",
+        sessionName: "bound-design",
+        stepId: "design",
+        executor: { agent: "agy", model: "gemini-4-neon" },
+        packageSkillView: {
+          skillsDigest: await packageSkillTreeDigest(skillDir),
+        },
+      }),
+    );
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "PRECONDITION",
+      details: {
+        reason: "unsupported_adapter_skill_discovery",
+        adapter: "agy",
+        sessionCreateQuiescence: { version: 1, process: "not_started" },
+      },
+    });
+
+    const treeDigest = await packageSkillTreeDigest(skillDir);
+
+    await expect(
+      preparePackageSkillHome(
+        {
+          executionWorkspaceId: "ws_123",
+          stepId: "design",
+          executor: { agent: "agy", model: "gemini-4-neon" },
+          addressedPackageSkills: [
+            {
+              slug: "design",
+              treeDigest,
+            },
+          ],
+        } as StartSessionRequest,
+        {
+          executionWorkspaceId: "ws_123",
+          projectSlug: "demo",
+          runId,
+          cwd,
+          runDir: path.join(root, "runs", runId),
+          logPath: path.join(root, "runs", runId, "design.log"),
+          ownershipKind: "host_owned",
+          contextMounts: [],
+          addressedPackageSkills: [
+            {
+              slug: "design",
+              treeDigest,
+              instructionPath: "skills/design/SKILL.md",
+              async *readFiles() {
+                yield {
+                  path: "SKILL.md",
+                  bytes: Buffer.from("Design skill", "utf8"),
+                };
+              },
+            },
+          ],
+        },
+      ),
+    ).rejects.toMatchObject({
+      name: SupervisorError.name,
+      code: "PRECONDITION",
+      message: "Unsupported adapter skill discovery",
+      details: {
+        reason: "unsupported_adapter_skill_discovery",
+        adapter: "agy",
+      },
+    });
+  } finally {
+    await host.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

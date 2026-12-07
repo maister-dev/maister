@@ -59,6 +59,7 @@ export const ENFORCEABILITY_BY_AGENT: EnforceabilityTable = {
   gemini: { ...SEAM_ENFORCED_ROW },
   opencode: { ...SEAM_ENFORCED_ROW },
   mimo: { ...SEAM_ENFORCED_ROW },
+  agy: { ...SEAM_ENFORCED_ROW },
 };
 
 export const OVERLAY_CLASS_SUPPORT_BY_AGENT: OverlayClassSupportTable = {
@@ -87,6 +88,12 @@ export const OVERLAY_CLASS_SUPPORT_BY_AGENT: OverlayClassSupportTable = {
     subagents: false,
   },
   mimo: {
+    rules: true,
+    skills: true,
+    mcps: true,
+    subagents: false,
+  },
+  agy: {
     rules: true,
     skills: true,
     mcps: true,

@@ -30,6 +30,7 @@ import { MAX_OBJECT_RESPONSE_BYTES, objectDigest, objectEtag } from "../../runti
 import { readSharedMediaProfiles } from "../../runtime/media-storage-profile";
 import { MAX_SHARED_MEDIA_BYTES, s3MediaStore, SharedMediaError } from "../../runtime/s3-media-store";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
   EXECUTION_HOST_KEY_HEADER,
@@ -514,7 +515,24 @@ async function waitForRuntimeEventAppend(
   });
 }
 
+async function isExecutableFile(candidate: string): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+
+    if (!info.isFile()) return false;
+    await access(candidate, fsConstants.X_OK);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function findExecutablePath(binary: string): Promise<string | null> {
+  if (binary.includes("/") || binary.includes("\\")) {
+    return (await isExecutableFile(binary)) ? binary : null;
+  }
+
   const pathEntries = (process.env.PATH ?? "")
     .split(delimiter)
     .filter((entry) => entry.length > 0);
@@ -522,12 +540,8 @@ async function findExecutablePath(binary: string): Promise<string | null> {
   for (const entry of pathEntries) {
     const candidate = join(entry, binary);
 
-    try {
-      await access(candidate, fsConstants.X_OK);
-
+    if (await isExecutableFile(candidate)) {
       return candidate;
-    } catch {
-      /* keep scanning PATH */
     }
   }
 
@@ -550,15 +564,42 @@ function diagnosticEnvRefs(): SupervisorDiagnosticsResponse["envRefs"] {
 }
 
 function versionProbeArgs(runtime: AdapterRuntime): readonly string[] | null {
-  if (
-    runtime.id === "gemini" ||
-    runtime.id === "opencode" ||
-    runtime.id === "mimo"
-  ) {
-    return ["--version"];
-  }
+  return runtime.versionProbeArgs;
+}
 
-  return null;
+const VERSION_PROBE_MAX_OUTPUT_CHARS = 4_096;
+
+const PROBE_ALLOWED_ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "TZ",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "SystemRoot",
+  "PATHEXT",
+]);
+
+function sanitizedProbeEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) =>
+        PROBE_ALLOWED_ENV_NAMES.has(name) ||
+        name.startsWith("LC_") ||
+        name.startsWith("XDG_"),
+    ),
+  );
+}
+
+function appendBounded(current: string, chunk: Buffer, limit: number): string {
+  if (current.length >= limit) return current;
+
+  return (current + chunk.toString("utf8")).slice(0, limit);
 }
 
 async function probeAdapterVersion(
@@ -571,11 +612,15 @@ async function probeAdapterVersion(
 
   return new Promise((resolveP) => {
     let settled = false;
+    let timedOut = false;
     let stdout = "";
     let stderr = "";
     let timer: ReturnType<typeof setTimeout>;
+    let killWaitTimer: ReturnType<typeof setTimeout> | undefined;
     const child = spawn(binary, [...args], {
+      env: sanitizedProbeEnv(),
       stdio: ["ignore", "pipe", "pipe"],
+      ...(process.platform !== "win32" ? { detached: true } : {}),
     });
     const settle = (result: {
       version: string | null;
@@ -584,34 +629,82 @@ async function probeAdapterVersion(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killWaitTimer) clearTimeout(killWaitTimer);
       resolveP(result);
     };
 
     timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      settle({ version: null, error: "version probe timed out" });
+      timedOut = true;
+      try {
+        if (child.pid !== undefined && process.platform !== "win32") {
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already exited */
+        }
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      if (
+        child.pid === undefined ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      ) {
+        settle({ version: null, error: "version probe timed out" });
+
+        return;
+      }
+      child.once("exit", () => {
+        settle({ version: null, error: "version probe timed out" });
+      });
+      killWaitTimer = setTimeout(() => {
+        settle({ version: null, error: "version probe timed out" });
+      }, 500);
+      killWaitTimer.unref();
     }, 1_000);
+    timer.unref();
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+      stdout = appendBounded(stdout, chunk, VERSION_PROBE_MAX_OUTPUT_CHARS);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
+      stderr = appendBounded(stderr, chunk, VERSION_PROBE_MAX_OUTPUT_CHARS);
     });
     child.once("error", (err) => {
-      settle({ version: null, error: err.message });
+      settle({ version: null, error: redactEvidenceText(err.message).text });
     });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
+      if (timedOut) {
+        settle({ version: null, error: "version probe timed out" });
+
+        return;
+      }
       if (code !== 0) {
+        const safeStderr = redactEvidenceText(stderr.trim()).text.slice(0, 512);
+        const exitDesc = signal
+          ? `killed by ${signal}`
+          : `exited ${code ?? "unknown"}`;
+
         settle({
           version: null,
-          error: `version probe exited ${code}: ${stderr.trim()}`,
+          error: safeStderr
+            ? `version probe ${exitDesc}: ${safeStderr}`
+            : `version probe ${exitDesc}`,
         });
 
         return;
       }
 
-      const version = (stdout || stderr).split("\n")[0]?.trim() || null;
+      const rawVersion =
+        (stdout.trim() || stderr.trim()).split(/\r?\n/)[0]?.trim() || null;
+      const version = rawVersion
+        ? redactEvidenceText(rawVersion).text.slice(0, 256)
+        : null;
 
       settle({ version, error: null });
     });
@@ -626,50 +719,8 @@ async function diagnoseAdapterBinary(
   const resolution = resolveAdapterBinary({ adapter: runtime.id });
   const smoke = smokeDiagnosticForAdapter(runtime.id, smokeCache);
 
-  if (resolution.source === "override") {
-    try {
-      await access(resolution.binary, fsConstants.X_OK);
-      const versionProbe = await probeAdapterVersion(
-        runtime,
-        resolution.binary,
-      );
-      const available = !versionProbe.error && smoke.status !== "error";
-      const error =
-        versionProbe.error ?? (smoke.status === "error" ? smoke.reason : null);
-
-      const diagnostic = {
-        id: runtime.id,
-        binary: resolution.binary,
-        source: "override" as const,
-        path: resolution.binary,
-        available,
-        version: versionProbe.version,
-        error,
-        smoke,
-      };
-
-      logger.debug(
-        { adapter: runtime.id, source: "override", available },
-        "[FIX] adapter diagnostics computed",
-      );
-
-      return diagnostic;
-    } catch (err) {
-      return {
-        id: runtime.id,
-        binary: resolution.binary,
-        source: "override",
-        path: resolution.binary,
-        available: false,
-        version: null,
-        error: `adapter override is not executable: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-        smoke,
-      };
-    }
-  }
-
+  const isOverride = resolution.source === "override";
+  const source: "path" | "override" = isOverride ? "override" : "path";
   const executablePath = await findExecutablePath(resolution.binary);
   const versionProbe = executablePath
     ? await probeAdapterVersion(runtime, executablePath)
@@ -678,14 +729,16 @@ async function diagnoseAdapterBinary(
     executablePath !== null && !versionProbe.error && smoke.status !== "error";
   const error =
     executablePath === null
-      ? `adapter binary not found on PATH: ${resolution.binary}`
+      ? isOverride
+        ? `adapter override is not executable: ${resolution.binary}`
+        : `adapter binary not found on PATH: ${resolution.binary}`
       : (versionProbe.error ??
         (smoke.status === "error" ? smoke.reason : null));
   const diagnostic = {
     id: runtime.id,
     binary: resolution.binary,
-    source: "path" as const,
-    path: executablePath,
+    source,
+    path: executablePath ?? (isOverride ? resolution.binary : null),
     available,
     version: versionProbe.version,
     error,
@@ -693,8 +746,14 @@ async function diagnoseAdapterBinary(
   };
 
   logger.debug(
-    { adapter: runtime.id, source: "path", available },
-    "[FIX] adapter diagnostics computed",
+    {
+      adapter: runtime.id,
+      source,
+      available,
+      smokeStatus: smoke.status,
+      staleReason: smoke.readOnlySession.staleReason,
+    },
+    "adapter diagnostics computed",
   );
 
   return diagnostic;

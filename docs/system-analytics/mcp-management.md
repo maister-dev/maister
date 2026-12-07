@@ -317,10 +317,11 @@ resolved only on the execution host.
 
 **Transport gate.** `mcpTransportsForAdapter(adapter)`
 (`web/lib/acp-runners/adapter-support.ts`) is the accessor for the per-adapter
-transport list: codex is `["stdio","http"]` (verified against the shipped
+transport list: `codex` is `["stdio","http"]` (verified against the shipped
 `codex-acp` binary, whose `createMcpSeverConfig` throws `invalidRequest` for
-`sse`), claude is `["stdio","sse","http"]` (also verified); the other three
-carry an explicit unverified marker. The gate splits by how the ref was
+`sse`), `claude` is `["stdio","sse","http"]` (verified), and `agy` is
+`["stdio","sse","http"]` (verified against `agy 1.5.20`, ADR-239); `gemini`,
+`opencode`, and `mimo` carry an explicit unverified marker. The gate splits by how the ref was
 declared:
 
 - A **REQUIRED** ref whose transport the launch adapter cannot use refuses the
@@ -405,6 +406,7 @@ visibility alone supplies no extra MCPs to standalone agents. [Session inventory
 - **Acceptance SSOT (SDD):** [`.ai-factory/specs/feature-mcp-management-v2.md`](../../.ai-factory/specs/feature-mcp-management-v2.md) — entities, per-route identifier labels, Expectations, edge-cases, test matrix.
 - **Decision (value model):** [ADR-179](../decisions.md#adr-179) — literal-or-reference `env`/`headers` maps, `bearerTokenEnv`, value-replacing overlays, host env-ref readiness, adapter transport gate (amends [ADR-070](../decisions.md#adr-070) and [ADR-129](../decisions.md#adr-129)); design record [`../plans/2026-09-21-mcp-configurator-env-model-design.md`](../plans/2026-09-21-mcp-configurator-env-model-design.md).
 - **Decision:** [ADR-129](../decisions.md#adr-129) — requirements & bindings, per-project overlay, trust & health activation (amends [ADR-070](../decisions.md#adr-070) platform CRUD + [ADR-043](../decisions.md#adr-043) materialization visibility; extends [ADR-088](../decisions.md#adr-088) package manifest; fulfills [ADR-128](../decisions.md#adr-128) Serena trust-gate precondition).
+- **Decision (`agy` MCP support):** [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) — `agy` `mcpTransports: ["stdio", "sse", "http"]` and migration `0484` `supported_agents` default/backfill.
 - **Capability resolution precedence:** [capabilities.md](capabilities.md) — the project > platform > flow-package winner rule that an **absent** binding falls through to.
 - **Materialization path:** [capabilities.md](capabilities.md) §Process flows — reused; v2 adds the trust gate, the value-replacing overlay, the adapter transport gate, and the withheld sinks.
 - **Authored catalog:** [capability-catalog.md](capability-catalog.md) — authored publish does not mutate `platform_mcp_servers`.

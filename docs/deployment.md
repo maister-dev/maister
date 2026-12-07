@@ -109,11 +109,17 @@ sudo -u maister "$EDITOR" supervisor/.env   # set MAISTER_RUNTIME_ROOT=/opt/mais
 ```
 
 Agent CLIs are configured separately on the supervisor host. Use their native
-login/config flows for `claude-agent-acp`, `codex-acp`, `gemini --acp`, and
-`opencode acp`, and `mimo acp`; put provider env vars in `supervisor/.env` only
+login/config flows for `claude-agent-acp`, `codex-acp`, `gemini --acp`,
+`opencode acp`, `mimo acp`, and `agy acp` (`agy acp --login`, storing credentials
+in `~/.gemini/antigravity-cli`); put provider env vars in `supervisor/.env` only
 when you intentionally want MAIster to supply an explicit compatible-provider,
 gateway, model-discovery, or sidecar override (the supervisor spawns the
-adapters, so its env is what they inherit).
+adapters, so its env is what they inherit). Note that on Stage C/D addressed
+hosts, `agy` currently refuses supervisor-side `package-skill-home` relocation
+with `PRECONDITION` (`Unsupported adapter skill discovery`) because `agy` has no
+verified env-only skill-home override that preserves its native login; local
+direct worktrees materialize leased skills under `<worktree>/.agents/skills/`
+while preserving repository-tracked entries.
 
 `MAISTER_RUNTIME_ROOT` no longer has to be the same directory for both
 services: since the Stage B cut-over the run event stream, costs, prompt
@@ -325,7 +331,7 @@ supervisor's `supervisor/.env` are optional overrides: they are inherited by
 spawned adapters (the supervisor process owns the spawn) and should be used for
 explicit compatible-provider routing, gateway config, model discovery, or
 sidecars rather than as the default source of truth for
-Claude/Codex/Gemini/OpenCode/MiMo auth.
+Claude/Codex/Gemini/OpenCode/MiMo/Antigravity (`agy`) auth.
 
 ## 7. systemd services
 

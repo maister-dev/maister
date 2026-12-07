@@ -26,6 +26,7 @@ import {
 } from "@/components/board/task-decomposition";
 import { READINESS_BADGE } from "@/components/readiness-badge";
 import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 
 export interface FlightCardLabels {
   reworking: string;
@@ -99,15 +100,13 @@ const STRIPE: Record<FlightCardData["status"], string> = {
 const UNKNOWN_AGENT_PILL = "border-line bg-ivory text-mute";
 
 const AGENT_PILL: Record<NonNullable<FlightCardData["agent"]>, string> = {
-  claude: "text-amber bg-amber-soft border-amber-line",
-  codex:
-    "text-accent-3 bg-accent-3-soft border-[color-mix(in_oklab,var(--accent-3)_30%,var(--line))]",
-  gemini:
-    "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]",
-  opencode:
-    "text-ink-2 bg-ivory border-[color-mix(in_oklab,var(--ink-2)_24%,var(--line))]",
-  mimo: "text-ink bg-[color-mix(in_oklab,var(--ink)_8%,var(--paper))] border-[color-mix(in_oklab,var(--ink)_24%,var(--line))]",
-  dev: "text-accent-4 bg-accent-4-soft border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))]",
+  claude: ADAPTER_UI.claude.pillClass,
+  codex: ADAPTER_UI.codex.pillClass,
+  gemini: ADAPTER_UI.gemini.pillClass,
+  opencode: ADAPTER_UI.opencode.pillClass,
+  mimo: ADAPTER_UI.mimo.pillClass,
+  agy: ADAPTER_UI.agy.pillClass,
+  dev: "text-body bg-accent-4-soft border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))]",
 };
 
 const BADGE =

@@ -1,7 +1,10 @@
 import { RequestError } from "@agentclientprotocol/sdk/unstable";
 import { describe, expect, it } from "vitest";
 
-import { classifyAcpMethodError } from "../acp-client";
+import {
+  classifyAcpMethodError,
+  resolveAcpHandshakeTimeoutMs,
+} from "../acp-client";
 import { SupervisorError } from "../types";
 
 describe("classifyAcpMethodError", () => {
@@ -88,5 +91,27 @@ describe("classifyAcpMethodError", () => {
     });
 
     expect(err).toBe(original);
+  });
+
+  it("caps MAISTER_ACP_HANDSHAKE_TIMEOUT_MS at the 32-bit timer limit and rejects invalid values with PRECONDITION", () => {
+    expect(
+      resolveAcpHandshakeTimeoutMs({
+        MAISTER_ACP_HANDSHAKE_TIMEOUT_MS: "2147483647",
+      }),
+    ).toBe(2_147_483_647);
+
+    for (const bad of ["2147483648", "0", "-1", "10.5", "10ms"]) {
+      let caught: unknown;
+
+      try {
+        resolveAcpHandshakeTimeoutMs({
+          MAISTER_ACP_HANDSHAKE_TIMEOUT_MS: bad,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SupervisorError);
+      expect((caught as SupervisorError).code).toBe("PRECONDITION");
+    }
   });
 });

@@ -162,8 +162,11 @@ export async function spawnSession(
 
   try {
     const { sessionId, logger } = opts;
-    const request = effectiveStartSessionRequest(opts.request);
     const workspace = opts.workspace;
+    const request = effectiveStartSessionRequest(opts.request, {
+      readOnlyCheckout: workspace.readOnlyCheckout,
+      hasContextMounts: Boolean(workspace.contextMounts?.length),
+    });
     const adapterRuntime = getAdapterRuntime(request.executor.agent);
     const binaryResolution = resolveAdapterBinary({
       adapter: request.executor.agent,
@@ -230,6 +233,7 @@ export async function spawnSession(
         resume: Boolean(request.resumeSessionId),
         runnerId: opts.request.runner?.runnerId ?? null,
         runnerProvider: opts.request.runner?.provider.kind ?? null,
+        permissionPolicy: opts.request.runner?.permissionPolicy ?? null,
         hasEnv: Boolean(
           request.executor.env && Object.keys(request.executor.env).length > 0,
         ),

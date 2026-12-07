@@ -169,12 +169,12 @@ describe("validateMcpServerDraft (T-C2)", () => {
       expect(r.errors.some((e) => e.field === "supportedAgents")).toBe(true);
   });
 
-  it("accepts Gemini, OpenCode, and MiMo supported agents", () => {
+  it("accepts Gemini, OpenCode, MiMo, and Antigravity (agy) supported agents", () => {
     const r = validateMcpServerDraft({
       id: "x",
       transport: "stdio",
       command: "x",
-      supportedAgents: ["gemini", "opencode", "mimo"],
+      supportedAgents: ["gemini", "opencode", "mimo", "agy"],
     });
 
     expect(r.ok).toBe(true);
@@ -236,6 +236,7 @@ describe("buildMcpServerFields (T-C2)", () => {
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ]);
     expect(b.enabled).toBe(true);
   });

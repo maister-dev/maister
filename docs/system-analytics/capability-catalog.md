@@ -23,24 +23,28 @@ install, trust, setup, Flow package enablement, or runtime materialization.
   import ledger; this domain reads beside it but never mutates it from
   authored edits.
 
-## Adapter compatibility widening (Designed, ADR-084/ADR-085)
+## Adapter compatibility widening (ADR-084/ADR-085/ADR-239)
 
-Gemini, OpenCode, and MiMo are new capability-agent ids, not new capability
+Gemini, OpenCode, MiMo, and Antigravity CLI (`agy`) are new capability-agent ids, not new capability
 kinds. When their adapter families are implemented, every capability surface
 must widen in lockstep:
 
 - `capability_records.agents[]`, authored capability manifests, imported
   capability manifests, MCP `supportedAgents`, Flow node tool maps, and runner
-  snapshots may include `gemini`, `opencode`, and `mimo`.
+  snapshots may include `gemini`, `opencode`, `mimo`, and `agy`.
 - Existing records that currently list `claude`/`codex` MUST NOT be silently
   rewritten to include new agents. Compatibility stays explicit unless a future
   migration/spec names a deterministic widening rule.
-- New Gemini/OpenCode/MiMo capability classes start as `instructed` or `unsupported`;
-  none start as `enforced`.
+- Under ADR-130 (`capability_guard`), `tools`, `mcps`, and `hooks` are
+  `enforced` uniformly across all six adapters (`claude`, `codex`, `gemini`,
+  `opencode`, `mimo`, `agy`), with strict `tools`/`mcps` launches gated at
+  launch time by per-adapter `capabilityEnforcement` smoke evidence (`=== "ok"`);
+  the remaining capability classes (`skills`, `restrictions`, `permissionMode`,
+  `workspaceAccess`) stay `instructed`.
 - `resolveCapabilityProfile` MUST refuse enforced-unsupported requirements for
   the selected adapter instead of downgrading them to instructions.
 - MCP resolution keeps the existing explicit compatibility model: a required MCP
-  whose `supportedAgents` excludes `gemini`, `opencode`, or `mimo` is a launch
+  whose `supportedAgents` excludes `gemini`, `opencode`, `mimo`, or `agy` is a launch
   refusal for that adapter, not a best-effort omission.
 
 Capability-resolution logs use structured fields: `projectId`, `runnerId`,
@@ -475,10 +479,10 @@ state renders through message keys. Raw enum strings are not user-facing copy.
   remain a draft only.
 - Authored Flow package content MUST be portable across MAIster installations
   through git-ready package directories.
-- Gemini/OpenCode/MiMo support MUST preserve explicit capability-agent compatibility:
+- Gemini/OpenCode/MiMo/Antigravity (`agy`) support MUST preserve explicit capability-agent compatibility:
   authored/imported capability records are accepted only when their `agents[]`
   values are in the code-owned agent union, and launch resolution must refuse
-  required capabilities unsupported by the selected adapter. (Designed, ADR-084)
+  required capabilities unsupported by the selected adapter. (Implemented, ADR-084/ADR-085/ADR-239)
 - The install/projection pass MUST store `material.description` / `material.argHint`
   from `SKILL.md` frontmatter when present and **clear** them when the key is
   absent on reinstall, with no migration; re-running it on unchanged frontmatter
@@ -507,9 +511,13 @@ state renders through message keys. Raw enum strings are not user-facing copy.
   `edit_lock_not_held`.
 - Authored flow publish returns local catalog data only; attempts to execute it
   through Flow package enablement remain later work.
-- Adding Gemini/OpenCode/MiMo to the agent union does not backfill old capability
-  rows; operators must edit or republish records to declare compatibility unless
-  a future migration explicitly says otherwise.
+- Adding Gemini/OpenCode/MiMo/Antigravity (`agy`) to the agent union preserves
+  custom adapter subsets on existing capability rows; migration `0484` widens
+  only rows whose `agents` exactly matched the previous all-5-adapter default
+  across `platform` MCPs, `flow-package` capabilities (`skill`, `mcp`,
+  `restriction`, `agent_definition`), and `project` authored records, while
+  leaving custom subsets, non-authored project rows, and `project_mcp_bindings`
+  untouched.
 
 ## Linked artifacts
 
@@ -524,6 +532,7 @@ state renders through message keys. Raw enum strings are not user-facing copy.
 - ADR: [ADR-061](../decisions.md#adr-061-local-authored-capability-catalog-lifecycle),
   [ADR-066 authored editor](../decisions.md#adr-066-editor-and-diff-rendering-stack-shiki-git-diff-view-codemirror) (Implemented),
   [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode) (Designed),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) (Implemented),
   [ADR-149](../decisions.md#adr-149) editor session edit-lock (Implemented).
 - Source seams: `web/lib/capabilities/catalog.ts`,
   `web/lib/capabilities/materialize.ts`, `web/lib/capabilities/cleanup.ts`.

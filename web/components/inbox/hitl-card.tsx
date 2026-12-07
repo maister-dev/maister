@@ -22,6 +22,7 @@ import clsx from "clsx";
 import { HitlPanel } from "@/components/inbox/hitl-panel";
 import { StatusChip } from "@/components/ui/status-chip";
 import { WorkStageChip } from "@/components/work/work-stage-chip";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 import { flowQuestionAgent } from "@/lib/hitl-response-contract";
 import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 
@@ -29,22 +30,12 @@ import { buildWorkStageLabels } from "@/lib/work/work-row-labels";
 // renders a muted avatar (queries/runner-agent.ts).
 const AVATAR_UNKNOWN = "bg-mute text-paper";
 
-const AVATAR: Record<NonNullable<HitlItem["agent"]>, string> = {
-  claude: "bg-amber text-on-amber",
-  codex: "bg-accent-3 text-white",
-  gemini: "bg-accent-2 text-white",
-  opencode: "bg-ink-2 text-paper",
-  mimo: "bg-ink text-paper",
-};
+function avatarClass(agent: HitlItem["agent"]): string {
+  return agent ? ADAPTER_UI[agent].avatarClass : AVATAR_UNKNOWN;
+}
 
 function avatarInitials(agent: HitlItem["agent"]): string {
-  if (agent === null) return "—";
-  if (agent === "claude") return "cl";
-  if (agent === "codex") return "cx";
-  if (agent === "gemini") return "gm";
-  if (agent === "mimo") return "mi";
-
-  return "oc";
+  return agent ? ADAPTER_UI[agent].initials : "—";
 }
 
 const CRITICALITY_TONE: Record<string, StatusChipTone> = {
@@ -116,7 +107,7 @@ export function HitlCard({
         <span
           className={clsx(
             "inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] font-mono text-[10px] font-extrabold tracking-[0.02em]",
-            item.agent ? AVATAR[item.agent] : AVATAR_UNKNOWN,
+            avatarClass(item.agent),
           )}
         >
           {avatarInitials(item.agent)}

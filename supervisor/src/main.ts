@@ -12,6 +12,7 @@ import pino, { type Logger } from "pino";
 
 import { assertSupportedNode } from "../../runtime/node-version";
 
+import { resolveAcpHandshakeTimeoutMs } from "./acp-client";
 import { startHeartbeatWatcher } from "./heartbeat";
 import {
   ImportAdmissionRegistry,
@@ -220,6 +221,8 @@ export async function start(
   );
   const killGraceMs = envInt("MAISTER_KILL_GRACE_MS", DEFAULT_KILL_GRACE_MS);
   const heartbeatIntervalMs = envInt("MAISTER_HEARTBEAT_INTERVAL_MS", 5_000);
+  // Fail fast on a malformed ACP handshake timeout instead of failing after child spawn.
+  resolveAcpHandshakeTimeoutMs(process.env);
   const root = runtimeRoot();
   const logLevel = resolveLogLevel(process.env);
 

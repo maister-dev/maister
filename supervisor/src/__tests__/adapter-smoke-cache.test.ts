@@ -613,4 +613,45 @@ describe("adapter smoke diagnostics", () => {
       });
     },
   );
+
+  it("tracks agy in SMOKE_REQUIRED_ADAPTERS and preserves sibling dimensions in cache v2", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "maister-smoke-cache-"));
+    const cachePath = join(directory, "adapter-smoke-cache.json");
+
+    try {
+      const empty = await readAdapterSmokeCache(cachePath);
+
+      expect(smokeDiagnosticForAdapter("agy", empty, evaluatedAt).status).toBe(
+        "pending",
+      );
+
+      await writeAdapterSmokeCache(cachePath, [
+        {
+          adapter: "agy",
+          status: "ok",
+          protocolVersion: 1,
+          readOnlySession: { status: "ok", protocolVersion: 1 },
+        },
+      ]);
+      await writeAdapterSmokeCache(cachePath, [
+        {
+          adapter: "agy",
+          status: "ok",
+          protocolVersion: 1,
+          capabilityEnforcement: { status: "ok", protocolVersion: 1 },
+        },
+      ]);
+
+      const diag = smokeDiagnosticForAdapter(
+        "agy",
+        await readAdapterSmokeCache(cachePath),
+      );
+
+      expect(diag.status).toBe("ok");
+      expect(diag.readOnlySession.status).toBe("ok");
+      expect(diag.capabilityEnforcement.status).toBe("ok");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

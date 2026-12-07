@@ -18,16 +18,18 @@ import {
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
+import { redactEvidenceText } from "../../../../runtime/evidence-redaction";
+import { resolveAcpHandshakeTimeoutMs } from "../../acp-client";
 import { connectAcpClient, type AcpClientHandlers } from "../../acp-connection";
 import { readSessionModels, type LegacyModelInfo } from "../../session-models";
 import {
   clientCapabilitiesForAdapter,
   getAdapterRuntime,
+  resolveAdapterBinary,
 } from "../../adapter-registry";
 import { provisionRunnerLaunch } from "../../runner-provisioner";
 import { buildChildEnv } from "../../spawn";
 import {
-  ACP_PROBE_TIMEOUT_MS,
   type ModelCatalogDraft,
   type ModelEntry,
   type ModelSource,
@@ -58,20 +60,38 @@ const noopClient: AcpClientHandlers = {
   },
 };
 
-function withTimeout<T>(ms: number, p: Promise<T>): Promise<T> {
+function withTimeout<T>(
+  ms: number,
+  p: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error("acp probe aborted"));
+  }
+
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`acp probe timed out after ${ms}ms`)),
-      ms,
-    );
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("acp probe aborted"));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`acp probe timed out after ${ms}ms`));
+    }, ms);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     p.then(
       (value) => {
-        clearTimeout(timer);
+        cleanup();
         resolve(value);
       },
       (err) => {
-        clearTimeout(timer);
+        cleanup();
         reject(err);
       },
     );
@@ -82,22 +102,65 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const PROBE_REASON_MAX_BYTES = 512;
+
+function safeReason(err: unknown): string {
+  return redactEvidenceText(errorMessage(err))
+    .text.trim()
+    .slice(0, PROBE_REASON_MAX_BYTES);
+}
+
 const PROBE_TEARDOWN_GRACE_MS = 2_000;
 
 function childIsDead(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
+  return (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  );
+}
+
+function isMissingProcess(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { readonly code?: unknown }).code === "ESRCH"
+  );
+}
+
+function signalProbeTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+
+      return;
+    } catch (err) {
+      if (isMissingProcess(err)) return;
+    }
+  }
+
+  try {
+    child.kill(signal);
+  } catch (err) {
+    if (!isMissingProcess(err)) throw err;
+  }
 }
 
 function waitForChildExit(child: ChildProcess, ms: number): Promise<boolean> {
   if (childIsDead(child)) return Promise.resolve(true);
 
   return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
-
-    child.once("exit", () => {
+    const onExit = () => {
       clearTimeout(timer);
       resolve(true);
-    });
+    };
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, ms);
+
+    child.once("exit", onExit);
   });
 }
 
@@ -112,10 +175,10 @@ async function terminateProbeChild(
 ): Promise<void> {
   try {
     if (!childIsDead(child)) {
-      child.kill("SIGTERM");
+      signalProbeTree(child, "SIGTERM");
 
       if (!(await waitForChildExit(child, graceMs))) {
-        child.kill("SIGKILL");
+        signalProbeTree(child, "SIGKILL");
         await waitForChildExit(child, graceMs);
       }
     }
@@ -124,12 +187,12 @@ async function terminateProbeChild(
   } finally {
     child.stdin?.destroy();
     child.stdout?.destroy();
+    child.stderr?.destroy();
   }
 }
 
 export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
   const spawnImpl = opts.spawnImpl ?? nodeSpawn;
-  const timeoutMs = opts.timeoutMs ?? ACP_PROBE_TIMEOUT_MS;
   const teardownGraceMs = opts.teardownGraceMs ?? PROBE_TEARDOWN_GRACE_MS;
 
   async function readModels(
@@ -138,11 +201,14 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
     childEnv: NodeJS.ProcessEnv,
     cwd: string,
     draft: ModelCatalogDraft,
+    timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<LegacyModelInfo[]> {
     const child: ChildProcess = spawnImpl(binary, args, {
       cwd,
       env: childEnv,
       stdio: ["pipe", "pipe", "ignore"],
+      ...(process.platform !== "win32" ? { detached: true } : {}),
     });
 
     try {
@@ -188,7 +254,7 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
       // that late rejection so it can never surface as an unhandled rejection.
       probe.catch(() => {});
 
-      return await withTimeout(timeoutMs, probe);
+      return await withTimeout(timeoutMs, probe, signal);
     } finally {
       // Deferred-release on EVERY exit path (success, reject, parse error,
       // timeout). "Log and continue" is forbidden (ADR-076). Killing the child
@@ -229,18 +295,30 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
           status: {
             kind: "acp_probe" as const,
             status: "skipped" as const,
-            reason: errorMessage(err),
+            reason: safeReason(err),
           },
         };
       }
 
-      const cwd = await mkdtemp(join(tmpdir(), "maister-model-probe-"));
-      const binary = opts.binaryOverride ?? runtime.defaultBinary;
+      const timeoutMs = opts.timeoutMs ?? resolveAcpHandshakeTimeoutMs();
+      const binary = resolveAdapterBinary({
+        adapter: draft.adapter,
+        testOverride: opts.binaryOverride,
+      }).binary;
       const childEnv = buildChildEnv({ executor });
       const args = [...runtime.defaultArgs, ...(opts.preArgs ?? [])];
+      const cwd = await mkdtemp(join(tmpdir(), "maister-model-probe-"));
 
       try {
-        const available = await readModels(binary, args, childEnv, cwd, draft);
+        const available = await readModels(
+          binary,
+          args,
+          childEnv,
+          cwd,
+          draft,
+          timeoutMs,
+          ctx.signal,
+        );
         const models: ModelEntry[] = available.map((m) => ({
           id: m.modelId,
           ...(m.name ? { displayName: m.name } : {}),
@@ -248,7 +326,12 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
         }));
 
         logger.info(
-          { source: "acp_probe", status: "ok", count: models.length },
+          {
+            adapter: draft.adapter,
+            source: "acp_probe",
+            status: "ok",
+            count: models.length,
+          },
           "model-catalog probe ok",
         );
 
@@ -261,8 +344,15 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
           },
         };
       } catch (err) {
+        const reason = safeReason(err);
+
         logger.info(
-          { source: "acp_probe", status: "error" },
+          {
+            adapter: draft.adapter,
+            source: "acp_probe",
+            status: "error",
+            reason,
+          },
           "model-catalog probe error",
         );
 
@@ -271,7 +361,7 @@ export function createAcpProbeSource(opts: AcpProbeOptions = {}): ModelSource {
           status: {
             kind: "acp_probe" as const,
             status: "error" as const,
-            reason: errorMessage(err),
+            reason,
           },
         };
       } finally {

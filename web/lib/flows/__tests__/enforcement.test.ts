@@ -9,10 +9,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   ENFORCEABILITY_BY_AGENT,
+  OVERLAY_CLASS_SUPPORT_BY_AGENT,
   evaluateNodeEnforcement,
   assertNodeLaunchable,
   type CapabilityClass,
 } from "@/lib/flows/enforcement";
+import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
 import { flowYamlV1Schema } from "@/lib/config.schema";
 import { isMaisterError } from "@/lib/errors";
 
@@ -95,9 +97,26 @@ describe("ENFORCEABILITY_BY_AGENT — adapter-agnostic seam flip (ADR-130)", () 
       gemini: expectedRow,
       opencode: expectedRow,
       mimo: expectedRow,
+      agy: expectedRow,
     };
 
     expect(ENFORCEABILITY_BY_AGENT).toEqual(expected);
+    expect(OVERLAY_CLASS_SUPPORT_BY_AGENT.agy).toEqual({
+      rules: true,
+      skills: true,
+      mcps: true,
+      subagents: false,
+    });
+    expect(
+      nodeEnforcementRefusalSchema.safeParse({
+        reason: "flow_settings_enforcement_refused",
+        nodeId: "implement",
+        capabilityClass: "restrictions",
+        capabilityAgent: "agy",
+        declared: "strict",
+        capability: "instructed",
+      }).success,
+    ).toBe(true);
   });
 
   it("enforces exactly tools/mcps/hooks (the seam-coverable classes) for every adapter", () => {
@@ -109,6 +128,7 @@ describe("ENFORCEABILITY_BY_AGENT — adapter-agnostic seam flip (ADR-130)", () 
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ] as const) {
       for (const cls of ALL_CLASSES) {
         expect(ENFORCEABILITY_BY_AGENT[agent][cls]).toBe(
@@ -218,6 +238,15 @@ const injectedTable: Table = {
     hooks: "instructed",
   },
   mimo: {
+    mcps: "instructed",
+    tools: "instructed",
+    skills: "instructed",
+    restrictions: "instructed",
+    permissionMode: "instructed",
+    workspaceAccess: "instructed",
+    hooks: "instructed",
+  },
+  agy: {
     mcps: "instructed",
     tools: "instructed",
     skills: "instructed",

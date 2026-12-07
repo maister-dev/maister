@@ -57,11 +57,14 @@ google_gemini | google_vertex | google_gateway | agent_native`.
 anthropic_compatible`, policies `default | dangerously_skip_permissions`;
   `codex` → providers `openai | openai_compatible`, policy `default` only;
   `gemini` → Google provider kinds, policy `default`; `opencode` and `mimo` →
-  `agent_native`, policy `default`. Each support row also declares whether the
+  `agent_native`, policy `default`; `agy` → `agent_native`, policies
+  `default | dangerously_skip_permissions` (native default preset uses `default`,
+  dangerous mode is explicit opt-in with deduplicated flag injection). Each
+  support row also declares whether the
   adapter can be used for standalone read-only agent workspaces
   (`readOnlyCapable`) and whether read-only-session smoke is `required` or
   `not_required`; required rows become effective only when diagnostics carry
-  successful read-only-session smoke evidence. Gemini/OpenCode/MiMo are code-owned adapter
+  successful read-only-session smoke evidence. Gemini/OpenCode/MiMo/Antigravity CLI (`agy`) are code-owned adapter
   families, not operator-created arbitrary commands.
 - **Runner presets** — static templates (`platformRunnerPresetRows()`) offered
   as create-form prefills and a collapsed read-only reference list; **not**
@@ -71,7 +74,8 @@ anthropic_compatible`, policies `default | dangerously_skip_permissions`;
 - **Default runners (bootstrapped, not seeded)** — `reconcilePlatformRunners`
   (`web/lib/acp-runners/native-defaults.ts`) inserts each **available**
   adapter's native default runner (`claude→claude-code`, `codex→codex-openai`,
-  `gemini→gemini-cli`, `opencode→opencode-native`, `mimo→mimo-code-native`) at
+  `gemini→gemini-cli`, `opencode→opencode-native`, `mimo→mimo-code-native`,
+  `agy→agy-native`) at
   admin `/settings` load, driven by live supervisor diagnostics, **only while
   the catalog is empty**; a populated catalog changes only through explicit
   admin actions (the preset "create" buttons), so a deleted default stays
@@ -100,7 +104,7 @@ the slot; consensus slots do not inherit session defaults:
 
 - `capability_agent` is hard. A slot that asks for `claude` may only resolve to
   an enabled+ready `claude` runner; it must never fall back to `codex`,
-  `gemini`, `opencode`, or `mimo`.
+  `gemini`, `opencode`, `mimo`, or `agy`.
 - `model` and `provider.kind` are soft. One enabled+ready exact match on
   `(capability_agent, model, provider.kind)` resolves silently.
 - More than one exact match is configuration ambiguity and raises
@@ -126,16 +130,17 @@ shown on the run detail page. Warning payloads and logs never include provider
 secrets, `env`, auth tokens, API keys, sidecar auth refs, or full provider
 objects.
 
-## Gemini/OpenCode/MiMo adapter-family contract (Implemented with readiness gates, ADR-084/ADR-085)
+## Gemini/OpenCode/MiMo/Antigravity (`agy`) adapter-family contract (Implemented with readiness gates, ADR-084/ADR-085/ADR-239)
 
-Gemini CLI, OpenCode, and MiMo Code widen the runner catalog without changing
+Gemini CLI, OpenCode, MiMo Code, and Antigravity CLI (`agy`) widen the runner catalog without changing
 its ownership. They are new adapter families, not a new runner kind.
 
-| Adapter    | Provider kinds                                     | Permission policies | Binary contract | Initial readiness                                                                                                             |
-| ---------- | -------------------------------------------------- | ------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `gemini`   | `google_gemini`, `google_vertex`, `google_gateway` | `default`           | `gemini --acp`  | `NotReady` until CLI-native auth and SDK initialize/newSession smoke pass                                                     |
-| `opencode` | `agent_native`                                     | `default`           | `opencode acp`  | Basic SDK initialize/newSession smoke passed locally; broader permissions/MCP/resume/model gates remain readiness constraints |
-| `mimo`     | `agent_native`                                     | `default`           | `mimo acp`      | `NotReady` until binary is installed and SDK initialize/newSession smoke passes                                               |
+| Adapter    | Provider kinds                                     | Permission policies                         | Binary contract | Initial readiness                                                                                                             |
+| ---------- | -------------------------------------------------- | ------------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `gemini`   | `google_gemini`, `google_vertex`, `google_gateway` | `default`                                   | `gemini --acp`  | `NotReady` until CLI-native auth and SDK initialize/newSession smoke pass                                                     |
+| `opencode` | `agent_native`                                     | `default`                                   | `opencode acp`  | Basic SDK initialize/newSession smoke passed locally; broader permissions/MCP/resume/model gates remain readiness constraints |
+| `mimo`     | `agent_native`                                     | `default`                                   | `mimo acp`      | `NotReady` until binary is installed and SDK initialize/newSession smoke passes                                               |
+| `agy`      | `agent_native`                                     | `default`, `dangerously_skip_permissions`   | `agy acp`       | Binary + `--version` probe verified on `agy 1.5.20`; generic smoke is advisory unless `error`; read-only/capability-enforcement/checkpoint remain smoke-gated |
 
 Readiness reasons must distinguish these states:
 
@@ -154,7 +159,7 @@ Readiness reasons must distinguish these states:
 - model application channel unsupported or advisory-only;
 - strict capability class unsupported by the resolved adapter.
 
-The admin UI may let operators create disabled Gemini/OpenCode/MiMo runners before
+The admin UI may let operators create disabled Gemini/OpenCode/MiMo/Antigravity (`agy`) runners before
 all smoke gates pass, but it must not allow them as platform default or launch
 targets until readiness is `Ready`.
 
@@ -222,7 +227,8 @@ materialization: {
 ```
 
 Frozen 2026-06-16 against the locally-installed CLIs (claude 2.1.170, codex
-0.125.0, gemini 0.46.0, opencode 1.16.2, mimo 0.1.0). The redirect env and
+0.125.0, gemini 0.46.0, opencode 1.16.2, mimo 0.1.0; extended 2026-12-06 with
+agy 1.5.20). The redirect env and
 `supports` set are verified from each CLI's `--help`/subcommands and bundle env
 reads; the precise skill-write **subpath** per agent is proven by the
 per-adapter smoke in T3.5 and tagged accordingly.
@@ -234,11 +240,12 @@ per-adapter smoke in T3.5 and tagged accordingly.
 | `gemini`   | `cwd-dir`       | worktree `.gemini/` (no redirect env)          | `skills/<slug>/SKILL.md`; user auth/config stays in native `~/.gemini`; workspace `settings.json` can merge MCP/config when needed | ✓ / ✗ / ✓ / ✓                     |
 | `opencode` | `home-redirect` | `OPENCODE_CONFIG_DIR`                          | `opencode.jsonc` (config+MCP), `agent/`; reads Claude-Code `.claude/skills` unless `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS` _(T3.5)_  | ✓ / ✗ / ✓ / ✓                     |
 | `mimo`     | `home-redirect` | `XDG_CONFIG_HOME`/`XDG_DATA_HOME` → `mimocode` | opencode-shaped; skills via `OPENCODE_SKILLS` / claude-compat _(T3.5)_                                                             | ✓ / ✗ / ✓ / ✓                     |
+| `agy`      | `cwd-dir`       | worktree `.agents/` (no redirect env)          | `skills/<slug>/SKILL.md` (leased, preserves repo-tracked `.agents/skills/*`); native login stays in `~/.gemini/antigravity-cli`; Stage C/D `package-skill-home` refuses with `PRECONDITION` | ✓ / ✗ / ✓ / ✓                     |
 
 Notes:
 
 - Read-only L2 is descriptor-selected: Claude uses its bounded
-  `settings.local.json` tract; Codex, Gemini, OpenCode, and MiMo select `none`.
+  `settings.local.json` tract; Codex, Gemini, OpenCode, MiMo, and `agy` select `none`.
   L1 permission arbitration and L3 dirt detection remain load-bearing.
 - The OpenCode native-persona investigation did not establish a bounded,
   file-only runtime contract. ADR-133 therefore ships no OpenCode persona tract;
@@ -402,6 +409,7 @@ then print DONE", steered "print STEERED" on the first `tool_call` update.
 | opencode | no (smoke 2026-09-26) | — (queued) | — | — | — | — |
 | gemini | not measured — its `initialize` fails on this host ("client is no longer supported") | — | — | — | — | — |
 | mimo | not measured — `initialize` timed out on this host | — | — | — | — | — |
+| agy | no (`agy 1.5.20` spike 2026-12-06: `_meta.steering` absent) | — (queued) | — | — | — | — |
 
 The `injected` latency is the adapter's acknowledgement, not the moment the
 model acts on the text: in both families the running tool call was not
@@ -444,18 +452,18 @@ on what the turn is doing when the steer lands.
 - `provider.kind` and `permission_policy` MUST be members of the runner's
   adapter support set; a mismatch MUST be rejected with
   `MaisterError("CONFIG")` (422). (Implemented)
-- For `gemini`, `opencode`, and `mimo`, readiness MUST remain `NotReady` unless
+- For `gemini`, `opencode`, `mimo`, and `agy`, readiness MUST remain `NotReady` unless
   diagnostics prove the binary can execute in the supervisor environment; a
   generic ACP smoke `error` also makes the adapter unavailable. Pending/skipped
   generic smoke is advisory for normal readiness, but a read-only standalone
   launch MUST require `adapter.smoke.readOnlySession.status="ok"` unless that
   adapter is explicitly documented as not requiring read-only-session smoke.
-  (Implemented with ADR-078 gates)
+  (Implemented with ADR-084/ADR-085/ADR-090/ADR-239 gates)
 - OpenCode installed-but-not-initializable MUST be distinct from OpenCode
-  missing: a first-run writable-state failure is a readiness reason, not a raw 500. (Implemented, ADR-078)
+  missing: a first-run writable-state failure is a readiness reason, not a raw 500. (Implemented, ADR-084)
 - Gemini `loadSession` MUST NOT satisfy MAIster checkpoint readiness until an
   SDK smoke proves it preserves the checkpoint invariant. (Implemented gate,
-  ADR-078)
+  ADR-084)
 - Setting `platform_runtime_settings.default_runner_id` MUST target an
   `enabled`, `Ready` runner; otherwise `MaisterError("PRECONDITION")` (409). (Implemented)
 - The runner catalog MUST be readable and mutable only from the admin-gated
@@ -489,10 +497,8 @@ on what the turn is doing when the steer lands.
 - **Unknown runnerId** on PATCH/DELETE → `MaisterError("PRECONDITION")` (409).
 - **Adapter/provider/policy mismatch** → `MaisterError("CONFIG")` (422).
 - **Raw (non-`env:`) secret** in a provider field → `MaisterError("CONFIG")` (422).
-- **Gemini/OpenCode/MiMo runner created before smoke passes** → row may be saved as
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) runner created before binary install or required smoke passes** → row may be saved as
   disabled or `NotReady`, but launch/default selection is refused.
-- **MiMo runner created before binary install or smoke passes** → row may be
-  saved as disabled or `NotReady`, but launch/default selection is refused.
 - **OpenCode binary exists but cannot create its state directory** → `NotReady`
   with an operator-visible writable-state reason; no launch attempt.
 - **Gemini checkpoint requested before `loadSession` is proven compatible** →
@@ -503,7 +509,7 @@ on what the turn is doing when the steer lands.
 - **API contract:** [`api/web.openapi.yaml`](../api/web.openapi.yaml) —
   `getAdminAcpRunners`, `postAdminAcpRunner`, `patchAdminAcpRunner`,
   `deleteAdminAcpRunner`.
-- **Decision:** [ADR-065](../decisions.md#adr-065), [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode), [ADR-085](../decisions.md#adr-085-mimo-code-as-a-distinct-acp-adapter-family), [ADR-094](../decisions.md#adr-094) (default-runner materialization + honest readiness).
+- **Decision:** [ADR-065](../decisions.md#adr-065), [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode), [ADR-085](../decisions.md#adr-085-mimo-code-as-a-distinct-acp-adapter-family), [ADR-094](../decisions.md#adr-094) (default-runner materialization + honest readiness), [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) (`agy` ACP adapter family).
 - **Related domains:** [executors.md](executors.md) (resolution + routing),
   [readiness.md](readiness.md) (readiness evaluation),
   [instance-config.md](instance-config.md) (host roots / host tools on the same

@@ -659,6 +659,7 @@ const agentToolsSchema = z
     gemini: z.array(z.string().min(1)).optional(),
     opencode: z.array(z.string().min(1)).optional(),
     mimo: z.array(z.string().min(1)).optional(),
+    agy: z.array(z.string().min(1)).optional(),
   })
   .strict();
 

@@ -5,7 +5,10 @@ import pino from "pino";
 import { z } from "zod";
 
 import { requireGlobalRole } from "@/lib/authz";
-import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
+import {
+  ADAPTER_IDS,
+  providerKindsForAdapter,
+} from "@/lib/acp-runners/adapter-support";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   executionHosts,
@@ -227,6 +230,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       throw new MaisterError(
         "CONFIG",
         `invalid POST body: ${parsed.error.message}`,
+      );
+    }
+
+    const allowedProviders = providerKindsForAdapter(parsed.data.adapter);
+
+    if (!allowedProviders.includes(parsed.data.provider.kind)) {
+      log.warn(
+        {
+          adapter: parsed.data.adapter,
+          providerKind: parsed.data.provider.kind,
+        },
+        "rejected incompatible adapter/provider pair for model suggestions",
+      );
+      throw new MaisterError(
+        "CONFIG",
+        `provider kind "${parsed.data.provider.kind}" is not supported by adapter "${parsed.data.adapter}" (allowed: ${allowedProviders.join(", ")})`,
       );
     }
 

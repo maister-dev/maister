@@ -84,7 +84,7 @@ Detailed 30-area capability breakdown:
 | 3. Portable custom Flows & agent bundles | `(Implemented)` · Agent Bundles UX `(Phase 2)` | Graph-only Flow engine, versioned portable Flow packages, Flow Studio, [Scratch runs](system-analytics/scratch-runs.md), and planned lightweight skill+MCP+runner Agent Bundles comparable in the Evaluation Lab (`R7`). |
 | 4. Multimodal evidence & visual validation ("Eyes") | `(Partially implemented)` | Typed artifacts, Evidence Graph, typed plan/artifact review, sealed HTML previews, and default `docker-compose` app execution for agents are `(Implemented)`. Managed preview URLs/QA stands, browser-backed Flow gates, automated screenshots/video screencasts, and media viewers remain `(Phase 2)` (`R3`). |
 | 5. Attention focus & mid-pipeline collaboration | `(Implemented)` · mobile/escalation `(Phase 2)` | Canonical `decisions`/`updates` counters, unified Inbox, mid-pipeline questions from any node, artifact commenting with rework, checkpoint/resume, manual takeover, operator node interrupt, and Web Push (`R8`). |
-| 6. Vendor-neutral runners, handoff & zero-secret "Hands" | `(Partially implemented)` | ACP multi-runner (`claude`, `codex`, gated `gemini`/`opencode`/`mimo`), platform agents, [specialist assignments](system-analytics/specialist-assignments.md), and [stand operations](system-analytics/stand-maintenance.md) are `(Implemented)`. Strong container/VM sandboxing, egress control, a **zero-secret credential vault/broker** (SSH/API sessions without secrets even via `env`, `R2`), cross-runner/model Run handoff (`R4`), and continuous daemons (`R7`) remain `(Phase 2)`. |
+| 6. Vendor-neutral runners, handoff & zero-secret "Hands" | `(Partially implemented)` | ACP multi-runner (`claude`, `codex`, gated `gemini`/`opencode`/`mimo`/`agy`), platform agents, [specialist assignments](system-analytics/specialist-assignments.md), and [stand operations](system-analytics/stand-maintenance.md) are `(Implemented)`. Strong container/VM sandboxing, egress control, a **zero-secret credential vault/broker** (SSH/API sessions without secrets even via `env`, `R2`), cross-runner/model Run handoff (`R4`), and continuous daemons (`R7`) remain `(Phase 2)`. |
 | 7. Portable, runner-agnostic knowledge & memory | `(Implemented)` · external memory store `(Phase 2)` | [Project Brain](system-analytics/project-brain.md), [Company Brain](system-analytics/company-brain.md), and personal/backlog/procedure memory with evidence and separate confirmation; pluggable external memory backend reusable across runners and contexts stays `(Phase 2)` (`R4`). |
 | 8. Multi-provider Git, CI/prod signals, delivery & closed learning loop | `(Partially implemented)` | [Observatory](system-analytics/observatory.md), [Evaluation Lab](system-analytics/evaluations.md), token/time quotas, and 2-repo [Coordinated release](system-analytics/coordinated-release.md) are `(Implemented)`. Multi-provider Git (Bitbucket/Gitea), bidirectional CI signals, generic delivery observation, **closed operations feedback loop** (prod signals → diagnosis → Incoming tasks), External Effects Ledger (`R5`), and **learning/evolving Flows from rejected requests** (`R6`) remain `(Phase 2)`. |
 | 9. Multi-host, granular quotas, audit & identity | `(Partially implemented)` | Execution-host contract, path-free event/object plane, base quotas, and [OIDC/OAuth federation](system-analytics/oidc-federation.md) are `(Implemented)`. **Stage C/D** multi-host is in progress. Per-host/runner/subscription quotas, platform audit UI, Preflight/Run Doctor (`R6`), and org administration (`R8`) remain in [`.ai-factory/ROADMAP.md`](../.ai-factory/ROADMAP.md) (USD limits are parked). |
@@ -123,7 +123,7 @@ Space -> Discussion / Initiative -> Project -> Flow package -> Incoming / Task /
   for one AI session scope. A one-node session can have a one-node profile; a
   long-living session uses one profile for every AI node inside it.
 - **Executor** — configured ACP runner profile `{agent, model, env?, router?}`;
-  claude and codex are ready defaults; gemini, opencode, and mimo are
+  claude and codex are ready defaults; gemini, opencode, mimo, and agy are
   code-owned adapter families whose launch readiness is diagnostics- and
   smoke-gated. Multiple profiles may share an adapter with different
   model/router/env settings.
@@ -232,9 +232,9 @@ Space -> Discussion / Initiative -> Project -> Flow package -> Incoming / Task /
   a separate turn pool, delegated per-turn authority with live project RBAC,
   task and statement operations, addressed clarification, follow-up updates,
   memory controls, and reset and clear-history barriers.
-- ACP supervisor process with code-owned Claude, Codex, Gemini CLI, and
-  OpenCode/MiMo adapter families; Gemini/OpenCode/MiMo stay gated by diagnostics and
-  smoke-proven readiness before production launch.
+- ACP supervisor process with code-owned Claude, Codex, Gemini CLI, OpenCode,
+  MiMo, and Antigravity (`agy`) adapter families; Gemini/OpenCode/MiMo/Antigravity
+  stay gated by diagnostics and smoke-proven readiness before production launch.
 - Durable run SSE from manager-owned canonical Postgres events, ingested from
   the execution host's private replayable outbox.
 - HITL response route with row-level claim, atomic artifacts, permission
@@ -414,8 +414,8 @@ parked for now.
      ADR-220/221/222/223)*.
    - Writable competing-code consensus drafts only after the implemented
      read-only M41 consensus proves demand in qualified core processes.
-   - Deeper Gemini/OpenCode/MiMo ACP proof for permissions, MCP, model switching,
-     and resume semantics beyond the first adapter-family support.
+   - Deeper Gemini/OpenCode/MiMo/Antigravity (`agy`) ACP proof for permissions,
+     MCP, model switching, and resume semantics beyond the first adapter-family support.
    - CI/log intake and external board sync only after draft/publish, dedup,
      severity, cooldown, and human-feedback controls exist. (The background
      project-agent substrate itself shipped — M34: catalog, five triggers,

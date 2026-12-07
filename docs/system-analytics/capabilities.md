@@ -273,7 +273,7 @@ resolved agent **and** clears the evidence gate.
 `tools`/`mcps` is the supervisor↔ACP-seam `capability_guard` interceptor
 ([`guardrail-hooks.md`](guardrail-hooks.md)) — **not** the `settings.local.json`
 materialized-delivery channel (that channel still *materializes* the profile for the
-agent's own use; the *enforcement* is the seam). The table is uniform across all five
+agent's own use; the *enforcement* is the seam). The table is uniform across all six
 adapters; per-adapter readiness is the `capabilityEnforcement` evidence gate, not a
 cell.
 
@@ -311,10 +311,10 @@ This behavior is enforced inside `resolveCapabilityProfile` (`web/lib/capabiliti
 
 ## Per-adapter materialization, generalized (Implemented)
 
-Capability materialization is descriptor-driven across all five adapter
+Capability materialization is descriptor-driven across all six adapter
 families via the per-adapter materialization target
-(`{ mode, dir, redirectEnv?, supports }`). Claude and Gemini use cwd-local
-directories; Codex/OpenCode/MiMo use composed per-session homes with redirect
+(`{ mode, dir, redirectEnv?, supports }`). Claude, Gemini, and `agy` use cwd-local
+directories (`.claude/`, `.gemini/`, `.agents/`); Codex/OpenCode/MiMo use composed per-session homes with redirect
 env vars. The frozen table — modes, redirect env vars, and `supports` set per
 adapter — lives in [acp-runners.md](acp-runners.md), §"Per-adapter
 materialization target"; this section states only what this domain requires.
@@ -358,8 +358,8 @@ materialization target"; this section states only what this domain requires.
   only when no other live owner remains.
 - **Generated cwd entries stay out of Git (Implemented).** Each skill or
   subagent MAIster actually writes gets an exact, root-anchored entry in the
-  worktree-local `.gitignore`. Adapter roots such as `.claude/skills/` and
-  `.gemini/skills/` are never ignored wholesale, so repo-owned neighboring
+  worktree-local `.gitignore`. Adapter roots such as `.claude/skills/`,
+  `.gemini/skills/`, and `.agents/skills/` are never ignored wholesale, so repo-owned neighboring
   entries remain visible and committable. Redirected homes remain under the
   already-excluded `.maister/capabilities/` runtime tree.
 - **Materialization is verbatim of files only** — the cross-runner wire-form
@@ -396,7 +396,7 @@ adapter discovery and progressive disclosure. An explicit empty list produces
 an empty packaged skill view. Legacy workspace sessions use their existing
 `packageSkillView` contract. Claude uses `CLAUDE_CONFIG_DIR`, Codex
 uses `CODEX_HOME` and Gemini, OpenCode and MiMo use their own configuration
-roots. The selected package skill discovery inventory matches the
+roots. `agy` does not expose an env-only skill-home redirect that preserves native login, so addressed `package-skill-home` explicitly refuses `agy` with `PRECONDITION` (`details.reason = "unsupported_adapter_skill_discovery"`, ADR-239). The selected package skill discovery inventory matches the
 progressive-disclosure prompt. Private homes link the supported credential
 files. For Claude, this supplies `.credentials.json` and starts without the
 user's settings, memory, plugins or skills. Operators configure execution
@@ -443,7 +443,7 @@ These are the steady-state invariants the materialization code MUST satisfy
 - A platform administrator can confirm an untrusted bundle that needs no setup. A repeated confirmation of an already trusted, ready bundle returns 409. Known setup failure supports retry, while ambiguous execution requires an explicit, quiescence-checked recovery decision. Package members inherit the execution boundary of their originating package.
 - `ENFORCEABILITY_BY_AGENT` MUST only ever flip `instructed → enforced`; the
   launch/runtime guard MUST stay an allow-list of `enforced` cells. Since ADR-130,
-  `tools`/`mcps`/`hooks` are `enforced` for **all five** adapters (adapter-agnostic
+  `tools`/`mcps`/`hooks` are `enforced` for **all six** adapters (adapter-agnostic
   `capability_guard` seam); per-adapter admission for a `strict` `tools`/`mcps`
   launch MUST be the async `capabilityEnforcement` evidence gate, never a table cell.
 - Legacy node materialization retains `materialization_plan.resolvedRevisions`.
@@ -524,7 +524,10 @@ These are the steady-state invariants the materialization code MUST satisfy
   [ADR-021](../decisions.md#adr-021-flow-package-lifecycle-multi-revision-trust-and-compatibility)
   (flow lifecycle + setup.sh deferral),
   [ADR-008](../decisions.md#adr-008-typed-error-taxonomy-maistererror) (error
-  taxonomy).
+  taxonomy),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family)
+  (`agy` `.agents/skills` cwd-dir materialization and Stage C/D `package-skill-home`
+  `PRECONDITION` boundary).
 - Companion spec: [flow-settings.md](flow-settings.md) (the frozen
   `ENFORCEABILITY_BY_AGENT` table and `evaluateNodeEnforcement` truth table this
   domain flips).

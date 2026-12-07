@@ -225,7 +225,7 @@ build_mcp() {
 
 report_agents() {
   local agent found=0
-  for agent in claude codex gemini opencode mimo; do
+  for agent in claude codex gemini opencode mimo agy; do
     if have "$agent"; then
       ok "${agent}: $(command -v "$agent")"
       found=1

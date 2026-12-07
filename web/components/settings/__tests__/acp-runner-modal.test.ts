@@ -58,6 +58,18 @@ const geminiVertexRunner: RunnerRow = {
   enabled: true,
 };
 
+const agyRunner: RunnerRow = {
+  id: "agy-native",
+  adapter: "agy",
+  capabilityAgent: "agy",
+  model: "gemini-4-neon",
+  provider: { kind: "agent_native" },
+  permissionPolicy: "default",
+  readinessStatus: "NotReady",
+  readinessReasons: [],
+  enabled: true,
+};
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -95,9 +107,34 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("fromPreset");
     expect(markup).toContain('value="v:gemini"');
     expect(markup).toContain('value="v:opencode"');
+    expect(markup).toContain('value="v:agy"');
     // the model field is the discovery-backed input + suggestion affordances
     expect(markup).toContain('aria-label="fieldModel"');
     expect(markup).toContain("modelSuggestions.refresh");
+  });
+
+  it("prefills the create form from an agy-native preset", async () => {
+    const markup = await render(
+      createElement(AcpRunnerModal, {
+        mode: "create",
+        presets: [
+          {
+            id: "agy-native",
+            adapter: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "agent_native" },
+            permissionPolicy: "default",
+          },
+        ],
+        initialPresetId: "agy-native",
+        onClose() {},
+        onSaved() {},
+      }),
+    );
+
+    expect(markup).toContain('value="gemini-4-neon"');
+    expect(markup).toContain("policyDangerous");
+    expect(markup).not.toContain("fieldBaseUrl");
   });
 
   it("prefills the create form from initialPresetId (Use-prefill)", async () => {
@@ -157,6 +194,97 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("maister-prod");
     expect(markup).toContain("us-central1");
     expect(markup).toContain("env:GOOGLE_API_KEY");
+  });
+
+  it("offers dangerously_skip_permissions and setupHint.agy for an agy runner", async () => {
+    const markup = await render(
+      createElement(AcpRunnerModal, {
+        mode: "edit",
+        runner: agyRunner,
+        presets: [],
+        unavailableAdapters: ["agy"],
+        onClose() {},
+        onSaved() {},
+      }),
+    );
+
+    expect(markup).toContain("agy-native");
+    expect(markup).toContain("Antigravity (agy)");
+    expect(markup).toContain("agent_native");
+    expect(markup).toContain('value="v:dangerously_skip_permissions"');
+    expect(markup).toContain("setupHint.agy");
+  });
+
+  it("resets selected preset, provider fields, and permission policy when switching adapters", async () => {
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+
+    try {
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "create",
+            presets: [
+              {
+                id: "claude-router",
+                adapter: "claude",
+                model: "claude-sonnet-4-6",
+                provider: {
+                  kind: "anthropic_compatible",
+                  baseUrl: "https://router.example/anthropic",
+                  authToken: "env:ROUTER_TOKEN",
+                },
+                permissionPolicy: "dangerously_skip_permissions",
+                env: { ANTHROPIC_MODEL: "env:CLAUDE_MODEL_ENV" },
+              },
+            ],
+            initialPresetId: "claude-router",
+            onClose() {},
+            onSaved() {},
+          }),
+        ),
+      );
+
+      const selects = Array.from(document.querySelectorAll("select"));
+      const presetSelect = selects.find((el) =>
+        Array.from(el.options).some((opt) => opt.value === "v:claude-router"),
+      )!;
+      const adapterSelect = selects.find((el) =>
+        Array.from(el.options).some((opt) => opt.value === "v:agy"),
+      )!;
+
+      expect(presetSelect.value).toBe("v:claude-router");
+      expect(document.body.innerHTML).toContain("fieldBaseUrl");
+      expect(document.body.innerHTML).toContain("ANTHROPIC_MODEL");
+
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )?.set;
+
+      await act(async () => {
+        valueSetter?.call(adapterSelect, "v:agy");
+        adapterSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+
+      expect(presetSelect.value).not.toBe("v:claude-router");
+      expect(document.body.innerHTML).not.toContain("fieldBaseUrl");
+      expect(document.body.innerHTML).not.toContain("ANTHROPIC_MODEL");
+      expect(document.body.innerHTML).toContain('value="v:agent_native"');
+      const policySelect = Array.from(document.querySelectorAll("select")).find(
+        (el) =>
+          Array.from(el.options).some(
+            (opt) => opt.value === "v:dangerously_skip_permissions",
+          ),
+      )!;
+
+      expect(policySelect.value).toBe("v:default");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 });
 

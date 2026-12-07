@@ -15,6 +15,7 @@ const SKILL_SIGIL: Record<AdapterId, string> = {
   gemini: "/",
   opencode: "/",
   mimo: "/",
+  agy: "/",
 };
 
 describe("normalizeCapabilityTokens — canonical skill expansion (FR-E2)", () => {

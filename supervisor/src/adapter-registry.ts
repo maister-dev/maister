@@ -1,12 +1,17 @@
-import type { ExecutorAgent } from "./types";
+import type { ExecutorAgent, RunnerLaunch } from "./types";
 
 export type AdapterBinarySource = "path" | "override" | "test_override";
+export type AdapterPermissionPolicy = RunnerLaunch["permissionPolicy"];
+export type AdapterProviderKind = RunnerLaunch["provider"]["kind"];
 
 export type AdapterRuntime = {
   readonly id: ExecutorAgent;
   readonly defaultBinary: string;
   readonly defaultArgs: readonly string[];
   readonly binaryOverrideEnv: string;
+  readonly versionProbeArgs: readonly string[] | null;
+  readonly providerKinds: readonly AdapterProviderKind[];
+  readonly permissionPolicies: readonly AdapterPermissionPolicy[];
   readonly readOnlyCapable: boolean;
   readonly contextCompaction: boolean;
   readonly readOnlySessionSmoke: "required" | "not_required";
@@ -55,6 +60,9 @@ const ADAPTER_RUNTIMES = [
     defaultBinary: "claude-agent-acp",
     defaultArgs: [],
     binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_CLAUDE",
+    versionProbeArgs: null,
+    providerKinds: ["anthropic", "anthropic_compatible"],
+    permissionPolicies: ["default", "dangerously_skip_permissions"],
     readOnlyCapable: true,
     readOnlySessionSmoke: "not_required",
     capabilityEnforcementSmoke: "required",
@@ -68,6 +76,9 @@ const ADAPTER_RUNTIMES = [
     defaultBinary: "codex-acp",
     defaultArgs: [],
     binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_CODEX",
+    versionProbeArgs: null,
+    providerKinds: ["openai", "openai_compatible"],
+    permissionPolicies: ["default"],
     readOnlyCapable: true,
     readOnlySessionSmoke: "not_required",
     capabilityEnforcementSmoke: "required",
@@ -81,6 +92,9 @@ const ADAPTER_RUNTIMES = [
     defaultBinary: "gemini",
     defaultArgs: ["--acp"],
     binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_GEMINI",
+    versionProbeArgs: ["--version"],
+    providerKinds: ["google_gemini", "google_vertex", "google_gateway"],
+    permissionPolicies: ["default"],
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
@@ -94,6 +108,9 @@ const ADAPTER_RUNTIMES = [
     defaultBinary: "opencode",
     defaultArgs: ["acp"],
     binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_OPENCODE",
+    versionProbeArgs: ["--version"],
+    providerKinds: ["agent_native"],
+    permissionPolicies: ["default"],
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
@@ -107,6 +124,25 @@ const ADAPTER_RUNTIMES = [
     defaultBinary: "mimo",
     defaultArgs: ["acp"],
     binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_MIMO",
+    versionProbeArgs: ["--version"],
+    providerKinds: ["agent_native"],
+    permissionPolicies: ["default"],
+    readOnlyCapable: true,
+    readOnlySessionSmoke: "required",
+    capabilityEnforcementSmoke: "required",
+    readOnlyMaterializer: "none",
+    modelChannel: "set_session_model",
+    resumeStrategy: "session_resume_pending_smoke",
+  },
+  {
+    id: "agy",
+    contextCompaction: false,
+    defaultBinary: "agy",
+    defaultArgs: ["acp"],
+    binaryOverrideEnv: "MAISTER_ADAPTER_BINARY_AGY",
+    versionProbeArgs: ["--version"],
+    providerKinds: ["agent_native"],
+    permissionPolicies: ["default", "dangerously_skip_permissions"],
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
@@ -141,7 +177,7 @@ export function resolveAdapterBinary(args: {
 
   const runtime = getAdapterRuntime(args.adapter);
   const env = args.env ?? process.env;
-  const override = env[runtime.binaryOverrideEnv];
+  const override = env[runtime.binaryOverrideEnv]?.trim();
 
   if (override) {
     return {

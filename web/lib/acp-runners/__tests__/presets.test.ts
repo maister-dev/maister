@@ -5,6 +5,7 @@ import {
   defaultPlatformRunnerId,
   platformRunnerPresetRows,
 } from "@/lib/acp-runners/presets";
+import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 
 describe("platform ACP runner presets", () => {
   it("exposes the required Claude and Codex provider preset matrix", () => {
@@ -20,6 +21,7 @@ describe("platform ACP runner presets", () => {
       "gemini-cli",
       "opencode-native",
       "mimo-code-native",
+      "agy-native",
     ]);
     expect(defaultPlatformRunnerId).toBe("claude-code");
     expect(runners.find((runner) => runner.id === "claude-code")).toMatchObject(
@@ -121,6 +123,16 @@ describe("platform ACP runner presets", () => {
     ).toContain(
       "MiMo Code ACP stdio and writable-state smoke must be confirmed",
     );
+    expect(runners.find((runner) => runner.id === "agy-native")).toMatchObject({
+      adapter: "agy",
+      capabilityAgent: "agy",
+      model: "gemini-4-neon",
+      provider: { kind: "agent_native" },
+      permissionPolicy: "default",
+      readinessStatus: "NotReady",
+    });
+    expect(nativeDefaultRunnerByAdapter.agy).toBe("agy-native");
+    expect(adapterSetupHint("agy")).toBe("setupHint.agy");
   });
 
   it("maps every native default runner id (ADR-094) to a real preset row", () => {

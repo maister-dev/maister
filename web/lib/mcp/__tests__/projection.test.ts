@@ -84,6 +84,7 @@ describe("platformMcpRowToCapability (T-C3)", () => {
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ]);
   });
 

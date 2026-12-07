@@ -1108,7 +1108,7 @@ matches on `toolCall.locations`. When an adapter reports no location,
 `resolveContextMountDecision` returns `unverifiable` and the call **proceeds** —
 deliberately not a deny, since denying every unlocated write would break writes
 to the session's own worktree on the kind-only adapters (gemini / opencode /
-mimo). The supervisor WARNs once per session and L3 is the backstop for that
+mimo / agy). The supervisor WARNs once per session and L3 is the backstop for that
 window. So L2 is unconditional in *intent* and in *arming*, but its per-call
 coverage is exactly "write-class tool calls the adapter localizes" — not "all
 filesystem writes by the agent process".

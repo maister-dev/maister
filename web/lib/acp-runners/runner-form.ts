@@ -102,7 +102,13 @@ export function validateRunnerDraft(draft: RunnerDraft): {
   ) {
     errors.apiKey = "apiKey";
   }
-  if (draft.baseUrl && !isValidUrl(draft.baseUrl)) {
+  if (
+    (draft.providerKind === "anthropic_compatible" ||
+      draft.providerKind === "openai_compatible" ||
+      draft.providerKind === "google_gateway") &&
+    draft.baseUrl &&
+    !isValidUrl(draft.baseUrl)
+  ) {
     errors.baseUrl = "baseUrl";
   }
 

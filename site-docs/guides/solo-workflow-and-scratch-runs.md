@@ -8,7 +8,7 @@ You do not need a team or a custom workflow package to use MAIster. A solo engin
 ## Prerequisites
 
 - MAIster running locally or on your server (see [Quickstart](/quickstart)).
-- At least one **Ready** ACP runner enabled under **Settings → ACP runners** (for example Claude Code, Codex, Gemini CLI, OpenCode, or MiMo).
+- At least one **Ready** ACP runner enabled under **Settings → ACP runners** (for example Claude Code, Codex, Gemini CLI, OpenCode, MiMo, or Antigravity CLI `agy`).
 - At least one registered project repository.
 
 ## Start a Scratch Run (familiar chat mode)
@@ -19,7 +19,7 @@ A **Scratch Run** opens a conversational coding-agent session outside the task b
 
 1. Press `Cmd/Ctrl+K` from anywhere in MAIster (or open `/scratch-runs/new` or click **Launch scratch run** on a project header).
 2. Choose the **project** and **base branch** (and optional workspace/branch name).
-3. Select the **runner and model** (for example Claude, Codex, Gemini, OpenCode, or MiMo), **reasoning effort**, and **work mode**:
+3. Select the **runner and model** (for example Claude, Codex, Gemini, OpenCode, MiMo, or `agy`), **reasoning effort**, and **work mode**:
    - **Auto** — lets the agent execute within the runner's permission policy.
    - **Plan first** — asks the agent to propose a plan before editing files.
    - **Manual approval** — pauses for permission prompts on sensitive actions.

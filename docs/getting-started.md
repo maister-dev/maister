@@ -18,7 +18,7 @@ two long-running Node processes:
 - **`supervisor/`** — a separate Node daemon (Fastify + pino) that owns
   ACP sessions and spawns the per-session agent processes
   (`claude-agent-acp`, `codex-acp`, `gemini --acp`, `opencode acp`,
-  `mimo acp`). Gemini, OpenCode, and MiMo launchability is readiness-gated by
+  `mimo acp`, `agy acp`). Gemini, OpenCode, MiMo, and Antigravity (`agy`) launchability is readiness-gated by
   supervisor diagnostics and smoke evidence. See [Supervisor](supervisor.md)
   for the wire contract.
 
@@ -38,7 +38,7 @@ two long-running Node processes:
   optional production supervisor profile.
 - **uv** + **Python 3.12** only when a Flow plugin needs Python tooling.
 - **At least one coding agent authenticated on every supervisor host.** Choose
-  Claude Code, Codex, Gemini CLI, OpenCode, or MiMo. The supervisor must run
+  Claude Code, Codex, Gemini CLI, OpenCode, MiMo, or Antigravity CLI (`agy`). The supervisor must run
   under the operating-system account that owns the native agent login, unless
   the runner receives provider credentials through environment references.
 - **`gh` (GitHub CLI) — optional** (Designed, [ADR-093](decisions.md#adr-093-project-onboarding--optional-maisteryaml-host-ambient-git-auth-onboarding-modes-advisory-clone-reasons)). When present and authed (`gh auth login`), the Add-project flow auto-uses its token (`gh auth token`) for `github.com` HTTPS clones. Absent or unauthed degrades gracefully to SSH / the one-off HTTPS-token field — `gh` is never required for onboarding.
@@ -129,9 +129,9 @@ supports the following login command from the repository root:
 pnpm --filter @maister/supervisor exec codex-acp login
 ```
 
-For Claude Code, Gemini CLI, OpenCode, or MiMo, complete the application's native
-login under the supervisor's operating-system account. Gemini, OpenCode, and
-MiMo also require their executable on that account's `PATH`. Provider credentials
+For Claude Code, Gemini CLI, OpenCode, MiMo, or Antigravity CLI (`agy`), complete the application's native
+login under the supervisor's operating-system account (`agy acp --login` for `agy`). Gemini, OpenCode,
+MiMo, and `agy` also require their executable on that account's `PATH` (or an explicit `MAISTER_ADAPTER_BINARY_*` override). Provider credentials
 can instead be supplied to the supervisor through the runner's `env:NAME`
 references.
 
@@ -315,9 +315,9 @@ live-adapter smoke evidence written by `smoke:acp` into
 
 ```bash
 # Read-only-session evidence (none/repo_read platform-agent runs — ADR-090):
-pnpm -C supervisor smoke:acp --cache <path> --read-only-session gemini opencode mimo
+pnpm -C supervisor smoke:acp --cache <path> --read-only-session gemini opencode mimo agy
 # Capability-enforcement evidence (strict tools/mcps flow/agent runs — ADR-130):
-pnpm -C supervisor smoke:acp --cache <path> --capability-enforcement claude codex gemini opencode mimo
+pnpm -C supervisor smoke:acp --cache <path> --capability-enforcement claude codex gemini opencode mimo agy
 ```
 
 Until an adapter's `capabilityEnforcement` dimension is cached `ok`, a strict

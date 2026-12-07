@@ -21,9 +21,20 @@ import path from "node:path";
 import { isMaisterError } from "../../runtime/maister-error";
 import { packageSkillTreeDigest } from "../../runtime/package-skill-tree";
 
-import { SupervisorError, type StartSessionRequest } from "./types";
+import {
+  SupervisorError,
+  type ExecutorAgent,
+  type StartSessionRequest,
+} from "./types";
 
-const adapters = {
+type PackageSkillHomeAdapter = Readonly<{
+  key: string;
+  suffix: string;
+  global: string;
+  credentials: readonly string[];
+}>;
+
+const adapters: Partial<Record<ExecutorAgent, PackageSkillHomeAdapter>> = {
   claude: {
     key: "CLAUDE_CONFIG_DIR",
     suffix: "",
@@ -54,7 +65,7 @@ const adapters = {
     global: ".config",
     credentials: [],
   },
-} as const;
+};
 
 export type AddressedPackageSkillSource = AddressedPackageSkill &
   Readonly<{
@@ -183,6 +194,12 @@ async function prepareSkillHome(
     throw new SupervisorError(
       "PRECONDITION",
       "Unsupported adapter skill discovery",
+      {
+        details: {
+          reason: "unsupported_adapter_skill_discovery",
+          adapter: adapterId,
+        },
+      },
     );
   const source = view
     ? await legacySkillViewSource(request, workspace)

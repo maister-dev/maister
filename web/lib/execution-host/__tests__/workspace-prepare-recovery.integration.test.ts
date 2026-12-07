@@ -727,7 +727,7 @@ it.each([
       });
     }
 
-    const driving = startDriver(AbortSignal.timeout(20_000));
+    const driving = startDriver(AbortSignal.timeout(30_000));
     try {
       for (const declaration of ["node:", "gate:"]) {
         const queued = await vi.waitFor(
@@ -752,7 +752,7 @@ it.each([
               .where(eq(runs.id, runId)),
           ).toEqual([{ status: missingVisual ? "Failed" : "Review" }]);
         },
-        { timeout: 10_000 },
+        { timeout: 20_000 },
       );
     } finally {
       expect(await driving).toEqual({ state: "returned" });

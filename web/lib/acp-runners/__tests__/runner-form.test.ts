@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 // the route handlers already accept. This test is RED until the module exists.
 //
 // Pinned API:
-//   type AdapterId = "claude" | "codex";
+//   type AdapterId = "claude" | "codex" | "gemini" | "opencode" | "mimo" | "agy";
 //   type ProviderKind =
 //     | "anthropic" | "anthropic_compatible" | "openai" | "openai_compatible";
 //   type PermissionPolicy = "default" | "dangerously_skip_permissions";
@@ -75,14 +75,19 @@ describe("providerKindsForAdapter", () => {
     expect(providerKindsForAdapter("opencode")).toEqual(["agent_native"]);
   });
 
-  it("returns the agent-native provider kind for mimo", () => {
+  it("returns the agent-native provider kind for mimo and agy", () => {
     expect(providerKindsForAdapter("mimo")).toEqual(["agent_native"]);
+    expect(providerKindsForAdapter("agy")).toEqual(["agent_native"]);
   });
 });
 
 describe("permissionPoliciesForAdapter", () => {
-  it("allows both permission policies for claude", () => {
+  it("allows both permission policies for claude and agy", () => {
     expect(permissionPoliciesForAdapter("claude")).toEqual([
+      "default",
+      "dangerously_skip_permissions",
+    ]);
+    expect(permissionPoliciesForAdapter("agy")).toEqual([
       "default",
       "dangerously_skip_permissions",
     ]);
@@ -242,6 +247,32 @@ describe("validateRunnerDraft", () => {
     expect(result.ok).toBe(false);
     expect(result.errors.providerKind).toBeTruthy();
   });
+
+  it("accepts agent_native + dangerously_skip_permissions for agy, ignores stale baseUrl, and rejects anthropic", () => {
+    expect(
+      validateRunnerDraft({
+        id: "agy-yolo",
+        adapter: "agy",
+        model: "gemini-4-neon",
+        providerKind: "agent_native",
+        baseUrl: "not-a-url",
+        permissionPolicy: "dangerously_skip_permissions",
+        enabled: true,
+      }),
+    ).toEqual({ ok: true, errors: {} });
+
+    const foreign = validateRunnerDraft({
+      id: "agy-bad",
+      adapter: "agy",
+      model: "default",
+      providerKind: "anthropic",
+      permissionPolicy: "default",
+      enabled: true,
+    });
+
+    expect(foreign.ok).toBe(false);
+    expect(foreign.errors.providerKind).toBeTruthy();
+  });
 });
 
 describe("buildCreateBody", () => {
@@ -337,6 +368,26 @@ describe("buildCreateBody", () => {
     }) as { provider: unknown };
 
     expect(body.provider).toEqual({ kind: "agent_native" });
+  });
+
+  it("emits an agy create body with agent_native and dangerously_skip_permissions", () => {
+    expect(
+      buildCreateBody({
+        id: "agy-yolo",
+        adapter: "agy",
+        model: "default",
+        providerKind: "agent_native",
+        permissionPolicy: "dangerously_skip_permissions",
+        enabled: true,
+      }),
+    ).toEqual({
+      id: "agy-yolo",
+      adapter: "agy",
+      model: "default",
+      provider: { kind: "agent_native" },
+      permissionPolicy: "dangerously_skip_permissions",
+      enabled: true,
+    });
   });
 });
 

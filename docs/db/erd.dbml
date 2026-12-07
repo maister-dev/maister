@@ -3259,7 +3259,7 @@ table platform_mcp_servers {
   url text
   headers jsonb [not null, default: `{}`]
   bearer_token_env text
-  supported_agents jsonb [not null, default: `["claude","codex","gemini","opencode","mimo"]`]
+  supported_agents jsonb [not null, default: `["claude","codex","gemini","opencode","mimo","agy"]`]
   trust_status text [not null, default: 'untrusted']
   readiness_status text [not null, default: 'Unknown']
   readiness_reasons jsonb [not null, default: `[]`]

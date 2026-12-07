@@ -21,6 +21,7 @@ import {
 import { materialLayoutDigest } from "@/lib/project-dependencies/content-digest";
 import { ATTACHMENT_ORIGIN, packageMcpMaterial } from "./mcp-material";
 
+import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { splitFrontmatter } from "@/lib/flows/artifact-frontmatter";
 import { parseAgentDefinition, qualifyAgentId } from "@/lib/agents/definition";
 import {
@@ -889,7 +890,7 @@ async function writeIngestionRecords(
         source: "flow-package",
         version: install.versionLabel,
         revision: install.resolvedRevision,
-        agents: ["claude", "codex", "gemini", "opencode", "mimo"],
+        agents: [...ADAPTER_IDS],
         enforceability: "instructed",
         selectedByDefault: true,
         ...eligibility,

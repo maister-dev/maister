@@ -28,7 +28,7 @@ that mid-node loops on the same tool call, writes outside its lane, or stalls
 without producing a diff. The engine is the structural floor that makes
 **unattended overnight loops** safe. It generalizes the hardcoded ADR-090
 `readOnlySession` (a single allow-set, left intact) into a declarative,
-vendor-neutral rule set that works across all five adapter families, with an
+vendor-neutral rule set that works across all six adapter families, with an
 optional claude-native backend delivered through a clean seam.
 
 ## Domain entities
@@ -305,7 +305,7 @@ RPC — the ADR-108 deferred-release invariant).
 Write-path extraction is adapter-agnostic: `toolCall.locations[0].path` (the
 standardized ACP field — verified for claude, schema-backed for codex), with a
 **kind-only fallback** for adapters that do not populate `locations`
-(gemini / opencode / mimo): an armed `path_guard` then denies any write-kind
+(gemini / opencode / mimo / agy): an armed `path_guard` then denies any write-kind
 with no extractable path (conservative deny-and-continue).
 
 ## Process flow — halt → escalate → resume (per `run_kind`)
@@ -337,7 +337,7 @@ resumes through the same agent-permission-HITL path that already drives it.
 
 ## Supervisor-vs-native split + the `NativeHookMaterializer` seam (D7)
 
-- **Universal supervisor layer (P2/P3)** — all three rules, all five adapters.
+- **Universal supervisor layer (P2/P3)** — all three rules, all six adapters.
   Enforcement is 100% supervisor-side; the native registry resolves a **no-op**
   for every adapter. This layer is complete on its own.
 - **Native claude backend (P4, Implemented)** — `resolveNativeHookMaterializer`
@@ -456,7 +456,7 @@ flowchart TD
 
 The `capabilityEnforcement` smoke dimension mirrors `readOnlySession`
 (`{status, reason?, checkedAt, protocolVersion?}`, same demote-to-generic rule) and
-is `required` for **all five** adapters; the async launch gate
+is `required` for **all six** adapters; the async launch gate
 `assertEnforcementEvidence` (mirroring `assertReadOnlySessionEvidence`) refuses a
 strict-enforced launch until the resolved adapter's dimension is cached `ok`. Net:
 an adapter enforces **after** its smoke proves it, never before — the flip is
@@ -482,8 +482,8 @@ clobbers the sibling — see `writeAdapterSmokeCache` merge):
 
 | Dimension | Ritual command | Gates | Pass criterion (per adapter) |
 | --- | --- | --- | --- |
-| `readOnlySession` (ADR-090) | `smoke:acp --cache <path> --read-only-session gemini opencode mimo` | `none`/`repo_read` agent launches | read-kind allowed + write-kind denied + unknown-kind denied |
-| `capabilityEnforcement` (ADR-130) | `smoke:acp --cache <path> --capability-enforcement claude codex gemini opencode mimo` | strict `tools`/`mcps` flow/agent launches | Contract v2: each write, benign shell, ordinary MCP and read-only MCP target independently reaches `requestPermission` with stable tool/server identity; historical success without the current probe version becomes pending |
+| `readOnlySession` (ADR-090) | `smoke:acp --cache <path> --read-only-session gemini opencode mimo agy` | `none`/`repo_read` agent launches | read-kind allowed + write-kind denied + unknown-kind denied |
+| `capabilityEnforcement` (ADR-130) | `smoke:acp --cache <path> --capability-enforcement claude codex gemini opencode mimo agy` | strict `tools`/`mcps` flow/agent launches | Contract v2: each write, benign shell, ordinary MCP and read-only MCP target independently reaches `requestPermission` with stable tool/server identity; historical success without the current probe version becomes pending |
 
 - **CI** runs each probe against the mock-ACP adapter (`mock-acp-compatibility.mjs`),
   proving the wire contract green (`smoke-acp-adapter-script.test.ts`). **Live**
@@ -625,7 +625,7 @@ clobbers the sibling — see `writeAdapterSmokeCache` merge):
   reconciled, never stranded).
 - **`EXECUTOR_UNAVAILABLE` during the pre-escalate checkpoint** — bail and retry
   on the next signal; no state mutation (no split-brain).
-- **Adapter omits `toolCall.locations[].path`** (gemini / opencode / mimo) →
+- **Adapter omits `toolCall.locations[].path`** (gemini / opencode / mimo / agy) →
   kind-only fallback: an armed `path_guard` denies any write-kind with no
   extractable path (conservative deny-and-continue).
 - **`execute` (bash) writes are NOT confined by `path_guard`** — the guard is

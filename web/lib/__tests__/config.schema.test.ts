@@ -127,7 +127,7 @@ describe("maisterYamlV2Schema", () => {
       id: "github",
       kind: "mcp",
       source: "project",
-      agents: ["claude", "codex", "gemini", "opencode", "mimo"],
+      agents: ["claude", "codex", "gemini", "opencode", "mimo", "agy"],
       enforceability: "enforced",
       selected_by_default: true,
     });
@@ -143,7 +143,7 @@ describe("maisterYamlV2Schema", () => {
           {
             id: "github",
             command: "github-mcp-server",
-            agents: ["gemini", "opencode", "mimo"],
+            agents: ["gemini", "opencode", "mimo", "agy"],
           },
         ],
         settings: [
@@ -160,6 +160,7 @@ describe("maisterYamlV2Schema", () => {
       "gemini",
       "opencode",
       "mimo",
+      "agy",
     ]);
     expect(parsed.capabilities.settings[0].agent).toBe("gemini");
   });
@@ -184,7 +185,7 @@ describe("aiCodingSettingsSchema runner target", () => {
     expect(parsed.runner).toBe("claude-code");
   });
 
-  it("accepts Gemini, OpenCode, and MiMo tool allow-lists", () => {
+  it("accepts Gemini, OpenCode, MiMo, and agy tool allow-lists", () => {
     const parsed = aiCodingSettingsSchema.parse({
       runner_type: "acp",
       runner: "gemini-cli",
@@ -192,12 +193,14 @@ describe("aiCodingSettingsSchema runner target", () => {
         gemini: ["read_file"],
         opencode: ["edit"],
         mimo: ["search"],
+        agy: ["run_command"],
       },
     });
 
     expect(parsed.tools?.gemini).toEqual(["read_file"]);
     expect(parsed.tools?.opencode).toEqual(["edit"]);
     expect(parsed.tools?.mimo).toEqual(["search"]);
+    expect(parsed.tools?.agy).toEqual(["run_command"]);
   });
 });
 

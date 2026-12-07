@@ -20,12 +20,13 @@ import { AttestedRunnerProfileSchema } from "./adapter-smoke-cache";
 import { NEW_WORK_REFUSALS, type OutboxLimit } from "./host-runtime-errors";
 import { RuntimeEventSequenceSchema } from "./runtime-events";
 
-const EXECUTOR_AGENTS = [
+export const EXECUTOR_AGENTS = [
   "claude",
   "codex",
   "gemini",
   "opencode",
   "mimo",
+  "agy",
 ] as const;
 
 export const ExecutorAgentSchema = z.enum(EXECUTOR_AGENTS);
@@ -880,6 +881,8 @@ export const REASON_TOKENS = [
   "mcp_distribution_untrusted",
   "mcp_distribution_integrity",
   "package_skill_view_integrity",
+  "unsupported_adapter_skill_discovery",
+  "dangerous_permissions_incompatible",
   "context_exhausted",
   "max_output_tokens",
 ] as const;
@@ -904,6 +907,7 @@ export type WorkspaceRule = (typeof WORKSPACE_RULES)[number];
 
 export type SupervisorErrorDetails = {
   reason?: ReasonToken;
+  adapter?: ExecutorAgent;
   artifactDigest?: string;
   outputFailure?:
     | "producer_retained_limit"

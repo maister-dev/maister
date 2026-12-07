@@ -3,10 +3,35 @@ import "server-only";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 
+import { ADAPTER_SUPPORT } from "@/lib/acp-runners/adapter-support";
 import { MaisterError } from "@/lib/errors";
 import { localPackagesRoot } from "@/lib/instance-config";
 
-const INTERNAL_WORKING_DIR_SEGMENTS = new Set([".git", ".maister", ".claude"]);
+const ADAPTER_CWD_DIRS = [
+  ...new Set(
+    ADAPTER_SUPPORT.flatMap((adapter) =>
+      adapter.materialization.mode === "cwd-dir"
+        ? [adapter.materialization.dir]
+        : [],
+    ),
+  ),
+];
+
+export const LOCAL_PACKAGE_RUNTIME_EXCLUDES: readonly string[] = [
+  ".maister/",
+  ...ADAPTER_CWD_DIRS.map((dir) => `${dir}/`),
+];
+
+export const LOCAL_PACKAGE_INTERNAL_EXCLUDES: readonly string[] = [
+  ".git/",
+  ...LOCAL_PACKAGE_RUNTIME_EXCLUDES,
+];
+
+const INTERNAL_WORKING_DIR_SEGMENTS = new Set([
+  ".git",
+  ".maister",
+  ...ADAPTER_CWD_DIRS,
+]);
 const UUID_SEGMENT_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

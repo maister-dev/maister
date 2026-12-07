@@ -70,7 +70,7 @@ describe("platform ACP runner config schema", () => {
     ).toThrow(/api_key.*env:/);
   });
 
-  it("parses Gemini, OpenCode, and MiMo runner providers from the shared adapter registry", () => {
+  it("parses Gemini, OpenCode, MiMo, and agy runner providers from the shared adapter registry", () => {
     const config = parsePlatformRuntimeConfig({
       platform: { default_runner: "gemini-cli" },
       acp_runners: [
@@ -95,6 +95,13 @@ describe("platform ACP runner config schema", () => {
           provider: { kind: "agent_native" },
           permission_policy: "default",
         },
+        {
+          id: "agy-native",
+          adapter: "agy",
+          model: "gemini-4-neon",
+          provider: { kind: "agent_native" },
+          permission_policy: "dangerously_skip_permissions",
+        },
       ],
     });
 
@@ -117,7 +124,29 @@ describe("platform ACP runner config schema", () => {
         capabilityAgent: "mimo",
         provider: { kind: "agent_native" },
       }),
+      expect.objectContaining({
+        id: "agy-native",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        provider: { kind: "agent_native" },
+        permissionPolicy: "dangerously_skip_permissions",
+      }),
     ]);
+
+    expect(() =>
+      parsePlatformRuntimeConfig({
+        platform: { default_runner: "agy-foreign-provider" },
+        acp_runners: [
+          {
+            id: "agy-foreign-provider",
+            adapter: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "google_gemini" },
+            permission_policy: "default",
+          },
+        ],
+      }),
+    ).toThrow(/provider|agent_native|agy/i);
   });
 
   it("rejects unknown adapters and invalid defaults", () => {
@@ -181,6 +210,11 @@ describe("platform ACP runner config schema", () => {
       expect.objectContaining({
         id: "mimo",
         capabilityAgent: "mimo",
+        providerKinds: expect.arrayContaining(["agent_native"]),
+      }),
+      expect.objectContaining({
+        id: "agy",
+        capabilityAgent: "agy",
         providerKinds: expect.arrayContaining(["agent_native"]),
       }),
     ]);

@@ -104,8 +104,10 @@ the whole platform (`platform_runtime_settings.librarian_enabled`,
   then says why no turn can start.
 - **Runner select** — lists only enabled runners that are **Ready** and
   **Read-only capable** (the same signal the catalog rows show above) and never
-  one with `dangerously_skip_permissions`; in this release only the `claude`
-  and `codex` adapter families qualify. A runner that is not eligible is shown
+  one with `dangerously_skip_permissions` (available as opt-in on `claude` and
+  `agy`, always refused here); in this release only the `claude` adapter family
+  qualifies (`codex` awaits verified built-in denial; `gemini`, `opencode`,
+  `mimo`, and `agy` report unsupported). A runner that is not eligible is shown
   disabled with its reason rather than hidden.
 - **Readiness line** — one of: ready (with the runner's name), **not
   configured** (no runner, or the selected runner was deleted — the column is

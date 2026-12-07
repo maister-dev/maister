@@ -84,7 +84,7 @@ External ACP adapters remain the agent runtimes. [Deployment guide](docs/deploym
 ## Quick start
 
 Prerequisites: Node 24, pnpm, Git, Docker with Compose, and a coding agent
-signed in on this host (Claude Code, Codex, Gemini CLI, OpenCode, or MiMo).
+signed in on this host (Claude Code, Codex, Gemini CLI, OpenCode, MiMo, or Antigravity CLI `agy`).
 Only Postgres runs in Docker; the web tier and the supervisor run on the host
 because they spawn agent CLIs and work on local git repositories. Linux and
 macOS are supported; on Windows run everything inside WSL2 with Docker
@@ -173,6 +173,7 @@ capabilities at that boundary.
 | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | built in (`gemini --acp`)                                                   | Gated by adapter diagnostics and smoke evidence |
 | [OpenCode](https://github.com/anomalyco/opencode)         | built in (`opencode acp`)                                                   | Gated by adapter diagnostics and smoke evidence |
 | [MiMo Code](https://github.com/XiaomiMiMo/MiMo-Code)      | built in (`mimo acp`)                                                       | Gated by adapter diagnostics and smoke evidence |
+| Antigravity CLI (`agy`)                                   | built in (`agy acp`)                                                        | Gated by adapter diagnostics and smoke evidence |
 
 Agents run with the authentication configured on each execution host, including
 subscription-backed sessions. Because every supervisor reads its own local

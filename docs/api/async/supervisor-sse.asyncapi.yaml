@@ -150,9 +150,10 @@ components:
         - name: model-advisory
           summary: |
             Supervisor-synthesized informational update (ADR-076). Emitted when
-            application cannot be confirmed: claude (verify-only channel)
+            application cannot be confirmed: `claude` (verify-only channel)
             reported a `currentModelId` differing from the configured model, or
-            the codex `setSessionModel` call failed.
+            the `set_session_model` (`codex`, `mimo`, `agy`) call failed,
+            timed out, or was clamped to a different model id.
             Informational ONLY — never changes run state, never
             fails the run (`cost.jsonl` stays the billed-model truth). Rides the
             existing `session.update` channel — it is NOT a new event kind, so
@@ -591,9 +592,10 @@ components:
       type: object
       description: |
         Supervisor-synthesized `update` payload carried inside a `session.update`
-        event (ADR-076) when application cannot be confirmed — claude (verify-only)
-        reported a differing `currentModelId`, or the codex `setSessionModel`
-        call failed. NOT a new `SessionEvent` kind — it reuses
+        event (ADR-076) when application cannot be confirmed — `claude`
+        (verify-only) reported a differing `currentModelId`, or the
+        `set_session_model` (`codex`, `mimo`, `agy`) call failed, timed out, or
+        was clamped to a different model id. NOT a new `SessionEvent` kind — it reuses
         the opaque `session.update.update` field, so the closed `SessionEvent`
         union and both AsyncAPI `EventBase` enums are unchanged. Informational
         only: the supervisor NEVER changes `runs.status` on this signal, and
@@ -615,7 +617,7 @@ components:
         channel:
           type: string
           enum: [settings_local, set_session_model, advisory]
-          description: Which application channel was used (claude = settings_local, codex = set_session_model, gemini/opencode/mimo = advisory until smoke enables active model application).
+          description: Which application channel was used (claude = settings_local, codex/mimo/agy = set_session_model, gemini/opencode = advisory until smoke enables active model application).
     SessionChatTurnEvent:
       allOf:
         - $ref: "#/components/schemas/EventBase"

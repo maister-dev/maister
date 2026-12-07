@@ -12,12 +12,13 @@ import pino from "pino";
 import { describe, expect, it, vi } from "vitest";
 
 import { applyAndVerifyModel } from "../acp-client";
+import { readSessionModels } from "../session-models";
 import { SESSION_EVENT_CHANNEL } from "../registry";
 
 const silent = pino({ level: "silent" });
 
 function runnerFor(
-  adapter: "claude" | "codex" | "gemini" | "opencode" | "mimo",
+  adapter: "claude" | "codex" | "gemini" | "opencode" | "mimo" | "agy",
   model: string,
 ): RunnerLaunch {
   const provider =
@@ -25,7 +26,7 @@ function runnerFor(
       ? { kind: "openai" as const }
       : adapter === "gemini"
         ? { kind: "google_gemini" as const, apiKeyEnv: "GEMINI_API_KEY" }
-        : adapter === "opencode" || adapter === "mimo"
+        : adapter === "opencode" || adapter === "mimo" || adapter === "agy"
           ? { kind: "agent_native" as const }
           : { kind: "anthropic" as const };
 
@@ -348,5 +349,150 @@ describe("applyAndVerifyModel", () => {
       value: "xiaomi/mimo-v2.5-pro",
     });
     expect(events).toHaveLength(0);
+  });
+
+  // agy exposes ACP 1.x configOptions category="model" (proven on agy 1.5.20),
+  // so it pins via setSessionConfigOption and emits no advisory on success.
+  it("agy mismatch → calls setSessionConfigOption, emits NO advisory", async () => {
+    const setModel = vi.fn().mockResolvedValue({});
+    const emitter = new EventEmitter();
+    const events = capture(emitter);
+
+    await applyAndVerifyModel({
+      connection: fakeConnection(setModel),
+      runner: runnerFor("agy", "gemini-4-carbon"),
+      models: state("gemini-4-neon"),
+      acpSessionId: "acp-1",
+      sessionId: "s",
+      record: makeRecord(),
+      emitter,
+      logger: silent,
+    });
+
+    expect(setModel).toHaveBeenCalledWith({
+      sessionId: "acp-1",
+      configId: "model",
+      value: "gemini-4-carbon",
+    });
+    expect(events).toHaveLength(0);
+  });
+
+  it("agy setSessionConfigOption timeout or mismatched acknowledgement falls through to model_advisory", async () => {
+    // 1. Timeout on a hung RPC must not hang session creation.
+    const hanging = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const timeoutEmitter = new EventEmitter();
+    const timeoutEvents = capture(timeoutEmitter);
+
+    await applyAndVerifyModel({
+      connection: fakeConnection(hanging),
+      runner: runnerFor("agy", "gemini-4-carbon"),
+      models: state("gemini-4-neon"),
+      acpSessionId: "acp-1",
+      sessionId: "s",
+      record: makeRecord(),
+      emitter: timeoutEmitter,
+      logger: silent,
+      timeoutMs: 25,
+    });
+
+    expect(timeoutEvents).toContainEqual(
+      expect.objectContaining({
+        type: "session.update",
+        update: expect.objectContaining({
+          sessionUpdate: "model_advisory",
+          configuredModel: "gemini-4-carbon",
+          observedModelId: "gemini-4-neon",
+        }),
+      }),
+    );
+
+    // 2. Adapter clamps to a different model -> advisory must report the clamped model, not stale initial observed.
+    const silentClamp = vi.fn().mockResolvedValue({
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "gemini-4-flash",
+          options: [{ value: "gemini-4-flash", name: "Gemini 4 Flash" }],
+        },
+      ],
+    });
+    const clampEmitter = new EventEmitter();
+    const clampEvents = capture(clampEmitter);
+
+    await applyAndVerifyModel({
+      connection: fakeConnection(silentClamp),
+      runner: runnerFor("agy", "gemini-4-carbon"),
+      models: state(null),
+      acpSessionId: "acp-1",
+      sessionId: "s",
+      record: makeRecord(),
+      emitter: clampEmitter,
+      logger: silent,
+    });
+
+    expect(clampEvents).toContainEqual(
+      expect.objectContaining({
+        type: "session.update",
+        update: expect.objectContaining({
+          sessionUpdate: "model_advisory",
+          configuredModel: "gemini-4-carbon",
+          observedModelId: "gemini-4-flash",
+        }),
+      }),
+    );
+  });
+
+  it("readSessionModels ignores malformed configOptions and legacy entries without throwing", () => {
+    expect(
+      readSessionModels({
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-4-neon",
+            options: [
+              null,
+              "stray-primitive",
+              { group: "bad", options: null },
+              {
+                group: "valid",
+                options: [
+                  null,
+                  { value: "", name: "Empty" },
+                  { value: "gemini-4-neon", name: "Neon" },
+                  { value: "gemini-4-carbon", name: 42 },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      configId: "model",
+      currentModelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Neon" },
+        { modelId: "gemini-4-carbon" },
+      ],
+    });
+
+    expect(
+      readSessionModels({
+        models: {
+          currentModelId: "",
+          availableModels: [
+            { modelId: "", name: "Empty" },
+            { modelId: "m-1", name: 123, description: "Valid desc" },
+          ],
+        },
+      }),
+    ).toEqual({
+      configId: null,
+      currentModelId: null,
+      availableModels: [{ modelId: "m-1", description: "Valid desc" }],
+    });
   });
 });

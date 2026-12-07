@@ -80,7 +80,7 @@ The [Claude helper](.claude/skills/generate-claudemd/SKILL.md) generates
 
 In portable MAIster Flow prompts, use `@skill:aif-plan` for an available
 package skill. MAIster renders it as `$aif-plan` for Codex and `/aif-plan`
-for Claude, Gemini, OpenCode and MiMo. For a command advertised by a live
+for Claude, Gemini, OpenCode, MiMo and Antigravity (`agy`). For a command advertised by a live
 ACP session, use its advertised spelling. For terminal commands, give the
 actual package script, such as `pnpm validate:docs:all`.
 [Skill rendering](web/lib/capabilities/token-normalizer.ts) · [Adapter catalog](web/lib/acp-runners/adapter-support.ts) · [Live commands](web/lib/capabilities/running-catalog.ts)

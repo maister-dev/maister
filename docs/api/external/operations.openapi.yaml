@@ -15757,7 +15757,7 @@ components:
           enum: [mcps, tools, skills, restrictions, permissionMode, workspaceAccess, hooks]
         capabilityAgent:
           type: string
-          enum: [claude, codex, gemini, opencode, mimo]
+          enum: [claude, codex, gemini, opencode, mimo, agy]
         declared: { type: string, enum: [strict] }
         capability: { type: string, enum: [instructed, unsupported] }
     TaskLaunchError:

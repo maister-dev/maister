@@ -9,8 +9,8 @@ compaction negotiation and typed terminal prompt limits.
 
 The supervisor is a second Node process that owns the lifecycle of agent
 processes. Implemented adapters are `claude-agent-acp` and `codex-acp`;
-ADR-084/ADR-085 add `gemini --acp`, `opencode acp`, and `mimo acp` as
-readiness-gated code-owned ACP adapter families. It speaks **HTTP + SSE** to
+ADR-084/ADR-085/ADR-239 add `gemini --acp`, `opencode acp`, `mimo acp`, and
+`agy acp` as readiness-gated code-owned ACP adapter families. It speaks **HTTP + SSE** to
 the web tier and **ACP JSON-RPC over stdio** to its spawned adapter children.
 The current contract includes spawn, asynchronous prompt admission, structured
 ACP event parsing, permission HITL, checkpoint, resume, heartbeat promotion,
@@ -32,12 +32,12 @@ resume behavior to this supervisor contract.
                                                               └────────────┬─────────────┘
                                                                            │ child_process.spawn
                                                                            ▼
-                                                ┌──────────────────────────────────────┐
-                                                │ claude-agent-acp / codex-acp         │
-                                                │ gemini --acp / opencode acp / mimo acp│
-                                                │  cwd = worktreePath                  │
-                                                │  stdio: pipe/pipe/inherit            │
-                                                └──────────────────────────────────────┘
+                                                ┌───────────────────────────────────────────┐
+                                                │ claude-agent-acp / codex-acp              │
+                                                │ gemini --acp / opencode / mimo / agy acp  │
+                                                │  cwd = worktreePath                       │
+                                                │  stdio: pipe/pipe/inherit                 │
+                                                └───────────────────────────────────────────┘
                                                                            │ stdout JSONL
                                                                            ▼
                               private <hostSessionId>.log (host diagnostics)
@@ -256,7 +256,7 @@ Request payload (`envelope.payload`):
   }],
   "adapterLaunch": {
     "env": { "MAISTER_PROFILE_MODE": "strict" },
-    "preArgs": ["--dangerously-skip-permissions"],
+    "preArgs": [],
     "postArgs": []
   },
   "resumeSessionId": "uuid-abc"             // optional, checkpoint-resume path (resumed via the ACP session/resume call, NOT a CLI flag)
@@ -305,9 +305,9 @@ metadata, and sends only normalized spawn intent. The supervisor remains the
 only layer that resolves env refs into values and maps typed permission
 policies to adapter argv.
 
-ADR-084/ADR-085 adapter launch commands are fixed by the supervisor adapter registry:
+ADR-084/ADR-085/ADR-239 adapter launch commands are fixed by the supervisor adapter registry:
 `gemini` maps to `gemini --acp`; `opencode` maps to `opencode acp`; `mimo`
-maps to `mimo acp`. Unsupported
+maps to `mimo acp`; `agy` maps to `agy acp`. Unsupported
 adapter/provider/policy combinations, missing required env refs, binary
 diagnostic failures, and unsupported checkpoint strategies are refused before
 spawn when readiness has enough information. There is no fallback to
@@ -438,7 +438,7 @@ Adapter diagnostic entries are:
 
 ```ts
 {
-  id: "claude" | "codex" | "gemini" | "opencode" | "mimo";
+  id: "claude" | "codex" | "gemini" | "opencode" | "mimo" | "agy";
   binary: string;
   source: "path" | "override";
   path: string | null;
@@ -472,13 +472,13 @@ override paths, version probe failures, and adapter first-run writable-state
 failures. This matters for OpenCode: a Homebrew binary can exist while the
 process still fails to initialize its user state directory.
 
-Gemini, OpenCode, and MiMo report cached ACP smoke evidence in diagnostics. The
+Gemini, OpenCode, MiMo, and Antigravity (`agy`) report cached ACP smoke evidence in diagnostics. The
 supervisor reads the cache from `MAISTER_ADAPTER_SMOKE_CACHE_PATH` when set;
 otherwise it looks for `adapter-smoke-cache.json` under its runtime root.
 Operators update the cache with the opt-in smoke script:
 
 ```bash
-pnpm -C supervisor smoke:acp --cache /path/to/adapter-smoke-cache.json gemini opencode mimo
+pnpm -C supervisor smoke:acp --cache /path/to/adapter-smoke-cache.json gemini opencode mimo agy
 ```
 
 Generic `smoke.status` is operator-visible health evidence: `error` makes the
@@ -501,9 +501,11 @@ Starting a new read-only probe invalidates the targeted old evidence before
 adapter work begins, so a crashed or partial probe cannot leave a reusable `ok`
 behind. A per-cache SQLite mutex serializes the entire invalidation → probe →
 write lifecycle across smoke processes; its OS lock is released if a process
-crashes, so an older probe cannot overwrite a newer generic failure. Initialize, session
-creation, and each permission probe are independently bounded to ten seconds;
-a timeout is an error and never produces fresh eligibility evidence.
+crashes, so an older probe cannot overwrite a newer generic failure. Initialize,
+session creation, model application, and named-runner attestation prompts are
+each independently bounded by `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` (default 30 s),
+while each read-only permission probe is bounded to ten seconds; a timeout is an
+error and never produces fresh eligibility evidence.
 
 Strict tools/MCP launch also requires `smoke.capabilityEnforcement.status="ok"`.
 Run `smoke:acp claude --capability-enforcement --runner /path/to/runner.json --cache /path/to/adapter-smoke-cache.json`
@@ -596,7 +598,7 @@ Responses:
 | Status | Body                                                                | When                                                                                                                                                                                                                                                                                                                 |
 | ------ | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `201`  | `{ "sessionId": "<uuid>", "pid": 12345, "acpSessionId": "<uuid>", "steeringSupported": false }` — `steeringSupported` is the connection's `initialize` advertisement (Implemented — ADR-182) | Spawn succeeded; ACP handshake completed.                                                                                                                                                                                                                                                                            |
-| `409`  | `{ "code": "PRECONDITION", "message": "<zod path>: <issue>" }`      | Body failed Zod validation.                                                                                                                                                                                                                                                                                          |
+| `409`  | `{ "code": "PRECONDITION", "message": "...", "details"?: { ... } }` | Body failed Zod validation, or pre-spawn invariant refused (`dangerous_permissions_incompatible`, `unsupported_adapter_skill_discovery`, `package_skill_view_integrity`, fence/handle mismatch). |
 | `500`  | `{ "code": "SPAWN", "message": "spawn <bin> failed: ENOENT" }`      | Low-level spawn failed despite readiness: ENOENT, EACCES, first-run state failure, or OOM at fork.                                                                                                                                                                                                                   |
 | `503`  | `{ "code": "EXECUTOR_UNAVAILABLE", "message": "..." }`              | Runner, adapter, env-ref, or checkpoint strategy is not launchable before spawn: adapter unsupported, binary diagnostics unavailable, required env ref missing, unsupported provider or permission policy, or supervisor readiness failure. Web-tier translation: `MaisterError("EXECUTOR_UNAVAILABLE")` → HTTP 503. |
 
@@ -1554,6 +1556,8 @@ docker compose; production overrides go in `.env`.
 | `MAISTER_ADAPTER_BINARY_GEMINI`    | unset                                                                   | Optional supervisor-side executable override for `gemini`. When unset, PATH resolution uses `gemini` plus the registry argv `--acp`.                                                                 |
 | `MAISTER_ADAPTER_BINARY_OPENCODE`  | unset                                                                   | Optional supervisor-side executable override for `opencode`. When unset, PATH resolution uses `opencode` plus the registry argv `acp`.                                                               |
 | `MAISTER_ADAPTER_BINARY_MIMO`      | unset                                                                   | Optional supervisor-side executable override for `mimo`. When unset, PATH resolution uses `mimo` plus the registry argv `acp`.                                                                       |
+| `MAISTER_ADAPTER_BINARY_AGY`       | unset                                                                   | Optional supervisor-side executable override for `agy`. When unset, PATH resolution uses `agy` plus the registry argv `acp`.                                                                         |
+| `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` | `30000`                                                                 | Positive integer ms (`<= 2147483647`) bounding ACP handshake RPCs (`initialize`, `newSession`, `resumeSession`, `setSessionConfigOption`) in live sessions, `acp_probe` model discovery, and `smoke:acp`. Invalid values raise `PRECONDITION`. |
 | `LOG_LEVEL`                        | `debug`                                                                 | pino level: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, or `silent`.                                                                                                                         |
 | `MAISTER_IMPORT_ADMISSION_DIR`     | unset                                                                   | **(Implemented — S4.3)** With `MAISTER_IMPORT_ADMISSION_ID`, boots the maintenance import listener on `<dir>/admission/import.sock` (0600 in a 0700 operator-owned directory) for the Stage A → Stage B cut-over. Absent → no listener; the TCP port never serves the import routes. |
 | `MAISTER_IMPORT_ADMISSION_ID`      | unset                                                                   | **(Implemented — S4.3)** The one import id admitted; each boot mints the next generation (`import_admission_enabled`) and a revoked generation cannot be reopened by any request.                          |
@@ -1791,8 +1795,8 @@ operator runbook: [`deployment.md`](deployment.md#14-stage-b-execution-data-cut-
 - **Per-session diagnostic SSE replay is bounded** (1000 entries). Canonical
   browser/run replay instead comes from retained manager Postgres events.
 - **No Cursor / Aider executors** — the supervisor supports the code-owned ACP
-  adapter families `claude`, `codex`, `gemini`, `opencode`, and `mimo`.
-  Gemini, OpenCode, and MiMo remain gated by binary diagnostics and
+  adapter families `claude`, `codex`, `gemini`, `opencode`, `mimo`, and `agy`.
+  Gemini, OpenCode, MiMo, and Antigravity (`agy`) remain gated by binary diagnostics and
   smoke-proven readiness before they can be treated as production launch
   targets.
 - **No plugin sandboxing or trust UI** — POC trusts internal Flow

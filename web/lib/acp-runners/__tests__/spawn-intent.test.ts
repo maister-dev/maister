@@ -162,5 +162,74 @@ describe("runner spawn intent", () => {
         },
       }).provider,
     ).toEqual({ kind: "agent_native" });
+
+    expect(
+      runnerSupervisorInput({
+        snapshot: {
+          id: "agy-native",
+          adapter: "agy",
+          capabilityAgent: "agy",
+          model: "gemini-4-neon",
+          providerKind: "agent_native",
+          permissionPolicy: "default",
+        },
+      }).provider,
+    ).toEqual({ kind: "agent_native" });
+  });
+
+  it("omits bypass flags for agy default policy and deduplicates --dangerously-skip-permissions on opt-in", () => {
+    expect(
+      mergeRunnerAdapterLaunch({
+        id: "agy-native",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        providerKind: "agent_native",
+        permissionPolicy: "default",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      mergeRunnerAdapterLaunch(
+        {
+          id: "agy-dangerous",
+          adapter: "agy",
+          capabilityAgent: "agy",
+          model: "gemini-4-neon",
+          providerKind: "agent_native",
+          permissionPolicy: "dangerously_skip_permissions",
+        },
+        { preArgs: ["--dangerously-skip-permissions"] },
+      ),
+    ).toEqual({
+      preArgs: ["--dangerously-skip-permissions"],
+    });
+
+    expect(
+      mergeRunnerAdapterLaunch({
+        id: "agy-dangerous",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        providerKind: "agent_native",
+        permissionPolicy: "dangerously_skip_permissions",
+      }),
+    ).toEqual({
+      preArgs: ["--dangerously-skip-permissions"],
+    });
+
+    // Non-supporting adapters must never receive --dangerously-skip-permissions.
+    for (const adapter of ["codex", "mimo"] as const) {
+      expect(
+        mergeRunnerAdapterLaunch({
+          id: `${adapter}-runner`,
+          adapter,
+          capabilityAgent: adapter,
+          model: "model-x",
+          providerKind: adapter === "codex" ? "openai" : "agent_native",
+          permissionPolicy: "dangerously_skip_permissions",
+        }),
+      ).toBeUndefined();
+    }
   });
 });

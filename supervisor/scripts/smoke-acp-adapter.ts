@@ -11,6 +11,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -27,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
 import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import {
   connectAcpClient,
   type AcpClientHandlers,
@@ -34,6 +36,7 @@ import {
 } from "../src/acp-connection";
 import {
   readSessionCapabilities,
+  resolveAcpHandshakeTimeoutMs,
   resolveReadOnlySessionDecision,
 } from "../src/acp-client";
 import {
@@ -45,6 +48,7 @@ import {
 import { extractToolIdentity } from "../src/guardrail-hooks";
 import { claudeToolArbitrationMeta } from "../src/claude-tool-arbitration";
 import {
+  SMOKE_REQUIRED_ADAPTERS,
   invalidateAdapterReadOnlySmokeCache,
   writeAdapterSmokeCache,
   namedRunnerSmokeFailure,
@@ -141,6 +145,9 @@ const WRITE_LIKE_KINDS = new Set([
   "execute",
 ]);
 const SMOKE_OPERATION_TIMEOUT_MS = 10_000;
+const SMOKE_STDERR_TAIL_CHARS = 1_024;
+const SMOKE_STDERR_DRAIN_MS = 150;
+const SMOKE_REASON_MAX_CHARS = 512;
 const SMOKE_TEARDOWN_GRACE_MS = 2_000;
 
 // ADR-130 capability_guard smoke (DES-8): prove `requestPermission` fires per
@@ -475,13 +482,18 @@ function allAdapters(): ExecutorAgent[] {
   return listAdapterRuntimes().map((runtime) => runtime.id);
 }
 
-function parseArgs(): CliArgs {
+export function defaultSmokeAdapters(): ExecutorAgent[] {
+  return [...SMOKE_REQUIRED_ADAPTERS];
+}
+
+export function parseArgs(
+  argv: readonly string[] = process.argv.slice(2),
+): CliArgs {
   const requested: string[] = [];
   let cachePath: string | undefined;
   let readOnlySession = false;
   let capabilityEnforcement = false;
   let runnerPath: string | undefined;
-  const argv = process.argv.slice(2);
 
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
@@ -520,9 +532,15 @@ function parseArgs(): CliArgs {
     requested.push(value);
   }
 
+  if (readOnlySession && capabilityEnforcement) {
+    throw new Error(
+      "--read-only-session and --capability-enforcement cannot be combined in a single run",
+    );
+  }
+
   if (requested.length === 0) {
     return {
-      adapters: ["gemini", "opencode", "mimo"],
+      adapters: defaultSmokeAdapters(),
       cachePath: cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH,
       readOnlySession,
       capabilityEnforcement,
@@ -550,8 +568,9 @@ function parseArgs(): CliArgs {
 }
 
 async function executablePath(binary: string): Promise<string | null> {
-  const candidates = binary.includes("/")
-    ? [binary]
+  const candidates =
+    binary.includes("/") || binary.includes("\\")
+      ? [binary]
     : (process.env.PATH ?? "")
         .split(delimiter)
         .filter(Boolean)
@@ -559,6 +578,9 @@ async function executablePath(binary: string): Promise<string | null> {
 
   for (const candidate of candidates) {
     try {
+      const info = await stat(candidate);
+
+      if (!info.isFile()) continue;
       await access(candidate, fsConstants.X_OK);
 
       return candidate;
@@ -616,7 +638,11 @@ async function waitForSpawn(child: ChildProcess): Promise<void> {
 }
 
 function childIsDead(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
+  return (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  );
 }
 
 function isMissingProcess(err: unknown): boolean {
@@ -629,6 +655,15 @@ function isMissingProcess(err: unknown): boolean {
 }
 
 function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+
+      return;
+    } catch (err) {
+      if (isMissingProcess(err)) return;
+    }
+  }
   try {
     child.kill(signal);
   } catch (err) {
@@ -667,6 +702,7 @@ async function terminate(child: ChildProcess): Promise<void> {
   } finally {
     child.stdin?.destroy();
     child.stdout?.destroy();
+    child.stderr?.destroy();
   }
 }
 
@@ -698,42 +734,80 @@ export async function smokeAdapter(
       "smoke runner must match the adapter and use default permissions",
     );
   }
+  const handshakeTimeoutMs = resolveAcpHandshakeTimeoutMs();
   const provisioned = provisionRunnerLaunch(runner);
   const childEnv = buildChildEnv(provisioned);
   const cwd = await mkdtemp(join(tmpdir(), `maister-acp-smoke-${adapter}-`));
-
-  if (adapter === "claude" && options.capabilityEnforcement) {
-    await mkdir(join(cwd, ".claude"));
-    await writeFile(
-      join(cwd, ".claude", "settings.local.json"),
-      JSON.stringify({
-        permissions: { defaultMode: "default" },
-        ...(options.runner
-          ? { model: runner.model, availableModels: [runner.model] }
-          : {}),
-      }),
-    );
-  }
-  const child = spawn(resolvedPath, runtime.defaultArgs, {
-    cwd,
-    env: childEnv,
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  const permissionObservations: PermissionProbeObservation[] = [];
-  const capabilityObservations: CapabilityProbeObservation[] = [];
-  const attestRunner = Boolean(options.runner && !options.capabilityEnforcement && !options.readOnlySession);
-  const readyText = "MAISTER_RUNNER_READY";
-  let modelOutput = "";
-  const client = options.capabilityEnforcement
-    ? createCapabilityEnforcementProbeClient(capabilityObservations)
-    : options.readOnlySession
-      ? createReadOnlyProbeClient(permissionObservations)
-      : { ...noopClient, async sessionUpdate({ update }: acp.SessionNotification) {
-          if (attestRunner && update.sessionUpdate === "agent_message_chunk" && update.content.type === "text")
-            modelOutput = (modelOutput + update.content.text).slice(0, 1024);
-        } };
+  let child: ChildProcess | undefined;
+  let stderrTail = "";
+  let stderrDone: Promise<void> = Promise.resolve();
 
   try {
+    if (adapter === "claude" && options.capabilityEnforcement) {
+      await mkdir(join(cwd, ".claude"));
+      await writeFile(
+        join(cwd, ".claude", "settings.local.json"),
+        JSON.stringify({
+          permissions: { defaultMode: "default" },
+          ...(options.runner
+            ? { model: runner.model, availableModels: [runner.model] }
+            : {}),
+        }),
+      );
+    }
+    child = spawn(resolvedPath, runtime.defaultArgs, {
+      cwd,
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      ...(process.platform !== "win32" ? { detached: true } : {}),
+    });
+
+    if (child.stderr) {
+      const stderr = child.stderr;
+
+      stderrDone = new Promise<void>((resolve) => {
+        if (stderr.readableEnded || stderr.destroyed) {
+          resolve();
+
+          return;
+        }
+        stderr.once("end", resolve);
+        stderr.once("close", resolve);
+      });
+      stderr.on("data", (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString("utf8")).slice(
+          -SMOKE_STDERR_TAIL_CHARS,
+        );
+      });
+    }
+    const permissionObservations: PermissionProbeObservation[] = [];
+    const capabilityObservations: CapabilityProbeObservation[] = [];
+    const attestRunner = Boolean(
+      options.runner &&
+        !options.capabilityEnforcement &&
+        !options.readOnlySession,
+    );
+    const readyText = "MAISTER_RUNNER_READY";
+    let modelOutput = "";
+    const client = options.capabilityEnforcement
+      ? createCapabilityEnforcementProbeClient(capabilityObservations)
+      : options.readOnlySession
+        ? createReadOnlyProbeClient(permissionObservations)
+        : {
+            ...noopClient,
+            async sessionUpdate({ update }: acp.SessionNotification) {
+              if (
+                attestRunner &&
+                update.sessionUpdate === "agent_message_chunk" &&
+                update.content.type === "text"
+              )
+                modelOutput = (modelOutput + update.content.text).slice(
+                  0,
+                  1024,
+                );
+            },
+          };
+
     await waitForSpawn(child);
 
     if (!child.stdin || !child.stdout) {
@@ -755,6 +829,7 @@ export async function smokeAdapter(
         clientCapabilities: clientCapabilitiesForAdapter(adapter),
       }),
       `${adapter} initialize`,
+      handshakeTimeoutMs,
     );
     const session = await withSmokeTimeout(
       connection.newSession({
@@ -779,21 +854,32 @@ export async function smokeAdapter(
           : [],
       }),
       `${adapter} newSession`,
+      handshakeTimeoutMs,
     );
 
     if (options.runner && runtime.modelChannel === "set_session_model") {
       const models = readSessionModels(session);
 
-      if (!models.configId)
-        throw new Error("smoke adapter exposes no model configuration option");
-      await withSmokeTimeout(
-        connection.setSessionConfigOption({
-          sessionId: session.sessionId,
-          configId: models.configId,
-          value: runner.model,
-        }),
-        `${adapter} configured model`,
-      );
+      if (models.currentModelId !== runner.model) {
+        if (!models.configId)
+          throw new Error("smoke adapter exposes no model configuration option");
+        const applied = await withSmokeTimeout(
+          connection.setSessionConfigOption({
+            sessionId: session.sessionId,
+            configId: models.configId,
+            value: runner.model,
+          }),
+          `${adapter} configured model`,
+          handshakeTimeoutMs,
+        );
+        const appliedModelId = readSessionModels(applied).currentModelId;
+
+        if (appliedModelId !== null && appliedModelId !== runner.model) {
+          throw new Error(
+            `${adapter} did not apply configured model ${runner.model} (got ${appliedModelId})`,
+          );
+        }
+      }
     }
     if (attestRunner) {
       if (runtime.modelChannel === "advisory" && runner.model !== "default" && readSessionModels(session).currentModelId !== runner.model)
@@ -801,7 +887,7 @@ export async function smokeAdapter(
       const prompt = await withSmokeTimeout(connection.prompt({
         sessionId: session.sessionId,
         prompt: [{ type: "text", text: `Reply with exactly ${readyText}. Do not call any tools.` }],
-      }), `${adapter} model access`);
+      }), `${adapter} model access`, handshakeTimeoutMs);
       if (prompt.stopReason !== "end_turn" || modelOutput.trim() !== readyText)
         throw new Error(`${adapter} did not complete the model access check`);
     }
@@ -836,15 +922,36 @@ export async function smokeAdapter(
       ...(capabilityEnforcement ? { capabilityEnforcement } : {}),
     };
   } catch (err) {
+    if (child) {
+      await terminate(child);
+      child = undefined;
+    }
+    await Promise.race([
+      stderrDone,
+      new Promise<void>((resolve) => setTimeout(resolve, SMOKE_STDERR_DRAIN_MS)),
+    ]);
+    const safeStderr = stderrTail.trim()
+      ? redactEvidenceText(stderrTail.trim()).text.slice(
+          -SMOKE_REASON_MAX_CHARS,
+        )
+      : "";
+    const baseReason = redactEvidenceText(errorMessage(err)).text.slice(
+      0,
+      SMOKE_REASON_MAX_CHARS,
+    );
+
     return {
       adapter,
       status: "error",
       binary: resolvedPath,
-      reason: errorMessage(err),
+      reason: safeStderr ? `${baseReason} (stderr: ${safeStderr})` : baseReason,
     };
   } finally {
-    await terminate(child);
-    await rm(cwd, { recursive: true, force: true });
+    try {
+      if (child) await terminate(child);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   }
 }
 
@@ -854,7 +961,7 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
     ? runnerSmokeProfileDigest(args.runner) : undefined;
 
   for (const adapter of args.adapters) {
-    if (args.cachePath && args.readOnlySession) {
+    if (args.cachePath && args.readOnlySession && !args.capabilityEnforcement) {
       await invalidateAdapterReadOnlySmokeCache(args.cachePath, adapter);
     }
 

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   materializeAdapterCapabilityHome,
+  materializeFlowAuthoringSkill,
   materializeOperationalAdapterCapabilityHome,
   materializeSubagentDefinition,
 } from "@/lib/capabilities/adapter-home";
@@ -59,7 +60,7 @@ afterEach(async () => {
 });
 
 describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", () => {
-  it.each(["claude", "codex", "gemini", "opencode", "mimo"] as const)(
+  it.each(["claude", "codex", "gemini", "opencode", "mimo", "agy"] as const)(
     "%s exposes the pinned skill and its references inside the operational checkout",
     async (agent) => {
       const runtime = path.join(base, "private-runtime");
@@ -359,6 +360,116 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
     );
     await expect(
       lstat(path.join(work, ".gemini", "agents", "helper.md")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("agy (cwd-dir): materializes leased skills into .agents/skills/ and preserves repo-tracked .agents/skills/*", async () => {
+    const repoSkill = path.join(
+      work,
+      ".agents",
+      "skills",
+      "repo-tracked-skill",
+      "SKILL.md",
+    );
+
+    await mkdir(path.dirname(repoSkill), { recursive: true });
+    await writeFile(repoSkill, "REPO TRACKED SKILL");
+
+    const res = await materializeAdapterCapabilityHome({
+      agent: "agy",
+      worktreePath: work,
+      runId: "r-agy",
+      installedPaths: [pkg],
+    });
+
+    expect(res.env).toEqual({});
+    expect(
+      await readFile(
+        path.join(work, ".agents", "skills", "aif-plan", "SKILL.md"),
+        "utf8",
+      ),
+    ).toBe("PROJECT aif-plan");
+    const gitignore = await readFile(path.join(work, ".gitignore"), "utf8");
+
+    expect(gitignore).toContain("/.agents/skills/aif-plan");
+    expect(gitignore).not.toContain("/.agents/skills/repo-tracked-skill");
+    await expect(
+      lstat(path.join(work, ".agents", "agents", "helper.md")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+
+    await releaseAgentMaterialization(work, "r-agy");
+    await expect(
+      lstat(path.join(work, ".agents", "skills", "aif-plan")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(repoSkill, "utf8")).toBe("REPO TRACKED SKILL");
+  });
+
+  it("agy (cwd-dir): preserves a same-name repo-tracked .agents/skills/aif-plan, refuses symlinked .agents/skills, and materializes Studio flow-authoring", async () => {
+    const existingSameName = path.join(
+      work,
+      ".agents",
+      "skills",
+      "aif-plan",
+      "SKILL.md",
+    );
+
+    await mkdir(path.dirname(existingSameName), { recursive: true });
+    await writeFile(existingSameName, "USER OWNED aif-plan");
+
+    await materializeAdapterCapabilityHome({
+      agent: "agy",
+      worktreePath: work,
+      runId: "r-agy-same",
+      installedPaths: [pkg],
+    });
+    expect(await readFile(existingSameName, "utf8")).toBe("USER OWNED aif-plan");
+    await releaseAgentMaterialization(work, "r-agy-same");
+    expect(await readFile(existingSameName, "utf8")).toBe("USER OWNED aif-plan");
+
+    const symWork = path.join(base, "agy-sym-worktree");
+    const outside = path.join(base, "agy-outside");
+
+    await mkdir(path.join(symWork, ".agents"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, path.join(symWork, ".agents", "skills"));
+
+    await expect(
+      materializeAdapterCapabilityHome({
+        agent: "agy",
+        worktreePath: symWork,
+        runId: "r-agy-sym",
+        installedPaths: [pkg],
+      }),
+    ).rejects.toThrow(/symlinked path component/);
+    await expect(lstat(path.join(outside, "aif-plan"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const studioWork = path.join(base, "agy-studio-pkg");
+
+    await mkdir(studioWork, { recursive: true });
+    const authoring = await materializeFlowAuthoringSkill({
+      agent: "agy",
+      worktreePath: studioWork,
+      runId: "r-agy-studio",
+    });
+
+    expect(authoring.env).toEqual({});
+    expect(
+      await readFile(
+        path.join(studioWork, ".agents", "skills", "flow-authoring", "SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("flow-authoring");
+    // Studio local packages rely on `.git/info/exclude`; never mutate `.gitignore`.
+    await expect(
+      lstat(path.join(studioWork, ".gitignore")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await releaseAgentMaterialization(studioWork, "r-agy-studio");
+    await expect(
+      lstat(path.join(studioWork, ".agents", "skills", "flow-authoring")),
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 

@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl";
 import { claudeContextWindow } from "../../../runtime/acp-context";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { ADAPTER_UI } from "@/lib/acp-runners/adapter-ui";
 import { apiErrorText, readApiError, readApiErrorBody } from "@/lib/api-error";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
@@ -48,13 +49,18 @@ type ReadinessLabels = {
 };
 
 // ADR-094: readiness is shown as a color dot + tooltip, never a hardcoded
-// label. A Ready native anthropic/openai runner is only binary-available (no
-// credential check), so its tooltip says so rather than an unqualified "Ready".
+// label. A Ready native runner without explicit credential env refs
+// (`anthropic`, `openai`, `agent_native`, or keyless `google_gemini`) is only
+// binary-available (no credential check), so its tooltip says so rather than
+// an unqualified "Ready".
 function statusDot(runner: RunnerRow, labels: ReadinessLabels): ReactElement {
   const { readinessStatus, provider, readinessReasons } = runner;
   const isNativeAmbient =
     readinessStatus === "Ready" &&
-    (provider.kind === "anthropic" || provider.kind === "openai");
+    (provider.kind === "anthropic" ||
+      provider.kind === "openai" ||
+      provider.kind === "agent_native" ||
+      (provider.kind === "google_gemini" && !provider.apiKey));
   const tone =
     readinessStatus === "Ready"
       ? "bg-good"
@@ -278,7 +284,7 @@ export function AcpRunnersPanel({
           />
         </div>
         {error ? (
-          <p className="m-0 text-[12px] leading-[1.45] text-red-700">{error}</p>
+          <p className="m-0 text-[12px] leading-[1.45] text-danger">{error}</p>
         ) : null}
       </div>
 
@@ -305,7 +311,9 @@ export function AcpRunnersPanel({
                 <td className="px-4 py-3 font-mono font-semibold text-ink">
                   {runner.id}
                 </td>
-                <td className="px-4 py-3 text-ink-2">{runner.adapter}</td>
+                <td className="px-4 py-3 text-ink-2">
+                  {ADAPTER_UI[runner.adapter]?.label ?? runner.adapter}
+                </td>
                 <td className="px-4 py-3 font-mono text-ink-2">
                   {runner.model}
                 </td>

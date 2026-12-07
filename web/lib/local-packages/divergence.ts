@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import pino from "pino";
 
 import { gitDiffNoIndex } from "./git";
+import { LOCAL_PACKAGE_INTERNAL_EXCLUDES } from "./paths";
 import { getLocalPackage } from "./service";
 
 import { getDb } from "@/lib/db/client";
@@ -30,7 +31,7 @@ function resolveDb(db?: Db): Db {
 const pi = schema.packageInstalls;
 
 // Never part of a package's content: the fork's git dir + runtime materializations.
-const DIVERGENCE_EXCLUDES = [".git/", ".maister/", ".claude/"] as const;
+const DIVERGENCE_EXCLUDES = LOCAL_PACKAGE_INTERNAL_EXCLUDES;
 
 export type UpstreamDivergence = DiffPrepResult & {
   changedCount: number;

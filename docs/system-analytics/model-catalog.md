@@ -23,13 +23,12 @@ cache; `platform_acp_runners.model` stays free text.
 - **Runner draft** — the resolve input: `{ adapter, provider }`
   plus a `force?` flag. `provider` reuses the `RunnerProvider` discriminated union
   from `supervisor/src/types.ts`. Implemented provider kinds are `anthropic |
-anthropic_compatible | openai | openai_compatible`; ADR-084 designs
-  `google_gemini | google_vertex | google_gateway | agent_native` for Gemini,
-  OpenCode, and MiMo. Env-ref fields (`authTokenEnv`, `apiKeyEnv`) carry **bare** names
+  anthropic_compatible | openai | openai_compatible | google_gemini |
+  google_vertex | google_gateway | agent_native` (ADR-084/ADR-085/ADR-239 for
+  Gemini, OpenCode, MiMo, and Antigravity CLI `agy`). Env-ref fields (`authTokenEnv`, `apiKeyEnv`) carry **bare** names
   (`^[A-Za-z_][A-Za-z0-9_]*$`); the supervisor rejects an `env:`-prefixed or
   raw-secret value. The web tier converts its stored `env:NAME` refs to bare
-  names via `envRefName()` before forwarding. (Implemented for current
-  providers; Designed for ADR-084 providers)
+  names via `envRefName()` before forwarding. (Implemented)
 - **`ModelSource`** — a pluggable resolver: `{ kind; supports(draft): boolean;
 resolve(draft, ctx): Promise<{ models: ModelEntry[]; status: SourceStatus }> }`.
   `SourceKind = "acp_probe" | "provider_api" | "curated" | "agent_observed"`.
@@ -53,21 +52,19 @@ displayName? }] }]; resolvedAt; ttlSeconds }`. (Implemented)
   the supervisor's child `ANTHROPIC_MODEL` and ACP Claude SDK model option at
   session creation and resume. The ADR-043 settings materializer supplies the
   Flow model picker configuration;
-  **codex** via the ACP 1.x `session/set_config_option` call on the adapter's
+  **codex**, **mimo**, and **agy** via the ACP 1.x `session/set_config_option` call on the adapter's
   "model" select (`configOptions`, category `model`; the pre-1.0
   `unstable_setSessionModel` is gone from SDK 1.x — ADR-076 amendment,
-  2026-09-09). ADR-084 extends this to adapter metadata: Gemini/OpenCode/MiMo
-  may use the same call only after initialize capability smoke proves a "model"
-  option is exposed; otherwise they emit advisory-only
-  status or a typed skipped reason. (Implemented for Claude/Codex; Designed for
-  Gemini/OpenCode/MiMo)
+  2026-09-09; verified for `agy` in ADR-239). **gemini** and **opencode** use
+  advisory-only status until initialize capability smoke proves a "model" option
+  is exposed. (Implemented)
 - **Model advisory** — a supervisor-synthesized `session.update` payload
   (`{ sessionUpdate: "model_advisory", configuredModel, observedModelId, channel }`)
   emitted on a post-application mismatch; informational only. (Implemented)
 
-## Gemini/OpenCode/MiMo model behavior (Designed, ADR-084/ADR-085)
+## Gemini/OpenCode/MiMo/Antigravity (`agy`) model behavior (ADR-084/ADR-085/ADR-239)
 
-Gemini, OpenCode, and MiMo must not inherit Claude/Codex model defaults. Every
+Gemini, OpenCode, MiMo, and `agy` must not inherit Claude/Codex model defaults. Every
 model suggestion response for these adapters must be source-labelled as live,
 curated, observed, or skipped.
 
@@ -75,7 +72,8 @@ curated, observed, or skipped.
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
 | `gemini`   | ACP probe when SDK smoke passes; Google provider API only for provider kinds with documented list APIs; passive `agent_observed` harvest                                 | `unstable_setSessionModel` only if advertised, else advisory-only                                                                                | `skipped` until auth and protocol smoke prove a source          |
 | `opencode` | Native OpenCode ACP probe when binary/writable-state smoke passes; optional curated/native list only if OpenCode exposes stable output; passive `agent_observed` harvest | `unstable_setSessionModel` only if advertised, else advisory-only                                                                                | `skipped` until stdio ACP smoke and model capability are proven |
-| `mimo`     | Native MiMo ACP probe only after binary and stdio smoke pass; passive `agent_observed` harvest                                                                           | `set_session_model` — live ACP smoke proved `session/set_model` (Implemented); the adapter returns `models` + accepts `unstable_setSessionModel` | `skipped` until stdio ACP smoke and model capability are proven |
+| `mimo`     | Native MiMo ACP probe only after binary and stdio smoke pass; passive `agent_observed` harvest                                                                           | `set_session_model` — live ACP smoke proved `session/set_config_option` (`category: "model"`)                                                    | `skipped` until stdio ACP smoke and model capability are proven |
+| `agy`      | Native `agy acp` ACP probe (honoring `MAISTER_ADAPTER_BINARY_AGY`); `provider_api` and `curated` skip `agent_native`; passive `agent_observed` harvest                   | `set_session_model` — live `agy 1.5.20` spike proved ACP 1.x `configOptions` (`category: "model"`) + `session/set_config_option`                 | Active via `acp_probe` when binary and native login are healthy |
 
 Source statuses for the new adapters are part of the contract:
 
@@ -175,8 +173,8 @@ sequenceDiagram
     alt success
         Child-->>Src: NewSessionResponse.models {availableModels, currentModelId}
         Src->>Src: map to ModelEntry list, status ok
-    else initialize/session-new reject, parse error, timeout 15s
-        Src->>Src: status error
+    else initialize/session-new reject, parse error, timeout (MAISTER_ACP_HANDSHAKE_TIMEOUT_MS, default 30s)
+        Src->>Src: status error (redacted reason)
     else codex without non-interactive auth
         Src->>Src: status skipped (reason)
     end
@@ -185,11 +183,13 @@ sequenceDiagram
 
 ### Model application per adapter
 
-claude is pinned before the first turn through materialized settings (the
-supervisor only **verifies** the reported model); codex is pinned with a
-post-session ACP call on new and resumed sessions, including when the adapter
-omits `currentModelId`. A claude-reported mismatch or a failed codex set call
-surfaces as the advisory only — there is no read-back/re-apply loop. (Implemented)
+`claude` is pinned before the first turn through materialized settings (the
+supervisor only **verifies** the reported model); `codex`, `mimo`, and `agy`
+are pinned with a post-session ACP `session/set_config_option` call on new and
+resumed sessions, including when the adapter omits `currentModelId` (and fall
+back to `model_advisory` on failure, timeout, or a clamped `currentModelId`). A
+claude-reported mismatch or a failed `set_session_model` call surfaces as the
+advisory only — there is no read-back/re-apply loop. (Implemented)
 
 ```mermaid
 sequenceDiagram
@@ -207,12 +207,12 @@ sequenceDiagram
         Sup-->>Web: session.update {update.sessionUpdate = model_advisory}
     end
 
-    Note over Sup,Child: codex — set_config_option channel
+    Note over Sup,Child: codex / mimo / agy — set_config_option channel
     Sup->>Child: session/new or session/resume
     Child-->>Sup: configOptions[model] {currentValue?}
     alt runner.model != currentValue (or none reported)
         Sup->>Child: session/set_config_option(model, runner.model)
-        opt no model option or set call fails
+        opt no model option, timeout, clamped id, or set call fails
             Sup-->>Web: session.update {update.sessionUpdate = model_advisory}
         end
     else equal
@@ -246,8 +246,9 @@ sequenceDiagram
 The steady-state acceptance contract. Each bullet is one testable invariant.
 (All **Implemented**. Discovery + application are CI-tested against
 mocks — mock ACP adapter, mocked provider fetch, and stub-supervisor;
-live-provider / live-agent verification is pending, consistent with the ACP
-spike baseline.)
+live `agy 1.5.20` handshake, `configOptions`, and `setSessionConfigOption` were
+verified in [`spikes/2026-12-06-acp-agy-adapter.md`](../spikes/2026-12-06-acp-agy-adapter.md),
+while hosted live-provider CI verification remains pending.)
 
 - The supervisor resolve route MUST accept env-ref **names** only
   (`^[A-Za-z_][A-Za-z0-9_]*$`); an `env:`-prefixed or raw-secret value MUST be
@@ -255,11 +256,13 @@ spike baseline.)
   appear in any response or log.
 - A resolve response MUST NEVER contain a secret value — only model `id`,
   `displayName`, `origins`, and per-source `status`/`reason`.
-- The ACP probe MUST send NO `session/prompt` (zero-token discovery) and MUST
-  tear the child process down **and** close the ACP connection on EVERY exit path
-  (success, `initialize`/`session/new` reject, parse error, timeout ≤ 15 s) —
-  `SIGTERM`, escalating to `SIGKILL` after a bounded grace when the child has not
-  exited; no orphaned child MUST remain.
+- The ACP probe MUST send NO `session/prompt` (zero-token discovery), MUST redact
+  and bound any error `reason` returned to callers, and MUST tear the child process
+  group down **and** close the ACP connection on EVERY exit path (success,
+  `initialize`/`session/new` reject, parse error, abort, or timeout up to
+  `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS`, default 30 s) — `SIGTERM`, escalating to
+  `SIGKILL` after a bounded grace when the child has not exited; no orphaned child
+  MUST remain.
 - A single source's failure MUST surface as that source's `status` (`error` |
   `skipped`) and MUST NOT fail the resolve; the resolve MUST still return every
   other source's models with HTTP 200.
@@ -278,26 +281,26 @@ NAMES)` — names, NEVER secret values; two drafts differing
   inherited and supplied model environment values. The `default` selection
   retains native model resolution. Usage events record the observed model
   independently of the configured selection and ACP picker metadata.
-- For a codex session the supervisor MUST call `session/set_config_option` on the
+- For a `set_session_model` adapter (`codex`, `mimo`, `agy`), the supervisor MUST call `session/set_config_option` on the
   adapter's "model" select with `runner.model` after `session/new` AND after
   `session/resume` iff `runner.model !==` that option's `currentValue` (an absent
   value counts as different), MUST NOT call it when they are equal, and MUST
-  degrade to the advisory when the adapter exposes no "model" option. The
+  degrade to the advisory when the adapter exposes no "model" option, times out, or clamps the response. The
   pre-1.0 `models` response field is read only as a fallback observation.
-- A claude-reported model mismatch or a failed codex `set_config_option` call MUST
-  emit an advisory `session.update` (`sessionUpdate = "model_advisory"`) and MUST
+- A claude-reported model mismatch or a failed/clamped `set_config_option` call MUST
+  emit an advisory `session.update` (`sessionUpdate = "model_advisory"`, with the clamped model as `observedModelId` when reported) and MUST
   NEVER change `runs.status` (never `Failed`); `cost.jsonl` stays the
   billed-model ground truth.
 - The catalog MUST live only in supervisor memory — NO Postgres row, NO migration,
   NO new env var; `platform_acp_runners.model` stays free text and an unknown model
   on save MUST be an advisory hint, NOT a validation error.
-- Gemini/OpenCode/MiMo model suggestions MUST return a typed source status even when
+- Gemini/OpenCode/MiMo/Antigravity (`agy`) model suggestions MUST return a typed source status even when
   no model can be listed; the UI MUST render skipped/error reasons and MUST NOT
-  show Claude/Codex fallback models for a different adapter. (Designed, ADR-084)
-- Gemini/OpenCode/MiMo model application MUST be driven by adapter metadata. A missing
-  "model" option or failing `set_config_option` path emits `model_advisory` or a typed
+  show Claude/Codex fallback models for a different adapter. (Implemented, ADR-084/ADR-085/ADR-239)
+- Gemini/OpenCode/MiMo/Antigravity (`agy`) model application MUST be driven by adapter metadata. A missing
+  "model" option, timeout, clamped response, or failing `set_config_option` path emits `model_advisory` or a typed
   skipped status; it MUST NOT silently mutate `runner.model`, change run status,
-  or retry through another adapter's mechanism. (Designed, ADR-084)
+  or retry through another adapter's mechanism. (Implemented, ADR-084/ADR-085/ADR-239)
 
 ## Edge cases
 
@@ -328,10 +331,10 @@ NAMES)` — names, NEVER secret values; two drafts differing
   (503); the modal keeps the offline `presets.ts` layer and a retry affordance.
 - **Unknown model saved** on a runner → accepted (`model` stays `min(1)`); the UI
   shows an advisory "not in the discovered list" hint, never a validation error.
-- **Gemini/OpenCode/MiMo source not yet smoked** → resolve returns HTTP 200 with a
-  `skipped` source status and zero models; the absence of suggestions is not a
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) source unavailable or unauthenticated** → resolve returns HTTP 200 with a
+  `skipped`/`error` source status and zero models; the absence of suggestions is not a
   save blocker.
-- **Gemini/OpenCode/MiMo model set unsupported** → the prompt/session continues only
+- **Gemini/OpenCode/MiMo/Antigravity (`agy`) model set unsupported** → the prompt/session continues only
   if launch readiness allows advisory-only application; otherwise readiness
   refuses before spawn. The supervisor never fakes model pinning.
 
@@ -344,7 +347,9 @@ NAMES)` — names, NEVER secret values; two drafts differing
 - **Events:** [`api/async/supervisor-sse.asyncapi.yaml`](../api/async/supervisor-sse.asyncapi.yaml)
   — the `model_advisory` `session.update` payload variant.
 - **Decision:** [ADR-076](../decisions.md#adr-076-acp-runner-model-discovery-resolver-on-supervisor--configured-model-application),
-  [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode).
+  [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode),
+  [ADR-085](../decisions.md#adr-085-mimo-code-as-a-distinct-acp-adapter-family),
+  [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family).
 - **Spike basis:** [`spikes/2026-06-11-acp-model-discovery-spikes.md`](../spikes/2026-06-11-acp-model-discovery-spikes.md).
 - **Architecture:** [`architecture.md`](../architecture.md) — the `model-catalog`
   supervisor component.

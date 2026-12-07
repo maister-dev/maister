@@ -6,7 +6,10 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 
 import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
-import { getAdapterRuntime } from "./adapter-registry";
+import {
+  getAdapterRuntime,
+  listAdapterRuntimes,
+} from "./adapter-registry";
 
 export const namedRunnerSmokeFailure = "Named runner model access check did not complete";
 
@@ -44,14 +47,17 @@ const AdapterSmokeCacheEntrySchema = AdapterSmokeEvidenceSchema.extend({
   attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).optional(),
 }).strict();
 
+const AdapterSmokeAdaptersShape = {
+  claude: AdapterSmokeCacheEntrySchema.optional(),
+  codex: AdapterSmokeCacheEntrySchema.optional(),
+  gemini: AdapterSmokeCacheEntrySchema.optional(),
+  opencode: AdapterSmokeCacheEntrySchema.optional(),
+  mimo: AdapterSmokeCacheEntrySchema.optional(),
+  agy: AdapterSmokeCacheEntrySchema.optional(),
+} satisfies Record<ExecutorAgent, z.ZodOptional<typeof AdapterSmokeCacheEntrySchema>>;
+
 const AdapterSmokeAdaptersSchema = z
-  .object({
-    claude: AdapterSmokeCacheEntrySchema.optional(),
-    codex: AdapterSmokeCacheEntrySchema.optional(),
-    gemini: AdapterSmokeCacheEntrySchema.optional(),
-    opencode: AdapterSmokeCacheEntrySchema.optional(),
-    mimo: AdapterSmokeCacheEntrySchema.optional(),
-  })
+  .object(AdapterSmokeAdaptersShape)
   .strict();
 
 const AdapterSmokeCacheV1Schema = z
@@ -149,11 +155,11 @@ export type AdapterSmokeCacheWriteEntry = {
   readonly runnerProfileDigest?: string;
 };
 
-const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set([
-  "gemini",
-  "opencode",
-  "mimo",
-]);
+export const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set(
+  listAdapterRuntimes()
+    .filter((runtime) => runtime.readOnlySessionSmoke === "required")
+    .map((runtime) => runtime.id),
+);
 
 export const READ_ONLY_SMOKE_PROBE_VERSION = 1;
 export const CAPABILITY_ENFORCEMENT_SMOKE_PROBE_VERSION = 2;
@@ -173,10 +179,9 @@ function errorMessage(err: unknown): string {
 }
 
 export function adapterSmokeCachePath(runtimeRoot: string): string {
-  return (
-    process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH ??
-    join(runtimeRoot, "adapter-smoke-cache.json")
-  );
+  const configured = process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH?.trim();
+
+  return configured || join(runtimeRoot, "adapter-smoke-cache.json");
 }
 
 export async function readAdapterSmokeCache(

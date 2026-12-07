@@ -58,6 +58,12 @@ describe("writeWorkingDirFile / deleteWorkingDirFile (M36 T2.3)", () => {
     await expect(
       writeWorkingDirFile(pkg(), ".claude/skills/flow-authoring/SKILL.md", "x"),
     ).rejects.toThrow();
+    await expect(
+      writeWorkingDirFile(pkg(), ".agents/skills/flow-authoring/SKILL.md", "x"),
+    ).rejects.toThrow();
+    await expect(
+      writeWorkingDirFile(pkg(), ".gemini/skills/flow-authoring/SKILL.md", "x"),
+    ).rejects.toThrow();
   });
 
   it("does not list assistant runtime files as package artifacts", async () => {
@@ -83,6 +89,13 @@ describe("writeWorkingDirFile / deleteWorkingDirFile (M36 T2.3)", () => {
       join(dir, ".claude/skills/flow-authoring/SKILL.md"),
       "runtime skill",
     );
+    await mkdir(join(dir, ".agents/skills/flow-authoring"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(dir, ".agents/skills/flow-authoring/SKILL.md"),
+      "agy runtime skill",
+    );
 
     const files = await listFiles(pkg());
 
@@ -95,6 +108,9 @@ describe("writeWorkingDirFile / deleteWorkingDirFile (M36 T2.3)", () => {
     ).rejects.toThrow();
     await expect(
       readFileContent(pkg(), ".claude/skills/flow-authoring/SKILL.md"),
+    ).rejects.toThrow();
+    await expect(
+      readFileContent(pkg(), ".agents/skills/flow-authoring/SKILL.md"),
     ).rejects.toThrow();
   });
 

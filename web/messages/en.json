@@ -2613,7 +2613,8 @@
       "codex": "Install `codex-acp`. OpenAI-native, or an OpenAI-compatible `base_url` with `wire_api = responses` in ~/.codex/config.toml.",
       "gemini": "Install the `gemini` CLI (Google-only natively) and run `gemini --acp`. Non-Google models need a translating gateway such as LiteLLM.",
       "opencode": "Install the `opencode-ai` package, run `opencode auth login`, then `opencode acp`. Multi-provider native.",
-      "mimo": "MiMo Code is a native OpenCode fork. Install `mimo`, then run `mimo acp`. Multi-provider native."
+      "mimo": "MiMo Code is a native OpenCode fork. Install `mimo`, then run `mimo acp`. Multi-provider native.",
+      "agy": "Install the Antigravity CLI (`agy`), sign in with `agy acp --login`, and run `agy acp` (or set `MAISTER_ADAPTER_BINARY_AGY`)."
     },
     "create": "Create",
     "save": "Save",

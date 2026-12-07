@@ -5,10 +5,9 @@ info:
   version: "0.12.0"
   description: |
     HTTP + SSE surface exposed by `supervisor/` (the Node daemon that owns ACP
-    sessions and spawns adapter binaries. Implemented adapters are
-    `claude-agent-acp` and `codex-acp`; ADR-084/ADR-085 add `gemini --acp`,
-    `opencode acp`, and `mimo acp` as readiness-gated code-owned adapter
-    families.
+    sessions and spawns adapter binaries). Implemented code-owned adapter
+    families are `claude-agent-acp`, `codex-acp`, `gemini --acp`,
+    `opencode acp`, `mimo acp` (ADR-084/ADR-085), and `agy acp` (ADR-239).
     Consumed by the Next.js web tier through `web/lib/supervisor-client.ts`.
 
     **Implemented route surface; A/B stabilization is Designed.** The lifecycle
@@ -2226,10 +2225,18 @@ paths:
         Spawns the adapter binary determined by the versioned `runner.adapter`
         when present, otherwise by legacy `executor.agent` (`claude-agent-acp`
         for `claude`, `codex-acp` for `codex`), with `cwd = worktreePath`.
-        ADR-084 adapters use the same registry: `gemini` launches
-        `gemini --acp`; `opencode` launches `opencode acp`. Unsupported
+        ADR-084/ADR-085/ADR-239 adapters use the same registry: `gemini` launches
+        `gemini --acp`, `opencode` launches `opencode acp`, `mimo` launches
+        `mimo acp`, and `agy` launches `agy acp`. Unsupported
         adapter/provider/policy combinations, missing required env refs, and
-        unsupported checkpoint strategies are rejected before spawn.
+        unsupported checkpoint strategies are rejected before spawn. Caller-supplied
+        `--dangerously-skip-permissions` (including `=<value>` forms) is rejected
+        when `runner` is omitted or `permissionPolicy !== "dangerously_skip_permissions"`.
+        Combining `dangerously_skip_permissions` with `readOnlySession` or
+        `enforcementProfile` (or, for adapters with `readOnlyMaterializer: "none"`
+        such as `agy`, with `hooksConfig.pathGuard`, `readOnlyCheckout`, or
+        read-only `contextMounts`) is rejected before spawn with
+        `409 PRECONDITION` (`details.reason = "dangerous_permissions_incompatible"`).
         Returns after the adapter process starts and the ACP handshake returns
         an `acpSessionId`; everything after that is observable via the SSE
         stream.
@@ -2338,12 +2345,21 @@ paths:
             (`unknown_workspace` / `workspace_released`), a stale epoch
             (`FENCED`), a missing or cross-assignment capability/output object,
             a missing envelope (`missing_envelope`), or a legacy path field
-            (`legacy_field` + `details.field`). Under outbox pressure
-            (ADR-183) the `producer` admission is refused `PRECONDITION`
-            `event_outbox_backpressure` (unacknowledged rows at soft, retained
-            rows at hard, physical state headroom short, or the producer wallet
-            unfundable — `details.outboxLimit` `unacknowledged` / `retained` /
-            `physical` / `control`); no receipt is written.
+            (`legacy_field` + `details.field`). Also returned with
+            `PRECONDITION` before spawn when `dangerously_skip_permissions` is
+            combined with `readOnlySession`, `enforcementProfile`, or (for
+            `readOnlyMaterializer: "none"` adapters such as `agy`)
+            `hooksConfig.pathGuard`, `readOnlyCheckout`, or `contextMounts`
+            (`dangerous_permissions_incompatible`), or when addressed
+            `packageSkillView` / `addressedPackageSkills` targets an adapter
+            without relocated skill discovery such as `agy`
+            (`unsupported_adapter_skill_discovery`, ADR-239). Under outbox
+            pressure (ADR-183) the `producer` admission is refused
+            `PRECONDITION` `event_outbox_backpressure` (unacknowledged rows at
+            soft, retained rows at hard, physical state headroom short, or the
+            producer wallet unfundable — `details.outboxLimit`
+            `unacknowledged` / `retained` / `physical` / `control`); no receipt
+            is written.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
@@ -2784,8 +2800,8 @@ paths:
       description: |
         Sends a protocol-level ACP `session/cancel` notification to the agent
         without tearing the session down — the adapter-agnostic interrupt used
-        by the composer Stop control (claude, codex, gemini, opencode all honor
-        it). Sets a per-session `cancelRequested` flag so the canonical prompt
+        by the composer Stop control (`claude`, `codex`, `gemini`, `opencode`,
+        `mimo`, and `agy` all honor it). Sets a per-session `cancelRequested` flag so the canonical prompt
         command terminalizes with the `cancelled` stop reason
         as a clean turn end (the session stays live) rather than an
         `ACP_PROTOCOL` abort. Also resolves every open `pendingPermissions`
@@ -4964,12 +4980,12 @@ components:
           minimum: 0
     ExecutorAgent:
       type: string
-      enum: [claude, codex, gemini, opencode, mimo]
+      enum: [claude, codex, gemini, opencode, mimo, agy]
       description: |
         Identity dispatch — picks the code-owned adapter family. `gemini`,
-        `opencode`, and `mimo` are implemented adapter ids, but workflow
-        readiness remains launch-gated by diagnostics and adapter-specific
-        smoke evidence.
+        `opencode`, `mimo`, and `agy` (Antigravity CLI) are implemented adapter
+        ids, with workflow readiness launch-gated by diagnostics and
+        adapter-specific smoke evidence.
     Executor:
       type: object
       required: [agent, model]
@@ -5058,8 +5074,9 @@ components:
         already resolved by the web tier from `env:NAME` references; raw secret
         values are not accepted. `google_gemini`, `google_vertex`,
         `google_gateway`, and `agent_native` are implemented provider intents
-        for the Gemini/OpenCode/MiMo adapter families and remain adapter-readiness
-        gated until the selected workflow is smoke-proven.
+        for the Gemini/OpenCode/MiMo/Antigravity (`agy`) adapter families and
+        remain adapter-readiness gated until the selected workflow is
+        smoke-proven.
     RunnerLaunch:
       type: object
       additionalProperties: false
@@ -5087,6 +5104,12 @@ components:
         permissionPolicy:
           type: string
           enum: [default, dangerously_skip_permissions]
+          description: |
+            Permission policy for the spawned adapter. `default` is the safe
+            default across all adapters. `dangerously_skip_permissions` is
+            supported only by `claude` and `agy` (explicit opt-in; refused for
+            read-only workspaces, strict enforcement, Librarian, and smoke
+            attestation).
         env:
           type: object
           additionalProperties: { type: string }
@@ -5339,7 +5362,7 @@ components:
           properties:
             skillsDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
             settingsDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
-          description: The assigned host verifies the selected skill tree and optional native settings before opening the node's private adapter home. Requires nodeAttemptId.
+          description: The assigned host verifies the selected skill tree and optional native settings before opening the node's private adapter home. Requires nodeAttemptId. Adapters without an env-only skill-home redirect (such as `agy`, ADR-239) return `409 PRECONDITION` (`details.reason = "unsupported_adapter_skill_discovery"`).
         addressedPackageSkills:
           type: array
           maxItems: 255
@@ -5352,7 +5375,9 @@ components:
             packaged skills. Omission retains the existing discovery behavior.
             Mutually exclusive with packageSkillView. A missing or changed
             selected tree returns PRECONDITION (409), package_skill_view_integrity
-            and quiescence not_started.
+            and quiescence not_started. Adapters without an env-only skill-home
+            redirect (such as `agy`, ADR-239) return PRECONDITION (409),
+            unsupported_adapter_skill_discovery and quiescence not_started.
           items:
             type: object
             additionalProperties: false
@@ -5452,8 +5477,10 @@ components:
             native file writes, shell, external and unknown tools remain denied.
             Omitted/code-delivery kind preserves the original no-HITL behavior. Used for `none`/`repo_read`
             platform-agent runs; incompatible with
-            `permission_policy=dangerously_skip_permissions` (the web tier
-            refuses that combination before calling this endpoint).
+            `permission_policy=dangerously_skip_permissions` (refused by the web
+            tier and fail-closed before spawn by the supervisor with `409
+            PRECONDITION` and `details.reason =
+            "dangerous_permissions_incompatible"`).
         reapOnEndTurn:
           type: boolean
           default: false
@@ -6016,7 +6043,7 @@ components:
           minItems: 1
           maxItems: 20
           uniqueItems: true
-          items: { type: string, pattern: '^(?:claude|codex|gemini|opencode|mimo):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$' }
+          items: { type: string, pattern: '^(?:claude|codex|gemini|opencode|mimo|agy):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$' }
         limits:
           type: object
           additionalProperties: false
@@ -6219,6 +6246,8 @@ components:
         - mcp_distribution_untrusted
         - mcp_distribution_integrity
         - package_skill_view_integrity
+        - unsupported_adapter_skill_discovery
+        - dangerous_permissions_incompatible
         - context_exhausted
         - max_output_tokens
         - session_delete_exit_unconfirmed
@@ -6378,6 +6407,7 @@ components:
         the web-tier `MaisterError.details`.
       properties:
         reason: { $ref: "#/components/schemas/ReasonToken" }
+        adapter: { $ref: "#/components/schemas/ExecutorAgent" }
         artifactDigest:
           type: string
           pattern: '^[a-f0-9]{64}$'
@@ -7129,9 +7159,10 @@ components:
         Runner draft to resolve. `provider` reuses the `RunnerProvider` union;
         its env-ref fields (`authTokenEnv` / `apiKeyEnv`) are **bare** names
         (`^[A-Za-z_][A-Za-z0-9_]*$`) — an `env:`-prefixed or raw-secret value is
-        rejected with `409 PRECONDITION`. Gemini/OpenCode/MiMo drafts return typed
-        skipped/error model source statuses until their adapter-specific smoke
-        proves a live source.
+        rejected with `409 PRECONDITION`. For `gemini`, `opencode`, `mimo`, and
+        `agy`, `acp_probe` queries the adapter live (when the binary is
+        available) and otherwise returns typed `skipped`/`error` source statuses
+        without leaking Claude/Codex defaults.
       properties:
         adapter: { $ref: "#/components/schemas/ExecutorAgent" }
         provider: { $ref: "#/components/schemas/RunnerProvider" }

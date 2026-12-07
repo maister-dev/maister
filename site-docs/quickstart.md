@@ -16,7 +16,7 @@ with local Git repositories.
 - Docker with Compose
 - A local Git repository you want to connect
 - At least one coding agent available on the machine: Codex, Claude Code,
-  OpenCode, Gemini CLI, or MiMo
+  OpenCode, Gemini CLI, MiMo, or Antigravity CLI (`agy`)
 - Linux or macOS. On Windows, run all steps inside WSL2 (Ubuntu) with Docker
   Desktop WSL integration turned on. Workflows execute shell steps through bash
   and package installs create symlinks, so native Windows is not supported.
@@ -62,9 +62,9 @@ adapters. For Codex, sign in with:
 pnpm --filter @maister/supervisor exec codex-acp login
 ```
 
-For Claude Code, OpenCode, Gemini CLI, or MiMo, complete the agent's own login
-under the same OS user account that runs the supervisor. Make sure the
-`gemini`, `opencode`, and `mimo` binaries are on that account's `PATH`. If you
+For Claude Code, OpenCode, Gemini CLI, MiMo, or Antigravity CLI (`agy`), complete the agent's own login
+under the same OS user account that runs the supervisor (`agy acp --login` for `agy`). Make sure the
+`gemini`, `opencode`, `mimo`, and `agy` binaries are on that account's `PATH`. If you
 prefer API keys over interactive login, pass provider secrets through
 environment variables on the host; keep secrets out of project files.
 

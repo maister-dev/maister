@@ -145,7 +145,7 @@ describe("evaluateMcpReadiness", () => {
       {
         transport: "stdio",
         command: "npx",
-        supportedAgents: ["gemini", "mimo"],
+        supportedAgents: ["gemini", "mimo", "agy"],
       },
       ctx(
         [],
@@ -153,13 +153,14 @@ describe("evaluateMcpReadiness", () => {
           { id: "claude", available: true },
           { id: "gemini", available: false },
           { id: "mimo", available: false },
+          { id: "agy", available: false },
         ],
       ),
     );
 
     expect(result.status).toBe("NotReady");
     expect(result.reasons).toContain(
-      "no supported adapter available: gemini, mimo",
+      "no supported adapter available: gemini, mimo, agy",
     );
   });
 

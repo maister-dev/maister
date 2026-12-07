@@ -28,6 +28,8 @@ const notReadyOpencodeSmokeReason =
   "OpenCode ACP stdio and writable-state smoke must be confirmed";
 const notReadyMimoSmokeReason =
   "MiMo Code ACP stdio and writable-state smoke must be confirmed";
+const notReadyAgySmokeReason =
+  "Antigravity CLI (agy) ACP stdio and native login smoke must be confirmed";
 
 export function platformRunnerPresetRows(): PlatformRunnerPresetRow[] {
   return [
@@ -148,6 +150,17 @@ export function platformRunnerPresetRows(): PlatformRunnerPresetRow[] {
       permissionPolicy: "default",
       readinessStatus: "NotReady",
       readinessReasons: [notReadyMimoSmokeReason],
+      enabled: true,
+    },
+    {
+      id: "agy-native",
+      adapter: "agy",
+      capabilityAgent: "agy",
+      model: "gemini-4-neon",
+      provider: { kind: "agent_native" },
+      permissionPolicy: "default",
+      readinessStatus: "NotReady",
+      readinessReasons: [notReadyAgySmokeReason],
       enabled: true,
     },
   ];
