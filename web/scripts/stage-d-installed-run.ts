@@ -245,14 +245,37 @@ export async function seedUngrantedProjectTask(database: StartedPostgresTestDb, 
 export async function submitInstalledRun(
   page: Page, projectId: string, title: string, pinnedHostLabel?: string,
 ): Promise<TaskLaunchV2Receipt> {
-  await page.goto(`/projects/${projectId}`);
-  await page.getByRole("region", { name: "Task board", exact: true })
+  // ConfigPersistBanner fetches asynchronously after hydration and mounts above
+  // the task board, shifting cards downward if Launch is clicked mid-flight.
+  let navigated = false;
+  const onFrameNavigated = (frame: ReturnType<Page["mainFrame"]>): void => {
+    if (frame === page.mainFrame()) navigated = true;
+  };
+  page.on("framenavigated", onFrameNavigated);
+  const configStatus = page.waitForResponse(
+    (result) => navigated && result.request().method() === "GET" &&
+      new URL(result.url()).pathname.endsWith("/persist-config") &&
+      new URL(result.url()).searchParams.get("view") === "workflow",
+    { timeout: 15_000 },
+  );
+  void configStatus.catch(() => undefined);
+  try {
+    await page.goto(`/projects/${projectId}`);
+    await configStatus;
+  } finally {
+    page.off("framenavigated", onFrameNavigated);
+  }
+  const launchButton = page.getByRole("region", { name: "Task board", exact: true })
     .getByText(title, { exact: true }).locator("xpath=ancestor::article")
-    .getByRole("button", { name: "Launch", exact: true }).click();
+    .getByRole("button", { name: "Launch", exact: true });
   const dialog = page.getByTestId("task-launch-dialog");
+  await expect(async () => {
+    if (!(await dialog.isVisible())) await launchButton.click();
+    await expect(dialog).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   if (pinnedHostLabel) {
     const selector = dialog.getByRole("button", { name: /\bSupervisor$/u });
-    await expect(selector).toBeVisible({ timeout: 10_000 });
+    await expect(selector).toBeVisible({ timeout: 15_000 });
     await selector.click();
     await page.getByRole("option", { name: pinnedHostLabel, exact: true }).click();
   }
