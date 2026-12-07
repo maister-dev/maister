@@ -1,23 +1,38 @@
 "use client";
 
-import type { ReactElement, ReactNode } from "react";
+import type { ScheduleDTO } from "@/lib/run-schedules/queries";
 import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
+import type {
+  ScheduledLaunchDisambiguation,
+  ScheduledLaunchRequest,
+} from "@/lib/scheduled-launches/types";
+import type { ReactElement, ReactNode } from "react";
 
-import Link from "next/link";
+import { PlusIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
+import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState, useTransition } from "react";
 
-import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select-field";
-import { TextField } from "@/components/ui/text-field";
+import {
+  AgentAutomationRow,
+  OneTimeAutomationRow,
+  RecurringAutomationRow,
+  type AutomationPanelLabels,
+  type AutomationPanelRow,
+} from "@/components/automations/automation-rows";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Tabs } from "@/components/navigation/tabs";
+import {
+  AutomationScheduleModal,
+  type OneTimeLaunchEditSeed,
+  type ScheduleTaskOption,
+} from "@/components/schedules/automation-schedule-modal";
+import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
+import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
+import { Button } from "@/components/ui/button";
+import { readApiError } from "@/lib/api-error";
 
-type AutomationType =
-  | "one_time_task_launch"
-  | "recurring_task_schedule"
-  | "agent_cron"
-  | "agent_event";
+export type { AutomationPanelRow };
 
 function automationListHref(slug: string, kind?: AutomationListKind): string {
   const query = new URLSearchParams({ tab: "automations" });
@@ -27,122 +42,95 @@ function automationListHref(slug: string, kind?: AutomationListKind): string {
   return `/projects/${encodeURIComponent(slug)}?${query}`;
 }
 
-export type AutomationPanelRow = {
-  id: string;
-  type: AutomationType;
-  name: string;
-  target: string;
-  trigger: string;
-  timezone: string | null;
-  nextActionAt: string | null;
-  state: string;
-  latestOutcome: string | null;
-  errorCode: string | null;
-  errorMessage: string | null;
-  lateByMs: number | null;
-  resultingRun: { id: string; status: string } | null;
-  detailHref: string;
-  updatedAt: string;
-};
-
 type AutomationPage = {
   nextCursor: string | null;
   rows: AutomationPanelRow[];
 };
 
-type Labels = {
-  all: string;
-  agent: string;
-  attention: string;
-  cancel: string;
-  cancelConfirm: string;
-  cancelEdit: string;
-  disambiguation: string;
-  edit: string;
-  earlier: string;
-  empty: string;
-  error: string;
-  errorLabels: Record<string, string>;
-  manageAgent: string;
-  later: string;
-  lateByOne: string;
-  lateByOther: string;
-  loadMore: string;
-  loadingMore: string;
-  oneTime: string;
-  outcomeLabels: Record<string, string>;
-  recurring: string;
-  runNow: string;
-  save: string;
-  saving: string;
-  scheduledLocalTime: string;
-  stateLabels: Record<string, string>;
-  timezone: string;
-  title: string;
-  viewRun: string;
-};
+type Labels = AutomationPanelLabels;
 
 type ScheduledLaunchDetail = {
   intent: {
     id: string;
     revision: number;
+    task?: { id: string | null; title: string };
     scheduledLocalTime: string;
     timezone: string;
-    disambiguation: "earlier" | "later" | null;
-    launchRequest: Record<string, unknown>;
+    disambiguation: ScheduledLaunchDisambiguation | null;
+    launchRequest: ScheduledLaunchRequest;
   };
 };
 
-type ScheduledLaunchEdit = ScheduledLaunchDetail["intent"] & {
-  etag: string;
+const KNOWN_TRIGGER_OUTCOME_KEYS = new Set([
+  "launched",
+  "queued_pending",
+  "catchup_queued",
+  "skipped_task_busy",
+  "skipped_cap",
+  "skipped_target_terminal",
+  "skipped_crashed",
+  "skipped_flagged",
+  "skipped_blocked",
+  "skipped_unconfigured",
+  "skipped_clarification_pending",
+  "launch_failed",
+  "incompatible_disabled",
+  "dispatching",
+]);
+
+type TriggerOutcome = {
+  outcome: string;
+  runId?: string;
+  queuePosition?: number;
+  errorCode?: string;
 };
-
-function isMutableOneTimeLaunch(row: AutomationPanelRow): boolean {
-  return (
-    row.type === "one_time_task_launch" &&
-    (row.state === "Scheduled" || row.state === "RetryWaiting")
-  );
-}
-
-function localizedValue(
-  labels: Record<string, string>,
-  value: string | null,
-): string | null {
-  if (value === null) return null;
-
-  return labels[value] ?? value;
-}
-
-function lateMinutes(lateByMs: number): number {
-  return Math.max(1, Math.ceil(lateByMs / 60_000));
-}
-
-function formatLateBy(input: {
-  one: string;
-  other: string;
-  minutes: number;
-}): string {
-  const template = input.minutes === 1 ? input.one : input.other;
-
-  return template.replace("__MINUTES__", String(input.minutes));
-}
 
 export function AutomationsPanel(props: {
   canManage: boolean;
+  canLaunchRun?: boolean;
   children?: ReactNode;
   initialPage: AutomationPage | null;
   kind?: AutomationListKind;
   labels: Labels;
   slug: string;
+  tasks?: ScheduleTaskOption[];
   unavailable?: ReactNode;
 }): ReactElement {
+  const tBuilder = useTranslations("scheduleBuilder");
+  const router = useRouter();
+  const [creating, setCreating] = useState(false);
+  const cancelListModalsRef = useRef<(() => void) | null>(null);
+
+  const initialModalMode =
+    props.kind === "one_time_task_launch" ? "one_time" : "recurring";
+
   return (
     <section aria-label={props.labels.title} className="flex flex-col gap-6">
-      <div className="rounded-[12px] border border-line bg-paper p-5">
-        <div className="mb-4 flex items-baseline justify-between gap-3">
+      <div className="rounded-[14px] border border-line bg-paper p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-[18px] font-semibold text-ink">
             {props.labels.title}
           </h2>
+          {props.canManage && props.initialPage !== null ? (
+            <Button
+              data-testid="automations-create-cta"
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={() => {
+                cancelListModalsRef.current?.();
+                scheduleUiDebug("automations-panel", "createOpen", {
+                  slug: props.slug,
+                  kind: props.kind ?? "all",
+                  initialMode: initialModalMode,
+                });
+                setCreating(true);
+              }}
+            >
+              <PlusIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+              {tBuilder("panel.createCta")}
+            </Button>
+          ) : null}
         </div>
         <div className="mb-4">
           <Tabs
@@ -177,32 +165,84 @@ export function AutomationsPanel(props: {
         {props.initialPage ? (
           <AutomationList
             key={props.kind ?? "all"}
+            canLaunchRun={props.canLaunchRun ?? props.canManage}
             canManage={props.canManage}
+            cancelModalsRef={cancelListModalsRef}
             initialPage={props.initialPage}
             kind={props.kind}
             labels={props.labels}
             slug={props.slug}
+            tasks={props.tasks ?? []}
+            onCloseCreate={() => setCreating(false)}
           />
         ) : (
           props.unavailable
         )}
       </div>
       {props.children}
+
+      {creating ? (
+        <AutomationScheduleModal
+          canLaunchRun={props.canLaunchRun ?? props.canManage}
+          initialMode={initialModalMode}
+          slug={props.slug}
+          tasks={props.tasks ?? []}
+          onClose={() => setCreating(false)}
+          onSaved={() => router.refresh()}
+        />
+      ) : null}
     </section>
   );
 }
 
 function AutomationList(props: {
+  canLaunchRun: boolean;
   canManage: boolean;
+  cancelModalsRef: { current: (() => void) | null };
   initialPage: AutomationPage;
   kind?: AutomationListKind;
   labels: Labels;
+  onCloseCreate: () => void;
   slug: string;
+  tasks: ScheduleTaskOption[];
 }): ReactElement {
+  const tBuilder = useTranslations("scheduleBuilder");
+  const tSchedules = useTranslations("projectSchedules");
+  const tApiErrors = useTranslations("apiErrors");
+  const locale = useLocale();
   const router = useRouter();
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const addBusy = (id: string): void => {
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+
+      next.add(id);
+
+      return next;
+    });
+  };
+  const removeBusy = (id: string): void => {
+    setBusyIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+
+      next.delete(id);
+
+      return next;
+    });
+  };
+  const hasAnyBusy = busyIds.size > 0;
   const [cancelling, setCancelling] = useState<AutomationPanelRow | null>(null);
-  const [editing, setEditing] = useState<ScheduledLaunchEdit | null>(null);
+  const [editingOneTime, setEditingOneTime] =
+    useState<OneTimeLaunchEditSeed | null>(null);
+  const [editingRecurring, setEditingRecurring] = useState<ScheduleDTO | null>(
+    null,
+  );
+  const [triggerOutcome, setTriggerOutcome] = useState<TriggerOutcome | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [isRefreshing, startRefresh] = useTransition();
   const [continuation, setContinuation] = useState<{
@@ -211,18 +251,34 @@ function AutomationList(props: {
     loading: boolean;
   } | null>(null);
   const listRequest = useRef<AbortController | null>(null);
+  const editHydrateController = useRef<AbortController | null>(null);
   const current =
     continuation?.source === props.initialPage ? continuation : null;
   const { rows, nextCursor } = current?.page ?? props.initialPage;
   const isLoadingMore = current?.loading ?? false;
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    return () => {
       listRequest.current?.abort();
       listRequest.current = null;
-    },
-    [props.initialPage],
-  );
+    };
+  }, [props.initialPage]);
+
+  useEffect(() => {
+    props.cancelModalsRef.current = () => {
+      editHydrateController.current?.abort();
+      editHydrateController.current = null;
+      setEditingOneTime(null);
+      setEditingRecurring(null);
+      setCancelling(null);
+    };
+
+    return () => {
+      props.cancelModalsRef.current = null;
+      editHydrateController.current?.abort();
+      editHydrateController.current = null;
+    };
+  }, [props.cancelModalsRef]);
 
   async function fetchPage(
     cursor: string,
@@ -258,7 +314,7 @@ function AutomationList(props: {
   }
 
   async function loadMore(): Promise<void> {
-    if (!nextCursor || listRequest.current || busyId !== null || isRefreshing)
+    if (!nextCursor || listRequest.current || hasAnyBusy || isRefreshing)
       return;
 
     const controller = new AbortController();
@@ -269,6 +325,10 @@ function AutomationList(props: {
     listRequest.current = controller;
     setError(null);
     setContinuation({ source, page: previousPage, loading: true });
+    scheduleUiDebug("automations-panel", "loadMore", {
+      slug: props.slug,
+      kind: props.kind ?? "all",
+    });
 
     try {
       const page = await fetchPage(nextCursor, signal);
@@ -289,12 +349,18 @@ function AutomationList(props: {
     }
   }
 
-  async function mutate(
+  async function mutateOneTime(
     row: AutomationPanelRow,
     action: "cancel" | "run-now",
   ): Promise<boolean> {
-    setBusyId(row.id);
+    addBusy(row.id);
     setError(null);
+    setTriggerOutcome(null);
+    scheduleUiDebug(
+      "automations-panel",
+      action === "cancel" ? "cancelOneTime" : "runNowOneTime",
+      { slug: props.slug, rowType: row.type, rowId: row.id, action },
+    );
 
     try {
       const detail = await fetch(
@@ -302,8 +368,15 @@ function AutomationList(props: {
       );
       const etag = detail.headers.get("ETag");
 
-      if (!detail.ok || !etag) {
-        throw new Error("automation revision unavailable");
+      if (!detail.ok) {
+        setError(await readApiError(detail, tApiErrors));
+
+        return false;
+      }
+      if (!etag) {
+        setError(props.labels.error);
+
+        return false;
       }
 
       const response = await fetch(
@@ -311,7 +384,11 @@ function AutomationList(props: {
         { method: "POST", headers: { "If-Match": etag } },
       );
 
-      if (!response.ok) throw new Error("automation mutation failed");
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+
+        return false;
+      }
 
       refreshSelection();
 
@@ -321,85 +398,223 @@ function AutomationList(props: {
 
       return false;
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
     }
   }
 
   async function confirmCancellation(): Promise<void> {
     if (!cancelling) return;
 
-    const cancelled = await mutate(cancelling, "cancel");
+    const cancelled = await mutateOneTime(cancelling, "cancel");
 
     if (cancelled) setCancelling(null);
   }
 
   function closeCancellation(): void {
-    if (busyId === cancelling?.id) return;
+    if (cancelling && busyIds.has(cancelling.id)) return;
 
     setCancelling(null);
     setError(null);
   }
 
-  async function beginEdit(row: AutomationPanelRow): Promise<void> {
-    setBusyId(row.id);
+  function openCancellation(row: AutomationPanelRow): void {
+    props.onCloseCreate();
+    editHydrateController.current?.abort();
+    editHydrateController.current = null;
+    setEditingRecurring(null);
+    setEditingOneTime(null);
     setError(null);
+    setCancelling(row);
+  }
+
+  async function beginEditOneTime(row: AutomationPanelRow): Promise<void> {
+    props.onCloseCreate();
+    editHydrateController.current?.abort();
+    const controller = new AbortController();
+
+    editHydrateController.current = controller;
+    setEditingRecurring(null);
+    setCancelling(null);
+    addBusy(row.id);
+    setError(null);
+    setTriggerOutcome(null);
+    scheduleUiDebug("automations-panel", "editHydrate", {
+      slug: props.slug,
+      rowType: row.type,
+      rowId: row.id,
+      action: "edit",
+    });
 
     try {
       const response = await fetch(
         `/api/projects/${encodeURIComponent(props.slug)}/scheduled-launches/${encodeURIComponent(row.id)}`,
+        { signal: controller.signal },
       );
-      const etag = response.headers.get("ETag");
 
-      if (!response.ok || !etag) {
-        throw new Error("automation revision unavailable");
+      if (controller.signal.aborted) return;
+      const etag = response.headers.get("ETag") ?? undefined;
+
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+
+        return;
       }
 
       const body = (await response.json()) as ScheduledLaunchDetail;
 
-      setEditing({ ...body.intent, etag });
+      if (controller.signal.aborted) return;
+
+      setEditingRecurring(null);
+      setCancelling(null);
+      setEditingOneTime({
+        id: body.intent.id,
+        revision: body.intent.revision,
+        etag,
+        taskId: body.intent.task?.id ?? null,
+        taskLabel: body.intent.task?.title ?? row.target,
+        scheduledLocalTime: body.intent.scheduledLocalTime,
+        timezone: body.intent.timezone,
+        disambiguation: body.intent.disambiguation,
+        launchRequest: body.intent.launchRequest,
+      });
     } catch {
-      setError(props.labels.error);
+      if (controller.signal.aborted) return;
+      setError(tBuilder("panel.editLoadFailed"));
     } finally {
-      setBusyId(null);
+      if (editHydrateController.current === controller) {
+        editHydrateController.current = null;
+      }
+      removeBusy(row.id);
     }
   }
 
-  async function saveEdit(): Promise<void> {
-    if (!editing) return;
+  async function beginEditRecurring(row: AutomationPanelRow): Promise<void> {
+    props.onCloseCreate();
+    editHydrateController.current?.abort();
+    const controller = new AbortController();
 
-    setBusyId(editing.id);
+    editHydrateController.current = controller;
+    setEditingOneTime(null);
+    setCancelling(null);
+    addBusy(row.id);
     setError(null);
+    setTriggerOutcome(null);
+    scheduleUiDebug("automations-panel", "editHydrate", {
+      slug: props.slug,
+      rowType: row.type,
+      rowId: row.id,
+      action: "edit",
+    });
 
     try {
       const response = await fetch(
-        `/api/projects/${encodeURIComponent(props.slug)}/scheduled-launches/${encodeURIComponent(editing.id)}`,
+        `/api/projects/${encodeURIComponent(props.slug)}/schedules/${encodeURIComponent(row.id)}`,
+        { signal: controller.signal },
+      );
+
+      if (controller.signal.aborted) return;
+
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+
+        return;
+      }
+
+      const body = (await response.json()) as { schedule: ScheduleDTO };
+
+      if (controller.signal.aborted) return;
+
+      setEditingOneTime(null);
+      setCancelling(null);
+      setEditingRecurring(body.schedule);
+    } catch {
+      if (controller.signal.aborted) return;
+      setError(tBuilder("panel.editLoadFailed"));
+    } finally {
+      if (editHydrateController.current === controller) {
+        editHydrateController.current = null;
+      }
+      removeBusy(row.id);
+    }
+  }
+
+  async function toggleRecurringEnabled(
+    row: AutomationPanelRow,
+  ): Promise<void> {
+    const currentlyEnabled = row.state === "Enabled";
+
+    addBusy(row.id);
+    setError(null);
+    setTriggerOutcome(null);
+    scheduleUiDebug("automations-panel", "toggleEnabled", {
+      slug: props.slug,
+      rowType: row.type,
+      rowId: row.id,
+      action: currentlyEnabled ? "pause" : "resume",
+    });
+
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(props.slug)}/schedules/${encodeURIComponent(row.id)}`,
         {
           method: "PATCH",
-          headers: {
-            "content-type": "application/json",
-            "If-Match": editing.etag,
-          },
-          body: JSON.stringify({
-            scheduledLocalTime: editing.scheduledLocalTime,
-            timezone: editing.timezone,
-            ...(editing.disambiguation
-              ? { disambiguation: editing.disambiguation }
-              : {}),
-            launchRequest: editing.launchRequest,
-          }),
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ enabled: !currentlyEnabled }),
         },
       );
 
-      if (!response.ok) {
-        throw new Error("automation update failed");
+      if (!res.ok) {
+        setError(await readApiError(res, tApiErrors));
+
+        return;
       }
 
-      setEditing(null);
       refreshSelection();
     } catch {
-      setError(props.labels.error);
+      setError(tApiErrors("requestFailed"));
     } finally {
-      setBusyId(null);
+      removeBusy(row.id);
+    }
+  }
+
+  async function triggerRecurringNow(row: AutomationPanelRow): Promise<void> {
+    addBusy(row.id);
+    setError(null);
+    setTriggerOutcome(null);
+    scheduleUiDebug("automations-panel", "triggerNow", {
+      slug: props.slug,
+      rowType: row.type,
+      rowId: row.id,
+      action: "trigger",
+    });
+
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(props.slug)}/schedules/${encodeURIComponent(row.id)}/trigger`,
+        { method: "POST" },
+      );
+
+      if (!res.ok) {
+        setError(await readApiError(res, tApiErrors));
+
+        return;
+      }
+
+      const result = (await res.json()) as TriggerOutcome;
+
+      scheduleUiDebug("automations-panel", "triggerNow", {
+        slug: props.slug,
+        rowType: row.type,
+        rowId: row.id,
+        action: "trigger",
+        outcome: result.outcome,
+      });
+      setTriggerOutcome(result);
+      refreshSelection();
+    } catch {
+      setError(tApiErrors("requestFailed"));
+    } finally {
+      removeBusy(row.id);
     }
   }
 
@@ -414,168 +629,84 @@ function AutomationList(props: {
           {error}
         </p>
       ) : null}
-      {editing ? (
-        <form
-          className="mb-4 grid gap-3 rounded-[8px] border border-amber-line bg-amber-soft p-3 md:grid-cols-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveEdit();
-          }}
+
+      {triggerOutcome ? (
+        <div
+          aria-live="polite"
+          className="mb-3 rounded-[8px] border border-line bg-ivory px-3 py-2 font-mono text-[11px] font-semibold text-ink-2"
+          role="status"
         >
-          <TextField
-            label={props.labels.scheduledLocalTime}
-            size="sm"
-            type="datetime-local"
-            value={editing.scheduledLocalTime}
-            onChange={(nextValue) =>
-              setEditing({
-                ...editing,
-                scheduledLocalTime: nextValue,
-              })
-            }
-          />
-          <TextField
-            label={props.labels.timezone}
-            size="sm"
-            value={editing.timezone}
-            onChange={(nextValue) =>
-              setEditing({ ...editing, timezone: nextValue })
-            }
-          />
-          <SelectField
-            label={props.labels.disambiguation}
-            options={[
-              { value: "earlier", label: props.labels.earlier },
-              { value: "later", label: props.labels.later },
-            ]}
-            size="sm"
-            value={editing.disambiguation ?? "later"}
-            onChange={(nextValue) =>
-              setEditing({
-                ...editing,
-                disambiguation: nextValue as "earlier" | "later",
-              })
-            }
-          />
-          <div className="flex items-end justify-end gap-2">
-            <Button
-              disabled={busyId === editing.id}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={() => setEditing(null)}
-            >
-              {props.labels.cancelEdit}
-            </Button>
-            <Button
-              disabled={busyId === editing.id}
-              size="sm"
-              type="submit"
-              variant="primary"
-            >
-              {busyId === editing.id ? props.labels.saving : props.labels.save}
-            </Button>
-          </div>
-        </form>
+          {KNOWN_TRIGGER_OUTCOME_KEYS.has(triggerOutcome.outcome)
+            ? tSchedules(`triggerOutcome.${triggerOutcome.outcome}`)
+            : tSchedules("triggerOutcome.launch_failed")}
+          {triggerOutcome.runId ? ` · ${triggerOutcome.runId}` : ""}
+          {triggerOutcome.queuePosition !== undefined
+            ? ` · #${triggerOutcome.queuePosition}`
+            : ""}
+          {triggerOutcome.errorCode
+            ? ` · ${
+                KNOWN_API_ERROR_CODES.has(triggerOutcome.errorCode)
+                  ? tApiErrors(triggerOutcome.errorCode)
+                  : tApiErrors("requestFailed")
+              }`
+            : ""}
+        </div>
       ) : null}
+
       {rows.length === 0 ? (
         <p className="font-mono text-[12px] text-mute">{props.labels.empty}</p>
       ) : (
         <ul className="divide-y divide-line-soft">
-          {rows.map((row) => (
-            <li
-              key={`${row.type}:${row.id}`}
-              className="flex flex-wrap items-center justify-between gap-3 py-3"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-ink">
-                  {row.name}
-                </p>
-                <p className="font-mono text-[11px] text-mute">
-                  {row.target} · {row.trigger}
-                  {row.timezone ? ` · ${row.timezone}` : ""}
-                </p>
-                <p className="font-mono text-[10px] text-mute">
-                  {localizedValue(props.labels.stateLabels, row.state)}
-                  {row.latestOutcome
-                    ? ` · ${localizedValue(props.labels.outcomeLabels, row.latestOutcome)}`
-                    : ""}
-                  {row.errorCode
-                    ? ` · ${localizedValue(props.labels.errorLabels, row.errorCode)}`
-                    : row.errorMessage
-                      ? ` · ${props.labels.attention}`
-                      : ""}
-                </p>
-                {row.lateByMs !== null && row.lateByMs > 0 ? (
-                  <p className="font-mono text-[10px] text-amber">
-                    {formatLateBy({
-                      one: props.labels.lateByOne,
-                      other: props.labels.lateByOther,
-                      minutes: lateMinutes(row.lateByMs),
-                    })}
-                  </p>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                {isMutableOneTimeLaunch(row) && props.canManage ? (
-                  <>
-                    <Button
-                      disabled={busyId === row.id || isRefreshing}
-                      size="sm"
-                      type="button"
-                      variant="secondary"
-                      onClick={() => void mutate(row, "run-now")}
-                    >
-                      {props.labels.runNow}
-                    </Button>
-                    <Button
-                      disabled={busyId === row.id || isRefreshing}
-                      size="sm"
-                      type="button"
-                      variant="secondary"
-                      onClick={() => void beginEdit(row)}
-                    >
-                      {props.labels.edit}
-                    </Button>
-                    <Button
-                      disabled={busyId === row.id || isRefreshing}
-                      size="sm"
-                      type="button"
-                      variant="danger-soft"
-                      onClick={() => {
-                        setError(null);
-                        setCancelling(row);
-                      }}
-                    >
-                      {props.labels.cancel}
-                    </Button>
-                  </>
-                ) : null}
-                {row.type === "agent_cron" || row.type === "agent_event" ? (
-                  <Link
-                    className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-                    href={`/projects/${props.slug}?tab=agents`}
-                  >
-                    {props.labels.manageAgent}
-                  </Link>
-                ) : null}
-                {row.resultingRun ? (
-                  <Link
-                    className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
-                    href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
-                  >
-                    {props.labels.viewRun}
-                  </Link>
-                ) : null}
-              </div>
-            </li>
-          ))}
+          {rows.map((row) => {
+            if (row.type === "recurring_task_schedule") {
+              return (
+                <RecurringAutomationRow
+                  key={`${row.type}:${row.id}`}
+                  busy={busyIds.has(row.id) || isRefreshing}
+                  canManage={props.canManage}
+                  labels={props.labels}
+                  locale={locale}
+                  row={row}
+                  onEdit={() => void beginEditRecurring(row)}
+                  onToggleEnabled={() => void toggleRecurringEnabled(row)}
+                  onTriggerNow={() => void triggerRecurringNow(row)}
+                />
+              );
+            }
+
+            if (row.type === "agent_cron" || row.type === "agent_event") {
+              return (
+                <AgentAutomationRow
+                  key={`${row.type}:${row.id}`}
+                  labels={props.labels}
+                  locale={locale}
+                  row={row}
+                  slug={props.slug}
+                />
+              );
+            }
+
+            return (
+              <OneTimeAutomationRow
+                key={`${row.type}:${row.id}`}
+                busy={busyIds.has(row.id) || isRefreshing}
+                canLaunchRun={props.canLaunchRun}
+                canManage={props.canManage}
+                labels={props.labels}
+                row={row}
+                onCancel={() => openCancellation(row)}
+                onEdit={() => void beginEditOneTime(row)}
+                onRunNow={() => void mutateOneTime(row, "run-now")}
+              />
+            );
+          })}
         </ul>
       )}
+
       {nextCursor ? (
         <div className="mt-4 flex justify-end">
           <Button
-            disabled={isLoadingMore || busyId !== null || isRefreshing}
+            disabled={isLoadingMore || hasAnyBusy || isRefreshing}
             size="sm"
             type="button"
             variant="secondary"
@@ -585,11 +716,34 @@ function AutomationList(props: {
           </Button>
         </div>
       ) : null}
+
+      {editingRecurring ? (
+        <AutomationScheduleModal
+          canLaunchRun={props.canLaunchRun}
+          editingRecurring={editingRecurring}
+          slug={props.slug}
+          tasks={props.tasks}
+          onClose={() => setEditingRecurring(null)}
+          onSaved={refreshSelection}
+        />
+      ) : null}
+
+      {editingOneTime ? (
+        <AutomationScheduleModal
+          canLaunchRun={props.canLaunchRun}
+          editingOneTime={editingOneTime}
+          slug={props.slug}
+          tasks={props.tasks}
+          onClose={() => setEditingOneTime(null)}
+          onSaved={refreshSelection}
+        />
+      ) : null}
+
       {cancelling ? (
         <ConfirmDialog
           body={props.labels.cancelConfirm}
-          busy={busyId === cancelling.id}
-          cancelLabel={props.labels.cancelEdit}
+          busy={busyIds.has(cancelling.id)}
+          cancelLabel={tBuilder("panel.keepScheduled")}
           testId="automation-cancel-confirm"
           title={props.labels.cancel}
           titleId="automation-cancel-confirm-title"
@@ -606,17 +760,17 @@ function AutomationList(props: {
           ) : null}
           <div className="flex items-center justify-end gap-2">
             <Button
-              disabled={busyId === cancelling.id}
+              disabled={busyIds.has(cancelling.id)}
               size="sm"
               type="button"
               variant="secondary"
               onClick={closeCancellation}
             >
-              {props.labels.cancelEdit}
+              {tBuilder("panel.keepScheduled")}
             </Button>
             <Button
               data-testid="automation-cancel-confirm-submit"
-              disabled={busyId === cancelling.id}
+              disabled={busyIds.has(cancelling.id)}
               size="sm"
               type="button"
               variant="danger-soft"

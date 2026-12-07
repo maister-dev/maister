@@ -1,6 +1,8 @@
 import "server-only";
 
+import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
+import type { RunScheduleOverlapPolicy } from "@/lib/db/schema";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { AutomationListKind } from "@/lib/scheduled-launches/automation-list-selection";
 import type { ScheduledLaunchRequest } from "@/lib/scheduled-launches/types";
@@ -8,6 +10,7 @@ import type { ScheduledLaunchRequest } from "@/lib/scheduled-launches/types";
 import { createHash } from "node:crypto";
 
 import { and, asc, desc, eq, ne, sql, type SQL } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { inspectOperationalOutcomes } from "@/lib/run-results/operational-projection";
@@ -27,6 +30,11 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import { postgresTextSchema } from "@/lib/text-schema";
+
+const log = pino({
+  name: "project-automations-queries",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 type DateValue = Date | string | null;
 
@@ -220,9 +228,8 @@ export type AutomationKind =
   | "agent_cron"
   | "agent_event";
 
-export type AutomationRow = {
+type AutomationRowBase = {
   id: string;
-  type: AutomationKind;
   name: string;
   target: string;
   trigger: string;
@@ -242,6 +249,34 @@ export type AutomationRow = {
   detailHref: string;
   updatedAt: string;
 };
+
+export type OneTimeTaskLaunchAutomationRow = AutomationRowBase & {
+  type: "one_time_task_launch";
+  timezone: string;
+};
+
+export type RecurringTaskScheduleAutomationRow = AutomationRowBase & {
+  type: "recurring_task_schedule";
+  timezone: string;
+  overlapPolicy: RunScheduleOverlapPolicy;
+  queueOnePending: boolean;
+  queuedFireAt: string | null;
+};
+
+export type AgentCronAutomationRow = AutomationRowBase & {
+  type: "agent_cron";
+};
+
+export type AgentEventAutomationRow = AutomationRowBase & {
+  type: "agent_event";
+  eventFilters: AgentEventMatchFilters | null;
+};
+
+export type AutomationRow =
+  | OneTimeTaskLaunchAutomationRow
+  | RecurringTaskScheduleAutomationRow
+  | AgentCronAutomationRow
+  | AgentEventAutomationRow;
 
 type AutomationPageRow = AutomationRow & { boundaryAt: string };
 
@@ -512,6 +547,9 @@ async function listProjectAutomationRows(input: {
       taskTitle: tasks.title,
       cronExpr: runSchedules.cronExpr,
       timezone: runSchedules.timezone,
+      overlapPolicy: runSchedules.overlapPolicy,
+      queueOnePending: runSchedules.queueOnePending,
+      queuedFireAt: runSchedules.queuedFireAt,
       nextFireAt: runSchedules.nextFireAt,
       enabled: runSchedules.enabled,
       lastOutcome: runSchedules.lastFireOutcome,
@@ -623,6 +661,9 @@ async function listProjectAutomationRows(input: {
       target: row.taskTitle ?? "Deleted task",
       trigger: row.cronExpr,
       timezone: row.timezone,
+      overlapPolicy: row.overlapPolicy,
+      queueOnePending: row.queueOnePending,
+      queuedFireAt: iso(row.queuedFireAt),
       nextActionAt: row.enabled ? iso(row.nextFireAt) : null,
       state: row.enabled ? "Enabled" : "Disabled",
       latestOutcome: row.lastOutcome,
@@ -636,39 +677,51 @@ async function listProjectAutomationRows(input: {
       detailHref: `/api/projects/${projectIdentifier}/automations/recurring_task_schedule/${row.id}`,
       updatedAt: iso(row.updatedAt)!,
     })),
-    ...bindings.map((row) => ({
-      id: row.id,
-      boundaryAt: row.boundaryAt,
-      type:
-        row.triggerType === "cron"
-          ? ("agent_cron" as const)
-          : ("agent_event" as const),
-      name: row.agentName,
-      target: row.agentName,
-      trigger:
-        row.triggerType === "cron"
-          ? (row.cronExpr ?? "")
-          : (row.eventMatch?.kinds.join(", ") ?? ""),
-      timezone: row.timezone,
-      nextActionAt:
-        row.triggerType === "cron" && row.enabled ? iso(row.nextFireAt) : null,
-      state: row.enabled ? "Enabled" : "Disabled",
-      latestOutcome: row.lastOutcome,
-      errorCode: row.lastErrorCode,
-      errorMessage: row.lastErrorMessage,
-      lateByMs: null,
-      resultingRun:
-        row.lastRunId && row.runStatus
-          ? {
-              id: row.lastRunId,
-              status: row.runStatus,
-              agentKind: row.agentKind,
-              operationalOutcome: null,
-            }
-          : null,
-      detailHref: `/api/projects/${projectIdentifier}/automations/${row.triggerType === "cron" ? "agent_cron" : "agent_event"}/${row.id}`,
-      updatedAt: iso(row.updatedAt)!,
-    })),
+    ...bindings.map((row): AutomationPageRow => {
+      const common = {
+        id: row.id,
+        boundaryAt: row.boundaryAt,
+        name: row.agentName,
+        target: row.agentName,
+        timezone: row.timezone,
+        nextActionAt:
+          row.triggerType === "cron" && row.enabled ? iso(row.nextFireAt) : null,
+        state: row.enabled ? "Enabled" : "Disabled",
+        latestOutcome: row.lastOutcome,
+        errorCode: row.lastErrorCode,
+        errorMessage: row.lastErrorMessage,
+        lateByMs: null,
+        resultingRun:
+          row.lastRunId && row.runStatus
+            ? {
+                id: row.lastRunId,
+                status: row.runStatus,
+                agentKind: row.agentKind,
+                operationalOutcome: null,
+              }
+            : null,
+        updatedAt: iso(row.updatedAt)!,
+      };
+
+      if (row.triggerType === "cron") {
+        return {
+          ...common,
+          type: "agent_cron",
+          trigger: row.cronExpr ?? "",
+          detailHref: `/api/projects/${projectIdentifier}/automations/agent_cron/${row.id}`,
+        };
+      }
+
+      return {
+        ...common,
+        type: "agent_event",
+        trigger: Array.isArray(row.eventMatch?.kinds)
+          ? row.eventMatch.kinds.join(", ")
+          : "",
+        eventFilters: row.eventMatch?.filters ?? null,
+        detailHref: `/api/projects/${projectIdentifier}/automations/agent_event/${row.id}`,
+      };
+    }),
   ];
 
   return rows.sort(compareAutomationRows);
@@ -729,6 +782,15 @@ export async function listProjectAutomations(input: {
   });
   const page = ordered.slice(0, input.limit);
   const finalRow = page.at(-1);
+
+  log.debug(
+    {
+      projectId: input.projectId,
+      kind: input.kind ?? "all",
+      count: page.length,
+    },
+    "project automations projected",
+  );
 
   return {
     rows: await hydrateAutomationEvidence(

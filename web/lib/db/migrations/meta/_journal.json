@@ -3368,6 +3368,13 @@
       "when": 1796558635980,
       "tag": "0484_mcp_supported_agents_agy",
       "breakpoints": true
+    },
+    {
+      "idx": 485,
+      "version": "7",
+      "when": 1796645061466,
+      "tag": "0485_agent_event_match_filters",
+      "breakpoints": true
     }
   ]
 }

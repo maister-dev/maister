@@ -5,6 +5,10 @@ import type { ProjectRole } from "@/lib/db/schema";
 
 import { sql } from "drizzle-orm";
 
+import {
+  normalizeAgentEventFilters,
+  type AgentEventMatchFilters,
+} from "./event-match";
 import { projectEventCursorSchema } from "./project-source-review-types";
 
 import { projectRolesForActions } from "@/lib/authz";
@@ -16,7 +20,10 @@ export type ProjectSourceContent = Readonly<{
   triggerType: "cron" | "event" | "mention";
   cronExpr: string | null;
   timezone: string | null;
-  eventMatch: Readonly<{ kinds: readonly string[] }> | null;
+  eventMatch: Readonly<{
+    kinds: readonly string[];
+    filters?: AgentEventMatchFilters;
+  }> | null;
   requestAtLaunch?: string | null;
 }>;
 
@@ -24,12 +31,17 @@ export type ProjectSourceContent = Readonly<{
 export function projectSourceContentDigest(
   source: ProjectSourceContent,
 ): string {
+  const normalizedFilters = normalizeAgentEventFilters(
+    source.eventMatch?.filters,
+  );
+
   return contentDigest({
     schemaVersion: 1,
     triggerType: source.triggerType,
     cronExpr: source.cronExpr,
     timezone: source.timezone,
     eventKinds: [...(source.eventMatch?.kinds ?? [])].sort(),
+    ...(normalizedFilters ? { eventFilters: normalizedFilters } : {}),
     requestAtLaunch: source.requestAtLaunch ?? null,
   });
 }

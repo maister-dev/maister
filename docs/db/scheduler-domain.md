@@ -76,7 +76,7 @@ erDiagram
         text timezone "cron rows only"
         timestamp next_fire_at "cron rows only"
         timestamp last_fired_at
-        jsonb event_match "{ kinds: string[] } for event rows"
+        jsonb event_match "{ kinds: string[], filters?: AgentEventMatchFilters } for event rows"
         boolean enabled
         timestamp created_at
         timestamp updated_at
@@ -96,7 +96,7 @@ erDiagram
         boolean queue_one_pending "non-stacking catch-up flag"
         timestamp queued_fire_at
         timestamp last_fired_at
-        text last_fire_outcome "launched|queued_pending|catchup_queued|skipped_task_busy|skipped_cap|skipped_target_terminal|skipped_crashed|skipped_blocked|skipped_unconfigured|launch_failed|dispatching"
+        text last_fire_outcome "launched|queued_pending|catchup_queued|skipped_task_busy|skipped_cap|skipped_target_terminal|skipped_crashed|skipped_flagged|skipped_clarification_pending|skipped_blocked|skipped_unconfigured|launch_failed|incompatible_disabled|dispatching"
         text last_fire_error "CODE: message, max 500 chars"
         text last_run_id FK "runs(id) ON DELETE SET NULL"
         text created_by_user_id FK "users(id) ON DELETE SET NULL"
@@ -193,7 +193,9 @@ erDiagram
 - ADR: [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
   [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-089](../decisions.md#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model),
-  [ADR-139](../decisions.md#adr-139-project-automations--one-time-task-launch-reservation-and-truthful-agent-binding-telemetry).
+  [ADR-139](../decisions.md#adr-139-project-automations--one-time-task-launch-reservation-and-truthful-agent-binding-telemetry),
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
+- Migration (Implemented): `web/lib/db/migrations/0485_agent_event_match_filters.sql` (structured `agent_schedules.event_match.filters` and snapshot guards).
 - Implemented: [ADR-134](../decisions.md#adr-134-observatory-agentization-and-commit-provenance).
 - Implemented: [ADR-140](../decisions.md#adr-140-pr-lifecycle-tracking).
 

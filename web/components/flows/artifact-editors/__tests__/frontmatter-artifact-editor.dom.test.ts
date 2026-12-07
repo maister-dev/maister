@@ -4,7 +4,13 @@ import type { Root } from "react-dom/client";
 
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: (ns?: string) => (key: string) =>
+    ns ? `${ns}.${key}` : key,
+}));
 
 import {
   FrontmatterArtifactEditor,

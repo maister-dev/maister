@@ -10,6 +10,7 @@ import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { nextFireAt, validateCronExpression } from "@/lib/run-schedules/cron";
+import { deriveDefaultScheduleName } from "@/lib/run-schedules/cron-builder";
 
 const { platformAcpRunners, runSchedules, tasks } = schema;
 
@@ -25,7 +26,7 @@ function db(): NodePgDatabase<typeof schema> {
 export type CreateScheduleInput = {
   projectId: string;
   taskId: string;
-  name: string;
+  name?: string | null;
   cronExpr: string;
   timezone: string;
   overlapPolicy?: RunScheduleOverlapPolicy;
@@ -35,7 +36,7 @@ export type CreateScheduleInput = {
 };
 
 export type UpdateSchedulePatch = {
-  name?: string;
+  name?: string | null;
   cronExpr?: string;
   timezone?: string;
   overlapPolicy?: RunScheduleOverlapPolicy;
@@ -53,7 +54,11 @@ export async function createSchedule(
   validateCronExpression(input.cronExpr, input.timezone);
 
   const taskRows = await db()
-    .select({ projectId: tasks.projectId, status: tasks.status })
+    .select({
+      projectId: tasks.projectId,
+      status: tasks.status,
+      title: tasks.title,
+    })
     .from(tasks)
     .where(eq(tasks.id, input.taskId));
   const task = taskRows[0];
@@ -84,6 +89,12 @@ export async function createSchedule(
     }
   }
 
+  const trimmedName = input.name?.trim() ?? "";
+  const derivedNameUsed = trimmedName.length === 0;
+  const resolvedName = derivedNameUsed
+    ? deriveDefaultScheduleName(task.title)
+    : Array.from(trimmedName).slice(0, 120).join("");
+
   const scheduleId = crypto.randomUUID();
   const firstFireAt = nextFireAt(input.cronExpr, input.timezone, new Date());
 
@@ -94,7 +105,7 @@ export async function createSchedule(
         id: scheduleId,
         projectId: input.projectId,
         taskId: input.taskId,
-        name: input.name,
+        name: resolvedName,
         cronExpr: input.cronExpr,
         timezone: input.timezone,
         overlapPolicy: input.overlapPolicy ?? "skip",
@@ -113,6 +124,7 @@ export async function createSchedule(
       scheduleId,
       projectId: input.projectId,
       action: "create",
+      derivedNameUsed,
       actorUserId: input.actorUserId,
     },
     "run schedule created",
@@ -136,7 +148,8 @@ export async function updateSchedule(
           eq(runSchedules.id, scheduleId),
           eq(runSchedules.projectId, projectId),
         ),
-      );
+      )
+      .for("update");
     const current = rows[0];
 
     if (!current) return null;
@@ -163,7 +176,23 @@ export async function updateSchedule(
       updatedAt: new Date(),
     };
 
-    if (patch.name !== undefined) values.name = patch.name;
+    let derivedNameUsed = false;
+
+    if (patch.name !== undefined) {
+      const trimmedName = patch.name?.trim() ?? "";
+
+      if (trimmedName.length > 0) {
+        values.name = Array.from(trimmedName).slice(0, 120).join("");
+      } else {
+        const taskRows = await tx
+          .select({ title: tasks.title })
+          .from(tasks)
+          .where(eq(tasks.id, current.taskId));
+
+        values.name = deriveDefaultScheduleName(taskRows[0]?.title);
+        derivedNameUsed = true;
+      }
+    }
     if (patch.cronExpr !== undefined) values.cronExpr = patch.cronExpr;
     if (patch.timezone !== undefined) values.timezone = patch.timezone;
     if (patch.overlapPolicy !== undefined) {
@@ -203,7 +232,7 @@ export async function updateSchedule(
       )
       .returning();
 
-    return updatedRows[0] ?? null;
+    return updatedRows[0] ? { row: updatedRows[0], derivedNameUsed } : null;
   });
 
   if (updated) {
@@ -212,13 +241,14 @@ export async function updateSchedule(
         scheduleId,
         projectId,
         action: "update",
+        derivedNameUsed: updated.derivedNameUsed,
         actorUserId: actor.actorUserId,
       },
       "run schedule updated",
     );
   }
 
-  return updated;
+  return updated?.row ?? null;
 }
 
 export async function deleteSchedule(

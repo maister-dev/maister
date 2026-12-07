@@ -8,6 +8,11 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: () => (key: string) => key,
+}));
+
 const labels = {
   all: "All",
   agent: "Agent bindings",
@@ -90,15 +95,12 @@ describe("AutomationsPanel", () => {
           },
           labels,
           slug: "demo",
-        },
-        createElement("div", null, "Recurring schedules"),
-      ),
+        }),
     );
 
     expect(html).toContain("Run now");
     expect(html).toContain("Cancel");
     expect(html).toContain("Manage agent automation");
-    expect(html).toContain("Recurring schedules");
     expect(html).toContain("One-time launches");
     expect(html).toContain("Needs attention");
     expect(html).toContain("Late by 2 min");

@@ -53,6 +53,7 @@ export const CLIENT_NAMESPACES = [
   "runContinuation",
   "runPeek",
   "runTiming",
+  "scheduleBuilder",
   "scratch",
   "settings",
   "settingsEvaluations",

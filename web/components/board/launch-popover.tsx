@@ -52,6 +52,7 @@ import {
   taskLaunchReasonKey,
 } from "./task-launch-intent-status";
 
+import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import { ModalSurface } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -64,6 +65,16 @@ import {
   blindShipLockedOptions,
   expandExecutionPolicy,
 } from "@/lib/runs/execution-policy";
+import {
+  isOneTimeScheduleInPast,
+  OneTimeScheduleFields,
+} from "@/components/schedules/one-time-schedule-fields";
+import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
+import { getBrowserTimezone } from "@/lib/run-schedules/timezones";
+import {
+  buildScheduledLaunchBody as buildSharedScheduledLaunchBody,
+  stableDraftIdempotencyKey,
+} from "@/lib/scheduled-launches/draft";
 import { describeScheduledLaunchTime } from "@/lib/scheduled-launches/time";
 import { useIsClient } from "@/lib/use-is-client";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, type TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
@@ -346,20 +357,25 @@ export function buildScheduledLaunchBody(args: {
   scheduledLocalTime: string;
   timezone: string;
   disambiguation: "earlier" | "later";
+  isAmbiguous?: boolean;
 }): {
   taskId: string;
   scheduledLocalTime: string;
   timezone: string;
-  disambiguation: "earlier" | "later";
+  disambiguation?: "earlier" | "later";
   launchRequest: Record<string, unknown>;
 } {
   const { taskId: _taskId, ...launchRequest } = buildLaunchBody(args);
-
-  return {
+  const shared = buildSharedScheduledLaunchBody({
     taskId: args.taskId,
     scheduledLocalTime: args.scheduledLocalTime,
     timezone: args.timezone,
     disambiguation: args.disambiguation,
+    isAmbiguous: args.isAmbiguous,
+  });
+
+  return {
+    ...shared,
     launchRequest,
   };
 }
@@ -739,6 +755,7 @@ function LaunchPopoverContent({
 }: LaunchPopoverProps & { dismissBoardDialog?: () => void }): ReactElement {
   const t = useTranslations("launch");
   const tRun = useTranslations("run");
+  const tApiErrors = useTranslations("apiErrors");
   const isClient = useIsClient();
   const statusUnavailableMessage = t("admission.reason.statusUnavailable");
   const router = useRouter();
@@ -778,12 +795,13 @@ function LaunchPopoverContent({
     !replacement && (intent.receipt !== null || Boolean(intent.versionedReceipt));
   const [scheduleMode, setScheduleMode] = useState(false);
   const [scheduledLocalTime, setScheduledLocalTime] = useState("");
-  const [scheduleTimezone, setScheduleTimezone] = useState(
-    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  const [scheduleTimezone, setScheduleTimezone] = useState(() =>
+    getBrowserTimezone(),
   );
   const [scheduleDisambiguation, setScheduleDisambiguation] = useState<
     "earlier" | "later"
-  >("later");
+  >("earlier");
+  const scheduleIdempotencyCache = useRef<Map<string, string>>(new Map());
   const schedulePreview = useMemo(() => {
     if (!scheduledLocalTime || !scheduleTimezone) return null;
 
@@ -837,6 +855,11 @@ function LaunchPopoverContent({
     setPreviewSelection(null);
     setExecutionHostId(undefined);
     setScheduleMode(false);
+    setScheduledLocalTime("");
+    setScheduleTimezone(getBrowserTimezone());
+    setScheduleDisambiguation("earlier");
+    setError(null);
+    scheduleIdempotencyCache.current.clear();
     setOpen(false);
     dismissBoardDialog?.();
   };
@@ -1557,21 +1580,50 @@ function LaunchPopoverContent({
         scheduledLocalTime,
         timezone: scheduleTimezone,
         disambiguation: scheduleDisambiguation,
+        isAmbiguous: schedulePreview.isAmbiguous,
       });
+      const idempotencyKey = stableDraftIdempotencyKey(
+        scheduledLaunchBody,
+        scheduleIdempotencyCache.current,
+      );
       const response = await fetch(
         `/api/projects/${encodeURIComponent(options.task.projectSlug)}/scheduled-launches`,
         {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": idempotencyKey,
           },
           body: JSON.stringify(scheduledLaunchBody),
         },
       );
 
+      scheduleUiDebug("launch-popover", "scheduleSubmit", {
+        taskId,
+        timezone: scheduleTimezone,
+        isAmbiguous: schedulePreview.isAmbiguous,
+        status: response.status,
+      });
+
       if (!response.ok) {
-        setError(t("scheduleError"));
+        let code: string | null = null;
+
+        try {
+          const payload = (await response.json()) as {
+            error?: { code?: unknown };
+          };
+
+          if (typeof payload?.error?.code === "string") {
+            code = payload.error.code;
+          }
+        } catch {
+          code = null;
+        }
+        setError(
+          code && KNOWN_API_ERROR_CODES.has(code)
+            ? tApiErrors(code)
+            : t("scheduleError"),
+        );
 
         return;
       }
@@ -1766,6 +1818,7 @@ function LaunchPopoverContent({
   const scheduleDisabled =
     createDisabled ||
     schedulePreview === null ||
+    isOneTimeScheduleInPast(schedulePreview) ||
     flowRunnerDraft !== null ||
     options?.flowPublicationRequired;
   const budgetFieldLabels: Record<BudgetField, string> = {
@@ -1965,7 +2018,7 @@ function LaunchPopoverContent({
         ) : optionsError && !options ? (
           <p
             aria-live="polite"
-            className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+            className="rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
             role="alert"
           >
             {t("optionsError")}
@@ -2777,7 +2830,7 @@ function LaunchPopoverContent({
             {error ? (
               <p
                 aria-live="polite"
-                className="rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 font-mono text-[12px] text-red-700"
+                className="rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
                 role="alert"
               >
                 {error}
@@ -2785,112 +2838,99 @@ function LaunchPopoverContent({
             ) : null}
 
             {scheduleMode ? (
-              <div className="grid gap-3 rounded-[8px] border border-amber-line bg-amber-soft p-3 md:grid-cols-2">
+              <div className="flex flex-col gap-2.5 rounded-[10px] border border-line bg-ivory/60 p-3">
                 {hostOptions.length > 1 ? (
-                  <p className="font-mono text-[11px] text-ink-2 md:col-span-2">
+                  <p className="font-mono text-[11px] text-ink-2">
                     {t("scheduleDefaultHost")}
                   </p>
                 ) : null}
-                <TextField
-                  aria-label={t("scheduleWhen")}
-                  min={new Date().toISOString().slice(0, 16)}
-                  size="sm"
-                  type="datetime-local"
-                  value={scheduledLocalTime}
-                  onChange={(nextValue) => setScheduledLocalTime(nextValue)}
+                <OneTimeScheduleFields
+                  compact
+                  disabled={busy}
+                  disambiguation={scheduleDisambiguation}
+                  scheduledLocalTime={scheduledLocalTime}
+                  timezone={scheduleTimezone}
+                  onDisambiguationChange={setScheduleDisambiguation}
+                  onLocalTimeChange={setScheduledLocalTime}
+                  onTimezoneChange={setScheduleTimezone}
                 />
-                <TextField
-                  aria-label={t("scheduleTimezone")}
-                  size="sm"
-                  value={scheduleTimezone}
-                  onChange={(nextValue) => setScheduleTimezone(nextValue)}
-                />
-                <SelectField
-                  aria-label={t("scheduleDst")}
-                  options={[
-                    { value: "earlier", label: t("scheduleEarlier") },
-                    { value: "later", label: t("scheduleLater") },
-                  ]}
-                  size="sm"
-                  value={scheduleDisambiguation}
-                  onChange={(nextValue) =>
-                    setScheduleDisambiguation(nextValue as "earlier" | "later")
-                  }
-                />
-                <p className="md:col-span-2 font-mono text-[10px] text-amber">
-                  {t("scheduleHint")}
-                </p>
-                {scheduledLocalTime && scheduleTimezone ? (
-                  schedulePreview ? (
-                    <p className="md:col-span-2 font-mono text-[10px] text-mute">
-                      {t("scheduleResolvedAt", {
-                        utc: schedulePreview.resolvedAt,
-                      })}
-                      {schedulePreview.isAmbiguous
-                        ? ` ${t("scheduleAmbiguousPreview", {
-                            earlier: schedulePreview.earlierAt,
-                            later: schedulePreview.laterAt,
-                          })}`
-                        : ""}
-                    </p>
-                  ) : (
-                    <p
-                      className="md:col-span-2 font-mono text-[10px] text-red-700"
-                      role="alert"
-                    >
-                      {t("schedulePreviewInvalid")}
-                    </p>
-                  )
-                ) : null}
               </div>
             ) : null}
 
             <div className="flex justify-end gap-2 border-t border-line-soft pt-3">
-              <Button
-                isDisabled={
-                  busy ||
-                  pending ||
-                  flowRunnerDraft !== null ||
-                  options.flowPublicationRequired ||
-                  (scheduleMode ? scheduleDisabled : createDisabled)
-                }
-                size="sm"
-                type="button"
-                variant="secondary"
-                onClick={() => {
-                  if (scheduleMode) {
-                    void scheduleLaunch();
-                  } else {
-                    setScheduleMode(true);
-                  }
-                }}
-              >
-                {busy && scheduleMode
-                  ? t("scheduling")
-                  : scheduleMode
-                    ? t("confirmSchedule")
-                    : t("scheduleRun")}
-              </Button>
-              <Button
-                isDisabled={scheduleMode ? busy || pending : createDisabled}
-                size="sm"
-                type="button"
-                variant="primary"
-                onClick={() => {
-                  if (scheduleMode) {
-                    setOptionsError(false);
-                    setScheduleMode(false);
-                  } else {
-                    void launch();
-                  }
-                }}
-              >
-                {scheduleMode
-                  ? t("returnToLaunch")
-                  : busy || pending
-                    ? t("creating")
-                    : t("createRun")}
-              </Button>
+              {scheduleMode ? (
+                <>
+                  <Button
+                    isDisabled={busy || pending}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setOptionsError(false);
+                      setScheduleMode(false);
+                      scheduleUiDebug("launch-popover", "scheduleModeToggle", {
+                        taskId,
+                        timezone: scheduleTimezone,
+                        isAmbiguous: schedulePreview?.isAmbiguous ?? false,
+                        open: false,
+                      });
+                    }}
+                  >
+                    {t("returnToLaunch")}
+                  </Button>
+                  <Button
+                    data-testid="launch-confirm-schedule"
+                    isDisabled={
+                      busy ||
+                      pending ||
+                      flowRunnerDraft !== null ||
+                      options.flowPublicationRequired ||
+                      scheduleDisabled
+                    }
+                    size="sm"
+                    type="button"
+                    variant="primary"
+                    onClick={() => void scheduleLaunch()}
+                  >
+                    {busy ? t("scheduling") : t("confirmSchedule")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    isDisabled={
+                      busy ||
+                      pending ||
+                      flowRunnerDraft !== null ||
+                      options.flowPublicationRequired ||
+                      createDisabled
+                    }
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setScheduleMode(true);
+                      scheduleUiDebug("launch-popover", "scheduleModeToggle", {
+                        taskId,
+                        timezone: scheduleTimezone,
+                        isAmbiguous: schedulePreview?.isAmbiguous ?? false,
+                        open: true,
+                      });
+                    }}
+                  >
+                    {t("scheduleRun")}
+                  </Button>
+                  <Button
+                    isDisabled={createDisabled}
+                    size="sm"
+                    type="button"
+                    variant="primary"
+                    onClick={() => void launch()}
+                  >
+                    {busy || pending ? t("creating") : t("createRun")}
+                  </Button>
+                </>
+              )}
             </div>
           </fieldset>
         ) : null}

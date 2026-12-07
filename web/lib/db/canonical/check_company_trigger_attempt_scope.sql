@@ -14,6 +14,7 @@ BEGIN
      NEW.binding_snapshot->>'cronExpr' IS DISTINCT FROM source.cron_expr OR
      NEW.binding_snapshot->>'timezone' IS DISTINCT FROM source.timezone OR
      NEW.binding_snapshot->'eventKinds' IS DISTINCT FROM COALESCE(source.event_match->'kinds','[]'::jsonb) OR
+     COALESCE(NEW.binding_snapshot->'eventFilters','null'::jsonb) IS DISTINCT FROM COALESCE(source.event_match->'filters','null'::jsonb) OR
      (source.trigger_type='cron') IS DISTINCT FROM (NEW.trigger_source='cron') OR
      (source.trigger_type='cron') IS DISTINCT FROM (NEW.trigger_event_id IS NULL) THEN
     RAISE EXCEPTION 'Company invocation must preserve its exact source identity and configuration' USING ERRCODE='23514';

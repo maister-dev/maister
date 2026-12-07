@@ -21,7 +21,13 @@ import {
   capabilityProfileSchema,
 } from "@/lib/agents/definition";
 import { subagentFrontmatterSchema } from "@/lib/agents/subagent-definition";
-import { DOMAIN_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
+import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
+import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
+import {
+  normalizeAgentEventFilters,
+  type AgentEventMatchFilters,
+} from "@/lib/agents/event-match";
+import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import {
   serializeFrontmatter,
   splitFrontmatter,
@@ -599,35 +605,116 @@ function SkillAgentFields({
     editField("capability_profile", next);
     setPickerRevision((revision) => revision + 1);
   };
-  const recommended = (fm.recommended ?? {}) as {
+  const recommended = (fm.recommended ?? {}) as Record<string, unknown> & {
     runner?: string;
     cron?: { expr?: string; timezone?: string };
     events?: string[];
+    eventFilters?: AgentEventMatchFilters;
     mention?: boolean;
   };
+  // Hold timezone selection locally when no cron expression is entered yet so
+  // choosing a timezone first never writes an invalid `{ expr: "", timezone }`
+  // block into frontmatter.
+  const [pendingCronTz, setPendingCronTz] = useState<string>(
+    () => recommended.cron?.timezone?.trim() || "UTC",
+  );
+  // Hold the last normalized event filters locally when the user temporarily
+  // clears the final event while swapping triggers, keeping the YAML valid
+  // (no `eventFilters` without `events`) without wiping their filters.
+  const [preservedEventFilters, setPreservedEventFilters] = useState<
+    AgentEventMatchFilters | undefined
+  >(undefined);
+  const effectiveCronTz = recommended.cron?.timezone?.trim() || pendingCronTz;
   const editRecommended = (
     patch: Partial<{
       runner: string;
       cronExpr: string;
       cronTz: string;
+      clearCron: boolean;
       events: string[];
+      eventFilters: AgentEventMatchFilters | undefined;
       mention: boolean;
     }>,
   ): void => {
-    const runner = patch.runner ?? recommended.runner ?? "";
-    const cronExpr = patch.cronExpr ?? recommended.cron?.expr ?? "";
-    const cronTz = patch.cronTz ?? recommended.cron?.timezone ?? "";
-    const events = patch.events ?? recommended.events ?? [];
-    const mention = patch.mention ?? recommended.mention ?? false;
+    const next: Record<string, unknown> = { ...recommended };
 
-    const next: Record<string, unknown> = {
-      ...(runner.trim() !== "" ? { runner: runner.trim() } : {}),
-      ...(cronExpr.trim() !== "" || cronTz.trim() !== ""
-        ? { cron: { expr: cronExpr.trim(), timezone: cronTz.trim() } }
-        : {}),
-      ...(events.length > 0 ? { events } : {}),
-      ...(mention ? { mention: true } : {}),
-    };
+    if ("runner" in patch) {
+      const trimmed = (patch.runner ?? "").trim();
+
+      if (trimmed !== "") {
+        next.runner = trimmed;
+      } else {
+        delete next.runner;
+      }
+    }
+
+    if (patch.clearCron) {
+      delete next.cron;
+      setPendingCronTz("UTC");
+    } else if ("cronExpr" in patch || "cronTz" in patch) {
+      // Preserve raw user keystrokes (including trailing spaces while typing a
+      // 5-field cron expression); trim only when checking emptiness.
+      const cronExpr =
+        "cronExpr" in patch
+          ? (patch.cronExpr ?? "")
+          : (recommended.cron?.expr ?? "");
+      const cronTz = (patch.cronTz ?? effectiveCronTz).trim() || "UTC";
+
+      if ("cronTz" in patch) {
+        setPendingCronTz(cronTz);
+      }
+
+      if (cronExpr.trim() !== "") {
+        next.cron = { expr: cronExpr, timezone: cronTz };
+      } else {
+        delete next.cron;
+      }
+    }
+
+    if ("events" in patch) {
+      const events = patch.events ?? [];
+
+      if (events.length > 0) {
+        next.events = events;
+        if (next.eventFilters === undefined && preservedEventFilters) {
+          next.eventFilters = preservedEventFilters;
+          setPreservedEventFilters(undefined);
+        }
+      } else {
+        const currentNormalized = normalizeAgentEventFilters(
+          recommended.eventFilters,
+        );
+
+        if (currentNormalized) {
+          setPreservedEventFilters(currentNormalized);
+        }
+        delete next.events;
+        delete next.eventFilters;
+      }
+    }
+
+    if ("eventFilters" in patch) {
+      const currentEvents = Array.isArray(next.events) ? next.events : [];
+      const normalized =
+        currentEvents.length > 0
+          ? normalizeAgentEventFilters(patch.eventFilters)
+          : undefined;
+
+      setPreservedEventFilters(undefined);
+      if (normalized) {
+        next.eventFilters = normalized;
+      } else {
+        delete next.eventFilters;
+      }
+    }
+
+    if ("mention" in patch) {
+      if (patch.mention) {
+        next.mention = true;
+      } else {
+        delete next.mention;
+      }
+    }
 
     editField("recommended", Object.keys(next).length === 0 ? undefined : next);
   };
@@ -737,25 +824,38 @@ function SkillAgentFields({
             value={asText(recommended.runner)}
             onValue={(next) => editRecommended({ runner: next })}
           />
-          <ArtifactTextField
-            label={labels.agentRecommendedCronExpr}
-            readOnly={readOnly}
-            value={asText(recommended.cron?.expr)}
-            onValue={(next) => editRecommended({ cronExpr: next })}
-          />
-          <ArtifactTextField
-            label={labels.agentRecommendedCronTz}
-            readOnly={readOnly}
-            value={asText(recommended.cron?.timezone)}
-            onValue={(next) => editRecommended({ cronTz: next })}
-          />
-          <MultiSelectField
-            label={labels.agentRecommendedEvents}
-            options={DOMAIN_EVENT_KINDS}
-            readOnly={readOnly}
-            values={asList(recommended.events)}
-            onValues={(next) => editRecommended({ events: next })}
-          />
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+              {labels.agentRecommendedCronExpr}
+            </span>
+            <CronScheduleBuilder
+              allowClear
+              showTimezone
+              cronExpr={asText(recommended.cron?.expr)}
+              hasClearableValue={Boolean(recommended.cron)}
+              readOnly={readOnly}
+              timezone={effectiveCronTz}
+              variant="compact"
+              onClear={() => editRecommended({ clearCron: true })}
+              onCronChange={(next) => editRecommended({ cronExpr: next })}
+              onTimezoneChange={(next) => editRecommended({ cronTz: next })}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+              {labels.agentRecommendedEvents}
+            </span>
+            <EventTriggerPicker
+              allowedKinds={AGENT_TRIGGER_EVENT_KINDS}
+              filters={recommended.eventFilters}
+              readOnly={readOnly}
+              selectedEvents={asList(recommended.events)}
+              onEventsChange={(kinds) => editRecommended({ events: kinds })}
+              onFiltersChange={(filters) =>
+                editRecommended({ eventFilters: filters })
+              }
+            />
+          </div>
           <CheckboxField
             disabled={readOnly}
             isSelected={recommended.mention === true}

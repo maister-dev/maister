@@ -522,4 +522,167 @@ describe("run-schedule service (integration)", () => {
     expect(withRun.lastFireOutcome).toBe("launched");
     expect(withRun.lastFiredAt).toBe("2026-06-09T10:00:00.000Z");
   });
+
+  it("derives default schedule name from tasks.title when omitted/blank, supports clearable name on PATCH, and scopes getProjectScheduleDTO", async () => {
+    const seed = await seedBase();
+    const foreign = await seedBase();
+    const actor = { actorUserId: seed.userId };
+
+    const createdOmitted = await service.createSchedule({
+      projectId: seed.projectId,
+      taskId: seed.taskId,
+      cronExpr: "0 9 * * 1-5",
+      timezone: "UTC",
+      actorUserId: seed.userId,
+    });
+
+    expect(createdOmitted.name).toBe(seed.taskTitle);
+    expect(createdOmitted.name).not.toContain("0 9");
+
+    const customRenamed = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: "Custom label" },
+      actor,
+    );
+
+    expect(customRenamed?.name).toBe("Custom label");
+
+    // Clear with null -> re-derives from tasks.title
+    const clearedNull = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: null },
+      actor,
+    );
+
+    expect(clearedNull?.name).toBe(seed.taskTitle);
+
+    // Set again, then clear with blank string -> re-derives from tasks.title
+    await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: "Another label" },
+      actor,
+    );
+    const clearedBlank = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: "   " },
+      actor,
+    );
+
+    expect(clearedBlank?.name).toBe(seed.taskTitle);
+
+    // Later cron-only PATCH preserves name verbatim
+    const cronOnly = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { cronExpr: "0 18 * * *" },
+      actor,
+    );
+
+    expect(cronOnly?.name).toBe(seed.taskTitle);
+    expect(cronOnly?.cronExpr).toBe("0 18 * * *");
+
+    // Project-scoped single DTO read
+    const ownedDto = await queries.getProjectScheduleDTO(
+      seed.projectId,
+      createdOmitted.id,
+    );
+    const foreignDto = await queries.getProjectScheduleDTO(
+      foreign.projectId,
+      createdOmitted.id,
+    );
+
+    expect(ownedDto?.id).toBe(createdOmitted.id);
+    expect(foreignDto).toBeNull();
+
+    // Code-point-safe custom name truncation (never splits an emoji surrogate pair)
+    const emojiName = `${"x".repeat(119)}🚀tail`;
+    const renamedEmoji = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: emojiName },
+      actor,
+    );
+
+    expect(renamedEmoji?.name).toBe(`${"x".repeat(119)}🚀`);
+
+    // Invalid timezone and unknown runnerId are refused with CONFIG
+    await expect(
+      service.updateSchedule(
+        seed.projectId,
+        createdOmitted.id,
+        { timezone: "Mars/Olympus" },
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+    await expect(
+      service.updateSchedule(
+        seed.projectId,
+        createdOmitted.id,
+        { runnerId: "nonexistent-runner-id" },
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    // True FOR UPDATE contention test on dependent fields:
+    // Hold a row lock updating cron_expr -> "0 14 * * *" while a concurrent
+    // updateSchedule changes timezone -> "Europe/Berlin". Prove updateSchedule
+    // waits for the lock and recomputes nextFireAt from the committed cron_expr
+    // ("0 14 * * *") + new timezone ("Europe/Berlin"), not the stale pre-lock cron.
+    const lockClient = await testDatabase.pool.connect();
+    let tzUpdateSettledBeforeCommit = false;
+
+    try {
+      await lockClient.query("BEGIN");
+      await lockClient.query(
+        `SELECT id FROM run_schedules WHERE id = $1 FOR UPDATE`,
+        [createdOmitted.id],
+      );
+
+      const tzUpdatePromise = service
+        .updateSchedule(
+          seed.projectId,
+          createdOmitted.id,
+          { timezone: "Europe/Berlin", overlapPolicy: "queue_one" },
+          actor,
+        )
+        .then((res) => {
+          tzUpdateSettledBeforeCommit = true;
+
+          return res;
+        });
+
+      await new Promise((r) => setTimeout(r, 80));
+      expect(tzUpdateSettledBeforeCommit).toBe(false);
+
+      await lockClient.query(
+        `UPDATE run_schedules SET cron_expr = '0 14 * * *' WHERE id = $1`,
+        [createdOmitted.id],
+      );
+      await lockClient.query("COMMIT");
+
+      const updated = await tzUpdatePromise;
+
+      expect(updated).not.toBeNull();
+      expect(updated?.cronExpr).toBe("0 14 * * *");
+      expect(updated?.timezone).toBe("Europe/Berlin");
+      expect(updated?.overlapPolicy).toBe("queue_one");
+      const { nextFireAt } = await import("@/lib/run-schedules/cron");
+      const expectedNext = nextFireAt(
+        "0 14 * * *",
+        "Europe/Berlin",
+        new Date(updated!.updatedAt.getTime() - 1000),
+      );
+
+      expect(Math.abs(updated!.nextFireAt.getTime() - expectedNext.getTime())).toBeLessThanOrEqual(
+        60_000,
+      );
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => {});
+      lockClient.release();
+    }
+  });
 });

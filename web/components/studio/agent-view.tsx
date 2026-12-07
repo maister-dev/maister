@@ -31,7 +31,15 @@ export interface AgentViewModel {
   mode: string;
   capabilityProfile: Record<string, unknown> | null;
   recommendedCron: string | null;
+  recommendedCronSummary?: string | null;
   recommendedEvents: string[] | null;
+  recommendedEventLabels?: Array<{ kind: string; label: string }> | null;
+  recommendedEventFilters?: Record<string, readonly string[]> | null;
+  recommendedEventFilterItems?: Array<{
+    axis: string;
+    axisLabel: string;
+    values: readonly string[];
+  }> | null;
   recommendedMention: boolean;
   prompt: string;
 }
@@ -93,10 +101,81 @@ export function AgentView({
         </MetaRow>
         <MetaRow label={labels.mode}>{agent.mode}</MetaRow>
         <MetaRow label={labels.recommendedCron}>
-          {agent.recommendedCron ?? labels.none}
+          {agent.recommendedCron ? (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {agent.recommendedCronSummary ? (
+                <span className="font-medium text-ink">
+                  {agent.recommendedCronSummary}
+                </span>
+              ) : null}
+              <code className="rounded border border-line bg-ivory px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
+                {agent.recommendedCron}
+              </code>
+            </span>
+          ) : (
+            labels.none
+          )}
         </MetaRow>
         <MetaRow label={labels.recommendedEvents}>
-          {agent.recommendedEvents && agent.recommendedEvents.length > 0 ? (
+          {agent.recommendedEventLabels &&
+          agent.recommendedEventLabels.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="flex flex-wrap gap-1.5">
+                {agent.recommendedEventLabels.map(({ kind, label }) => (
+                  <span
+                    key={kind}
+                    className="inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 text-[11px] text-ink"
+                  >
+                    <span className="font-medium">{label}</span>
+                    <code className="font-mono text-[10px] text-mute">
+                      {kind}
+                    </code>
+                  </span>
+                ))}
+              </span>
+              {agent.recommendedEventFilterItems &&
+              agent.recommendedEventFilterItems.length > 0 ? (
+                <div
+                  className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-ivory p-2"
+                  data-testid="agent-recommended-event-filters"
+                >
+                  {agent.recommendedEventFilterItems.map((item) => (
+                    <span
+                      key={item.axis}
+                      className="inline-flex flex-wrap items-center gap-1 rounded-md border border-line bg-paper px-2 py-0.5 text-[11px] text-ink"
+                    >
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+                        {item.axisLabel}:
+                      </span>
+                      <span className="font-mono text-[10.5px] text-ink-2">
+                        {item.values.join(", ")}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              ) : agent.recommendedEventFilters &&
+                Object.keys(agent.recommendedEventFilters).length > 0 ? (
+                <div
+                  className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-ivory p-2"
+                  data-testid="agent-recommended-event-filters"
+                >
+                  {Object.entries(agent.recommendedEventFilters).map(
+                    ([axis, values]) => (
+                      <span
+                        key={axis}
+                        className="inline-flex flex-wrap items-center gap-1 rounded-md border border-line bg-paper px-2 py-0.5 font-mono text-[10.5px] text-ink-2"
+                      >
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
+                          {axis}:
+                        </span>
+                        <span>{values.join(", ")}</span>
+                      </span>
+                    ),
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : agent.recommendedEvents && agent.recommendedEvents.length > 0 ? (
             <span className="flex flex-wrap gap-1.5">
               {agent.recommendedEvents.map((event) => (
                 <span

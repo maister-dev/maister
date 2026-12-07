@@ -21,6 +21,7 @@ BEGIN
     OR NEW.binding_snapshot->>'cronExpr' IS DISTINCT FROM source.cron_expr
     OR NEW.binding_snapshot->>'timezone' IS DISTINCT FROM source.timezone
     OR NEW.binding_snapshot->'eventKinds' IS DISTINCT FROM COALESCE(source.event_match->'kinds','[]'::jsonb)
+    OR COALESCE(NEW.binding_snapshot->'eventFilters','null'::jsonb) IS DISTINCT FROM COALESCE(source.event_match->'filters','null'::jsonb)
     OR NOT source.enabled THEN
     RAISE EXCEPTION 'Reviewed project invocation must match its actual source and review' USING ERRCODE='23514',CONSTRAINT='agent_trigger_project_review_reference';
   END IF;

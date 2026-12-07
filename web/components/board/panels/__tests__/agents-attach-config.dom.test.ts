@@ -17,6 +17,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations:
     (namespace: string) =>
     (key: string): string =>
@@ -252,7 +253,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
         ],
       });
       const checkbox = document.body.querySelector<HTMLInputElement>(
-        'input[aria-describedby="schedule-review-help-0"]',
+        'input[aria-describedby^="schedule-review-help-"]',
       );
 
       expect(checkbox).not.toBeNull();
@@ -307,7 +308,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
         ],
       });
       const checkbox = document.body.querySelector<HTMLInputElement>(
-        'input[aria-describedby="schedule-sharing-help-0"]',
+        'input[aria-describedby^="schedule-sharing-help-"]',
       );
 
       expect(checkbox).not.toBeNull();

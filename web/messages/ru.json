@@ -501,7 +501,8 @@
       "launch_failed": "Запуск не удался",
       "incompatible_disabled": "Отключено — несовместимый флоу",
       "dispatching": "Диспетчеризация…",
-      "skipped_unconfigured": "Пропущено — у задачи не задан флоу"
+      "skipped_unconfigured": "Пропущено — у задачи не задан флоу",
+      "skipped_clarification_pending": "Пропущено — ожидает уточнения"
     },
     "triggerOutcome": {
       "launched": "Запуск создан",
@@ -516,7 +517,8 @@
       "launch_failed": "Запуск не удался",
       "incompatible_disabled": "Расписание отключено: флоу несовместим",
       "dispatching": "Диспетчеризация",
-      "skipped_unconfigured": "Пропущено: у задачи не задан флоу"
+      "skipped_unconfigured": "Пропущено: у задачи не задан флоу",
+      "skipped_clarification_pending": "Пропущено: задача ожидает ответа на уточнение"
     },
     "modal": {
       "createTitle": "Новое расписание",
@@ -3293,6 +3295,7 @@
       "skipped_flagged": "Задача отмечена флагом",
       "skipped_blocked": "Задача заблокирована",
       "skipped_unconfigured": "Задача не настроена",
+      "skipped_clarification_pending": "Ожидает уточнения",
       "launch_failed": "Запуск не удался",
       "incompatible_disabled": "Несовместимый Flow отключён"
     },
@@ -5136,7 +5139,8 @@
         "launch_failed": "Запуск не удался",
         "incompatible_disabled": "Отключено — несовместимый флоу",
         "dispatching": "Диспетчеризация…",
-        "skipped_unconfigured": "Пропущено — у задачи не задан флоу"
+        "skipped_unconfigured": "Пропущено — у задачи не задан флоу",
+        "skipped_clarification_pending": "Пропущено — ожидает уточнения"
       }
     }
   },
@@ -8313,6 +8317,7 @@
     "enableInspection": "Включить плановую проверку",
     "inspectionSaved": "Расписание проверок включено.",
     "inspectionRefused": "Не удалось включить проверку. Проверьте расписание, специалиста и текущий доступ к стенду.",
+    "inspectionRequestBlank": "Введите текст запроса проверки или оставьте поле пустым.",
     "incidents": "Инциденты стенда",
     "incidentOccurrences": "{count, plural, one {# наблюдение} few {# наблюдения} many {# наблюдений} other {# наблюдения}}",
     "incidentRecovery": "Изучите квитанции операции и выполните независимую проверку после восстановления.",
@@ -9530,6 +9535,372 @@
       "bindConfirmAction": "Подтвердить привязку",
       "bindConfirming": "Привязка…",
       "bindSuccess": "Беседа привязана."
+    }
+  },
+  "scheduleBuilder": {
+    "timezone": {
+      "label": "Часовой пояс",
+      "placeholder": "Поиск IANA-пояса или смещения UTC…",
+      "empty": "Подходящие часовые пояса не найдены",
+      "browserPinned": "Локальный"
+    },
+    "cron": {
+      "modes": {
+        "interval": "Интервал",
+        "daily": "Ежедневно",
+        "weekly": "Еженедельно",
+        "monthly": "Ежемесячно",
+        "cron": "Cron"
+      },
+      "intervalEvery": "Интервал",
+      "intervalUnitLabel": "Единица",
+      "modesAriaLabel": "Периодичность расписания",
+      "unitMinutes": "мин",
+      "unitHours": "ч",
+      "minuteOffset": "На минуте",
+      "atTime": "Время запуска",
+      "daysOfWeek": "Дни недели",
+      "dayOfMonth": "День месяца",
+      "quickWeekdays": "Будни",
+      "quickWeekend": "Выходные",
+      "quickEveryDay": "Каждый день",
+      "daysShort": {
+        "0": "Вс",
+        "1": "Пн",
+        "2": "Вт",
+        "3": "Ср",
+        "4": "Чт",
+        "5": "Пт",
+        "6": "Сб"
+      },
+      "rawLabel": "Cron-выражение (5 полей)",
+      "rawPlaceholder": "0 9 * * 1-5",
+      "fieldsHint": "минута · час · день · месяц · день недели",
+      "fieldNames": {
+        "0": "минута",
+        "1": "час",
+        "2": "день месяца",
+        "3": "месяц",
+        "4": "день недели"
+      },
+      "templatesLabel": "Шаблоны",
+      "templates": {
+        "workHoursEvery15m": "Каждые 15 мин (Пн–Пт 9–18)",
+        "twiceDaily": "Дважды в день (09:00 и 18:00)",
+        "every30m": "Каждые 30 мин",
+        "quarterly": "Ежеквартально (1-го числа в 09:00)",
+        "midnightDaily": "Ежедневно в полночь"
+      },
+      "previewHeading": "Ближайшие запуски",
+      "serverValidatedNotice": "Используется расширенный синтаксис cron (L, W, #, ?). Локальный предпросмотр недоступен; выражение проверяется при сохранении.",
+      "highFrequencyWarning": "Запуск чаще раза в 5 минут — убедитесь, что такая частота действительно нужна.",
+      "rangeError": "Введите целое число от {min} до {max}.",
+      "lastDayRequiredHint": "Должен остаться выбран хотя бы один день недели.",
+      "summary": {
+        "everyMinute": "Каждую минуту",
+        "everyMinutes": "Каждые {n} мин",
+        "everyHour": "Каждый час (в :{minute})",
+        "everyHours": "Каждые {n} ч (в :{minute})",
+        "dailyAt": "Ежедневно в {time}",
+        "weekdaysAt": "По будням (Пн–Пт) в {time}",
+        "weekendAt": "По выходным (Сб–Вс) в {time}",
+        "weeklyAt": "Еженедельно ({days}) в {time}",
+        "monthlyAt": "Ежемесячно {day}-го числа в {time}",
+        "customCron": "Своё cron-выражение"
+      },
+      "errors": {
+        "empty": "Введите cron-выражение (5 полей).",
+        "field_count": "Нужно ровно 5 полей через пробел (минута час день месяц день_недели).",
+        "invalid_field": "Некорректное значение в поле «{field}».",
+        "invalid_timezone": "Выберите корректный часовой пояс IANA.",
+        "never_matches": "Это выражение никогда не сработает ни на одну календарную дату."
+      },
+      "packageRecommended": "Рекомендовано пакетом",
+      "restoreRecommended": "Вернуть рекомендованное",
+      "editCron": "Изменить cron",
+      "showCron": "Показать cron",
+      "hideCron": "Скрыть cron",
+      "clear": "Очистить расписание",
+      "emptyHint": "Расписание не задано"
+    },
+    "oneTime": {
+      "quickLabel": "Быстрый выбор",
+      "chips": {
+        "plus15m": "+15 мин",
+        "plus1h": "+1 час",
+        "today18": "Сегодня 18:00",
+        "tomorrow18": "Завтра 18:00",
+        "tomorrow09": "Завтра 09:00"
+      },
+      "dateLabel": "Дата",
+      "timeLabel": "Время",
+      "utcPreview": "Расчётное время в UTC",
+      "tickNote": "Запустится на ближайшем тике планировщика (обычно в течение 60 секунд).",
+      "dstHeading": "Повторяющееся локальное время (перевод часов назад)",
+      "dstHint": "Это локальное время наступает дважды в {timezone}. Выберите, какой вариант использовать.",
+      "dstEarlier": "Более раннее смещение ({utc})",
+      "dstLater": "Более позднее смещение ({utc})",
+      "nonexistentError": "Такого локального времени нет в {timezone} (перевод часов вперёд). Выберите другое время.",
+      "invalidError": "Укажите корректную дату, время и часовой пояс IANA.",
+      "pastError": "Выберите дату и время в будущем.",
+      "incompleteError": "Укажите и дату, и время."
+    },
+    "events": {
+      "searchPlaceholder": "Поиск событий по названию или токену…",
+      "clearSearch": "Очистить поиск",
+      "noMatches": "Подходящие события не найдены",
+      "removeEventAria": "Убрать {event}",
+      "bundlesLabel": "Быстрые наборы",
+      "bundles": {
+        "tasks_triage": "Задачи и триаж",
+        "failures": "Ошибки и сбои",
+        "review": "Ревью и доработка",
+        "needs_attention": "Требуют внимания"
+      },
+      "categories": {
+        "tasks": "Задачи и комментарии",
+        "run_outcomes": "Завершение и сбои запусков",
+        "review_rework": "Ревью и доработка",
+        "attention_ops": "Внимание человека и операции"
+      },
+      "selectedCount": "Выбрано: {count}",
+      "noEventsSelected": "Выберите хотя бы одно доменное событие.",
+      "packageRecommended": "Рекомендовано пакетом",
+      "restoreRecommended": "Применить рекомендованные",
+      "unknownTokensWarning": "Неподдерживаемые токены событий в черновике: {tokens}. Удалите или замените перед сохранением.",
+      "filtersToggle": "Фильтры событий",
+      "filtersCount": "Активно: {count}",
+      "filtersHint": "И между группами фильтров, ИЛИ внутри группы. События без указанного атрибута не подходят.",
+      "clearFilters": "Сбросить фильтры",
+      "axes": {
+        "flowIds": "Флоу",
+        "actorTypes": "Тип актора",
+        "causes": "Причина",
+        "taskStatuses": "Статус задачи",
+        "runKinds": "Тип запуска"
+      },
+      "customFlowPlaceholder": "Добавить идентификатор флоу (Enter)…",
+      "customCausePlaceholder": "Добавить токен причины (Enter)…",
+      "addToken": "Добавить",
+      "tokenLimitReached": "Достигнут максимум записей ({max}).",
+      "uncommittedTokenHint": "Нажмите Enter или «Добавить», чтобы включить значение.",
+      "actorTypes": {
+        "user": "Пользователь",
+        "system": "Система",
+        "agent": "Агент"
+      },
+      "runKinds": {
+        "flow": "Запуск флоу",
+        "agent": "Запуск агента",
+        "scratch": "Свободный запуск"
+      },
+      "taskStatuses": {
+        "Backlog": "Бэклог",
+        "InFlight": "В работе",
+        "Done": "Готово",
+        "Abandoned": "Отменено"
+      },
+      "causes": {
+        "budget_breach": "Превышение бюджета",
+        "budget_exceeded": "Бюджет исчерпан",
+        "rework_exhausted": "Лимит доработок исчерпан",
+        "max_duration": "Превышено время работы",
+        "result_invalid": "Некорректный результат",
+        "prompt_failed": "Ошибка шага промпта",
+        "session_crashed": "Аварийное завершение сессии",
+        "stream_lost": "Потерян поток событий",
+        "worktree_gone": "Рабочая копия удалена",
+        "owner_poisoned": "Владелец недоступен",
+        "user": "Отменено пользователем",
+        "stop": "Остановлено",
+        "discard": "Отброшено",
+        "budget_abandoned": "Отменено по бюджету",
+        "graph_completed": "Граф завершён",
+        "agent_exit": "Агент завершил работу",
+        "operator_stop": "Остановка оператором",
+        "classified_failure_review": "Ошибка передана на ревью",
+        "node_interrupt": "Прерывание узла",
+        "hook_trip": "Срабатывание хука"
+      },
+      "catalog": {
+        "task_created": {
+          "title": "Задача создана",
+          "description": "На доске проекта появилась новая задача."
+        },
+        "task_comment_added": {
+          "title": "Добавлен комментарий",
+          "description": "К задаче оставлен новый комментарий."
+        },
+        "task_triage_requeued": {
+          "title": "Отправлено на триаж",
+          "description": "Задача явно возвращена на триаж агенту."
+        },
+        "task_clarification_requested": {
+          "title": "Запрошено уточнение",
+          "description": "Агент задал уточняющий вопрос человеку по задаче."
+        },
+        "task_clarification_answered": {
+          "title": "Получен ответ на уточнение",
+          "description": "Человек ответил на ожидающее уточнение по задаче."
+        },
+        "task_clarification_cancelled": {
+          "title": "Уточнение отменено",
+          "description": "Ожидающее уточнение по задаче отменено."
+        },
+        "run_done": {
+          "title": "Запуск завершён",
+          "description": "Запуск успешно завершился."
+        },
+        "run_failed": {
+          "title": "Запуск завершился ошибкой",
+          "description": "Запуск завершился с ошибкой."
+        },
+        "run_crashed": {
+          "title": "Аварийное завершение запуска",
+          "description": "Запуск неожиданно прервался из-за сбоя."
+        },
+        "run_abandoned": {
+          "title": "Запуск отменён",
+          "description": "Запуск был остановлен или отменён."
+        },
+        "run_review": {
+          "title": "Дочерний запуск на ревью",
+          "description": "Делегированный дочерний запуск перешёл на ревью."
+        },
+        "run_review_opened": {
+          "title": "Запуск открыт на ревью",
+          "description": "Основной запуск перешёл на ревью и ожидает проверки."
+        },
+        "run_needs_input": {
+          "title": "Запуск ждёт решения человека",
+          "description": "Запуск приостановлен и ожидает ответа оператора."
+        },
+        "run_escalated": {
+          "title": "Запуск эскалирован",
+          "description": "Запуск эскалирован из-за бюджета, хука или прерывания."
+        },
+        "run_rework_claimed": {
+          "title": "Взято на доработку",
+          "description": "Запуск возвращён с ревью в работу."
+        },
+        "run_rework_returned": {
+          "title": "Доработка завершена",
+          "description": "Запуск вернулся на ревью после доработки."
+        },
+        "gate_failed": {
+          "title": "Проверка не пройдена",
+          "description": "Блокирующая проверка внутри флоу завершилась с ошибкой."
+        },
+        "run_operational_attention_acknowledged": {
+          "title": "Операционное внимание подтверждено",
+          "description": "Оператор подтвердил уведомление по операционному запуску."
+        },
+        "run_operational_cleanup_changed": {
+          "title": "Изменено состояние очистки",
+          "description": "Изменился статус сохранения или очистки рабочего пространства."
+        }
+      }
+    },
+    "modal": {
+      "createTitle": "Новое расписание автоматизации",
+      "editRecurringTitle": "Редактировать регулярное расписание",
+      "editOneTimeTitle": "Редактировать разовый запуск",
+      "closeLabel": "Закрыть",
+      "modeLabel": "Тип запуска",
+      "modeOneTime": "Разовый",
+      "modeRecurring": "Регулярный",
+      "oneTimeDisabledReason": "Недостаточно прав для планирования разового запуска.",
+      "taskLabel": "Задача",
+      "taskPlaceholder": "Выберите задачу…",
+      "noTasksAvailable": "Нет активных задач для планирования.",
+      "nameLabel": "Название (необязательно)",
+      "namePlaceholder": "Оставьте пустым — подставится название задачи",
+      "nameHint": "Если поле пустое, автоматически используется название задачи.",
+      "advancedToggle": "Дополнительные параметры",
+      "overlapLabel": "Политика пересечений",
+      "runnerLabel": "Переопределение раннера",
+      "runnerDefault": "По умолчанию для проекта / платформы",
+      "loadingRunners": "Загрузка доступных раннеров…",
+      "runnerOptionsLoadFailed": "Не удалось загрузить список раннеров. Будет использован раннер по умолчанию.",
+      "enabledLabel": "Включено",
+      "loadingLaunchOptions": "Проверка конфигурации запуска задачи…",
+      "launchOptionsFetchFailed": "Не удалось загрузить конфигурацию запуска. Попробуйте снова.",
+      "retryLaunchOptions": "Повторить",
+      "launchNotReady": "Задача пока не готова к разовому запуску: {reason}",
+      "launchReasons": {
+        "unconfigured": "Для задачи не настроены флоу или раннер",
+        "busy": "У задачи уже есть активный запуск",
+        "blocked": "Задача заблокирована незавершёнными зависимостями",
+        "crashed": "Последний запуск задачи завершился сбоем и требует восстановления",
+        "flagged": "Задача отмечена для проверки человеком",
+        "clarification_pending": "Задача ожидает ответа на открытый запрос уточнения",
+        "queue_paused": "Очередь запусков проекта приостановлена",
+        "not_enabled": "Выбранный флоу отключён в этом проекте",
+        "untrusted": "Пакет выбранного флоу не отмечен как доверенный",
+        "incompatible": "Выбранный флоу несовместим с версией движка хоста",
+        "no_revision": "У выбранного флоу нет установленной ревизии",
+        "not_installed": "Пакет выбранного флоу не установлен",
+        "setup_pending": "Настройка рабочего пространства проекта ещё не завершена",
+        "setup_failed": "Ошибка настройки рабочего пространства проекта",
+        "unsupported_schema": "Выбранный флоу использует неподдерживаемую схему",
+        "flow_capability_unavailable": "Требуемая возможность флоу недоступна",
+        "launch_task_held": "Автоматический запуск этой задачи приостановлен",
+        "flow_missing": "Выбранный флоу не найден",
+        "runner_unresolved": "Не удалось подобрать совместимый раннер",
+        "target_terminal": "Задача уже находится в финальном статусе",
+        "unknown": "Условия запуска задачи не выполнены"
+      },
+      "flowPublicationRequired": "Опубликуйте черновик флоу перед планированием разового запуска.",
+      "submitCreateOneTime": "Запланировать запуск",
+      "submitCreateRecurring": "Создать расписание",
+      "submitSave": "Сохранить изменения",
+      "submitting": "Сохранение…",
+      "deleteAction": "Удалить расписание",
+      "staleConflict": "Этот разовый запуск изменили в другой вкладке. Отображено актуальное состояние.",
+      "staleConflictInFlight": "Этот разовый запуск сейчас выполняется и временно недоступен для редактирования. Обновите данные или попробуйте чуть позже.",
+      "staleConflictRefreshFailed": "Этот разовый запуск изменили в другой вкладке, но обновить актуальные данные не удалось. Закройте и откройте окно снова.",
+      "staleConflictTerminal": "Этот разовый запуск изменили в другой вкладке — теперь он в статусе «{state}». Редактирование недоступно.",
+      "oneTimeStates": {
+        "Scheduled": "Запланирован",
+        "Dispatching": "Запускается",
+        "RetryWaiting": "Ожидает повтора",
+        "Launched": "Запущен",
+        "Cancelled": "Отменён",
+        "Failed": "Ошибка"
+      }
+    },
+    "panel": {
+      "createCta": "Новое расписание",
+      "pause": "Пауза",
+      "resume": "Возобновить",
+      "triggerNow": "Запустить сейчас",
+      "keepScheduled": "Оставить",
+      "queuedCatchUp": "Догон в очереди",
+      "overlapSkip": "Пропускать",
+      "overlapQueueOne": "Очередь (один)",
+      "overlapStartAnyway": "Запускать всё равно",
+      "filtersBadge": "{count, plural, one {# фильтр} few {# фильтра} many {# фильтров} other {# фильтра}}",
+      "editLoadFailed": "Не удалось загрузить актуальные данные расписания.",
+      "nextFirePrefix": "Следующий:",
+      "triggerKind": {
+        "cron": "По расписанию",
+        "event": "По событиям",
+        "mention": "По упоминанию"
+      },
+      "runStatuses": {
+        "Pending": "В очереди",
+        "Running": "Выполняется",
+        "NeedsInput": "Ждёт ответа",
+        "NeedsInputIdle": "Простой (ждёт ответа)",
+        "HumanWorking": "В работе у человека",
+        "Waiting": "Ожидает",
+        "WaitingOnChildren": "Ждёт дочерние запуски",
+        "Review": "На ревью",
+        "Done": "Готово",
+        "Abandoned": "Отменён",
+        "Crashed": "Сбой",
+        "Failed": "Ошибка"
+      }
     }
   }
 }

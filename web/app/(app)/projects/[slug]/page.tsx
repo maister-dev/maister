@@ -29,7 +29,6 @@ import { SettingsPanel } from "@/components/board/panels/settings-panel";
 import { WebhooksPanel } from "@/components/board/panels/webhooks-panel";
 import { ProjectMembersPanel } from "@/components/project/project-members-panel";
 import { ConfigPersistBanner } from "@/components/projects/config-persist-banner";
-import { SchedulesPanel } from "@/components/schedules/schedules-panel";
 import { SpaceOriginBar } from "@/components/spaces/space-origin-bar";
 import { AutomationsPanel } from "@/components/automations/automations-panel";
 import { PageHeader } from "@/components/ui/page-header";
@@ -87,7 +86,6 @@ import {
 } from "@/lib/mcp/binding-service";
 import { listProjectMcps } from "@/lib/mcp/project-mcp-service";
 import { listProjectMembers } from "@/lib/project-members";
-import { listProjectSchedules } from "@/lib/run-schedules/queries";
 import { automationListKindSchema } from "@/lib/scheduled-launches/automation-list-selection";
 import { listProjectAutomations } from "@/lib/scheduled-launches/queries";
 import { listTaskDTOs } from "@/lib/services/tasks";
@@ -928,6 +926,7 @@ export default async function ProjectBoardPage({
       ) : null}
       {tab === "automations" ? (
         <AutomationsPanel
+          canLaunchRun={canAct}
           canManage={canAct}
           initialPage={automationsPage}
           kind={automationKind}
@@ -937,10 +936,7 @@ export default async function ProjectBoardPage({
             attention: tAutomations("attention"),
             cancel: tAutomations("cancel"),
             cancelConfirm: tAutomations("cancelConfirm"),
-            cancelEdit: tAutomations("cancelEdit"),
-            disambiguation: tAutomations("disambiguation"),
             edit: tAutomations("edit"),
-            earlier: tAutomations("earlier"),
             empty: tAutomations("empty"),
             error: tAutomations("error"),
             errorLabels: {
@@ -952,7 +948,6 @@ export default async function ProjectBoardPage({
               CRASH: tAutomations("errors.CRASH"),
             },
             manageAgent: tAutomations("manageAgent"),
-            later: tAutomations("later"),
             lateByOne: tAutomations("lateByOne"),
             lateByOther: tAutomations("lateByOther"),
             loadMore: tAutomations("loadMore"),
@@ -984,6 +979,9 @@ export default async function ProjectBoardPage({
               skipped_unconfigured: tAutomations(
                 "outcomes.skipped_unconfigured",
               ),
+              skipped_clarification_pending: tAutomations(
+                "outcomes.skipped_clarification_pending",
+              ),
               launch_failed: tAutomations("outcomes.launch_failed"),
               incompatible_disabled: tAutomations(
                 "outcomes.incompatible_disabled",
@@ -991,9 +989,6 @@ export default async function ProjectBoardPage({
             },
             recurring: tAutomations("recurring"),
             runNow: tAutomations("runNow"),
-            save: tAutomations("save"),
-            saving: tAutomations("saving"),
-            scheduledLocalTime: tAutomations("scheduledLocalTime"),
             stateLabels: {
               Scheduled: tAutomations("states.Scheduled"),
               Dispatching: tAutomations("states.Dispatching"),
@@ -1004,28 +999,23 @@ export default async function ProjectBoardPage({
               Enabled: tAutomations("states.Enabled"),
               Disabled: tAutomations("states.Disabled"),
             },
-            timezone: tAutomations("timezone"),
             title: tAutomations("title"),
             viewRun: tAutomations("viewRun"),
           }}
           slug={slug}
+          tasks={
+            automationsPage
+              ? (await listTaskDTOs(project.id)).map((task) => ({
+                  id: task.id,
+                  title: task.title,
+                  status: task.status,
+                }))
+              : []
+          }
           unavailable={
             automationsPage === null ? <RunSourceUnavailable /> : null
           }
-        >
-          {automationsPage ? (
-            <SchedulesPanel
-              canManage={canAct}
-              schedules={await listProjectSchedules(project.id)}
-              slug={slug}
-              tasks={(await listTaskDTOs(project.id)).map((task) => ({
-                id: task.id,
-                title: task.title,
-                status: task.status,
-              }))}
-            />
-          ) : null}
-        </AutomationsPanel>
+        />
       ) : null}
       {tab === "agents" ? (
         <>

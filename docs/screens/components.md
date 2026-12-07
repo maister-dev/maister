@@ -104,6 +104,7 @@ interface TabItem {
   scroll?: boolean;   // forwarded to <Link>
   count?: number;     // optional trailing count badge (uses the chip styling below)
   icon?: ReactNode;   // optional leading glyph (e.g. density toggle)
+  disabled?: boolean; // disables an individual tab or link item (skipped by roving keyboard)
   testId?: string;    // forwarded as data-testid on the tab
 }
 
@@ -297,6 +298,52 @@ wrapper. Do not introduce new corner radii or border colors for cards — pick t
 nearest of the three shells above. (A shared `Card` component is a future
 extraction; until then this convention is the contract.)
 
+## Schedule & Event Automation Primitives (ADR-240 — Implemented)
+
+Shared schedule and event authoring primitives live under
+`web/components/schedules/` and read localized EN/RU copy from the client
+`"scheduleBuilder"` namespace (registered in `web/i18n/client-namespaces.ts`):
+
+- **`ComboBoxField`** (`web/components/ui/combobox-field.tsx`):
+  Shared HeroUI `ComboBox` wrapper styled with `fieldRecipe`, `z-[260]`
+  popover stacking (`min-w-[var(--trigger-width)]`, `shadow-[var(--shadow-md)]`),
+  `allowsCustomValue={false}`, `allowsEmptyCollection`, accessible `ListBox`
+  labeling, `readOnly` inertness (`isReadOnly`), inline `errorMessage`, and
+  optional `hiddenInputName` for FormData submission.
+- **`TimezoneCombobox`** (`web/components/schedules/timezone-combobox.tsx`):
+  Searchable `ComboBoxField` pinning the browser local timezone and `UTC`
+  first, formatting UTC offsets (`Europe/Moscow (UTC+3)`), filtering by IANA
+  zone/region/offset, and supporting controlled, `readOnly`, and FormData
+  hidden-input modes.
+- **`CronScheduleBuilder`** (`web/components/schedules/cron-schedule-builder.tsx`):
+  Dual-density recurring schedule builder powered by pure client-safe
+  `web/lib/run-schedules/cron-builder.ts` (zero `croner` import).
+  - `variant="full"` (Variant A modal): `Tabs` for `Interval · Daily · Weekly ·
+    Monthly · Cron`, interactive day pills/time/interval/raw 5-field chips +
+    power-user templates, live EN/RU summary + next 3 fires + high-frequency
+    warning.
+  - `variant="compact"` (Agents attach modal, Flow Studio frontmatter editor,
+    Company Stand Inspections): dense inline controls + 1-click Cron editor
+    disclosure + live preview + optional `allowClear`, `showTimezone`,
+    `recommendedCron` badge/restore, and `readOnly`.
+  - Unknown or complex 5-field expressions open verbatim in `Cron` mode and are
+    never silently overwritten.
+- **`OneTimeScheduleFields`** (`web/components/schedules/one-time-schedule-fields.tsx`):
+  Shared one-time launch timing controls (standard and `compact` for
+  `LaunchPopover`): timezone-aware quick chips (`+15 min`, `+1 hour`,
+  `Today 18:00`, `Tomorrow 09:00`), accessible Date + Time inputs mapped to
+  `YYYY-MM-DDTHH:mm`, `TimezoneCombobox`, live local + UTC preview + 60s tick
+  note, and **conditional DST disambiguation** rendered **only** when
+  `preview?.isAmbiguous === true`.
+- **`EventTriggerPicker`** (`web/components/schedules/event-trigger-picker.tsx`):
+  Grouped event-subscription picker backed by `web/lib/domain-events/event-catalog.ts`
+  (100% coverage of `AGENT_TRIGGER_EVENT_KINDS` across 4 categories + quick
+  bundles), search filter, selected chips bar, optional *Use package
+  recommended* restore, lenient unknown-token warning badge, and collapsible
+  structured `AgentEventMatchFilters` editor (`flowIds`, `actorTypes`, `causes`,
+  `taskStatuses`, `runKinds`) showing only axes relevant to selected events.
+  Parameterized by `allowedKinds` for project vs company event forms.
+
 ## Where this is used
 
 - `Tabs` — `board/project-tabs.tsx`, `board/board-tools.tsx` (`group`),
@@ -304,8 +351,14 @@ extraction; until then this convention is the contract.)
   `runs/run-inspector.tsx`, `runs/run-peek-content.tsx`,
   `observatory/observatory-views.tsx`, `chrome/home-switch.tsx` (`nav`, `sans`,
   `sm`), `inbox/proposal-reviews.tsx` (`nav`), `automations/automations-panel.tsx`
-  (`group`), `auth/auth-card.tsx` (`tabs`), `projects/new-project-form.tsx`
+  (`nav`), `schedules/cron-schedule-builder.tsx` (`tabs`), `auth/auth-card.tsx` (`tabs`), `projects/new-project-form.tsx`
   (`radio`, `fill`), `portfolio/density-toggle.tsx` (`radio`).
+- Schedule & event primitives — `schedules/timezone-combobox.tsx`,
+  `schedules/cron-schedule-builder.tsx`, `schedules/one-time-schedule-fields.tsx`,
+  `schedules/event-trigger-picker.tsx` (used in `schedules/automation-schedule-modal.tsx`,
+  `board/launch-popover.tsx`, `board/panels/agents-attach-edit-modal.tsx`,
+  `flows/artifact-editors/frontmatter-artifact-editor.tsx`, and
+  `specialist-assignments/stand-inspection-schedule-form.tsx`).
 - Auto-apply filter bar — Observatory portfolio and project routes
   (`observatory/observatory-filter-bar.tsx`: period presets + custom range, run
   kind, project, flow-ledger drill-down keys). Admin Users, Work, Runs, and

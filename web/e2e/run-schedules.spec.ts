@@ -9,10 +9,14 @@ import { chooseSelectOption } from "./_seed/select-field";
 // Member-level manage flows run as the seeded admin (global admin ≥ member —
 // the same manageSchedules affordances). The canManage=false read-only
 // rendering is covered by the component unit test
-// (components/schedules/__tests__/schedules-table.test.ts).
+// (components/automations/__tests__/automations-panel.dom.test.ts).
 test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outcome", async ({
   page,
 }) => {
+  const pageErrors: Error[] = [];
+
+  page.on("pageerror", (err) => pageErrors.push(err));
+
   const fx = loadFixtures().byKey.board;
   const scheduleName = `e2e nightly ${Date.now()}`;
 
@@ -39,74 +43,196 @@ test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outc
     );
   });
 
-  await page.goto(`/projects/${fx.projectSlug}?tab=automations`);
-  await expect(
-    page.getByRole("cell", { name: "No schedules yet", exact: true }),
-  ).toBeVisible();
+  const createdIds: string[] = [];
 
-  await page.getByRole("button", { name: "New schedule" }).click();
+  try {
+    await page.goto(`/projects/${fx.projectSlug}?tab=automations`);
 
-  const dialog = page.getByRole("dialog");
+    const panel = page.getByRole("region", {
+      name: "Automations",
+      exact: true,
+    });
 
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("textbox", { name: "Name" }).fill(scheduleName);
-  await chooseSelectOption(dialog, /\bTask$/, { value: busyTaskId });
-  await dialog
-    .getByRole("textbox", { name: "Cron expression" })
-    .fill("0 3 * * *");
-  await chooseSelectOption(dialog, /\bTimezone$/, "Europe/Moscow");
+    await expect(panel).toBeVisible();
+    // Single unified Automations list — zero legacy duplicate Schedules table
+    await expect(panel.getByRole("table")).toHaveCount(0);
 
-  const createResponse = page.waitForResponse(
-    (response) =>
-      response.url().includes(`/api/projects/${fx.projectSlug}/schedules`) &&
-      response.request().method() === "POST",
-  );
+    // 1) Create recurring schedule via visual builder with BLANK optional Name
+    await panel.getByTestId("automations-create-cta").click();
+    const dialog = page.getByRole("dialog");
 
-  await dialog.getByRole("button", { name: "Save" }).click();
-  expect((await createResponse).status()).toBe(201);
+    await expect(dialog).toBeVisible();
+    await chooseSelectOption(dialog, /\bTask$/, { value: busyTaskId });
 
-  const row = page.getByRole("row", { name: new RegExp(scheduleName) });
+    // Verify visual rhythm controls interactively (toggle Saturday on & back off)
+    await dialog.getByTestId("cron-day-6").click();
+    await expect(dialog.getByTestId("cron-summary")).toContainText("Sat");
+    await dialog.getByTestId("cron-day-6").click();
+    await expect(dialog.getByTestId("cron-summary")).toContainText(
+      "Weekdays (Mon–Fri) at 09:00",
+    );
 
-  await expect(row).toBeVisible();
-  await expect(row).toContainText("0 3 * * *");
-  await expect(row).toContainText("Europe/Moscow");
-  await expect(row).toContainText("Enabled");
+    const createBlankResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes(`/api/projects/${fx.projectSlug}/schedules`) &&
+        response.request().method() === "POST",
+    );
 
-  // Pause → PATCH {enabled:false} → badge flips; resume flips back.
-  const patchPaused = page.waitForResponse(
-    (response) =>
-      response.url().includes("/schedules/") &&
-      response.request().method() === "PATCH",
-  );
+    await dialog.getByTestId("automation-submit").click();
+    const blankRes = await createBlankResponse;
 
-  await row.getByRole("button", { name: "Pause" }).click();
-  expect((await patchPaused).status()).toBe(200);
-  await expect(row).toContainText("Paused");
+    expect(blankRes.status()).toBe(201);
+    const blankBody = (await blankRes.json()) as {
+      schedule?: { id: string; name: string };
+    };
 
-  const patchResumed = page.waitForResponse(
-    (response) =>
-      response.url().includes("/schedules/") &&
-      response.request().method() === "PATCH",
-  );
+    if (blankBody.schedule?.id) createdIds.push(blankBody.schedule.id);
+    expect(blankBody.schedule?.name).toBe(busyTaskTitle);
 
-  await row.getByRole("button", { name: "Resume" }).click();
-  expect((await patchResumed).status()).toBe(200);
-  await expect(row).toContainText("Enabled");
+    const derivedRow = panel
+      .getByRole("listitem")
+      .filter({ hasText: busyTaskTitle })
+      .filter({ hasText: "0 9 * * 1-5" });
 
-  // Trigger-now: the schedule targets a task with an active run, so the
-  // dispatch reports skipped_task_busy through the UI outcome surface.
-  const triggerResponse = page.waitForResponse(
-    (response) =>
-      response.url().includes("/trigger") &&
-      response.request().method() === "POST",
-  );
+    await expect(derivedRow).toBeVisible();
+    await expect(derivedRow).toContainText("Weekdays (Mon–Fri) at 09:00");
 
-  await row.getByRole("button", { name: "Trigger now" }).click();
+    // 2) Create recurring schedule via Cron tab + searchable TimezoneCombobox
+    await panel.getByTestId("automations-create-cta").click();
+    await expect(dialog).toBeVisible();
+    await dialog
+      .locator('[data-testid="automation-name-input"] input')
+      .fill(scheduleName);
+    await chooseSelectOption(dialog, /\bTask$/, { value: busyTaskId });
+    await dialog.getByTestId("cron-mode-cron").click();
+    await dialog
+      .locator('[data-testid="cron-raw-input"] input')
+      .fill("0 3 * * *");
 
-  const triggerBody = await (await triggerResponse).json();
+    const tzInput = dialog.locator('[data-testid="timezone-combobox"] input');
 
-  expect(triggerBody.outcome).toBe("skipped_task_busy");
-  await expect(
-    page.getByText("Skipped: task already has an active run"),
-  ).toBeVisible();
+    await tzInput.click();
+    await tzInput.fill("Europe/Moscow");
+    await page
+      .getByRole("option", { name: /Europe\/Moscow/ })
+      .first()
+      .click();
+
+    const createResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes(`/api/projects/${fx.projectSlug}/schedules`) &&
+        response.request().method() === "POST",
+    );
+
+    await dialog.getByTestId("automation-submit").click();
+    const namedRes = await createResponse;
+
+    expect(namedRes.status()).toBe(201);
+    const namedBody = (await namedRes.json()) as { schedule?: { id: string } };
+
+    if (namedBody.schedule?.id) createdIds.push(namedBody.schedule.id);
+
+    const row = panel.getByRole("listitem").filter({ hasText: scheduleName });
+
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("Every day at 03:00");
+    await expect(row).toContainText("0 3 * * *");
+    await expect(row).toContainText("Europe/Moscow");
+    await expect(row).toContainText("Enabled");
+
+    // Pause → PATCH {enabled:false} → badge flips; resume flips back.
+    const patchPaused = page.waitForResponse(
+      (response) =>
+        response.url().includes("/schedules/") &&
+        response.request().method() === "PATCH",
+    );
+
+    await row.getByRole("button", { name: /Pause/ }).click();
+    expect((await patchPaused).status()).toBe(200);
+    await expect(row).toContainText("Disabled");
+
+    const patchResumed = page.waitForResponse(
+      (response) =>
+        response.url().includes("/schedules/") &&
+        response.request().method() === "PATCH",
+    );
+
+    await row.getByRole("button", { name: /Resume/ }).click();
+    expect((await patchResumed).status()).toBe(200);
+    await expect(row).toContainText("Enabled");
+
+    // Trigger-now: the schedule targets a task with an active run, so the
+    // dispatch reports skipped_task_busy through the UI outcome surface.
+    const triggerResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes("/trigger") &&
+        response.request().method() === "POST",
+    );
+
+    await row.getByRole("button", { name: /Trigger now/ }).click();
+
+    const triggerBody = await (await triggerResponse).json();
+
+    expect(triggerBody.outcome).toBe("skipped_task_busy");
+    await expect(
+      panel
+        .getByRole("status")
+        .getByText("Skipped: task already has an active run"),
+    ).toBeVisible();
+
+    // Edit via unified modal → save PATCH edit → reopen and Delete via ConfirmDeleteDialog
+    await row.getByRole("button", { name: /Edit/ }).click();
+    await expect(dialog).toBeVisible();
+    const updatedName = `${scheduleName} updated`;
+
+    await dialog
+      .locator('[data-testid="automation-name-input"] input')
+      .fill(updatedName);
+    const editPatch = page.waitForResponse(
+      (response) =>
+        response.url().includes("/schedules/") &&
+        response.request().method() === "PATCH",
+    );
+
+    await dialog.getByTestId("automation-submit").click();
+    expect((await editPatch).status()).toBe(200);
+
+    const editedRow = panel
+      .getByRole("listitem")
+      .filter({ hasText: updatedName });
+
+    await expect(editedRow).toBeVisible();
+
+    await editedRow.getByRole("button", { name: /Edit/ }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("automation-delete-trigger").click();
+    const deleteConfirm = page.getByTestId("run-schedule-delete-confirm");
+
+    await expect(deleteConfirm).toBeVisible();
+
+    const deleteResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes("/schedules/") &&
+        response.request().method() === "DELETE",
+    );
+
+    await deleteConfirm.getByRole("button", { name: "Delete" }).click();
+    expect((await deleteResponse).status()).toBe(200);
+    await expect(
+      panel.getByRole("listitem").filter({ hasText: updatedName }),
+    ).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await withE2EDb(async (pool) => {
+      if (createdIds.length > 0) {
+        await pool.query(
+          "DELETE FROM run_schedules WHERE id = ANY($1::text[])",
+          [createdIds],
+        );
+      }
+      await pool.query("DELETE FROM runs WHERE task_id = $1", [busyTaskId]);
+      await pool.query("DELETE FROM tasks WHERE id = $1", [busyTaskId]);
+    });
+  }
 });

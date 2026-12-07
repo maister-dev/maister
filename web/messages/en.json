@@ -501,7 +501,8 @@
       "launch_failed": "Launch failed",
       "incompatible_disabled": "Disabled — incompatible Flow",
       "dispatching": "Dispatching…",
-      "skipped_unconfigured": "Skipped — no flow configured"
+      "skipped_unconfigured": "Skipped — no flow configured",
+      "skipped_clarification_pending": "Skipped — awaiting clarification"
     },
     "triggerOutcome": {
       "launched": "Run launched",
@@ -516,7 +517,8 @@
       "launch_failed": "Launch failed",
       "incompatible_disabled": "Schedule disabled: its Flow is incompatible",
       "dispatching": "Dispatching",
-      "skipped_unconfigured": "Skipped: task has no flow configured"
+      "skipped_unconfigured": "Skipped: task has no flow configured",
+      "skipped_clarification_pending": "Skipped: task is waiting for clarification"
     },
     "modal": {
       "createTitle": "New schedule",
@@ -3293,6 +3295,7 @@
       "skipped_flagged": "Task is flagged",
       "skipped_blocked": "Task is blocked",
       "skipped_unconfigured": "Task is not configured",
+      "skipped_clarification_pending": "Awaiting clarification",
       "launch_failed": "Launch failed",
       "incompatible_disabled": "Incompatible flow disabled"
     },
@@ -5136,7 +5139,8 @@
         "launch_failed": "Launch failed",
         "incompatible_disabled": "Disabled — incompatible Flow",
         "dispatching": "Dispatching…",
-        "skipped_unconfigured": "Skipped — no flow configured"
+        "skipped_unconfigured": "Skipped — no flow configured",
+        "skipped_clarification_pending": "Skipped — awaiting clarification"
       }
     }
   },
@@ -8313,6 +8317,7 @@
     "enableInspection": "Enable scheduled inspection",
     "inspectionSaved": "The inspection schedule is enabled.",
     "inspectionRefused": "Could not enable the inspection. Check the schedule, specialist and current stand access.",
+    "inspectionRequestBlank": "Enter an inspection request or leave the field empty.",
     "incidents": "Stand incidents",
     "incidentOccurrences": "{count, plural, one {# observation} other {# observations}}",
     "incidentRecovery": "Inspect the operation evidence and run an independent health check after recovery.",
@@ -9530,6 +9535,372 @@
       "bindConfirmAction": "Confirm bind",
       "bindConfirming": "Binding…",
       "bindSuccess": "Discussion bound."
+    }
+  },
+  "scheduleBuilder": {
+    "timezone": {
+      "label": "Timezone",
+      "placeholder": "Search IANA timezone or UTC offset…",
+      "empty": "No matching timezones",
+      "browserPinned": "Local"
+    },
+    "cron": {
+      "modes": {
+        "interval": "Interval",
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "monthly": "Monthly",
+        "cron": "Cron"
+      },
+      "intervalEvery": "Every",
+      "intervalUnitLabel": "Unit",
+      "modesAriaLabel": "Schedule frequency",
+      "unitMinutes": "minutes",
+      "unitHours": "hours",
+      "minuteOffset": "At minute",
+      "atTime": "At time",
+      "daysOfWeek": "Days of week",
+      "dayOfMonth": "Day of month",
+      "quickWeekdays": "Weekdays",
+      "quickWeekend": "Weekend",
+      "quickEveryDay": "Every day",
+      "daysShort": {
+        "0": "Sun",
+        "1": "Mon",
+        "2": "Tue",
+        "3": "Wed",
+        "4": "Thu",
+        "5": "Fri",
+        "6": "Sat"
+      },
+      "rawLabel": "5-field cron expression",
+      "rawPlaceholder": "0 9 * * 1-5",
+      "fieldsHint": "minute · hour · day · month · weekday",
+      "fieldNames": {
+        "0": "minute",
+        "1": "hour",
+        "2": "day of month",
+        "3": "month",
+        "4": "day of week"
+      },
+      "templatesLabel": "Templates",
+      "templates": {
+        "workHoursEvery15m": "Every 15 min (Mon–Fri 9–18)",
+        "twiceDaily": "Twice daily (09:00 & 18:00)",
+        "every30m": "Every 30 min",
+        "quarterly": "Quarterly (1st, 09:00)",
+        "midnightDaily": "Daily at midnight"
+      },
+      "previewHeading": "Next scheduled fires",
+      "serverValidatedNotice": "Uses extended cron syntax (L, W, #, ?). Local preview is unavailable; validated on save.",
+      "highFrequencyWarning": "Runs more often than every 5 minutes — confirm this cadence is intentional.",
+      "rangeError": "Enter a whole number between {min} and {max}.",
+      "lastDayRequiredHint": "At least one day of the week must remain selected.",
+      "summary": {
+        "everyMinute": "Every minute",
+        "everyMinutes": "Every {n} min",
+        "everyHour": "Every hour at :{minute}",
+        "everyHours": "Every {n} h at :{minute}",
+        "dailyAt": "Every day at {time}",
+        "weekdaysAt": "Weekdays (Mon–Fri) at {time}",
+        "weekendAt": "Weekends (Sat–Sun) at {time}",
+        "weeklyAt": "Weekly on {days} at {time}",
+        "monthlyAt": "Monthly on day {day} at {time}",
+        "customCron": "Custom cron"
+      },
+      "errors": {
+        "empty": "Enter a 5-field cron expression.",
+        "field_count": "Use exactly 5 space-separated fields (minute hour day month weekday).",
+        "invalid_field": "Invalid value in the {field} field.",
+        "invalid_timezone": "Select a valid IANA timezone.",
+        "never_matches": "This expression never matches a calendar date."
+      },
+      "packageRecommended": "Package recommended",
+      "restoreRecommended": "Restore recommended",
+      "editCron": "Edit cron",
+      "showCron": "Show cron",
+      "hideCron": "Hide cron",
+      "clear": "Clear schedule",
+      "emptyHint": "No schedule set"
+    },
+    "oneTime": {
+      "quickLabel": "Quick pick",
+      "chips": {
+        "plus15m": "+15 min",
+        "plus1h": "+1 hour",
+        "today18": "Today 18:00",
+        "tomorrow18": "Tomorrow 18:00",
+        "tomorrow09": "Tomorrow 09:00"
+      },
+      "dateLabel": "Date",
+      "timeLabel": "Time",
+      "utcPreview": "Scheduled UTC instant",
+      "tickNote": "Starts on the next scheduler tick (normally within 60 seconds).",
+      "dstHeading": "Repeated local time (DST fallback)",
+      "dstHint": "This wall-clock time occurs twice in {timezone}. Choose which occurrence should fire.",
+      "dstEarlier": "Earlier offset ({utc})",
+      "dstLater": "Later offset ({utc})",
+      "nonexistentError": "This local time does not exist in {timezone} (DST spring-forward gap). Pick another time.",
+      "invalidError": "Enter a valid date, time, and IANA timezone.",
+      "pastError": "Choose a date and time in the future.",
+      "incompleteError": "Enter both date and time."
+    },
+    "events": {
+      "searchPlaceholder": "Search events by name or token…",
+      "clearSearch": "Clear search",
+      "noMatches": "No matching events",
+      "removeEventAria": "Remove {event}",
+      "bundlesLabel": "Quick bundles",
+      "bundles": {
+        "tasks_triage": "Tasks & triage",
+        "failures": "Failures",
+        "review": "Review & rework",
+        "needs_attention": "Needs attention"
+      },
+      "categories": {
+        "tasks": "Tasks & comments",
+        "run_outcomes": "Run outcomes & failures",
+        "review_rework": "Review & rework",
+        "attention_ops": "Human attention & operations"
+      },
+      "selectedCount": "{count} selected",
+      "noEventsSelected": "Select at least one domain event.",
+      "packageRecommended": "Package recommended",
+      "restoreRecommended": "Use package recommended",
+      "unknownTokensWarning": "Unsupported event token(s) in draft: {tokens}. Remove or replace before saving.",
+      "filtersToggle": "Event filters",
+      "filtersCount": "{count} active",
+      "filtersHint": "AND across filter groups, OR within each group. Events missing a filtered attribute do not match.",
+      "clearFilters": "Clear filters",
+      "axes": {
+        "flowIds": "Flows",
+        "actorTypes": "Actor type",
+        "causes": "Cause / reason",
+        "taskStatuses": "Task status",
+        "runKinds": "Run kind"
+      },
+      "customFlowPlaceholder": "Add flow ref (Enter)…",
+      "customCausePlaceholder": "Add cause token (Enter)…",
+      "addToken": "Add",
+      "tokenLimitReached": "Maximum of {max} entries reached.",
+      "uncommittedTokenHint": "Press Enter or click Add to include this entry.",
+      "actorTypes": {
+        "user": "User",
+        "system": "System",
+        "agent": "Agent"
+      },
+      "runKinds": {
+        "flow": "Flow run",
+        "agent": "Agent run",
+        "scratch": "Scratch run"
+      },
+      "taskStatuses": {
+        "Backlog": "Backlog",
+        "InFlight": "In Flight",
+        "Done": "Done",
+        "Abandoned": "Abandoned"
+      },
+      "causes": {
+        "budget_breach": "Budget breach",
+        "budget_exceeded": "Budget exceeded",
+        "rework_exhausted": "Rework limit reached",
+        "max_duration": "Max duration reached",
+        "result_invalid": "Invalid result",
+        "prompt_failed": "Prompt failed",
+        "session_crashed": "Session crashed",
+        "stream_lost": "Stream lost",
+        "worktree_gone": "Worktree removed",
+        "owner_poisoned": "Owner unavailable",
+        "user": "User cancelled",
+        "stop": "Stopped",
+        "discard": "Discarded",
+        "budget_abandoned": "Abandoned on budget",
+        "graph_completed": "Graph completed",
+        "agent_exit": "Agent exited",
+        "operator_stop": "Operator stop",
+        "classified_failure_review": "Failure routed to review",
+        "node_interrupt": "Node interrupted",
+        "hook_trip": "Hook tripped"
+      },
+      "catalog": {
+        "task_created": {
+          "title": "Task created",
+          "description": "A new task was added to the project board."
+        },
+        "task_comment_added": {
+          "title": "Task comment added",
+          "description": "Someone posted a new comment on a task."
+        },
+        "task_triage_requeued": {
+          "title": "Task sent to triage",
+          "description": "A task was explicitly requeued for agent triage."
+        },
+        "task_clarification_requested": {
+          "title": "Clarification requested",
+          "description": "An agent asked a human for clarification on a task."
+        },
+        "task_clarification_answered": {
+          "title": "Clarification answered",
+          "description": "A human answered a pending task clarification."
+        },
+        "task_clarification_cancelled": {
+          "title": "Clarification cancelled",
+          "description": "A pending task clarification was cancelled."
+        },
+        "run_done": {
+          "title": "Run completed",
+          "description": "A run finished with Done status."
+        },
+        "run_failed": {
+          "title": "Run failed",
+          "description": "A run ended in Failed status."
+        },
+        "run_crashed": {
+          "title": "Run crashed",
+          "description": "A run terminated unexpectedly in Crashed status."
+        },
+        "run_abandoned": {
+          "title": "Run abandoned",
+          "description": "A run was stopped or abandoned."
+        },
+        "run_review": {
+          "title": "Child run reached Review",
+          "description": "A delegated child run entered Review."
+        },
+        "run_review_opened": {
+          "title": "Run opened for Review",
+          "description": "A top-level run entered Review awaiting promotion."
+        },
+        "run_needs_input": {
+          "title": "Run needs human input",
+          "description": "A run paused waiting for a HITL decision."
+        },
+        "run_escalated": {
+          "title": "Run escalated",
+          "description": "A run escalated due to budget breach or operator interrupt."
+        },
+        "run_rework_claimed": {
+          "title": "Rework claimed",
+          "description": "A Review run was claimed back for rework."
+        },
+        "run_rework_returned": {
+          "title": "Rework returned",
+          "description": "Rework completed and returned to Review."
+        },
+        "gate_failed": {
+          "title": "Gate failed",
+          "description": "A blocking Flow verification gate failed."
+        },
+        "run_operational_attention_acknowledged": {
+          "title": "Operational attention acknowledged",
+          "description": "An operator acknowledged an operational run attention item."
+        },
+        "run_operational_cleanup_changed": {
+          "title": "Operational cleanup changed",
+          "description": "Workspace preservation or cleanup state changed on an operational run."
+        }
+      }
+    },
+    "modal": {
+      "createTitle": "New scheduled automation",
+      "editRecurringTitle": "Edit recurring schedule",
+      "editOneTimeTitle": "Edit one-time launch",
+      "closeLabel": "Close",
+      "modeLabel": "Schedule type",
+      "modeOneTime": "One-time",
+      "modeRecurring": "Recurring",
+      "oneTimeDisabledReason": "You do not have permission to schedule a one-time task launch.",
+      "taskLabel": "Task",
+      "taskPlaceholder": "Choose a task…",
+      "noTasksAvailable": "No active tasks are available to schedule.",
+      "nameLabel": "Name (optional)",
+      "namePlaceholder": "Leave blank to use the task title",
+      "nameHint": "If left blank, the schedule uses the task title automatically.",
+      "advancedToggle": "Advanced options",
+      "overlapLabel": "Overlap policy",
+      "runnerLabel": "Runner override",
+      "runnerDefault": "Project / platform default",
+      "loadingRunners": "Loading available runners…",
+      "runnerOptionsLoadFailed": "Could not load available runners. Default runner will be used.",
+      "enabledLabel": "Enabled",
+      "loadingLaunchOptions": "Checking task launch configuration…",
+      "launchOptionsFetchFailed": "Could not load launch configuration. Please try again.",
+      "retryLaunchOptions": "Retry",
+      "launchNotReady": "This task is not ready to schedule a one-time launch: {reason}",
+      "launchReasons": {
+        "unconfigured": "No Flow or runner is configured for this task",
+        "busy": "Task already has an active run",
+        "blocked": "Task is blocked by unresolved dependencies",
+        "crashed": "Task's latest run crashed and needs recovery",
+        "flagged": "Task is flagged for human review",
+        "clarification_pending": "Task is waiting on an open clarification",
+        "queue_paused": "Project launch queue is paused",
+        "not_enabled": "Selected Flow is not enabled in this project",
+        "untrusted": "Selected Flow package is not trusted",
+        "incompatible": "Selected Flow is incompatible with the host engine",
+        "no_revision": "Selected Flow has no installed revision",
+        "not_installed": "Selected Flow package is not installed",
+        "setup_pending": "Project workspace setup is still pending",
+        "setup_failed": "Project workspace setup failed",
+        "unsupported_schema": "Selected Flow uses an unsupported schema",
+        "flow_capability_unavailable": "Required Flow capability is unavailable",
+        "launch_task_held": "Task is held from automatic launch",
+        "flow_missing": "Selected Flow is missing",
+        "runner_unresolved": "No compatible runner is available",
+        "target_terminal": "Task is already in a terminal status",
+        "unknown": "Launch preconditions are not met"
+      },
+      "flowPublicationRequired": "Publish the selected Flow draft before scheduling a one-time launch.",
+      "submitCreateOneTime": "Schedule run",
+      "submitCreateRecurring": "Create schedule",
+      "submitSave": "Save changes",
+      "submitting": "Saving…",
+      "deleteAction": "Delete schedule",
+      "staleConflict": "This one-time launch was modified elsewhere. The latest state has been refreshed.",
+      "staleConflictInFlight": "This one-time launch is currently dispatching and cannot be edited right now. Refresh or try again shortly.",
+      "staleConflictRefreshFailed": "This one-time launch was modified elsewhere, and refreshing its latest state failed. Close and reopen to reload.",
+      "staleConflictTerminal": "This one-time launch was modified elsewhere and is now {state}. No further edits can be saved.",
+      "oneTimeStates": {
+        "Scheduled": "Scheduled",
+        "Dispatching": "Dispatching",
+        "RetryWaiting": "Retry waiting",
+        "Launched": "Launched",
+        "Cancelled": "Cancelled",
+        "Failed": "Failed"
+      }
+    },
+    "panel": {
+      "createCta": "New schedule",
+      "pause": "Pause",
+      "resume": "Resume",
+      "triggerNow": "Trigger now",
+      "keepScheduled": "Keep",
+      "queuedCatchUp": "Catch-up queued",
+      "overlapSkip": "Skip if busy",
+      "overlapQueueOne": "Queue one",
+      "overlapStartAnyway": "Start anyway",
+      "filtersBadge": "{count, plural, one {# filter} other {# filters}}",
+      "editLoadFailed": "Could not load the latest schedule details.",
+      "nextFirePrefix": "Next:",
+      "triggerKind": {
+        "cron": "Cron",
+        "event": "Events",
+        "mention": "Mention"
+      },
+      "runStatuses": {
+        "Pending": "Pending",
+        "Running": "Running",
+        "NeedsInput": "Needs input",
+        "NeedsInputIdle": "Idle (needs input)",
+        "HumanWorking": "Human working",
+        "Waiting": "Waiting",
+        "WaitingOnChildren": "Waiting on children",
+        "Review": "In review",
+        "Done": "Done",
+        "Abandoned": "Abandoned",
+        "Crashed": "Crashed",
+        "Failed": "Failed"
+      }
     }
   }
 }

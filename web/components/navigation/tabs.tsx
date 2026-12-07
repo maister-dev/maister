@@ -22,6 +22,7 @@ export interface TabItem {
   onNavigate?: () => void;
   count?: number;
   icon?: ReactNode;
+  disabled?: boolean;
   testId?: string;
 }
 
@@ -96,24 +97,34 @@ function handleRovingKeyDown(
   onSelect: (key: string) => void,
 ): void {
   if (items.length === 0) return;
+  const findEnabled = (start: number, step: 1 | -1): number | null => {
+    for (let offset = 0; offset < items.length; offset += 1) {
+      const candidate =
+        (start + offset * step + items.length) % items.length;
+
+      if (!items[candidate]?.disabled) return candidate;
+    }
+
+    return null;
+  };
   let nextIndex: number | null = null;
 
   if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-    nextIndex = (index + 1) % items.length;
+    nextIndex = findEnabled(index + 1, 1);
   } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-    nextIndex = (index - 1 + items.length) % items.length;
+    nextIndex = findEnabled(index - 1, -1);
   } else if (event.key === "Home") {
-    nextIndex = 0;
+    nextIndex = findEnabled(0, 1);
   } else if (event.key === "End") {
-    nextIndex = items.length - 1;
+    nextIndex = findEnabled(items.length - 1, -1);
   }
 
-  if (nextIndex === null) return;
+  if (nextIndex === null || nextIndex === index) return;
 
   event.preventDefault();
   const nextItem = items[nextIndex];
 
-  if (!nextItem) return;
+  if (!nextItem || nextItem.disabled) return;
 
   const buttons =
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
@@ -142,7 +153,13 @@ export function Tabs({
   const trackSlots = tabsRecipe({ layout, size, tone });
   const activeSlots = tabsRecipe({ active: true, layout, size, tone });
   const inactiveSlots = tabsRecipe({ active: false, layout, size, tone });
-  const hasActiveMatch = items.some((item) => item.key === activeKey);
+  const activeIndex = items.findIndex((item) => item.key === activeKey);
+  const activeIsEnabled =
+    activeIndex >= 0 && !disabled && !items[activeIndex]!.disabled;
+  const firstEnabledIndex = items.findIndex(
+    (item) => !disabled && !item.disabled,
+  );
+  const rovingTargetIndex = activeIsEnabled ? activeIndex : firstEnabledIndex;
 
   return (
     <Container
@@ -165,7 +182,9 @@ export function Tabs({
           </>
         );
 
-        if (item.href !== undefined && disabled) {
+        const itemDisabled = Boolean(disabled || item.disabled);
+
+        if (item.href !== undefined && itemDisabled) {
           return (
             <span
               key={item.key}
@@ -198,10 +217,10 @@ export function Tabs({
         }
 
         const useRoving = Boolean(
-          !disabled && adapter.rovingKeyboard && onSelect,
+          !itemDisabled && adapter.rovingKeyboard && onSelect,
         );
         const rovingTabIndex = useRoving
-          ? isActive || (!hasActiveMatch && index === 0)
+          ? index === rovingTargetIndex
             ? 0
             : -1
           : undefined;
@@ -210,13 +229,15 @@ export function Tabs({
           <button
             key={item.key}
             {...itemAria}
-            className={itemSlots.tab()}
+            className={itemSlots.tab({
+              className: itemDisabled ? "cursor-not-allowed opacity-50" : undefined,
+            })}
             data-testid={item.testId}
-            disabled={disabled}
+            disabled={itemDisabled}
             tabIndex={rovingTabIndex}
             type="button"
             onClick={
-              disabled || !onSelect ? undefined : () => onSelect(item.key)
+              itemDisabled || !onSelect ? undefined : () => onSelect(item.key)
             }
             onKeyDown={
               useRoving && onSelect

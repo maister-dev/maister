@@ -55,6 +55,8 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-10T12:00:00.000Z"));
   vi.clearAllMocks();
   sessionStorage.clear();
   vi.stubGlobal(
@@ -83,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -264,14 +267,32 @@ describe("launch destination", () => {
     expect(document.body.textContent).not.toContain("private backend details");
   });
 
-  it("refreshes the current page without navigating when scheduling a future run", async () => {
+  it("uses OneTimeScheduleFields, hides DST for unambiguous time, fixes button hierarchy, and sends stable Idempotency-Key", async () => {
+    const postCalls: Array<{
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
+    let attempt = 0;
+
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string) => {
+      vi.fn(async (url: string, init?: RequestInit) => {
         if (url.startsWith("/api/runs/launch-options?")) {
           return Response.json(launchOptions);
         }
         if (url === "/api/projects/course/scheduled-launches") {
+          attempt += 1;
+          postCalls.push({
+            headers: (init?.headers ?? {}) as Record<string, string>,
+            body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+          });
+          if (attempt === 1) {
+            return Response.json(
+              { error: { code: "INTERNAL" } },
+              { status: 500 },
+            );
+          }
+
           return Response.json({ id: "scheduled-1" });
         }
 
@@ -281,25 +302,174 @@ describe("launch destination", () => {
     await clickButton("Launch");
     await clickButton("launch.scheduleRun");
 
-    const scheduledTime = document.querySelector<HTMLInputElement>(
-      'input[type="datetime-local"]',
+    expect(
+      document.querySelector('[data-testid="one-time-schedule-fields"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="one-time-dst-selector"]'),
+    ).toBeNull();
+
+    const confirmBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("launch.confirmSchedule"),
+    );
+    const backBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("launch.returnToLaunch"),
+    );
+
+    expect(confirmBtn?.className).toContain("button--primary");
+    expect(backBtn?.className).toContain("button--secondary");
+
+    const dateInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="one-time-date-input"] input, input[data-testid="one-time-date-input"]',
+    );
+    const timeInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="one-time-time-input"] input, input[data-testid="one-time-time-input"]',
     );
     const setValue = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       "value",
     )?.set;
 
-    if (!scheduledTime || !setValue)
-      throw new Error("Schedule time input missing");
+    if (!dateInput || !timeInput || !setValue)
+      throw new Error("One-time date/time inputs missing");
 
     act(() => {
-      setValue.call(scheduledTime, "2030-01-01T12:00");
-      scheduledTime.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(dateInput, "2030-01-01");
+      dateInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(timeInput, "12:00");
+      timeInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
+
+    // First attempt fails (500) -> retry sends identical Idempotency-Key
     await clickButton("launch.confirmSchedule");
+    await clickButton("launch.confirmSchedule");
+
+    expect(postCalls).toHaveLength(2);
+    expect(postCalls[0]!.headers["Idempotency-Key"]).toBeTruthy();
+    expect(postCalls[1]!.headers["Idempotency-Key"]).toBe(
+      postCalls[0]!.headers["Idempotency-Key"],
+    );
+    expect("disambiguation" in postCalls[0]!.body).toBe(false);
+    expect(postCalls[0]!.body.scheduledLocalTime).toBe("2030-01-01T12:00");
 
     expect(router.refresh).toHaveBeenCalledOnce();
     expect(router.push).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Re-opening standalone LaunchPopover resets schedule state & mints a fresh Idempotency-Key,
+    // and an ambiguous fall-back DST time shows the DST selector and submits disambiguation.
+    await clickButton("Launch");
+    await clickButton("launch.scheduleRun");
+
+    const tzInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="timezone-combobox"] input[role="combobox"]',
+    );
+
+    if (!tzInput) throw new Error("Timezone combobox missing");
+    act(() => {
+      tzInput.focus();
+      setValue.call(tzInput, "Europe/Berlin");
+      tzInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const berlinOption = [...document.querySelectorAll('[role="option"]')].find(
+      (el) => el.textContent?.includes("Europe/Berlin"),
+    );
+
+    if (!berlinOption) throw new Error("Europe/Berlin option missing");
+    act(() => {
+      (berlinOption as HTMLElement).click();
+    });
+
+    const reopenedDateInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="one-time-date-input"] input, input[data-testid="one-time-date-input"]',
+    )!;
+    const reopenedTimeInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="one-time-time-input"] input, input[data-testid="one-time-time-input"]',
+    )!;
+
+    // Past date disables Confirm schedule and shows inline past-time alert
+    act(() => {
+      setValue.call(reopenedDateInput, "2020-01-01");
+      reopenedDateInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(reopenedTimeInput, "10:00");
+      reopenedTimeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      document.querySelector('[data-testid="one-time-past-error"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="launch-confirm-schedule"]',
+      )?.disabled,
+    ).toBe(true);
+
+    // 2027-10-31T02:30 Europe/Berlin occurs twice (fall-back DST)
+    act(() => {
+      setValue.call(reopenedDateInput, "2027-10-31");
+      reopenedDateInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(reopenedTimeInput, "02:30");
+      reopenedTimeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(
+      document.querySelector('[data-testid="one-time-dst-selector"]'),
+    ).not.toBeNull();
+
+    const laterRadio = document.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="later"]',
+    );
+
+    if (!laterRadio) throw new Error("DST later radio missing");
+    act(() => {
+      laterRadio.click();
+    });
+
+    await clickButton("launch.confirmSchedule");
+
+    expect(postCalls).toHaveLength(3);
+    expect(postCalls[2]!.headers["Idempotency-Key"]).toBeTruthy();
+    expect(postCalls[2]!.headers["Idempotency-Key"]).not.toBe(
+      postCalls[0]!.headers["Idempotency-Key"],
+    );
+    expect(postCalls[2]!.body.scheduledLocalTime).toBe("2027-10-31T02:30");
+    expect(postCalls[2]!.body.timezone).toBe("Europe/Berlin");
+    expect(postCalls[2]!.body.disambiguation).toBe("later");
+  });
+
+  it("maps structured API error codes on scheduled-launch POST refusal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+
+        if (url.includes("/api/runs/launch-options")) {
+          return new Response(JSON.stringify(launchOptions), { status: 200 });
+        }
+        if (
+          url.includes("/scheduled-launches") &&
+          init?.method === "POST"
+        ) {
+          return new Response(
+            JSON.stringify({ error: { code: "CONFLICT" } }),
+            { status: 409 },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    await clickButton("Launch");
+    await clickButton("launch.scheduleRun");
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="one-time-chip-plus1h"]')!
+        .click();
+    });
+    await clickButton("launch.confirmSchedule");
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "apiErrors.CONFLICT",
+    );
   });
 });

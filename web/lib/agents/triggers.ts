@@ -2,6 +2,7 @@ import "server-only";
 
 import type {
   AgentTriggerClaim,
+  ClaimEventAgentAttemptOptions,
   ProjectAgentTriggerClaim,
 } from "@/lib/agents/trigger-attempts";
 import type { DomainEventConsumer } from "@/lib/domain-events/consumers";
@@ -26,6 +27,13 @@ import {
 } from "@/lib/agents/chain-depth";
 import { dispatchCompanyAgentEvents } from "@/lib/agents/company-event-dispatch";
 import { launchAgentRun, type LaunchAgentRunResult } from "@/lib/agents/launch";
+import {
+  agentEventMatchFiltersSchema,
+  evaluateAgentEventFilter,
+  extractEventCauseTokens,
+  type AgentEventFilterContext,
+  type AgentEventMatchFilters,
+} from "@/lib/agents/event-match";
 import { MENTION_SUPPRESSION_STATUSES } from "@/lib/agents/summonability";
 import { getDb } from "@/lib/db/client";
 import { pgErrorOf } from "@/lib/db/pg-error";
@@ -50,7 +58,7 @@ import { submitProjectCronAssignment } from "@/lib/specialist-assignments/projec
 import { submitProjectCommentAssignment } from "@/lib/specialist-assignments/project-comment-intake";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { agents, agentProjectLinks, agentSchedules, runs } =
+const { agents, agentProjectLinks, agentSchedules, flows, runs, tasks } =
   schemaModule as unknown as Record<string, any>;
 
 type Db = any;
@@ -84,12 +92,16 @@ async function claimAgentScheduleTelemetry(input: {
   scheduleId: string;
   now: Date;
   eventId: number;
+  verifyLockedBinding?: ClaimEventAgentAttemptOptions["verifyLockedBinding"];
 }): Promise<ProjectAgentTriggerClaim | null> {
   const claim = await claimEventAgentAttempt(
     input.db,
     input.scheduleId,
     input.now,
     input.eventId,
+    input.verifyLockedBinding
+      ? { verifyLockedBinding: input.verifyLockedBinding }
+      : undefined,
   );
 
   if (claim) assertProjectAgentTriggerClaim(claim);
@@ -394,7 +406,7 @@ type EventMatchRow = {
   scheduleId: string;
   agentId: string;
   projectId: string;
-  eventMatch: { kinds?: string[] } | null;
+  eventMatch: { kinds?: string[]; filters?: AgentEventMatchFilters } | null;
   projectSourceReview: ProjectSourceReview | null;
   bindingRevision: number;
 };
@@ -539,6 +551,7 @@ async function summonMentionedAgents(input: {
       scheduleId: binding.scheduleId,
       now: new Date(),
       eventId: Number(event.id),
+      verifyLockedBinding: (locked) => locked.triggerType === "mention",
     });
 
     if (!fence) continue;
@@ -927,9 +940,13 @@ export function buildAgentTriggersConsumer(
                 .select({
                   sourceAgentId: runs.sourceAgentId,
                   agentId: runs.agentId,
+                  taskId: runs.taskId,
                   runKind: runs.runKind,
+                  flowId: runs.flowId,
+                  flowRefId: flows.flowRefId,
                 })
                 .from(runs)
+                .leftJoin(flows, eq(flows.id, runs.flowId))
                 .where(
                   and(
                     eq(runs.id, event.runId),
@@ -937,6 +954,58 @@ export function buildAgentTriggersConsumer(
                     sql`${runs.companyId} IS NULL`,
                   ),
                 );
+        const effectiveTaskId = event.taskId ?? producing?.taskId ?? null;
+        let cachedEventFilterContext: AgentEventFilterContext | null = null;
+        const resolveEventFilterContext = async (
+          queryDb: Db,
+        ): Promise<AgentEventFilterContext> => {
+          if (cachedEventFilterContext !== null) {
+            return cachedEventFilterContext;
+          }
+          const [eventTask] =
+            effectiveTaskId === null
+              ? []
+              : await queryDb
+                  .select({
+                    status: tasks.status,
+                    flowId: tasks.flowId,
+                    flowRefId: flows.flowRefId,
+                  })
+                  .from(tasks)
+                  .leftJoin(flows, eq(flows.id, tasks.flowId))
+                  .where(
+                    and(
+                      eq(tasks.id, effectiveTaskId),
+                      eq(tasks.projectId, event.projectId),
+                    ),
+                  );
+            const flowCandidates = [
+              ...new Set(
+                [
+                  producing?.flowRefId,
+                  producing?.flowId,
+                  eventTask?.flowRefId,
+                  eventTask?.flowId,
+                ].filter((v): v is string => typeof v === "string" && v.length > 0),
+              ),
+            ];
+            const causeTokens = extractEventCauseTokens(
+              event.payload as Record<string, unknown> | null | undefined,
+            );
+
+            cachedEventFilterContext = {
+              kind: event.kind,
+              actorType: event.actorType,
+              flowId: flowCandidates[0] ?? null,
+              flowAliases: flowCandidates.slice(1),
+              cause: causeTokens[0] ?? null,
+              causeAliases: causeTokens.slice(1),
+              taskStatus: eventTask?.status ?? null,
+              runKind: producing?.runKind ?? null,
+            };
+
+            return cachedEventFilterContext;
+          };
 
         while (true) {
           const rows: EventMatchRow[] = await _db
@@ -980,24 +1049,92 @@ export function buildAgentTriggersConsumer(
             let native = false;
 
             try {
+              const evaluateRowEventMatch = async (
+                eventMatch: EventMatchRow["eventMatch"],
+                sourceReview: EventMatchRow["projectSourceReview"],
+                checkNativeReview: boolean,
+                queryDb: Db,
+              ): Promise<boolean> => {
+                const kinds =
+                  projectTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
+                    eventMatch?.kinds,
+                  );
+
+                if (!kinds.success || kinds.data.length === 0)
+                  throw new MaisterError(
+                    "CONFIG",
+                    "Project event source requires validated event kinds",
+                    {
+                      details: { reason: "project_event_source_kinds_invalid" },
+                    },
+                  );
+                if (!kinds.data.includes(event.kind)) return false;
+                if (eventMatch?.filters !== undefined) {
+                  const parsedFilters = agentEventMatchFiltersSchema.safeParse(
+                    eventMatch.filters,
+                  );
+
+                  if (!parsedFilters.success)
+                    throw new MaisterError(
+                      "CONFIG",
+                      "Project event source filters are invalid",
+                      {
+                        details: {
+                          reason: "project_event_source_kinds_invalid",
+                        },
+                      },
+                    );
+                  const filterEval = evaluateAgentEventFilter(
+                    parsedFilters.data,
+                    await resolveEventFilterContext(queryDb),
+                  );
+
+                  log.debug(
+                    {
+                      scheduleId: row.scheduleId,
+                      eventId: event.id,
+                      kind: event.kind,
+                      matched: filterEval.matched,
+                      ...(filterEval.matched
+                        ? {}
+                        : { failedAxis: filterEval.failedAxis }),
+                    },
+                    "project event filter evaluated",
+                  );
+                  if (!filterEval.matched) return false;
+                }
+                if (checkNativeReview) {
+                  const review =
+                    projectEventSourceReviewSchema.safeParse(sourceReview);
+
+                  if (!review.success)
+                    throw new MaisterError(
+                      "NEEDS_INPUT",
+                      "Native project events require a current explicit event review",
+                      { details: { reason: "project_event_review_required" } },
+                    );
+                  if (BigInt(event.id) <= BigInt(review.data.eventCursor))
+                    return false;
+                }
+
+                return true;
+              };
+
+              if (
+                !(await evaluateRowEventMatch(
+                  row.eventMatch,
+                  row.projectSourceReview,
+                  false,
+                  _db,
+                ))
+              )
+                continue;
               native =
                 row.projectSourceReview !== null ||
                 (await isNativeProjectSpecialist(_db, {
                   projectId: row.projectId,
                   sourceAgentId: row.agentId,
                 }));
-              const kinds =
-                projectTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
-                  row.eventMatch?.kinds,
-                );
-
-              if (!kinds.success || kinds.data.length === 0)
-                throw new MaisterError(
-                  "CONFIG",
-                  "Project event source requires validated event kinds",
-                  { details: { reason: "project_event_source_kinds_invalid" } },
-                );
-              if (!kinds.data.includes(event.kind)) continue;
               if (native) {
                 const review = projectEventSourceReviewSchema.safeParse(
                   row.projectSourceReview,
@@ -1017,6 +1154,16 @@ export function buildAgentTriggersConsumer(
                 scheduleId: row.scheduleId,
                 now: new Date(),
                 eventId: Number(event.id),
+                verifyLockedBinding: (locked, tx) => {
+                  if (locked.triggerType !== "event") return false;
+
+                  return evaluateRowEventMatch(
+                    locked.eventMatch,
+                    locked.projectSourceReview,
+                    native || locked.projectSourceReview !== null,
+                    tx,
+                  );
+                },
               });
             } catch (error) {
               if (
@@ -1058,7 +1205,7 @@ export function buildAgentTriggersConsumer(
                     eq(agentSchedules.id, row.scheduleId),
                     eq(agentSchedules.enabled, true),
                     sql`${agentSchedules.projectSourceReview} IS NOT DISTINCT FROM ${row.projectSourceReview === null ? null : JSON.stringify(row.projectSourceReview)}::jsonb`,
-                    sql`${agentSchedules.eventMatch} IS NOT DISTINCT FROM ${JSON.stringify(row.eventMatch)}::jsonb`,
+                    sql`${agentSchedules.eventMatch} IS NOT DISTINCT FROM ${row.eventMatch === null ? null : JSON.stringify(row.eventMatch)}::jsonb`,
                     sql`EXISTS(SELECT 1 FROM agent_project_links WHERE project_id=${row.projectId} AND agent_id=${row.agentId} AND schedules_revision=${row.bindingRevision})`,
                   ),
                 );
@@ -1075,7 +1222,7 @@ export function buildAgentTriggersConsumer(
             }
 
             if (!fence) continue;
-            if (native) {
+            if (native || fence.bindingSnapshot.version === 3) {
               try {
                 const selfAuthored =
                   (event.actorType === "agent" &&

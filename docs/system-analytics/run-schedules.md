@@ -30,10 +30,12 @@ triggers, and flow-target schedules that mint a task per fire (Phase 2).
 skipped_target_terminal | skipped_crashed | launch_failed |
 incompatible_disabled | dispatching`,
   plus `skipped_blocked` (Implemented, ADR-078 — task has open relation
-  blockers) and `skipped_unconfigured` (Implemented, ADR-089 — the task
+  blockers), `skipped_unconfigured` (Implemented, ADR-089 — the task
   has no flow yet; simple-intent tasks await a triage verdict or a human
-  filling the launch fields), and `skipped_flagged` (Implemented, ADR-112 — a
-  triage-held task is not eligible for unattended execution).
+  filling the launch fields), `skipped_flagged` (Implemented, ADR-112 — a
+  triage-held task is not eligible for unattended execution), and
+  `skipped_clarification_pending` (Implemented — task has an open clarification
+  awaiting a human answer).
 - **Launchability classifier** (`classifyTaskLaunchability`, Implemented) —
   shared single source of truth for "can this task launch", encoding the
   board retry rule (latest run `Failed | Abandoned` → launchable, attempt
@@ -47,10 +49,13 @@ incompatible_disabled | dispatching`,
   task, and last run. It links to `/runs/{lastRunId}` when a last run exists,
   and to `/projects/{slug}?tab=automations` for edits instead of creating global
   schedule CRUD.
-- **Schedule presets** (project Automations tab, Implemented) — UI
-  affordance for common 5-field cron expressions (hourly, daily, weekdays,
-  weekly, custom). Presets write the same `cron_expr` string as manual input
-  and do not change dispatch semantics.
+- **Schedule builder & presets** (project Automations tab, Implemented — ADR-240) —
+  guided Variant A visual builder (`Interval · Daily · Weekly · Monthly · Cron`)
+  backed by a pure client-safe preview helper (`web/lib/run-schedules/cron-builder.ts`)
+  tested for next-fire parity against `web/lib/run-schedules/cron.ts`. The builder
+  writes the same 5-field `cron_expr` string as manual input, preserves exotic
+  expressions verbatim in the `Cron` tab, and does not change dispatch semantics.
+  `croner` remains imported exclusively by `web/lib/run-schedules/cron.ts`.
 
 ## State machine
 
@@ -105,7 +110,7 @@ states cannot silently change the overlap matrix.
 
 ## Process flows
 
-## Project Automations compatibility (Implemented)
+### Project Automations compatibility (Implemented)
 
 The one-time task-launch intent is a distinct
 `scheduled_task_launches` domain shown with recurring rows in the project
@@ -196,69 +201,78 @@ flowchart TD
     Overview --> ProjectLink["Open project Automations tab"]
     ProjectLink --> ProjectSchedules["/projects/{slug}?tab=automations"]
     ProjectSchedules --> Edit["Create/edit schedule modal"]
-    Edit --> Preset{"Preset"}
-    Preset -- hourly/daily/weekdays/weekly --> Cron["Write 5-field cronExpr"]
-    Preset -- custom --> Manual["Keep manual cronExpr"]
+    Edit --> Mode{"Builder mode"}
+    Mode -- Interval/Daily/Weekly/Monthly --> Cron["Build 5-field cronExpr"]
+    Mode -- Cron tab --> Manual["Preserve manual cronExpr"]
 ```
+
+### Optional name, auth-first ordering, and single-schedule read (Implemented — ADR-240)
+
+- **Optional / clearable `name`:** `run_schedules.name` remains `NOT NULL` (zero
+  migration on `run_schedules`). On `POST /api/projects/{slug}/schedules`,
+  omitted, `null`, or blank `name` deterministically derives a default from the
+  authoritative `tasks.title` (trimmed, ≤ 120 chars; fallback `"Scheduled run"`),
+  never embedding `cron_expr` so later cron edits cannot leave stale text. On
+  `PATCH /api/projects/{slug}/schedules/{scheduleId}`, `name: null` or blank
+  `""` clears any custom label and re-derives from `tasks.title`
+  (SET/CLEAR/RE-SET symmetry).
+- **Auth-first & single-item read:** Every `/api/projects/{slug}/schedules*`
+  route authenticates (`requireActiveSession`), resolves the project, and
+  enforces `readBoard` or `manageSchedules` **before** JSON parsing or
+  validation. `GET /api/projects/{slug}/schedules/{scheduleId}` (`readBoard`)
+  returns `{ schedule: ScheduleDTO }` for project-owned rows and bare `404` for
+  missing or foreign schedules.
 
 ## Expectations
 
 - Every fire MUST create runs only through `launchRun` with its full
-  preconditions, gates, HITL, and promotion — no side-channel run creation.
-- Schedule launchability MUST be tested separately from manual launchability;
-  `Done`, `Review`, and `Crashed` manual relaunch support MUST NOT make due
-  schedules start those tasks unless this document is updated first.
-- The polymorphic scheduler tick MUST remain the only clock: exactly one seeded
-  `run_schedule.dispatcher` job (60s cadence, budget 1) fires schedules; no
-  new timer, no `fs.watch`, no polling of run state.
-- `scheduler_jobs.cadence_interval_seconds` MUST remain the only engine
-  cadence model; cron expressions live exclusively in `run_schedules`.
-- A due schedule MUST fire at most once per slot: concurrent
-  `dispatchDueSchedules` claims and trigger-now on the same row yield exactly
-  one launch (`FOR UPDATE SKIP LOCKED` + the `dispatching` guard).
-- `next_fire_at` MUST be advanced from NOW at claim time so any number of
-  missed slots collapses into exactly one fire (no backfill).
-- Launch intent (`last_fire_outcome = 'dispatching'`) MUST be durably
-  committed before `launchRun`, and the final outcome write MUST be
-  CAS-guarded on `'dispatching'` AND the staged `last_fired_at` stamp (the
-  fencing token) — a stale or out-fenced result is dropped with a WARN,
-  never clobbers a concurrent edit/delete/later-fire or a newer reclaim's
-  marker.
-- Cap checks MUST reuse the exported `countLiveRuns` /
-  `maxConcurrentRunsCap` helpers from `web/lib/scheduler.ts`;
-  `start_anyway` rides the existing `Pending` queue and NEVER bypasses the
-  cap.
-- `queue_one_pending` MUST be non-stacking, set only when a `queue_one` fire
-  is blocked by `busy`/cap, consumed without advancing `next_fire_at`, and
-  cleared by any dispatched launch intent, by a `skipped_target_terminal`
-  skip (a terminal target can never satisfy it), and by pause; a
-  `skipped_crashed` skip keeps it.
-- A refused fire (`launch_failed` or any skip) MUST record its outcome on the
-  schedule row while the dispatcher job attempt records `Succeeded` — one
-  schedule's failure never disables the shared dispatcher. A structured
-  graph-only manifest incompatibility is the bounded exception at the schedule
-  level: it records `incompatible_disabled`, clears `queue_one_pending`, and
-  sets that schedule's `enabled=false`; it still does not disable the shared
-  dispatcher.
-- Mutating routes MUST require `manageSchedules` (member); listing requires
-  `readBoard`; cron fires pass `actorUserId: null`, trigger-now passes the
-  clicking user's id.
-- The admin Task schedules overview is read-only. It MUST NOT add a global
-  schedule mutation route or bypass the project `manageSchedules` permission
-  model; it links operators to the existing project Automations tab.
-- Overview rows SHOULD include schedule name, project link, task number/title,
-  enabled state, cron/timezone, next fire, queued catch-up state, last
-  outcome/error, and last run status/link when available.
-- Schedule presets MUST be UI-only helpers that produce valid 5-field
-  `cron_expr` values. Unknown expressions open in custom mode and are
-  preserved unless the operator changes them.
-- `cron_expr` MUST be 5-field and `timezone` a valid IANA name, validated
-  through the croner wrapper (`MaisterError("CONFIG")`); `croner` MUST be
-  imported only by `web/lib/run-schedules/cron.ts` and MUST never start
-  timers.
-- Schedules of archived projects MUST never be claimed; deleting the task
-  cascades the schedule away, while `last_run_id` (`ON DELETE SET NULL`)
-  keeps launched runs untouched.
+  preconditions, gates, HITL, and promotion (no side-channel run creation);
+  schedule launchability MUST be tested separately from manual launchability so
+  `Done`, `Review`, and `Crashed` manual relaunch support never starts due
+  schedules unless this contract is updated first.
+- The polymorphic scheduler tick (`run_schedule.dispatcher`, 60s cadence,
+  budget 1) MUST remain the only clock (`scheduler_jobs.cadence_interval_seconds`
+  owns engine cadence; cron expressions live exclusively in `run_schedules`; no
+  new timer, `fs.watch`, or run-state polling).
+- A due schedule MUST fire at most once per slot (`FOR UPDATE SKIP LOCKED` +
+  `dispatching` guard), advancing `next_fire_at` from NOW at claim time so
+  missed slots collapse into one fire with no backfill.
+- Launch intent (`last_fire_outcome = 'dispatching'`) MUST commit before
+  `launchRun`, and final outcome writes MUST be CAS-guarded on `'dispatching'`
+  AND the staged `last_fired_at` fencing token so stale results are dropped
+  with a WARN instead of clobbering newer edits, deletes, or reclaims.
+- Cap checks MUST reuse `countLiveRuns` / `maxConcurrentRunsCap` from
+  `web/lib/scheduler.ts`; `start_anyway` rides the `Pending` queue and never
+  bypasses the cap.
+- `queue_one_pending` MUST be non-stacking, set only when a `queue_one` fire is
+  blocked by `busy`/cap, consumed without advancing `next_fire_at`, cleared by
+  launch intent, `skipped_target_terminal`, or pause, and kept by
+  `skipped_crashed`.
+- A refused fire (`launch_failed` or skip) MUST record its outcome on the
+  schedule row while the dispatcher attempt records `Succeeded`; graph-only
+  manifest incompatibility records `incompatible_disabled`, clears
+  `queue_one_pending`, and sets only that schedule's `enabled=false`.
+- Mutating routes MUST require `manageSchedules` (member), listing and
+  single-item `GET /api/projects/{slug}/schedules/{scheduleId}` require
+  `readBoard` (bare `404` for foreign/missing), all schedule routes MUST
+  authenticate and authorize before JSON parsing, and cron fires pass
+  `actorUserId: null` while trigger-now passes the clicking user's id.
+- Optional or blank `name` on create/patch MUST derive deterministically from
+  authoritative `tasks.title` (≤ 120 chars; fallback `"Scheduled run"`) without
+  embedding `cron_expr`, keeping `run_schedules.name` `NOT NULL` with no table
+  migration.
+- The admin Task schedules overview MUST stay read-only (no global mutation
+  route bypassing project `manageSchedules`), displaying schedule name, project
+  link, task number/title, enabled state, cron/timezone, next fire, queued
+  catch-up state, last outcome/error, and last run link/status while linking to
+  `/projects/{slug}?tab=automations`.
+- `cron_expr` MUST be 5-field and `timezone` a valid IANA name validated by the
+  single-import `croner` wrapper (`web/lib/run-schedules/cron.ts`, `MaisterError("CONFIG")`,
+  zero timers); UI builder presets are pure client-safe helpers that preserve
+  unknown or complex expressions verbatim in `Cron` mode.
+- Schedules of archived projects MUST never be claimed; deleting a task
+  cascades its schedules away while `last_run_id` (`ON DELETE SET NULL`) keeps
+  launched runs untouched.
 
 ## Edge cases
 
@@ -336,12 +350,13 @@ flowchart TD
   [`../db/erd.md`](../db/erd.md).
 - ADR: [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
-  [ADR-009](../decisions.md#adr-009-global-concurrency-cap--3).
+  [ADR-009](../decisions.md#adr-009-global-concurrency-cap--3),
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Engine domain: [`scheduler.md`](scheduler.md); board retry rules:
   [`tasks.md`](tasks.md).
-- Source seams: `web/lib/run-schedules/{cron,service,queries,dispatch}.ts`,
+- Source seams: `web/lib/run-schedules/{cron,cron-builder,timezones,service,queries,dispatch}.ts`,
   `web/lib/runs/launchability.ts`, `web/lib/scheduler/{jobs,tick-service,budgets}.ts`,
   `web/lib/services/runs.ts`, `web/lib/scheduler.ts`,
-  `web/components/schedules/schedule-edit-modal.tsx`,
-  `web/components/schedules/schedules-table.tsx`, and
+  `web/components/schedules/{automation-schedule-modal,cron-schedule-builder,schedule-edit-modal}.tsx`,
+  `web/components/automations/automations-panel.tsx`, and
   `web/app/(app)/admin/scheduler/page.tsx`.

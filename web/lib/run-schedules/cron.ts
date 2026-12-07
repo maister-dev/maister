@@ -39,28 +39,17 @@ function buildCron(cronExpr: string, timezone: string): Cron {
   }
 }
 
-export function validateCronExpression(
-  cronExpr: string,
-  timezone: string,
-): void {
-  validateTimezone(timezone);
-  const cron = buildCron(cronExpr, timezone);
+function safeNextRun(cron: Cron, cronExpr: string, from?: Date): Date {
+  let next: Date | null;
 
-  if (cron.nextRun() === null) {
+  try {
+    next = from ? cron.nextRun(from) : cron.nextRun();
+  } catch (err) {
     throw new MaisterError(
       "CONFIG",
-      `cron expression ${JSON.stringify(cronExpr)} never matches`,
+      `invalid cron expression ${JSON.stringify(cronExpr)}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-}
-
-export function nextFireAt(
-  cronExpr: string,
-  timezone: string,
-  from: Date,
-): Date {
-  validateTimezone(timezone);
-  const next = buildCron(cronExpr, timezone).nextRun(from);
 
   if (next === null) {
     throw new MaisterError(
@@ -70,4 +59,24 @@ export function nextFireAt(
   }
 
   return next;
+}
+
+export function validateCronExpression(
+  cronExpr: string,
+  timezone: string,
+): void {
+  validateTimezone(timezone);
+  const cron = buildCron(cronExpr, timezone);
+
+  safeNextRun(cron, cronExpr);
+}
+
+export function nextFireAt(
+  cronExpr: string,
+  timezone: string,
+  from: Date,
+): Date {
+  validateTimezone(timezone);
+
+  return safeNextRun(buildCron(cronExpr, timezone), cronExpr, from);
 }

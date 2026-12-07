@@ -97,10 +97,32 @@ describe("AgentsAttachPanel (M34 D11)", () => {
 
     expect(html).toContain("triager");
     expect(html).toContain("runner-2");
-    expect(html).toContain("cron */30 * * * *");
-    expect(html).toContain("event task.created|task.comment_added");
+    expect(html).toContain("*/30 * * * *");
+    expect(html).toContain("scheduleBuilder.cron.summary.everyMinutes");
+    expect(html).toContain(
+      "scheduleBuilder.events.catalog.task_created.title, scheduleBuilder.events.catalog.task_comment_added.title",
+    );
     expect(html).toContain("agentsAttach.detach");
     expect(html).toContain("agentsAttach.edit");
+
+    const filteredHtml = render({
+      attached: [
+        {
+          ...ATTACHED,
+          schedules: [
+            {
+              id: "s-filtered",
+              triggerType: "event",
+              eventKinds: ["run.failed"],
+              eventFilters: { flowIds: ["aif-dev"] },
+              enabled: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(filteredHtml).toContain("scheduleBuilder.panel.filtersBadge");
   });
 
   it("renders the per-instance policy summary column (M39)", () => {

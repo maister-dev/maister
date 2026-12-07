@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { SQL } from "drizzle-orm";
-import type { Db } from "@/lib/execution-host/db";
+import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { AgentTriggerAttemptOutcome } from "@/lib/agents/trigger-attempt-types";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -155,11 +155,25 @@ export async function claimCronAgentAttempt(
     });
 }
 
+export type ClaimEventAgentAttemptOptions = {
+  /**
+   * Revalidate the locked `agent_schedules` row under `FOR UPDATE` before
+   * advancing `lastAttemptFence` or capturing `binding_snapshot`. Returning
+   * `false` skips cleanly with no telemetry write when a concurrent settings
+   * update narrowed the binding so it no longer matches the event.
+   */
+  verifyLockedBinding?: (
+    current: typeof agentSchedules.$inferSelect,
+    tx: ExecutionDbTransaction,
+  ) => boolean | Promise<boolean>;
+};
+
 export async function claimEventAgentAttempt(
   db: Db,
   scheduleId: string,
   now: Date,
   eventId: number,
+  options?: ClaimEventAgentAttemptOptions,
 ): Promise<AgentTriggerClaim | null> {
   return db.transaction(async (tx) => {
     const [current] = await tx
@@ -174,6 +188,11 @@ export async function claimEventAgentAttempt(
       .for("update");
 
     if (!current) return null;
+    if (options?.verifyLockedBinding) {
+      const stillMatches = await options.verifyLockedBinding(current, tx);
+
+      if (!stillMatches) return null;
+    }
     const deliveryKey = `event:${eventId}`;
     const [existing] = await tx
       .select()

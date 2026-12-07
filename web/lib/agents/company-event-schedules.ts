@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 
 import { companyEventScheduleInputSchema } from "./company-schedule-types";
 import { createCompanyScheduleSource } from "./company-source-creation";
+import { normalizeAgentEventFilters } from "./event-match";
 
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -24,9 +25,12 @@ export async function createCompanyEventSchedule(
       "CONFIG",
       "The company event source request is invalid",
     );
+  const normalizedFilters = normalizeAgentEventFilters(parsed.data.eventFilters);
+  const { eventFilters: _rawEventFilters, ...restData } = parsed.data;
   const input = {
-    ...parsed.data,
+    ...restData,
     eventKinds: [...parsed.data.eventKinds].sort(),
+    ...(normalizedFilters ? { eventFilters: normalizedFilters } : {}),
   };
   const digest = contentDigest(input);
 
@@ -59,8 +63,12 @@ export async function createCompanyEventSchedule(
             },
           );
       }
+      const eventMatchPayload = normalizedFilters
+        ? { kinds: input.eventKinds, filters: normalizedFilters }
+        : { kinds: input.eventKinds };
+
       await tx.execute(
-        sql`INSERT INTO agent_schedules(id,agent_id,project_id,company_id,company_specialist_binding_id,company_flow_binding_id,company_config_revision,created_by,installation_review,creation_key,creation_digest,trigger_type,event_match,enabled) VALUES(${context.sourceId},${context.role.agentId},NULL,${input.owner.companyId},${input.specialistBindingId},${input.coordinatorFlowBindingId},1,${context.actorId},${context.installationReview}::jsonb,${input.idempotencyKey},${digest},'event',${JSON.stringify({ kinds: input.eventKinds })}::jsonb,${input.enabled})`,
+        sql`INSERT INTO agent_schedules(id,agent_id,project_id,company_id,company_specialist_binding_id,company_flow_binding_id,company_config_revision,created_by,installation_review,creation_key,creation_digest,trigger_type,event_match,enabled) VALUES(${context.sourceId},${context.role.agentId},NULL,${input.owner.companyId},${input.specialistBindingId},${input.coordinatorFlowBindingId},1,${context.actorId},${context.installationReview}::jsonb,${input.idempotencyKey},${digest},'event',${JSON.stringify(eventMatchPayload)}::jsonb,${input.enabled})`,
       );
     },
   );

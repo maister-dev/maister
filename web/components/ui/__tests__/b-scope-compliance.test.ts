@@ -168,9 +168,13 @@ const MIGRATED_B_SCOPE_FILES: ReadonlySet<string> = new Set([
   "components/runs/run-timing-detail.tsx",
   "components/runs/run-transcript-history.tsx",
   "components/runs/run-wait-card.tsx",
+  "components/automations/automation-rows.tsx",
+  "components/schedules/automation-schedule-modal.tsx",
+  "components/schedules/cron-schedule-builder.tsx",
+  "components/schedules/event-trigger-picker.tsx",
+  "components/schedules/one-time-schedule-fields.tsx",
   "components/schedules/schedule-edit-modal.tsx",
-  "components/schedules/schedules-panel.tsx",
-  "components/schedules/schedules-table.tsx",
+  "components/schedules/timezone-combobox.tsx",
   "components/scratch/scratch-composer.tsx",
   "components/scratch/scratch-conversation.tsx",
   "components/scratch/scratch-inspector-actions.tsx",
@@ -250,6 +254,7 @@ const MIGRATED_B_SCOPE_FILES: ReadonlySet<string> = new Set([
 const PRIMITIVE_IMPLEMENTATIONS: ReadonlySet<string> = new Set([
   "components/ui/button.tsx",
   "components/ui/checkbox-field.tsx",
+  "components/ui/combobox-field.tsx",
   "components/ui/modal.tsx",
   "components/ui/select-field.tsx",
   "components/ui/search-combobox.tsx",
@@ -308,6 +313,9 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   "components/evaluations/study-lab.tsx:598:native-control:<input",
   // The complete card is a native keyboard disclosure and contains no actions.
   "components/inbox/hitl-card.tsx:101:native-control:<button",
+  // DST disambiguation choices retain native radio-group keyboard navigation.
+  "components/schedules/one-time-schedule-fields.tsx:388:native-control:<input",
+  "components/schedules/one-time-schedule-fields.tsx:404:native-control:<input",
 ]);
 
 function isNativeChoice(

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { DomainEventRow } from "@/lib/db/schema";
+import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
 import type { ChainDepth } from "./chain-depth";
 
@@ -8,13 +9,19 @@ import { and, eq, gt, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  agentEventMatchFiltersSchema,
+  evaluateAgentEventFilter,
+  extractEventCauseTokens,
+  type AgentEventFilterContext,
+} from "./event-match";
+import {
   claimEventAgentAttempt,
   settleCompanyAgentTriggerAttempt,
 } from "./trigger-attempts";
 import { resolveCompanyEventChainDepth } from "./chain-depth";
 import { companyTriggerBindingSnapshotSchema } from "./trigger-attempt-types";
 
-import { agentSchedules, runs } from "@/lib/db/schema";
+import { agentSchedules, flowRevisions, flows, runs } from "@/lib/db/schema";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -30,6 +37,7 @@ const log = pino({
 export async function dispatchCompanyAgentEvents(
   db: Db,
   events: readonly DomainEventRow[],
+  hosts?: ExecutionHosts,
 ): Promise<void> {
   for (const event of events) {
     if (
@@ -42,14 +50,54 @@ export async function dispatchCompanyAgentEvents(
       event.runId === null
         ? []
         : await db
-            .select({ sourceAgentId: runs.sourceAgentId })
+            .select({
+              sourceAgentId: runs.sourceAgentId,
+              runKind: runs.runKind,
+              flowId: runs.flowId,
+              flowRevisionId: runs.flowRevisionId,
+              companyExecutionSnapshot: runs.companyExecutionSnapshot,
+              flowRefId: flows.flowRefId,
+              flowRevisionRefId: flowRevisions.flowRefId,
+            })
             .from(runs)
+            .leftJoin(flows, eq(flows.id, runs.flowId))
+            .leftJoin(flowRevisions, eq(flowRevisions.id, runs.flowRevisionId))
             .where(
               and(
                 eq(runs.id, event.runId),
                 eq(runs.companyId, event.companyId),
               ),
             );
+    const snapshot = producing?.companyExecutionSnapshot;
+    const coordinatorBindingId =
+      snapshot &&
+      "coordinatorFlowBinding" in snapshot &&
+      snapshot.coordinatorFlowBinding
+        ? snapshot.coordinatorFlowBinding.id
+        : null;
+    const companyFlowCandidates = [
+      ...new Set(
+        [
+          coordinatorBindingId,
+          producing?.flowRevisionRefId,
+          producing?.flowRevisionId,
+          producing?.flowRefId,
+          producing?.flowId,
+        ].filter((v): v is string => typeof v === "string" && v.length > 0),
+      ),
+    ];
+    const causeTokens = extractEventCauseTokens(
+      event.payload as Record<string, unknown> | null | undefined,
+    );
+    const companyFilterContext: AgentEventFilterContext = {
+      kind: event.kind,
+      actorType: event.actorType,
+      flowId: companyFlowCandidates[0] ?? null,
+      flowAliases: companyFlowCandidates.slice(1),
+      cause: causeTokens[0] ?? null,
+      causeAliases: causeTokens.slice(1),
+      runKind: producing?.runKind ?? null,
+    };
     let cursor: string | null = null;
     let chain: ChainDepth | null = null;
 
@@ -77,21 +125,65 @@ export async function dispatchCompanyAgentEvents(
         let claim: Awaited<ReturnType<typeof claimEventAgentAttempt>>;
 
         try {
-          const kinds =
-            companyTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
-              source.eventMatch?.kinds,
-            );
+          const evaluateCompanyEventMatch = (
+            eventMatch: typeof source.eventMatch,
+          ): boolean => {
+            const kinds =
+              companyTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
+                eventMatch?.kinds,
+              );
 
-          if (!kinds.success || kinds.data.length === 0)
-            throw new MaisterError(
-              "CONFIG",
-              "Company event source kinds must be a nonempty validated list",
-              {
-                details: { reason: "company_event_source_kinds_invalid" },
-              },
-            );
-          if (!kinds.data.includes(event.kind)) continue;
-          claim = await claimEventAgentAttempt(db, source.id, now, event.id);
+            if (!kinds.success || kinds.data.length === 0)
+              throw new MaisterError(
+                "CONFIG",
+                "Company event source kinds must be a nonempty validated list",
+                {
+                  details: { reason: "company_event_source_kinds_invalid" },
+                },
+              );
+            if (!kinds.data.includes(event.kind)) return false;
+            if (eventMatch?.filters !== undefined) {
+              const parsedFilters = agentEventMatchFiltersSchema.safeParse(
+                eventMatch.filters,
+              );
+
+              if (!parsedFilters.success)
+                throw new MaisterError(
+                  "CONFIG",
+                  "Company event source filters are invalid",
+                  {
+                    details: { reason: "company_event_source_kinds_invalid" },
+                  },
+                );
+              const filterEval = evaluateAgentEventFilter(
+                parsedFilters.data,
+                companyFilterContext,
+              );
+
+              log.debug(
+                {
+                  scheduleId: source.id,
+                  eventId: event.id,
+                  kind: event.kind,
+                  matched: filterEval.matched,
+                  ...(filterEval.matched
+                    ? {}
+                    : { failedAxis: filterEval.failedAxis }),
+                },
+                "company event filter evaluated",
+              );
+              if (!filterEval.matched) return false;
+            }
+
+            return true;
+          };
+
+          if (!evaluateCompanyEventMatch(source.eventMatch)) continue;
+          claim = await claimEventAgentAttempt(db, source.id, now, event.id, {
+            verifyLockedBinding: (locked) =>
+              locked.triggerType === "event" &&
+              evaluateCompanyEventMatch(locked.eventMatch),
+          });
         } catch (error) {
           if (!isMaisterError(error)) throw error;
           await db
@@ -144,10 +236,14 @@ export async function dispatchCompanyAgentEvents(
         let receipt: Awaited<ReturnType<typeof reserveCompanyEventAssignment>>;
 
         try {
-          receipt = await reserveCompanyEventAssignment(db, {
-            attemptId: claim.id,
-            runId: claim.reservedRunId,
-          });
+          receipt = await reserveCompanyEventAssignment(
+            db,
+            {
+              attemptId: claim.id,
+              runId: claim.reservedRunId,
+            },
+            hosts,
+          );
           await settleCompanyAgentTriggerAttempt(db, claim, {
             outcome: receipt.duplicate ? "deduplicated" : "queued",
             runId: claim.reservedRunId,

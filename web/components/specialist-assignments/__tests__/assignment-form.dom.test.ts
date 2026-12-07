@@ -16,7 +16,10 @@ const schedule = vi.hoisted(() =>
 vi.mock("@/app/(app)/settings/specialists/actions", () => ({
   createStandInspectionSchedule: schedule,
 }));
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: () => (key: string) => key,
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 (

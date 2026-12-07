@@ -1,7 +1,7 @@
 # Project Settings → Agents
 
-- **Name / route:** Project Settings → **Agents** block · `/projects/{slug}?tab=settings` (Agents section)
-- **Status:** Implemented (ADR-106)
+- **Name / route:** Project **Agents** tab · `/projects/{slug}?tab=agents`
+- **Status:** Implemented (ADR-106, amended by ADR-240)
 - **Source:** `web/components/board/panels/agents-attach-panel.tsx` +
   `web/components/board/panels/agents-attach-edit-modal.tsx` — a second instance
   of the data-management-page pattern (precedent: admin
@@ -34,8 +34,7 @@ always server-derived from the URL `slug`, never a body field.
 
 ```mermaid
 flowchart TD
-    Board["Project board /projects/SLUG"] --> Settings["Settings tab ?tab=settings"]
-    Settings --> Agents["Agents block (this doc)"]
+    Board["Project board /projects/SLUG"] --> Agents["Agents tab ?tab=agents (this doc)"]
     Agents -->|Attach| Modal["Bindings modal — pre-filled from recommended"]
     Agents -->|Edit ⚙| Modal
     Agents -->|Launch ▶| Run["Agent run — /runs/ID (run_kind=agent) or /runs/ID (run_kind=flow, with flow_ref)"]
@@ -98,8 +97,15 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   body, one transaction) on save — never a per-field fan-out. Fields, each seeded
   from `recommended` and overridable on the instance:
   - **Enabled** toggle (disabling cascades to the agent's triggers — see States).
-  - **Triggers** — add/remove cron rows (`cronExpr` + IANA `timezone`) and event
-    rows (kind multiselect over the ADR-086 taxonomy). Full-replacement on save.
+  - **Triggers** — add/remove cron rows (`CronScheduleBuilder` `variant="compact"`
+    + searchable `TimezoneCombobox`) and event rows (`EventTriggerPicker` with
+    grouped EN/RU categories, descriptions, quick bundles, search, and
+    collapsible structured `eventFilters` over `flowIds`, `actorTypes`, `causes`,
+    `taskStatuses`, and `runKinds`). Package-prefilled `recommended.cron` and
+    `recommended.events`/`eventFilters` display a *Package recommended* badge
+    and offer 1-click *Restore recommended* when customized. Complex cron
+    expressions open verbatim in the `Cron` mode without silent overwrite.
+    Full-replacement on save (up to 32 `eventKinds` per event binding).
     The Project Automations aggregate links here to manage a binding; it
     does not add another editor or a synthetic agent Run now action. The
     stable IDs and schedules revision make an unseen concurrent binding change a
@@ -192,7 +198,8 @@ stateDiagram-v2
   attached+trusted.
 - **Edit (one aggregating endpoint):** `PATCH /api/projects/{slug}/agents/{agentId}`
   — partial `{ enabled?, runnerOverrideId?, branchBase?, executionPolicyOverride?,
-  schedules?, canReadBrain?, canWriteBrain? }` in one transaction.
+  schedulesRevision?, schedules? (with optional eventFilters on event rows),
+  canReadBrain?, canWriteBrain? }` in one transaction.
 - **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` (revokes tokens).
 - **Launch:** `POST /api/projects/{slug}/agents/{agentId}/launch` `{ taskId?,
   runnerId?, workspace? }` (launchRun). The launch dialog may override the
@@ -222,9 +229,11 @@ a partial run.
 
 ## i18n
 
-`web/messages/{en,ru}.json` namespace **`agentsAttach`** (table headers, the
+`web/messages/{en,ru}.json` namespaces **`agentsAttach`** (table headers, the
 3-way control labels incl. the **с чел / без чел** captions, trigger editor,
-empty states, action `aria-label`s, modal). EN + RU parity required — verified
+empty states, action `aria-label`s, modal) and **`scheduleBuilder`** (ADR-240
+shared `CronScheduleBuilder`, `TimezoneCombobox`, and `EventTriggerPicker`
+labels, event catalog descriptions, and filter axes). EN + RU parity required — verified
 52 ≡ 52 keys on 2026-07-27. (Corrected: this doc previously named
 `projectSettings.agents`; no `projectSettings` namespace exists in either
 catalog, and code wins over docs.) The ADR-152 memory strings — `mem` chip, the
@@ -234,7 +243,8 @@ and the flow-bound disabled-reason — all land in this namespace.
 
 ## Linked artifacts
 
-- ADR: [#adr-106](../../decisions.md#adr-106-package-based-platform-agents--package-identity-attachment-gating-optional-flow-enrichment-and-per-agent-runner-policy).
+- ADR: [#adr-106](../../decisions.md#adr-106-package-based-platform-agents--package-identity-attachment-gating-optional-flow-enrichment-and-per-agent-runner-policy),
+  [#adr-240](../../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux).
 - Behavior: [`../../system-analytics/agents.md`](../../system-analytics/agents.md),
   [`../../system-analytics/execution-policy.md`](../../system-analytics/execution-policy.md).
 - API: [`../../api/web.openapi.yaml`](../../api/web.openapi.yaml)

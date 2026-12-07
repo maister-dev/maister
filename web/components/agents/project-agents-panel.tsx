@@ -1,6 +1,9 @@
+import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentConfigParam } from "@/lib/agents/definition";
+
+import { eq } from "drizzle-orm";
 
 import {
   AgentsAttachPanel,
@@ -8,6 +11,7 @@ import {
 } from "@/components/board/panels/agents-attach-panel";
 import { readDivergentAgentIds } from "@/lib/agents/project-instance-profile";
 import { getDb } from "@/lib/db/client";
+import { flows } from "@/lib/db/schema";
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 
@@ -18,6 +22,7 @@ function toRecommendedView(rec: unknown): AgentRecommendedView | null {
     branch_base?: string;
     cron?: { expr: string; timezone: string };
     events?: string[];
+    eventFilters?: AgentEventMatchFilters;
     mention?: boolean;
     executionPolicy?: {
       autoApply?: "off" | "permissions" | "full";
@@ -30,6 +35,7 @@ function toRecommendedView(rec: unknown): AgentRecommendedView | null {
     ...(r.branch_base !== undefined ? { branchBase: r.branch_base } : {}),
     ...(r.cron !== undefined ? { cron: r.cron } : {}),
     ...(r.events !== undefined ? { events: r.events } : {}),
+    ...(r.eventFilters !== undefined ? { eventFilters: r.eventFilters } : {}),
     ...(r.mention !== undefined ? { mention: r.mention } : {}),
     ...(r.executionPolicy !== undefined
       ? { executionPolicy: r.executionPolicy }
@@ -59,6 +65,10 @@ export async function ProjectAgentsPanel({
   }>;
 }): Promise<ReactElement> {
   const view = await getProjectAgentsView(projectId);
+  const projectFlows = await getDb()
+    .select({ id: flows.flowRefId, label: flows.flowRefId })
+    .from(flows)
+    .where(eq(flows.projectId, projectId));
   const visibleRows = view.attached.filter(
     (row) => agentId === undefined || row.agent.id === agentId,
   );
@@ -133,6 +143,7 @@ export async function ProjectAgentsPanel({
         recommended: toRecommendedView(agent.recommended),
         configSchema: (agent.configSchema as AgentConfigParam[] | null) ?? null,
       }))}
+      availableFlows={projectFlows}
       canManage={canManage}
       eventKinds={[...AGENT_TRIGGER_EVENT_KINDS]}
       runners={runners}

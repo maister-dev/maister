@@ -207,6 +207,10 @@ import {
   scratchTranscriptAssistantPredicate,
   scratchTranscriptClearPredicate,
 } from "@/lib/db/scratch-transcript-predicates";
+import type {
+  AgentEventMatch,
+  AgentEventMatchFilters,
+} from "@/lib/agents/event-match";
 import { triggerBindingScopeShape } from "@/lib/agents/trigger-scope-schema";
 import { projectSourceReviewShape } from "@/lib/agents/project-source-review-schema";
 import { projectSourceHandoffShape } from "@/lib/specialist-assignments/project-source-handoff-schema";
@@ -1404,6 +1408,7 @@ export type AgentRecommended = {
   branch_base?: string;
   cron?: { expr: string; timezone: string };
   events?: string[];
+  eventFilters?: AgentEventMatchFilters;
   // ADR-151: prefills a trigger_type='mention' binding row in the attach
   // modal. A recommendation, never an implicit grant — only a project admin
   // saving that row actually makes the agent summonable.
@@ -1666,7 +1671,7 @@ export const agentSchedules = pgTable(
     // The run link is intentionally an audit pointer. The owning Run keeps the
     // actual nullable FK to this binding, avoiding a circular schema initializer.
     lastRunId: text("last_run_id"),
-    eventMatch: jsonb("event_match").$type<{ kinds: string[] }>(),
+    eventMatch: jsonb("event_match").$type<AgentEventMatch>(),
     enabled: boolean("enabled").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
@@ -1741,7 +1746,7 @@ export const agentSchedules = pgTable(
     ),
     eventShapeCheck: check(
       "agent_schedules_event_shape_check",
-      sql`(${t.triggerType} <> 'event') OR (${t.eventMatch} IS NOT NULL)`,
+      sql`(${t.triggerType} <> 'event') OR (${t.eventMatch} IS NOT NULL AND jsonb_typeof(${t.eventMatch}) = 'object' AND (NOT (${t.eventMatch} ? 'filters') OR (jsonb_typeof(${t.eventMatch}->'filters') = 'object' AND ${t.eventMatch}->'filters' <> '{}'::jsonb)))`,
     ),
   }),
 );

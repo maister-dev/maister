@@ -9,7 +9,12 @@ import { getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 
+import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { AgentView } from "@/components/studio/agent-view";
+import {
+  eventCatalogMessageKey,
+  getEventCatalogEntry,
+} from "@/lib/domain-events/event-catalog";
 import { parseAgentDefinition } from "@/lib/agents/definition";
 import { splitFrontmatter } from "@/lib/flows/artifact-frontmatter";
 import { readInstalledPackageFile } from "@/lib/flows/package-content";
@@ -98,6 +103,7 @@ export default async function StudioAgentDetailPage({
   try {
     const def = parseAgentDefinition(stem, content);
     const cron = def.recommended?.cron;
+    const tBuilder = await getTranslations("scheduleBuilder");
 
     // CRITICAL: `def.runner` is intentionally dropped — the runner is resolved
     // per-project at launch, never shown as a package property.
@@ -113,7 +119,44 @@ export default async function StudioAgentDetailPage({
       mode: tViewer(`mode${capitalize(def.mode)}`),
       capabilityProfile: def.capabilityProfile,
       recommendedCron: cron ? `${cron.expr} (${cron.timezone})` : null,
+      recommendedCronSummary: cron
+        ? formatCronSummary(cron.expr, (k, v) => tBuilder(k, v))
+        : null,
       recommendedEvents: def.recommended?.events ?? null,
+      recommendedEventLabels: def.recommended?.events
+        ? def.recommended.events.map((kind) => {
+            const entry = getEventCatalogEntry(kind);
+
+            return {
+              kind,
+              label: entry
+                ? tBuilder(
+                    `events.catalog.${eventCatalogMessageKey(entry.kind)}.title`,
+                  )
+                : kind,
+            };
+          })
+        : null,
+      recommendedEventFilters: def.recommended?.eventFilters ?? null,
+      recommendedEventFilterItems: def.recommended?.eventFilters
+        ? Object.entries(def.recommended.eventFilters)
+            .filter(([, values]) => Array.isArray(values) && values.length > 0)
+            .map(([axis, values]) => ({
+              axis,
+              axisLabel: tBuilder(`events.axes.${axis}`),
+              values: (values as readonly string[]).map((val) => {
+                if (
+                  axis === "actorTypes" ||
+                  axis === "runKinds" ||
+                  axis === "taskStatuses"
+                ) {
+                  return tBuilder(`events.${axis}.${val}`);
+                }
+
+                return val;
+              }),
+            }))
+        : null,
       recommendedMention: def.recommended?.mention === true,
       prompt: def.prompt,
     };
