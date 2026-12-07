@@ -89,7 +89,7 @@ Keep the implemented spine reliable on **several real projects in parallel**:
    through expandable controls.
 7. Run coding agents headlessly inside the worktree through ACP — `claude`
    and `codex` as the ready default adapter families, plus diagnostics-gated
-   `gemini` / `opencode` / `mimo`.
+   `gemini` / `opencode` / `mimo` / `agy`.
 8. Show run progress, logs, dialog turns, and HITL in the Web UI through
    durable SSE.
 9. Let the user answer permission and structured-form HITL requests.

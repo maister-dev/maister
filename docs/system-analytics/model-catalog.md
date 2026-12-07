@@ -72,7 +72,7 @@ curated, observed, or skipped.
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
 | `gemini`   | ACP probe when SDK smoke passes; Google provider API only for provider kinds with documented list APIs; passive `agent_observed` harvest                                 | `unstable_setSessionModel` only if advertised, else advisory-only                                                                                | `skipped` until auth and protocol smoke prove a source          |
 | `opencode` | Native OpenCode ACP probe when binary/writable-state smoke passes; optional curated/native list only if OpenCode exposes stable output; passive `agent_observed` harvest | `unstable_setSessionModel` only if advertised, else advisory-only                                                                                | `skipped` until stdio ACP smoke and model capability are proven |
-| `mimo`     | Native MiMo ACP probe only after binary and stdio smoke pass; passive `agent_observed` harvest                                                                           | `set_session_model` — live ACP smoke proved `session/set_model` (Implemented); the adapter returns `models` + accepts `unstable_setSessionModel` | `skipped` until stdio ACP smoke and model capability are proven |
+| `mimo`     | Native MiMo ACP probe only after binary and stdio smoke pass; passive `agent_observed` harvest                                                                           | `set_session_model` — live ACP smoke proved `session/set_config_option` (`category: "model"`)                                                    | `skipped` until stdio ACP smoke and model capability are proven |
 | `agy`      | Native `agy acp` ACP probe (honoring `MAISTER_ADAPTER_BINARY_AGY`); `provider_api` and `curated` skip `agent_native`; passive `agent_observed` harvest                   | `set_session_model` — live `agy 1.5.20` spike proved ACP 1.x `configOptions` (`category: "model"`) + `session/set_config_option`                 | Active via `acp_probe` when binary and native login are healthy |
 
 Source statuses for the new adapters are part of the contract:
@@ -246,8 +246,9 @@ sequenceDiagram
 The steady-state acceptance contract. Each bullet is one testable invariant.
 (All **Implemented**. Discovery + application are CI-tested against
 mocks — mock ACP adapter, mocked provider fetch, and stub-supervisor;
-live-provider / live-agent verification is pending, consistent with the ACP
-spike baseline.)
+live `agy 1.5.20` handshake, `configOptions`, and `setSessionConfigOption` were
+verified in [`spikes/2026-12-06-acp-agy-adapter.md`](../spikes/2026-12-06-acp-agy-adapter.md),
+while hosted live-provider CI verification remains pending.)
 
 - The supervisor resolve route MUST accept env-ref **names** only
   (`^[A-Za-z_][A-Za-z0-9_]*$`); an `env:`-prefixed or raw-secret value MUST be
@@ -278,14 +279,14 @@ NAMES)` — names, NEVER secret values; two drafts differing
   inherited and supplied model environment values. The `default` selection
   retains native model resolution. Usage events record the observed model
   independently of the configured selection and ACP picker metadata.
-- For a codex session the supervisor MUST call `session/set_config_option` on the
+- For a `set_session_model` adapter (`codex`, `mimo`, `agy`), the supervisor MUST call `session/set_config_option` on the
   adapter's "model" select with `runner.model` after `session/new` AND after
   `session/resume` iff `runner.model !==` that option's `currentValue` (an absent
   value counts as different), MUST NOT call it when they are equal, and MUST
-  degrade to the advisory when the adapter exposes no "model" option. The
+  degrade to the advisory when the adapter exposes no "model" option, times out, or clamps the response. The
   pre-1.0 `models` response field is read only as a fallback observation.
-- A claude-reported model mismatch or a failed codex `set_config_option` call MUST
-  emit an advisory `session.update` (`sessionUpdate = "model_advisory"`) and MUST
+- A claude-reported model mismatch or a failed/clamped `set_config_option` call MUST
+  emit an advisory `session.update` (`sessionUpdate = "model_advisory"`, with the clamped model as `observedModelId` when reported) and MUST
   NEVER change `runs.status` (never `Failed`); `cost.jsonl` stays the
   billed-model ground truth.
 - The catalog MUST live only in supervisor memory — NO Postgres row, NO migration,
@@ -345,6 +346,7 @@ NAMES)` — names, NEVER secret values; two drafts differing
   — the `model_advisory` `session.update` payload variant.
 - **Decision:** [ADR-076](../decisions.md#adr-076-acp-runner-model-discovery-resolver-on-supervisor--configured-model-application),
   [ADR-084](../decisions.md#adr-084-acp-adapter-families-for-gemini-cli-and-opencode),
+  [ADR-085](../decisions.md#adr-085-mimo-code-as-a-distinct-acp-adapter-family),
   [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family).
 - **Spike basis:** [`spikes/2026-06-11-acp-model-discovery-spikes.md`](../spikes/2026-06-11-acp-model-discovery-spikes.md).
 - **Architecture:** [`architecture.md`](../architecture.md) — the `model-catalog`

@@ -70,7 +70,7 @@ Logs MUST NEVER contain resolved environment variable values, Google OAuth/keych
 - **Date:** 2026-12-06
 - **Host binary:** `agy 1.5.20` (`~/.local/bin/agy`, redacted host path)
 - **Command:** `pnpm --filter @maister/supervisor smoke:acp --cache <scratch>/agy-smoke.json agy`
-- **Cold-start observation:** Initial cold invocation hit `SMOKE_OPERATION_TIMEOUT_MS` (10 s) during `newSession` (`status: "error"`, `reason: "agy newSession timed out"`) while the Antigravity CLI language server warmed up.
+- **Cold-start observation:** Initial cold invocation hit the old 10 s `SMOKE_OPERATION_TIMEOUT_MS` during `newSession` (`status: "error"`, `reason: "agy newSession timed out"`) while the Antigravity CLI language server warmed up. (`smoke-acp-adapter.ts` now bounds `initialize`, `newSession`, `setSessionConfigOption`, and model-access prompts with `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS`, defaulting to 30 s.)
 - **Warm-start qualification result (exit 0):**
   - Output: `{"adapter":"agy","status":"ok","binary":"<redacted>/agy","protocolVersion":1,"acpSessionId":"<redacted-uuid>","steering":{"supported":false}}`
   - Persisted cache (v2): `adapters.agy.status = "ok"`, `protocolVersion = 1`, `steering.supported = false`.

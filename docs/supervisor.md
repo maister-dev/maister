@@ -501,9 +501,11 @@ Starting a new read-only probe invalidates the targeted old evidence before
 adapter work begins, so a crashed or partial probe cannot leave a reusable `ok`
 behind. A per-cache SQLite mutex serializes the entire invalidation → probe →
 write lifecycle across smoke processes; its OS lock is released if a process
-crashes, so an older probe cannot overwrite a newer generic failure. Initialize, session
-creation, and each permission probe are independently bounded to ten seconds;
-a timeout is an error and never produces fresh eligibility evidence.
+crashes, so an older probe cannot overwrite a newer generic failure. Initialize,
+session creation, model application, and named-runner attestation prompts are
+each independently bounded by `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` (default 30 s),
+while each read-only permission probe is bounded to ten seconds; a timeout is an
+error and never produces fresh eligibility evidence.
 
 Strict tools/MCP launch also requires `smoke.capabilityEnforcement.status="ok"`.
 Run `smoke:acp claude --capability-enforcement --runner /path/to/runner.json --cache /path/to/adapter-smoke-cache.json`
@@ -1555,6 +1557,7 @@ docker compose; production overrides go in `.env`.
 | `MAISTER_ADAPTER_BINARY_OPENCODE`  | unset                                                                   | Optional supervisor-side executable override for `opencode`. When unset, PATH resolution uses `opencode` plus the registry argv `acp`.                                                               |
 | `MAISTER_ADAPTER_BINARY_MIMO`      | unset                                                                   | Optional supervisor-side executable override for `mimo`. When unset, PATH resolution uses `mimo` plus the registry argv `acp`.                                                                       |
 | `MAISTER_ADAPTER_BINARY_AGY`       | unset                                                                   | Optional supervisor-side executable override for `agy`. When unset, PATH resolution uses `agy` plus the registry argv `acp`.                                                                         |
+| `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` | `30000`                                                                 | Positive integer ms bounding ACP handshake RPCs (`initialize`, `newSession`, `resumeSession`, `setSessionConfigOption`) in both live sessions and `smoke:acp`. Invalid values raise `PRECONDITION`.    |
 | `LOG_LEVEL`                        | `debug`                                                                 | pino level: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, or `silent`.                                                                                                                         |
 | `MAISTER_IMPORT_ADMISSION_DIR`     | unset                                                                   | **(Implemented — S4.3)** With `MAISTER_IMPORT_ADMISSION_ID`, boots the maintenance import listener on `<dir>/admission/import.sock` (0600 in a 0700 operator-owned directory) for the Stage A → Stage B cut-over. Absent → no listener; the TCP port never serves the import routes. |
 | `MAISTER_IMPORT_ADMISSION_ID`      | unset                                                                   | **(Implemented — S4.3)** The one import id admitted; each boot mints the next generation (`import_admission_enabled`) and a revoked generation cannot be reopened by any request.                          |

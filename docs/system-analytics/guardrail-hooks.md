@@ -28,7 +28,7 @@ that mid-node loops on the same tool call, writes outside its lane, or stalls
 without producing a diff. The engine is the structural floor that makes
 **unattended overnight loops** safe. It generalizes the hardcoded ADR-090
 `readOnlySession` (a single allow-set, left intact) into a declarative,
-vendor-neutral rule set that works across all five adapter families, with an
+vendor-neutral rule set that works across all six adapter families, with an
 optional claude-native backend delivered through a clean seam.
 
 ## Domain entities
@@ -337,7 +337,7 @@ resumes through the same agent-permission-HITL path that already drives it.
 
 ## Supervisor-vs-native split + the `NativeHookMaterializer` seam (D7)
 
-- **Universal supervisor layer (P2/P3)** — all three rules, all five adapters.
+- **Universal supervisor layer (P2/P3)** — all three rules, all six adapters.
   Enforcement is 100% supervisor-side; the native registry resolves a **no-op**
   for every adapter. This layer is complete on its own.
 - **Native claude backend (P4, Implemented)** — `resolveNativeHookMaterializer`
@@ -456,7 +456,7 @@ flowchart TD
 
 The `capabilityEnforcement` smoke dimension mirrors `readOnlySession`
 (`{status, reason?, checkedAt, protocolVersion?}`, same demote-to-generic rule) and
-is `required` for **all five** adapters; the async launch gate
+is `required` for **all six** adapters; the async launch gate
 `assertEnforcementEvidence` (mirroring `assertReadOnlySessionEvidence`) refuses a
 strict-enforced launch until the resolved adapter's dimension is cached `ok`. Net:
 an adapter enforces **after** its smoke proves it, never before — the flip is

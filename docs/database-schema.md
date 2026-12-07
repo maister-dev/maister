@@ -575,9 +575,12 @@ shape validation is application-owned. Migrations
 `0484_mcp_supported_agents_agy.sql` update the
 `platform_mcp_servers.supported_agents` default for newly created MCP rows.
 Migrations `0045` and `0484` also backfill rows that exactly matched the old
-all-adapter default (`0484` also widens exact-default `flow-package` skill rows
-in `capability_records`); custom compatibility choices and explicit project MCP
-selections are not rewritten.
+all-adapter default (`0484` widens exact 5-adapter default rows in
+`platform_mcp_servers` and in `capability_records` for `platform` MCPs,
+`flow-package` `skill`/`mcp`/`restriction`/`agent_definition` records, and
+`project` records with `material->>'origin' = 'authored'`); custom compatibility
+choices, `project_mcp_bindings`, and non-authored project MCP selections are not
+rewritten.
 
 ## `platform_mcp_servers` (Designed)
 

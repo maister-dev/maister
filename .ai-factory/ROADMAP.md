@@ -935,7 +935,7 @@ and [Flow node questions](../docs/decisions/adr-220.md).
       sentence by construction, which is what makes it safe to send twice; a
       narrated standup summary is a different artifact (audit §A1).
 - [ ] Webhook outbox consolidation onto `domain_events` — two parallel outboxes today (audit §A12).
-- [ ] Studio AI assistant hunk/patch operations (full-file only today; audit §A13) · flow-target run schedules (task-per-fire; §A14) · run-history pagination past the 10-cap (§A15) · Brain RU lexical config knob (§A16) · image/PlantUML/BPMN viewers in the workbench (§A19) · gate-agent HITL/checkpoint branch + `skill_check` capability scoping (§A24/25) · live checkpoint→`session/resume` CI lane (§A8) · gemini/opencode/mimo resume smoke flip (§A7).
+- [ ] Studio AI assistant hunk/patch operations (full-file only today; audit §A13) · flow-target run schedules (task-per-fire; §A14) · run-history pagination past the 10-cap (§A15) · Brain RU lexical config knob (§A16) · image/PlantUML/BPMN viewers in the workbench (§A19) · gate-agent HITL/checkpoint branch + `skill_check` capability scoping (§A24/25) · live checkpoint→`session/resume` CI lane (§A8) · gemini/opencode/mimo/agy resume smoke flip (§A7).
 
 ### Triage outcomes 2026-08-31 (owner decisions — do not re-open without new evidence)
 

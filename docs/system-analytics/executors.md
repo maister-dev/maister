@@ -175,9 +175,9 @@ families in this slice.
 | ---------- | ---------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `claude`   | `claude`         | `claude-agent-acp` | Claude direct, Anthropic-compatible env routing, Claude dangerous policy after adapter flag smoke                                                 |
 | `codex`    | `codex`          | `codex-acp`        | Codex OpenAI direct; third-party Responses-wire routes only after endpoint smoke                                                                  |
-| `gemini`   | `gemini`         | `gemini --acp`     | Designed, ADR-084: Google Gemini/Vertex/Gateway only after SDK initialize/newSession/auth smoke                                                   |
-| `opencode` | `opencode`       | `opencode acp`     | Designed, ADR-084: native OpenCode provider config only after binary, writable-state, stdio ACP, permission, MCP, resume, and model-channel smoke |
-| `mimo`     | `mimo`           | `mimo acp`         | Designed, ADR-085: MiMo Code native provider config only after binary, stdio ACP, permissions, MCP, resume, and model-channel smoke               |
+| `gemini`   | `gemini`         | `gemini --acp`     | Implemented (smoke-gated), ADR-084: Google Gemini/Vertex/Gateway with binary/diagnostics and smoke readiness gates                                |
+| `opencode` | `opencode`       | `opencode acp`     | Implemented (smoke-gated), ADR-084: native OpenCode provider config with binary, writable-state, stdio ACP, and smoke readiness gates             |
+| `mimo`     | `mimo`           | `mimo acp`         | Implemented (smoke-gated), ADR-085: MiMo Code native provider config with binary, stdio ACP, `set_session_model`, and smoke readiness gates       |
 | `agy`      | `agy`            | `agy acp`          | Implemented, ADR-239: Antigravity CLI native Google login (`agent_native`), default safe permissions with opt-in `dangerously_skip_permissions`, ACP 1.x `set_session_model` |
 
 The adapter registry is the only source for `capability_agent`. Capability
@@ -308,7 +308,7 @@ formatters, and linters. MAIster still records every capability class as
 ### Antigravity CLI (`agy`)
 
 Antigravity CLI (`agy`) exposes a first-party ACP stdio server at `agy acp`
-(verified on `1.5.20`, [ADR-239](../decisions/adr-239.md)). Authentication stays
+(verified on `1.5.20`, [ADR-239](../decisions.md#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family)). Authentication stays
 native to `agy` (`agy acp --login` / `~/.gemini/antigravity-cli`) under provider
 kind `agent_native`; MAIster stores no raw credentials and synthesizes no auth
 files.

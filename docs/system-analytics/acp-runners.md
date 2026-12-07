@@ -227,7 +227,8 @@ materialization: {
 ```
 
 Frozen 2026-06-16 against the locally-installed CLIs (claude 2.1.170, codex
-0.125.0, gemini 0.46.0, opencode 1.16.2, mimo 0.1.0). The redirect env and
+0.125.0, gemini 0.46.0, opencode 1.16.2, mimo 0.1.0; extended 2026-12-06 with
+agy 1.5.20). The redirect env and
 `supports` set are verified from each CLI's `--help`/subcommands and bundle env
 reads; the precise skill-write **subpath** per agent is proven by the
 per-adapter smoke in T3.5 and tagged accordingly.
@@ -457,12 +458,12 @@ on what the turn is doing when the steer lands.
   generic smoke is advisory for normal readiness, but a read-only standalone
   launch MUST require `adapter.smoke.readOnlySession.status="ok"` unless that
   adapter is explicitly documented as not requiring read-only-session smoke.
-  (Implemented with ADR-078/ADR-239 gates)
+  (Implemented with ADR-084/ADR-085/ADR-090/ADR-239 gates)
 - OpenCode installed-but-not-initializable MUST be distinct from OpenCode
-  missing: a first-run writable-state failure is a readiness reason, not a raw 500. (Implemented, ADR-078)
+  missing: a first-run writable-state failure is a readiness reason, not a raw 500. (Implemented, ADR-084)
 - Gemini `loadSession` MUST NOT satisfy MAIster checkpoint readiness until an
   SDK smoke proves it preserves the checkpoint invariant. (Implemented gate,
-  ADR-078)
+  ADR-084)
 - Setting `platform_runtime_settings.default_runner_id` MUST target an
   `enabled`, `Ready` runner; otherwise `MaisterError("PRECONDITION")` (409). (Implemented)
 - The runner catalog MUST be readable and mutable only from the admin-gated
