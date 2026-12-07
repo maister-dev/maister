@@ -54,7 +54,7 @@
         "groups": [
           {
             "group": "Start here",
-            "pages": ["index", "quickstart"]
+            "pages": ["index", "quickstart", "architecture"]
           },
           {
             "group": "Product tour",
@@ -152,7 +152,7 @@
         "groups": [
           {
             "group": "Начало работы",
-            "pages": ["ru/index", "ru/quickstart"]
+            "pages": ["ru/index", "ru/quickstart", "ru/architecture"]
           },
           {
             "group": "Знакомство с приложением",

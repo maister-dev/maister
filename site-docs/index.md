@@ -60,6 +60,9 @@ connect your first repository.
 
 ## Set up the platform
 
+Read the [MAIster architecture overview](/architecture) to see how the web
+service, PostgreSQL, and execution hosts work together during a Run.
+
 | Goal | Guide |
 | --- | --- |
 | Add coding agents, model providers, and model profiles | [Runners and models](/administration/runners-and-models) |
