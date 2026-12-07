@@ -487,6 +487,12 @@ export function bindWorkloadControl(
             )
           ) {
             // A lost IPC response can follow a committed SQLite receipt.
+            const code = error instanceof Error && "code" in error ? error.code : undefined;
+            log.warn({
+              operation: command.payload.operation,
+              errorType: error instanceof Error ? error.name : typeof error,
+              errorCode: typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : undefined,
+            }, "workload command reply unavailable");
             socket.close(1011, "Workload command reply unavailable");
             return;
           }

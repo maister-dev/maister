@@ -274,8 +274,14 @@ export function createWssReadRelay(
 
       await report(row, await input.readLocal(lease, parsed.payload));
     } catch (error) {
+      const reason = error instanceof MaisterError ? error.details?.reason : undefined;
       log.warn(
-        { relayId: row.id, ...queryErrorDiagnostics(error) },
+        {
+          relayId: row.id,
+          operation: row.request.operation,
+          reason: typeof reason === "string" && /^[a-z][a-z0-9_]{0,79}$/u.test(reason) ? reason : undefined,
+          ...queryErrorDiagnostics(error),
+        },
         "execution host relay read failed",
       );
       await report(

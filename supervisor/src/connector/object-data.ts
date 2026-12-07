@@ -427,6 +427,7 @@ async function writeWorkloadUpload(
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
   let received = 0;
+  let finalByte: Buffer | undefined;
   const hash = createHash("sha256");
   const checked = new Transform({
     highWaterMark: OBJECT_DATA_CHUNK_BYTES,
@@ -436,7 +437,11 @@ async function writeWorkloadUpload(
         callback(new Error("Upload exceeds its declared length"));
       else {
         hash.update(chunk);
-        callback(null, chunk);
+        if (received === sizeBytes && chunk.length > 0) {
+          // Keep the HTTP body incomplete until the data stream ends and its digest is verified.
+          finalByte = chunk.subarray(-1);
+          callback(null, chunk.subarray(0, -1));
+        } else callback(null, chunk);
       }
     },
     flush(callback) {
@@ -444,7 +449,7 @@ async function writeWorkloadUpload(
         callback(new Error("Upload ended before its declared length"));
       else if (hash.digest("hex") !== sha256)
         callback(new Error("Upload bytes do not match the committed digest"));
-      else callback();
+      else callback(null, finalByte);
     },
   });
 

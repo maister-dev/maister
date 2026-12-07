@@ -161,7 +161,7 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv): Promise<ChildProc
   child.stdout.on("data", (chunk: Buffer) => {
     if (chunk.toString().includes("web-listening")) ready.resolve();
     for (const line of chunk.toString().split("\n")) {
-      if (/"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned)[^"]*"/u.test(line))
+      if (/"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned|execution host relay read failed)[^"]*"/u.test(line))
         process.stdout.write(line + "\n");
     }
   });

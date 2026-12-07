@@ -272,10 +272,41 @@ export async function waitForOccupiedSlot(database: StartedPostgresTestDb, reque
        JOIN execution_commands command ON command.execution_assignment_id=assignment.id AND command.kind='workspace.run'
        WHERE intent.id=$1 AND command.state='accepted'`, [requestId],
   )).rows[0];
-  await expect.poll(occupied, { timeout: 45_000 }).toMatchObject({ execution_host_id: hostId });
-  const owner = await occupied();
-  assert(owner);
-  return owner.run_id;
+  try {
+    await expect.poll(occupied, { timeout: 45_000 }).toMatchObject({ execution_host_id: hostId });
+    const owner = await occupied();
+    assert(owner);
+    return owner.run_id;
+  } catch (error) {
+    return reportInstalledRunFailure(database, requestId, hostId, error);
+  }
+}
+
+async function reportInstalledRunFailure(
+  database: StartedPostgresTestDb, requestId: string, hostId: string, error: unknown,
+): Promise<never> {
+  try {
+    const { rows } = await database.pool.query(`
+      SELECT request.state AS request_state, intent.state, intent.reason, intent.preparation_phase,
+        intent.dispatch_committed_at, run.id AS run_id, run.status AS run_status,
+        assignment.execution_host_id, assignment.state AS assignment_state,
+        lease.mode AS delivery_mode, lease.generation AS delivery_generation,
+        command.kind, command.state AS command_state, command.attempts, command.transport_state,
+        command.application_state, command.next_attempt_at,
+        COALESCE(command.last_error->>'reason', command.last_error->'details'->>'reason') AS command_reason,
+        command.last_error->>'code' AS command_code
+      FROM task_launch_requests request LEFT JOIN task_launch_intents intent USING (id)
+      LEFT JOIN runs run ON run.id = intent.run_id
+      LEFT JOIN execution_assignments assignment ON assignment.id = run.execution_assignment_id
+      LEFT JOIN execution_host_delivery lease ON lease.host_id = assignment.execution_host_id AND lease.closed_at IS NULL
+      LEFT JOIN execution_commands command ON command.run_id = run.id
+      WHERE request.id = $1 ORDER BY command.created_at, command.id
+    `, [requestId]);
+    console.log(JSON.stringify({ event: "stage-d-installed-run-state", requestId, hostId, rows }));
+  } catch (diagnosticError) {
+    throw new AggregateError([error, diagnosticError], "Installed Run check and diagnostics failed");
+  }
+  throw error;
 }
 
 export async function startQueuedInstalledRun(page: Page, projectId: string): Promise<string> {
@@ -345,18 +376,7 @@ export async function verifyInstalledRun(
     await expect(dialog.getByRole("link", { name: "Open Run" })).toHaveAttribute("href", `/runs/${runId}`);
     return runId;
   } catch (error) {
-    const { rows } = await database.pool.query(`
-      SELECT request.state AS request_state, intent.state, intent.reason, intent.preparation_phase,
-        run.status AS run_status, command.kind, command.state AS command_state,
-        COALESCE(command.last_error->>'reason', command.last_error->'details'->>'reason') AS command_reason,
-        command.last_error->>'code' AS command_code, command.transport_state, command.next_attempt_at
-      FROM task_launch_requests request LEFT JOIN task_launch_intents intent USING (id)
-      LEFT JOIN runs run ON run.id = intent.run_id
-      LEFT JOIN execution_commands command ON command.run_id = run.id
-      WHERE request.id = $1
-    `, [requestId]);
-    console.log(JSON.stringify({ installedRunState: rows }));
-    throw error;
+    return reportInstalledRunFailure(database, requestId, hostId, error);
   }
 }
 

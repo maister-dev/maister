@@ -2146,18 +2146,37 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       details: { reason: "runtime_object_integrity_mismatch" },
     });
     expect(uploads).toEqual([]);
-    await expect(
-      requestingGateway.uploadRuntimeObject(
-        receipt.hostId,
-        uploadId,
-        inputBytes,
-      ),
-    ).resolves.toMatchObject({
-      objectId: reservation.objectId,
-      state: "available",
-      sha256: inputSha256,
-      sizeBytes: inputBytes.byteLength,
+    const closeSocket = WebSocket.prototype.close;
+    let dataClose: Promise<void> | undefined;
+    let completedUploadsBeforeClose: number | undefined;
+    const delayedClose = vi.spyOn(WebSocket.prototype, "close").mockImplementation(function (
+      this: WebSocket,
+      ...args: Parameters<WebSocket["close"]>
+    ) {
+      if (this.protocol !== OBJECT_DATA_PROTOCOL || dataClose) {
+        closeSocket.call(this, ...args);
+        return;
+      }
+      // The workload can answer as soon as it receives the declared length.
+      dataClose = delay(300).then(() => {
+        completedUploadsBeforeClose = uploads.length;
+        closeSocket.call(this, ...args);
+      });
     });
+    try {
+      await expect(
+        requestingGateway.uploadRuntimeObject(receipt.hostId, uploadId, inputBytes),
+      ).resolves.toMatchObject({
+        objectId: reservation.objectId,
+        state: "available",
+        sha256: inputSha256,
+        sizeBytes: inputBytes.byteLength,
+      });
+    } finally {
+      await dataClose;
+      delayedClose.mockRestore();
+    }
+    expect(completedUploadsBeforeClose).toBe(0);
     expect(uploads).toEqual([
       {
         command: uploadId,
