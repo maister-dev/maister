@@ -95,6 +95,7 @@ import { listWorktrees } from "@/lib/worktree";
 const {
   assignments,
   executionAssignments,
+  executionCommands,
   hitlRequests,
   librarianConversations,
   librarianTurns,
@@ -173,6 +174,7 @@ export type ReconcileReason =
   | "agent-observer-gone"
   | "gate-redispatch"
   | "live-cli-driver"
+  | "addressed-cli-workload"
   | "cli-not-retry-safe"
   | "grace-window"
   | "agent-session-gone"
@@ -250,6 +252,9 @@ export interface ReconcileInput {
   liveRunStepSession?: boolean;
   // Database-clock lease bound to the active current assignment.
   cliDriverActive?: boolean;
+  // Durable host-owned workspace.run receipt or persisted actionCompletion on
+  // the active assignment: continuation owns completion without re-running.
+  addressedCliWorkloadOwned?: boolean;
   // ADR-175: this run carries a committed crash-recover intent that no driver
   // has taken yet (`resume_started_at` set with `current_step_id` parked).
   // Resolved by the caller from the run row; the classifier stays pure.
@@ -592,6 +597,8 @@ function classifyInner(input: ReconcileInput): ReconcileDecision {
   if (kind === "cli") {
     if (input.cliDriverActive)
       return { action: "skip", reason: "live-cli-driver" };
+    if (input.addressedCliWorkloadOwned)
+      return { action: "skip", reason: "addressed-cli-workload" };
     const anchorMs = mostRecentMs(
       input.resumeStartedAt,
       input.latestAttemptStartedAt,
@@ -1368,6 +1375,7 @@ type CliDriverObservation = {
   assignmentId: string | null;
   token: string | null;
   active: boolean;
+  addressedWorkloadOwned: boolean;
   resumeStartedAt: Date | null;
   startedAt: Date | null;
 };
@@ -1385,6 +1393,25 @@ async function observeCliDriver(
       active: sql<boolean>`coalesce(${runs.flowDriverToken} IS NOT NULL
       AND ${runs.flowDriverLeaseExpiresAt} > clock_timestamp()
       AND ${executionAssignments.state} = 'active', false)`,
+      addressedWorkloadOwned: sql<boolean>`coalesce(${executionAssignments.state} = 'active'
+      AND (
+        EXISTS (
+          SELECT 1 FROM ${executionCommands}
+          WHERE ${executionCommands.runId} = ${runs.id}
+            AND ${executionCommands.executionAssignmentId} = ${runs.executionAssignmentId}
+            AND ${executionCommands.kind} = 'workspace.run'
+            AND ${executionCommands.state} IN ('queued', 'delivering', 'accepted', 'succeeded', 'failed')
+        )
+        OR EXISTS (
+          SELECT 1 FROM ${nodeAttempts}
+          WHERE ${nodeAttempts.runId} = ${runs.id}
+            AND ${nodeAttempts.nodeId} = ${runs.currentStepId}
+            AND ${nodeAttempts.executionAssignmentId} = ${runs.executionAssignmentId}
+            AND ${nodeAttempts.status} = 'Running'
+            AND ${nodeAttempts.endedAt} IS NULL
+            AND ${nodeAttempts.actionCompletion} IS NOT NULL
+        )
+      ), false)`,
       resumeStartedAt: runs.resumeStartedAt,
       startedAt: runs.startedAt,
     })
@@ -1427,7 +1454,8 @@ async function crashUnownedCli(
       current.status !== cand.status ||
       current.currentStepId !== cand.currentStepId ||
       current.assignmentId !== observed.assignmentId ||
-      current.active
+      current.active ||
+      current.addressedWorkloadOwned
     ) {
       log.info(
         {
@@ -2339,6 +2367,7 @@ export async function runReconcileSweep(
         liveSession: Boolean(live),
         liveRunStepSession: Boolean(liveRunStep),
         cliDriverActive: cliDriver?.active ?? false,
+        addressedCliWorkloadOwned: cliDriver?.addressedWorkloadOwned ?? false,
         // ADR-175 recovery predicate, named exactly: a flow run left `Running`
         // with the recover claim's marker still set and its target node parked.
         // A non-null marker means no driver has taken the re-entry — enforced by

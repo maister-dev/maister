@@ -349,11 +349,21 @@ export async function runAddressedCliWorkload(
         if (signal.aborted) return null;
         if (
           error instanceof MaisterError &&
-          error.details?.reason === "command_in_progress"
+          (error.code === "EXECUTOR_UNAVAILABLE" ||
+            error.details?.reason === "command_in_progress" ||
+            (error.code === "ACP_PROTOCOL" &&
+              (error.details?.httpStatus === 502 ||
+                error.details?.httpStatus === 503 ||
+                error.details?.httpStatus === 504)))
         ) {
           log.warn(
-            { runId, commandId: admitted.id },
-            "workload output verification is busy",
+            {
+              runId,
+              commandId: admitted.id,
+              code: error.code,
+              reason: error.details?.reason,
+            },
+            "workload output verification awaits host availability",
           );
 
           return null;

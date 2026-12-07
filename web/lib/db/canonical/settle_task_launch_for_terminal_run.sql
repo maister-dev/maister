@@ -12,9 +12,16 @@ BEGIN
     RAISE EXCEPTION 'Terminal execution must settle its own bound launch'
       USING ERRCODE='23514',CONSTRAINT='task_launch_terminal_owner';
   END IF;
-  UPDATE task_launch_intents SET state='settled',terminal_outcome=current_run.status,
-    state_version=state_version+1,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
-    WHERE id=intent.id RETURNING * INTO intent;
+  PERFORM set_config('maister.stage_d_terminal_settlement', intent.id, true);
+  BEGIN
+    UPDATE task_launch_intents SET state='settled',terminal_outcome=current_run.status,
+      state_version=state_version+1,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+      WHERE id=intent.id RETURNING * INTO intent;
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('maister.stage_d_terminal_settlement', '', true);
+    RAISE;
+  END;
+  PERFORM set_config('maister.stage_d_terminal_settlement', '', true);
   INSERT INTO domain_events(project_id,task_id,run_id,kind,actor_type,actor_id,payload,occurred_at)
     VALUES(intent.project_id,intent.task_id,current_run.id,'task.launch_changed','system',NULL,
       jsonb_build_object('intentId',intent.id,'state',intent.state,'stateVersion',intent.state_version,'basis',intent.basis->>'kind'),clock_timestamp());

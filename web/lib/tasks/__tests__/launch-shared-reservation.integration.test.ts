@@ -314,3 +314,142 @@ it("preserves historical v1 active continuation and reacquires a released reserv
   expect(held.status).toBe("Crashed");
   expect(JSON.stringify(held.taskAdmissionSnapshot)).toBe(receipt);
 });
+
+it("settles a bound Stage D v2 launch intent on terminal Run transitions without bypassing direct placement guards", async () => {
+  const launch = await mixedLaunch();
+  const candidate = launch.candidate;
+  const db: Db = database.db;
+  const runId = randomUUID();
+
+  await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.execute(sql`select set_config('maister.task_launch_writer', 'v3', true)`);
+    await tx.insert(taskLaunchRequests).values({
+      id: candidate.id,
+      projectId: candidate.projectId,
+      taskId: candidate.taskId,
+      principalKind: candidate.principalKind,
+      principalId: candidate.principalId,
+      operation: candidate.operation,
+      requestKey: candidate.requestKey,
+      payloadDigest: candidate.payloadDigest,
+      reservationLane: "ordinary",
+      policyVersion: 2,
+      policyKind: "anyEligible",
+      state: "accepted",
+      stateVersion: 2n,
+      requestedAt: new Date(),
+      sourceDeadline: new Date(Date.now() + 60_000),
+      requestWitness: {
+        taskRevision: candidate.taskRevision,
+        requestedRef: "main",
+        sourceRevision: "1",
+      },
+      sourceWitness: {
+        commit: null,
+        sourceRevision: "1",
+        hostId: "fixture",
+        binding: null,
+      },
+    });
+    const leaseToken = randomUUID();
+    const leaseExpiresAt = new Date(Date.now() + 60_000);
+    await tx.insert(taskLaunchIntents).values({
+      ...candidate,
+      state: "queued",
+    });
+    await tx
+      .update(taskLaunchIntents)
+      .set({
+        state: "preparing",
+        leaseToken,
+        leaseExpiresAt,
+        stateVersion: candidate.stateVersion + 1,
+      })
+      .where(eq(taskLaunchIntents.id, candidate.id));
+    if (candidate.basis.kind !== "automatic")
+      throw new Error("Expected automatic launch basis");
+    if (
+      candidate.settingsSnapshot.kind !== "flow" ||
+      candidate.settingsSnapshot.version !== 2
+    )
+      throw new Error("Expected v2 flow launch settings");
+    await tx.insert(runs).values({
+      id: runId,
+      projectId: fixture.projectId,
+      taskId: launch.taskId,
+      taskLaunchIntentId: candidate.id,
+      runKind: "flow",
+      status: "Pending",
+      flowId: candidate.settingsSnapshot.flowId,
+      flowRevisionId: candidate.settingsSnapshot.flowRevisionId,
+      flowVersion: "v1",
+      resolvedCapabilitySet: candidate.settingsSnapshot.resolvedCapabilitySet,
+      executionPolicy: candidate.settingsSnapshot.executionPolicy,
+      taskAdmissionSnapshot: {
+        version: 2,
+        policyVersion: 2,
+        mode: "required",
+        inputRevision: candidate.inputRevision,
+        qualificationId: candidate.basis.qualificationId,
+        qualificationRevision: candidate.basis.qualificationRevision,
+        evidenceSha: candidate.basis.evidenceSha,
+        evidenceTarget: candidate.basis.evidenceTarget,
+        parent: null,
+        intentId: candidate.id,
+        basis: candidate.basis.kind,
+      },
+    });
+    await tx
+      .update(taskLaunchIntents)
+      .set({
+        state: "run_bound",
+        runId,
+        originalRunId: runId,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        stateVersion: candidate.stateVersion + 2,
+      })
+      .where(eq(taskLaunchIntents.id, candidate.id));
+  });
+
+  // Direct UPDATE of task_launch_intents without Stage D writer capability is still rejected,
+  // even when attempting to set state='settled' directly.
+  const directSettle = await db
+    .execute(
+      sql`UPDATE task_launch_intents SET state = 'settled', terminal_outcome = 'Crashed' WHERE id = ${candidate.id}`,
+    )
+    .then(
+      () => null,
+      (error: unknown) => pgErrorOf(error),
+    );
+  expect(directSettle).toMatchObject({
+    code: "23514",
+    constraint: "stage_d_placement_writer",
+  });
+
+  // Terminal Run transition settles the v2 intent through runs_settle_task_launch
+  // without requiring every Run lifecycle caller to declare Stage D placement writer.
+  await db
+    .update(runs)
+    .set({ status: "Crashed", endedAt: new Date() })
+    .where(eq(runs.id, runId));
+
+  const [settledRun] = await db
+    .select({ status: runs.status })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  const [settledIntent] = await db
+    .select({
+      state: taskLaunchIntents.state,
+      terminalOutcome: taskLaunchIntents.terminalOutcome,
+    })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, candidate.id));
+
+  expect(settledRun.status).toBe("Crashed");
+  expect(settledIntent).toEqual({
+    state: "settled",
+    terminalOutcome: "Crashed",
+  });
+});

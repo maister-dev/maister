@@ -183,6 +183,17 @@ describe("classifyRunReconcile — step 4a: cli node, no live session → crash"
       ),
     ).toEqual({ action: "skip", reason: "grace-window" });
   });
+
+  it("Running + no live session + cli node with addressed workspace.run receipt → skip / addressed-cli-workload", () => {
+    expect(
+      classifyRunReconcile(
+        input({
+          currentNodeKind: "cli",
+          addressedCliWorkloadOwned: true,
+        }),
+      ),
+    ).toEqual({ action: "skip", reason: "addressed-cli-workload" });
+  });
 });
 
 describe("classifyRunReconcile — step 4b: agent node grace window", () => {

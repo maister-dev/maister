@@ -17,6 +17,7 @@ import {
   inArray,
   lt,
   lte,
+  notExists,
   or,
   sql,
 } from "drizzle-orm";
@@ -220,6 +221,118 @@ export function startFlowContinuationWorker(input: {
                                         "consensus",
                                       ]),
                                     ),
+                                    // An action whose output is already persisted (or an addressed
+                                    // host-owned CLI/check workload whose durable receipt settled)
+                                    // is resumable without re-running local side effects.
+                                    and(
+                                      eq(runs.status, "Running"),
+                                      eq(nodeAttempts.status, "Running"),
+                                      isNull(nodeAttempts.endedAt),
+                                      isNotNull(nodeAttempts.actionCompletion),
+                                    ),
+                                    and(
+                                      eq(runs.status, "Running"),
+                                      eq(nodeAttempts.status, "Running"),
+                                      isNull(nodeAttempts.endedAt),
+                                      inArray(nodeAttempts.nodeType, [
+                                        "cli",
+                                        "check",
+                                      ]),
+                                      exists(
+                                        tx
+                                          .select({ id: executionCommands.id })
+                                          .from(executionCommands)
+                                          .where(
+                                            and(
+                                              eq(
+                                                executionCommands.runId,
+                                                runs.id,
+                                              ),
+                                              eq(
+                                                executionCommands.executionAssignmentId,
+                                                executionAssignments.id,
+                                              ),
+                                              or(
+                                                and(
+                                                  eq(
+                                                    executionCommands.kind,
+                                                    "workspace.run",
+                                                  ),
+                                                  or(
+                                                    and(
+                                                      eq(
+                                                        executionCommands.state,
+                                                        "succeeded",
+                                                      ),
+                                                      sql`${executionCommands.result}->>'quiescence' = 'proved'`,
+                                                    ),
+                                                    eq(
+                                                      executionCommands.state,
+                                                      "failed",
+                                                    ),
+                                                  ),
+                                                ),
+                                                and(
+                                                  inArray(
+                                                    executionCommands.kind,
+                                                    [
+                                                      "workspace.checkpoint",
+                                                      "workspace.restore",
+                                                    ],
+                                                  ),
+                                                  inArray(
+                                                    executionCommands.state,
+                                                    ["succeeded", "failed"],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ),
+                                      notExists(
+                                        tx
+                                          .select({ id: executionCommands.id })
+                                          .from(executionCommands)
+                                          .where(
+                                            and(
+                                              eq(
+                                                executionCommands.runId,
+                                                runs.id,
+                                              ),
+                                              eq(
+                                                executionCommands.executionAssignmentId,
+                                                executionAssignments.id,
+                                              ),
+                                              inArray(executionCommands.kind, [
+                                                "workspace.run",
+                                                "workspace.checkpoint",
+                                                "workspace.restore",
+                                              ]),
+                                              or(
+                                                inArray(
+                                                  executionCommands.state,
+                                                  [
+                                                    "queued",
+                                                    "delivering",
+                                                    "accepted",
+                                                  ],
+                                                ),
+                                                and(
+                                                  eq(
+                                                    executionCommands.kind,
+                                                    "workspace.run",
+                                                  ),
+                                                  eq(
+                                                    executionCommands.state,
+                                                    "succeeded",
+                                                  ),
+                                                  sql`${executionCommands.result}->>'quiescence' IS DISTINCT FROM 'proved'`,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ),
+                                    ),
                                     exists(
                                       tx
                                         .select({ id: gateResults.id })
@@ -244,6 +357,27 @@ export function startFlowContinuationWorker(input: {
                               ),
                             ),
                           ),
+                      ),
+                      // Driver yielded after persisting a terminal finish continuation
+                      // (current_step_id cleared to NULL) before flipping the run out of Running.
+                      and(
+                        eq(runs.status, "Running"),
+                        isNull(runs.currentStepId),
+                        exists(
+                          tx
+                            .select({ id: nodeAttempts.id })
+                            .from(nodeAttempts)
+                            .where(
+                              and(
+                                eq(nodeAttempts.runId, runs.id),
+                                eq(
+                                  nodeAttempts.executionAssignmentId,
+                                  executionAssignments.id,
+                                ),
+                                isNotNull(nodeAttempts.finishContinuation),
+                              ),
+                            ),
+                        ),
                       ),
                     ),
                   ),

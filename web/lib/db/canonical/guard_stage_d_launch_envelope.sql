@@ -29,7 +29,15 @@ BEGIN
       RAISE EXCEPTION 'Task launch identity differs from its request envelope'
         USING ERRCODE = '23514', CONSTRAINT = 'task_launch_request_identity';
     END IF;
-    IF envelope.policy_version = 2 AND current_setting('maister.stage_d_placement_writer', true) IS DISTINCT FROM 'v1' THEN
+    IF envelope.policy_version = 2
+       AND current_setting('maister.stage_d_placement_writer', true) IS DISTINCT FROM 'v1'
+       AND NOT (
+         TG_OP = 'UPDATE'
+         AND pg_trigger_depth() > 1
+         AND NEW.state = 'settled'
+         AND OLD.state IN ('run_bound', 'held', 'queued', 'preparing')
+         AND current_setting('maister.stage_d_terminal_settlement', true) = NEW.id
+       ) THEN
       RAISE EXCEPTION 'A Stage D writer is required for this launch request'
         USING ERRCODE = '23514', CONSTRAINT = 'stage_d_placement_writer';
     END IF;

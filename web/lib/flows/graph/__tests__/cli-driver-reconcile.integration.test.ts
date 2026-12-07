@@ -13,12 +13,20 @@ import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { runs, nodeAttempts, executionCommands } from "@/lib/db/schema";
+import {
+  runs,
+  nodeAttempts,
+  executionAssignments,
+  executionCommands,
+  workspaces,
+} from "@/lib/db/schema";
 import {
   createExecutionHosts,
   localHost,
   mintPlacement,
 } from "@/lib/execution-host";
+import { issueCommand } from "@/lib/execution-host/ledger";
+import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
@@ -504,4 +512,211 @@ describe("C1 real CLI driver ownership", () => {
         .where(eq(runs.id, seeded.runId));
     }
   });
+
+  it("preserves an unowned Running CLI run with a durable workspace.run receipt past grace", async () => {
+    const seeded = await seedCli();
+    const host = await localHost({ db });
+    const [run] = await db.select().from(runs).where(eq(runs.id, seeded.runId));
+    const assignment = await db.query.executionAssignments.findFirst({
+      where: (t, { eq: equals }) => equals(t.id, run.executionAssignmentId!),
+    });
+
+    if (!assignment) throw new Error("CLI fixture assignment missing");
+
+    const digest = "0".repeat(64);
+    const wsHandle = `ws_${seeded.runId.replaceAll("-", "")}`;
+
+    await db
+      .update(runs)
+      .set({ status: "Pending", currentStepId: null })
+      .where(eq(runs.id, seeded.runId));
+    await db
+      .update(executionAssignments)
+      .set({ executionWorkspaceId: wsHandle })
+      .where(eq(executionAssignments.id, assignment.id));
+    await db
+      .update(workspaces)
+      .set({
+        ownershipKind: "host_owned",
+        worktreePath: null,
+        parentRepoPath: null,
+        executionHostId: host.id,
+        executionWorkspaceId: wsHandle,
+        preparationAssignmentId: assignment.id,
+        workspaceGeneration: 1,
+        workspaceMaterializationGeneration: null,
+        workspaceInputDigest: digest,
+      })
+      .where(eq(workspaces.runId, seeded.runId));
+
+    const updatedAssignment = {
+      ...assignment,
+      executionWorkspaceId: wsHandle,
+    };
+
+    await issueCommand(db, {
+      id: `cmd-mat-${seeded.runId}`,
+      assignment: updatedAssignment,
+      host,
+      kind: "workspace.materialize",
+      payload: { generation: 1, manifestDigest: digest, objects: [] },
+      targetSessionId: wsHandle,
+      maxAttempts: 3,
+    });
+    await db
+      .update(executionCommands)
+      .set({
+        state: "succeeded",
+        attempts: 1,
+        completedAt: new Date(),
+        result: { generation: 1, inputGeneration: 1, manifestDigest: digest },
+      })
+      .where(eq(executionCommands.id, `cmd-mat-${seeded.runId}`));
+    await db
+      .update(workspaces)
+      .set({ workspaceMaterializationGeneration: 1 })
+      .where(eq(workspaces.runId, seeded.runId));
+    await db
+      .update(runs)
+      .set({
+        status: "Running",
+        currentStepId: "work",
+        resumeStartedAt: new Date(Date.now() - 10_000),
+      })
+      .where(eq(runs.id, seeded.runId));
+    await issueCommand(db, {
+      id: `cmd-reconcile-${seeded.runId}`,
+      assignment: updatedAssignment,
+      host,
+      kind: "workspace.run",
+      payload: {
+        declarationId: "node:work",
+        workload: "cli",
+        generation: 1,
+        inputGeneration: 1,
+        inputDigest: digest,
+      },
+      targetSessionId: wsHandle,
+      maxAttempts: 3,
+    });
+
+    try {
+      const preserved = await sweep();
+      expect(preserved.crashed).toBe(0);
+      expect(preserved.skipped).toBe(1);
+      expect((await readRun(seeded.runId)).status).toBe("Running");
+
+      await db
+        .update(executionCommands)
+        .set({ state: "fenced", completedAt: new Date() })
+        .where(eq(executionCommands.id, `cmd-reconcile-${seeded.runId}`));
+      const crashed = await sweep();
+      expect(crashed.crashed).toBe(1);
+      expect((await readRun(seeded.runId)).status).toBe("Crashed");
+    } finally {
+      await db
+        .update(runs)
+        .set({ status: "Abandoned" })
+        .where(eq(runs.id, seeded.runId));
+    }
+  });
+
+  it("resumes a yielded Running CLI run via flow-continuation-worker after finishContinuation clears currentStepId", async () => {
+    const seeded = await seedCli();
+    const [run] = await db.select().from(runs).where(eq(runs.id, seeded.runId));
+    const now = new Date();
+
+    await db
+      .update(runs)
+      .set({ currentStepId: null })
+      .where(eq(runs.id, seeded.runId));
+    await db.insert(nodeAttempts).values({
+      id: `att-fin-${seeded.runId}`,
+      runId: seeded.runId,
+      nodeId: "work",
+      nodeType: "cli",
+      attempt: 1,
+      status: "Succeeded",
+      executionAssignmentId: run.executionAssignmentId,
+      startedAt: now,
+      endedAt: now,
+      finishContinuation: {
+        version: 1,
+        targetNodeId: null,
+        injectedVars: {},
+        sessionPolicy: null,
+        autoRetry: false,
+      },
+    });
+
+    const worker = startFlowContinuationWorker({ db });
+
+    try {
+      await poll(
+        async () => {
+          const current = await readRun(seeded.runId);
+
+          return current.status === "Review" ? current : null;
+        },
+        15_000,
+        "continuation worker moves post-finish Running run to Review",
+      );
+      expect((await readRun(seeded.runId)).status).toBe("Review");
+    } finally {
+      await worker.stop();
+      await db
+        .update(runs)
+        .set({ status: "Abandoned" })
+        .where(eq(runs.id, seeded.runId));
+    }
+  }, 30_000);
+
+  it("resumes a yielded Running CLI run via flow-continuation-worker once actionCompletion or finishContinuation is persisted", async () => {
+    const seeded = await seedCli();
+    const [run] = await db.select().from(runs).where(eq(runs.id, seeded.runId));
+    const attemptId = `att-cont-${seeded.runId}`;
+
+    await db
+      .update(runs)
+      .set({ currentStepId: "work" })
+      .where(eq(runs.id, seeded.runId));
+    await db.insert(nodeAttempts).values({
+      id: attemptId,
+      runId: seeded.runId,
+      nodeId: "work",
+      nodeType: "cli",
+      attempt: 1,
+      status: "Running",
+      executionAssignmentId: run.executionAssignmentId,
+      startedAt: new Date(),
+      actionCompletion: {
+        version: 1,
+        commandId: null,
+        promptOrdinal: 0,
+        result: { ok: true, stdout: "done", vars: {}, exitCode: 0 },
+        originalOutput: { kind: "absent" },
+      },
+    });
+
+    const worker = startFlowContinuationWorker({ db });
+
+    try {
+      await poll(
+        async () => {
+          const current = await readRun(seeded.runId);
+
+          return current.status === "Review" ? current : null;
+        },
+        15_000,
+        "continuation worker moves yielded CLI run with persisted actionCompletion to Review",
+      );
+      expect((await readRun(seeded.runId)).status).toBe("Review");
+    } finally {
+      await worker.stop();
+      await db
+        .update(runs)
+        .set({ status: "Abandoned" })
+        .where(eq(runs.id, seeded.runId));
+    }
+  }, 30_000);
 });
