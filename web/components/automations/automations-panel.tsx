@@ -60,6 +60,33 @@ type ScheduledLaunchDetail = {
   };
 };
 
+const KNOWN_TRIGGER_OUTCOME_KEYS = new Set([
+  "launched",
+  "queued_pending",
+  "catchup_queued",
+  "skipped_task_busy",
+  "skipped_cap",
+  "skipped_target_terminal",
+  "skipped_crashed",
+  "skipped_flagged",
+  "skipped_blocked",
+  "launch_failed",
+  "incompatible_disabled",
+  "dispatching",
+]);
+
+const KNOWN_API_ERROR_CODES = new Set([
+  "UNAUTHENTICATED",
+  "FORBIDDEN",
+  "NOT_FOUND",
+  "CONFIG",
+  "PRECONDITION",
+  "CONFLICT",
+  "NEEDS_INPUT",
+  "RATE_LIMITED",
+  "CRASH",
+]);
+
 type TriggerOutcome = {
   outcome: string;
   runId?: string;
@@ -81,6 +108,7 @@ export function AutomationsPanel(props: {
   const tBuilder = useTranslations("scheduleBuilder");
   const router = useRouter();
   const [creating, setCreating] = useState(false);
+  const cancelListModalsRef = useRef<(() => void) | null>(null);
 
   const initialModalMode =
     props.kind === "one_time_task_launch" ? "one_time" : "recurring";
@@ -99,6 +127,7 @@ export function AutomationsPanel(props: {
               type="button"
               variant="primary"
               onClick={() => {
+                cancelListModalsRef.current?.();
                 scheduleUiDebug("automations-panel", "createOpen", {
                   slug: props.slug,
                   kind: props.kind ?? "all",
@@ -147,11 +176,13 @@ export function AutomationsPanel(props: {
             key={props.kind ?? "all"}
             canLaunchRun={props.canLaunchRun ?? props.canManage}
             canManage={props.canManage}
+            cancelModalsRef={cancelListModalsRef}
             initialPage={props.initialPage}
             kind={props.kind}
             labels={props.labels}
             slug={props.slug}
             tasks={props.tasks ?? []}
+            onCloseCreate={() => setCreating(false)}
           />
         ) : (
           props.unavailable
@@ -176,9 +207,11 @@ export function AutomationsPanel(props: {
 function AutomationList(props: {
   canLaunchRun: boolean;
   canManage: boolean;
+  cancelModalsRef: { current: (() => void) | null };
   initialPage: AutomationPage;
   kind?: AutomationListKind;
   labels: Labels;
+  onCloseCreate: () => void;
   slug: string;
   tasks: ScheduleTaskOption[];
 }): ReactElement {
@@ -233,15 +266,23 @@ function AutomationList(props: {
   const { rows, nextCursor } = current?.page ?? props.initialPage;
   const isLoadingMore = current?.loading ?? false;
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    props.cancelModalsRef.current = () => {
+      editHydrateController.current?.abort();
+      editHydrateController.current = null;
+      setEditingOneTime(null);
+      setEditingRecurring(null);
+      setCancelling(null);
+    };
+
+    return () => {
+      props.cancelModalsRef.current = null;
       listRequest.current?.abort();
       listRequest.current = null;
       editHydrateController.current?.abort();
       editHydrateController.current = null;
-    },
-    [props.initialPage],
-  );
+    };
+  }, [props.cancelModalsRef, props.initialPage]);
 
   async function fetchPage(
     cursor: string,
@@ -331,8 +372,15 @@ function AutomationList(props: {
       );
       const etag = detail.headers.get("ETag");
 
-      if (!detail.ok || !etag) {
-        throw new Error("automation revision unavailable");
+      if (!detail.ok) {
+        setError(await readApiError(detail, tApiErrors));
+
+        return false;
+      }
+      if (!etag) {
+        setError(props.labels.error);
+
+        return false;
       }
 
       const response = await fetch(
@@ -340,7 +388,11 @@ function AutomationList(props: {
         { method: "POST", headers: { "If-Match": etag } },
       );
 
-      if (!response.ok) throw new Error("automation mutation failed");
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+
+        return false;
+      }
 
       refreshSelection();
 
@@ -370,6 +422,7 @@ function AutomationList(props: {
   }
 
   function openCancellation(row: AutomationPanelRow): void {
+    props.onCloseCreate();
     editHydrateController.current?.abort();
     editHydrateController.current = null;
     setEditingRecurring(null);
@@ -379,6 +432,7 @@ function AutomationList(props: {
   }
 
   async function beginEditOneTime(row: AutomationPanelRow): Promise<void> {
+    props.onCloseCreate();
     editHydrateController.current?.abort();
     const controller = new AbortController();
 
@@ -405,7 +459,7 @@ function AutomationList(props: {
       const etag = response.headers.get("ETag") ?? undefined;
 
       if (!response.ok) {
-        setError(tBuilder("panel.editLoadFailed"));
+        setError(await readApiError(response, tApiErrors));
 
         return;
       }
@@ -439,6 +493,7 @@ function AutomationList(props: {
   }
 
   async function beginEditRecurring(row: AutomationPanelRow): Promise<void> {
+    props.onCloseCreate();
     editHydrateController.current?.abort();
     const controller = new AbortController();
 
@@ -585,12 +640,20 @@ function AutomationList(props: {
           className="mb-3 rounded-[8px] border border-line bg-ivory px-3 py-2 font-mono text-[11px] font-semibold text-ink-2"
           role="status"
         >
-          {tSchedules(`triggerOutcome.${triggerOutcome.outcome}`)}
+          {KNOWN_TRIGGER_OUTCOME_KEYS.has(triggerOutcome.outcome)
+            ? tSchedules(`triggerOutcome.${triggerOutcome.outcome}`)
+            : tSchedules("triggerOutcome.launch_failed")}
           {triggerOutcome.runId ? ` · ${triggerOutcome.runId}` : ""}
           {triggerOutcome.queuePosition !== undefined
             ? ` · #${triggerOutcome.queuePosition}`
             : ""}
-          {triggerOutcome.errorCode ? ` · ${triggerOutcome.errorCode}` : ""}
+          {triggerOutcome.errorCode
+            ? ` · ${
+                KNOWN_API_ERROR_CODES.has(triggerOutcome.errorCode)
+                  ? tApiErrors(triggerOutcome.errorCode)
+                  : tApiErrors("requestFailed")
+              }`
+            : ""}
         </div>
       ) : null}
 
@@ -632,6 +695,7 @@ function AutomationList(props: {
                 key={`${row.type}:${row.id}`}
                 busy={busyIds.has(row.id) || isRefreshing}
                 canLaunchRun={props.canLaunchRun}
+                canManage={props.canManage}
                 labels={props.labels}
                 row={row}
                 onCancel={() => openCancellation(row)}

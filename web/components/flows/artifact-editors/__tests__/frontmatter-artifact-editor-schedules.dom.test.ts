@@ -241,6 +241,59 @@ describe("FrontmatterArtifactEditor schedules & event picker (RSF-18)", () => {
 
     expect(afterClear.recommended?.cron).toBeUndefined();
     expect(afterClear.recommended?.branch_base).toBe("release/v2");
+
+    // Backspacing cron text or picking timezone with empty cron never writes invalid `{ expr: "", timezone }`
+    const tzInput = node.querySelector<HTMLInputElement>(
+      '[data-testid="timezone-combobox"] input[role="combobox"]',
+    )!;
+
+    await act(async () => {
+      tzInput.focus();
+      setter.call(tzInput, "Europe/Moscow");
+      tzInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const moscowOption = [...document.querySelectorAll('[role="option"]')].find(
+      (el) => el.textContent?.includes("Europe/Moscow"),
+    ) as HTMLElement | undefined;
+
+    expect(moscowOption).toBeDefined();
+    await act(async () => moscowOption!.click());
+
+    expect(
+      node.querySelector('[data-testid="agent-schema-warning"]'),
+    ).toBeNull();
+    const afterTzOnly = parseAgentDefinition("pkg:watcher", read());
+
+    expect(afterTzOnly.recommended?.cron).toBeUndefined();
+
+    // Removing the last selected event drops eventFilters from YAML (valid frontmatter),
+    // and selecting a replacement event restores those filters seamlessly.
+    await act(async () =>
+      node
+        .querySelector<HTMLButtonElement>('[data-testid="event-option-run.failed"]')!
+        .click(),
+    );
+    await act(async () =>
+      node
+        .querySelector<HTMLButtonElement>('[data-testid="event-option-gate.failed"]')!
+        .click(),
+    );
+    const afterZeroEvents = parseAgentDefinition("pkg:watcher", read());
+
+    expect(afterZeroEvents.recommended?.events).toBeUndefined();
+    expect(afterZeroEvents.recommended?.eventFilters).toBeUndefined();
+
+    await act(async () =>
+      node
+        .querySelector<HTMLButtonElement>('[data-testid="event-option-task.created"]')!
+        .click(),
+    );
+    const afterSwap = parseAgentDefinition("pkg:watcher", read());
+
+    expect(afterSwap.recommended?.events).toEqual(["task.created"]);
+    expect(afterSwap.recommended?.eventFilters).toEqual({
+      actorTypes: ["agent"],
+    });
   });
 
   it("keeps controls inert when readOnly=true without mutating content", async () => {
@@ -251,10 +304,22 @@ describe("FrontmatterArtifactEditor schedules & event picker (RSF-18)", () => {
       '[data-testid="event-option-gate.failed"]',
     );
 
-    if (gateBtn) {
-      await act(async () => gateBtn.click());
-    }
+    expect(gateBtn).not.toBeNull();
+    expect(gateBtn?.disabled).toBe(true);
+    await act(async () => gateBtn!.click());
 
+    const tzInput = node.querySelector<HTMLInputElement>(
+      '[data-testid="timezone-combobox"] input[role="combobox"]',
+    );
+
+    expect(tzInput?.readOnly).toBe(true);
+    await act(async () => {
+      tzInput?.focus();
+      tzInput?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+    });
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(read()).toBe(before);
   });
 });

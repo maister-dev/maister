@@ -7,9 +7,11 @@ import {
   extractEventCauseToken,
   extractEventCauseTokens,
   matchesAgentEventFilter,
+  nonEmptyAgentEventMatchFiltersSchema,
   normalizeAgentEventFilters,
   normalizeAgentEventMatch,
 } from "@/lib/agents/event-match";
+import { companyEventScheduleInputSchema } from "@/lib/agents/company-schedule-types";
 
 describe("agentEventMatchFiltersSchema & normalization", () => {
   it("deduplicates, sorts axes, and omits empty filter axes so empty filters serialize without a filters key", () => {
@@ -217,6 +219,25 @@ describe("matchesAgentEventFilter", () => {
         causes: Array.from({ length: 32 }, (_, i) =>
           `cause-${i}-${"y".repeat(115)}`,
         ),
+      }).success,
+    ).toBe(false);
+
+    // taskStatuses capped at 4 (enum cardinality), nonEmpty rejects {}, and company schedules reject taskStatuses
+    expect(
+      agentEventMatchFiltersSchema.safeParse({
+        taskStatuses: ["Backlog", "InFlight", "Done", "Abandoned", "Backlog"],
+      }).success,
+    ).toBe(false);
+    expect(nonEmptyAgentEventMatchFiltersSchema.safeParse({}).success).toBe(
+      false,
+    );
+    expect(
+      companyEventScheduleInputSchema.safeParse({
+        owner: { kind: "company", companyId: "co-1" },
+        specialistBindingId: "spec-1",
+        eventKinds: ["run.done"],
+        eventFilters: { taskStatuses: ["InFlight"] },
+        idempotencyKey: "key-1",
       }).success,
     ).toBe(false);
   });

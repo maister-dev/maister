@@ -64,6 +64,14 @@ test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outc
     await expect(dialog).toBeVisible();
     await chooseSelectOption(dialog, /\bTask$/, { value: busyTaskId });
 
+    // Verify visual rhythm controls interactively (toggle Saturday on & back off)
+    await dialog.getByTestId("cron-day-6").click();
+    await expect(dialog.getByTestId("cron-summary")).toContainText("Sat");
+    await dialog.getByTestId("cron-day-6").click();
+    await expect(dialog.getByTestId("cron-summary")).toContainText(
+      "Weekdays (Mon–Fri) at 09:00",
+    );
+
     const createBlankResponse = page.waitForResponse(
       (response) =>
         response.url().includes(`/api/projects/${fx.projectSlug}/schedules`) &&

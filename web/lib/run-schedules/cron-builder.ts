@@ -574,16 +574,30 @@ export function previewCronSchedule(
             /^(\?|L|LW|([1-9]|[12]\d|3[01])W)$/i.test(part) ||
             parseCronField(part, spec.min, spec.max, spec.names, false) !== null,
         );
+      const isExtendedDowPart = (part: string): boolean => {
+        if (part === "?") return true;
+        if (/^([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)#[1-5]$/i.test(part)) {
+          return true;
+        }
+        if (/L$/i.test(part)) {
+          const base = part.slice(0, -1);
+
+          return (
+            /^([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(?:-([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(?:\/[1-9]\d*)?)?$/i.test(
+              base,
+            ) &&
+            parseCronField(base, spec.min, spec.max, spec.names, true) !== null
+          );
+        }
+
+        return (
+          parseCronField(part, spec.min, spec.max, spec.names, true) !== null
+        );
+      };
       const isExtendedDow =
         spec.index === 4 &&
         parts.length > 0 &&
-        parts.every(
-          (part) =>
-            /^(\?|([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(L|#[1-5])|([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)-([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)L)$/i.test(
-              part,
-            ) ||
-            parseCronField(part, spec.min, spec.max, spec.names, true) !== null,
-        );
+        parts.every(isExtendedDowPart);
 
       if (isExtendedDom || isExtendedDow) {
         usesExtendedCronerSyntax = true;
@@ -660,6 +674,7 @@ export function previewCronSchedule(
 
         const isStartDay =
           year === startZdt.year && m === month && d === day;
+        const dayCandidates: number[] = [];
 
         for (const h of hourField.values) {
           if (isStartDay && h < minHour) continue;
@@ -686,11 +701,20 @@ export function previewCronSchedule(
             if (seenInstants.has(candidateMs)) continue;
 
             seenInstants.add(candidateMs);
-            runs.push(new Date(candidateMs).toISOString());
+            dayCandidates.push(candidateMs);
+          }
+        }
 
-            if (runs.length >= searchCount) {
-              break outer;
-            }
+        // Sub-hour DST spring-forward transitions (e.g., Australia/Lord_Howe
+        // +30m) can shift an earlier wall-clock minute past a later valid
+        // minute on the same day. Sort each day's resolved instants before
+        // appending so `runs` stays strictly chronological and `gapMs` >= 0.
+        dayCandidates.sort((a, b) => a - b);
+
+        for (const candidateMs of dayCandidates) {
+          runs.push(new Date(candidateMs).toISOString());
+          if (runs.length >= searchCount) {
+            break outer;
           }
         }
       }

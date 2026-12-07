@@ -388,28 +388,34 @@ Run. The project Automations aggregate is read-only for these rows and links to
 the single Settings editor.
 
 **Structured event filters, fan-out ownership, and review digest (ADR-239).**
-When an event binding carries `event_match.filters`, both project (`triggers.ts`)
-and company (`company-event-dispatch.ts`) dispatchers evaluate
-`evaluateAgentEventFilter` using **AND across axes, OR within each axis, and
-fail-closed** when the event context lacks a filtered attribute. Project
-dispatch lazily resolves `tasks.status` via `event.taskId ?? producing.taskId`
-(covering `gate.failed` and `run.operational_cleanup_changed` where `event.taskId`
-is `NULL`), company dispatch resolves coordinator flow identity from
+When an event binding carries `event_match.filters` (bounded to 4096 serialized
+UTF-8 JSON bytes and valid PostgreSQL text tokens; `taskStatuses` capped at 4
+and disallowed on company schedules), both project (`triggers.ts`) and company
+(`company-event-dispatch.ts`) dispatchers evaluate `evaluateAgentEventFilter`
+using **AND across axes, OR within each axis, and fail-closed** when the event
+context lacks a filtered attribute. Project dispatch lazily resolves
+`tasks.status` via `event.taskId ?? producing.taskId` (covering `gate.failed`
+and `run.operational_cleanup_changed` where `event.taskId` is `NULL`), company
+dispatch resolves coordinator flow identity from
 `runs.companyExecutionSnapshot` / `runs.flowRevisionId` (with `flows` fallback),
 and cause matching inspects candidate tokens from both `payload.reason` and
 `payload.cause` (covering `run.escalated` `budget_exceeded`, `node_interrupt`,
 and `hook_trip`). Non-matching bindings skip **before** claiming telemetry or
-taking deterministic fan-out ownership so matching sibling bindings still fire.
-`PATCH /api/projects/{slug}/agents/{agentId}` refuses any `eventFilters` property
-(including explicit `null`) on `cron`/`mention` bindings with `422 CONFIG`, and
-preserves the existing single-enabled-owner-per-`eventKind` rule per `(agent, project)`.
-`projectSourceContentDigest`, `captureTriggerBindingSnapshot`,
-`guard_project_reviewed_trigger_insert()`, `project_event_retry_source_matches()`,
-`check_company_trigger_attempt_scope()`, and `company_event_retry_source()`
-include canonical codepoint-sorted `eventFilters` only when present, preserving
-byte-identical SHA-256 digests and DB guard compatibility for all existing
-filterless `{ kinds }` rows. Malformed stored `event_match.filters` refuse with
-`CONFIG` without throwing.
+taking deterministic fan-out ownership so matching sibling bindings still fire,
+and `claimEventAgentAttempt` revalidates `event_match` under `FOR UPDATE` before
+capturing `binding_snapshot` so concurrent filter narrowing cannot admit a
+non-matching event. `PATCH /api/projects/{slug}/agents/{agentId}` refuses any
+`eventFilters` property (including explicit `null`) on `cron`/`mention` bindings
+with `422 CONFIG`, and preserves the existing single-enabled-owner-per-`eventKind`
+rule per `(agent, project)`. `projectSourceContentDigest`,
+`captureTriggerBindingSnapshot`, `guard_project_reviewed_trigger_insert()`,
+`project_event_retry_source_matches()`, `check_company_trigger_attempt_scope()`,
+and `company_event_retry_source()` include canonical codepoint-sorted
+`eventFilters` only when present, preserving byte-identical SHA-256 digests and
+DB guard compatibility for all existing filterless `{ kinds }` rows. Malformed
+stored `event_match.filters` refuse with `CONFIG` without throwing (persisting
+`last_error_code = 'project_event_source_kinds_invalid'` on project bindings and
+`'CONFIG'` on company bindings).
 
 ### (e) Triage Q&A loop (Implemented)
 

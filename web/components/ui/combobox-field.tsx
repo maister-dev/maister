@@ -86,11 +86,14 @@ export function ComboBoxField<T extends ComboBoxFieldItem>({
         />
       ) : null}
       <ComboBox<T>
+        allowsEmptyCollection
         fullWidth
         allowsCustomValue={false}
+        id={id}
         inputValue={inputValue}
         isDisabled={disabled}
         isInvalid={invalid}
+        isReadOnly={readOnly}
         items={items}
         menuTrigger={readOnly ? "manual" : "focus"}
         selectedKey={selectedKey}
@@ -114,7 +117,6 @@ export function ComboBoxField<T extends ComboBoxFieldItem>({
             aria-describedby={invalid ? errorId : undefined}
             autoComplete="off"
             className={clsx(fieldClass, "w-full pr-8")}
-            id={id}
             placeholder={placeholder}
             readOnly={readOnly}
           />

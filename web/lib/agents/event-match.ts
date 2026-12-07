@@ -41,7 +41,7 @@ export const agentEventMatchFiltersSchema = z
     causes: z.array(nonEmptyTokenSchema).max(32).optional(),
     taskStatuses: z
       .array(z.enum(AGENT_EVENT_FILTER_TASK_STATUSES))
-      .max(8)
+      .max(4)
       .optional(),
     runKinds: z.array(z.enum(AGENT_EVENT_FILTER_RUN_KINDS)).max(3).optional(),
   })
@@ -51,6 +51,12 @@ export const agentEventMatchFiltersSchema = z
       new TextEncoder().encode(JSON.stringify(value)).byteLength <=
       MAX_EVENT_FILTERS_JSON_BYTES,
     `eventFilters serialized size must not exceed ${MAX_EVENT_FILTERS_JSON_BYTES} bytes`,
+  );
+
+export const nonEmptyAgentEventMatchFiltersSchema =
+  agentEventMatchFiltersSchema.refine(
+    (value) => Object.keys(value).length > 0,
+    "eventFilters snapshot must be a non-empty object when present",
   );
 
 export type AgentEventMatchFilters = z.infer<typeof agentEventMatchFiltersSchema>;

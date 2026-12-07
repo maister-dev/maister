@@ -9591,8 +9591,10 @@
         "midnightDaily": "Daily at midnight"
       },
       "previewHeading": "Next scheduled fires",
-      "serverValidatedNotice": "Uses extended cron syntax (L, #, ?). Local preview is unavailable; validated on save.",
+      "serverValidatedNotice": "Uses extended cron syntax (L, W, #, ?). Local preview is unavailable; validated on save.",
       "highFrequencyWarning": "Runs more often than every 5 minutes — confirm this cadence is intentional.",
+      "rangeError": "Enter a whole number between {min} and {max}.",
+      "lastDayRequiredHint": "At least one day of the week must remain selected.",
       "summary": {
         "everyMinute": "Every minute",
         "everyMinutes": "Every {n} min",
@@ -9626,6 +9628,7 @@
         "plus15m": "+15 min",
         "plus1h": "+1 hour",
         "today18": "Today 18:00",
+        "tomorrow18": "Tomorrow 18:00",
         "tomorrow09": "Tomorrow 09:00"
       },
       "dateLabel": "Date",
@@ -9637,7 +9640,9 @@
       "dstEarlier": "Earlier offset ({utc})",
       "dstLater": "Later offset ({utc})",
       "nonexistentError": "This local time does not exist in {timezone} (DST spring-forward gap). Pick another time.",
-      "invalidError": "Enter a valid date, time, and IANA timezone."
+      "invalidError": "Enter a valid date, time, and IANA timezone.",
+      "pastError": "Choose a date and time in the future.",
+      "incompleteError": "Enter both date and time."
     },
     "events": {
       "searchPlaceholder": "Search events by name or token…",
@@ -9676,6 +9681,8 @@
       "customFlowPlaceholder": "Add flow ref (Enter)…",
       "customCausePlaceholder": "Add cause token (Enter)…",
       "addToken": "Add",
+      "tokenLimitReached": "Maximum of {max} entries reached.",
+      "uncommittedTokenHint": "Press Enter or click Add to include this entry.",
       "actorTypes": {
         "user": "User",
         "system": "System",
@@ -9812,6 +9819,8 @@
       "overlapLabel": "Overlap policy",
       "runnerLabel": "Runner override",
       "runnerDefault": "Project / platform default",
+      "loadingRunners": "Loading available runners…",
+      "runnerOptionsLoadFailed": "Could not load available runners. Default runner will be used.",
       "enabledLabel": "Enabled",
       "loadingLaunchOptions": "Checking task launch configuration…",
       "launchOptionsFetchFailed": "Could not load launch configuration. Please try again.",
@@ -9847,15 +9856,16 @@
       "submitting": "Saving…",
       "deleteAction": "Delete schedule",
       "staleConflict": "This one-time launch was modified elsewhere. The latest state has been refreshed.",
+      "staleConflictInFlight": "This one-time launch is currently dispatching and cannot be edited right now. Refresh or try again shortly.",
       "staleConflictRefreshFailed": "This one-time launch was modified elsewhere, and refreshing its latest state failed. Close and reopen to reload.",
       "staleConflictTerminal": "This one-time launch was modified elsewhere and is now {state}. No further edits can be saved.",
       "oneTimeStates": {
-        "Pending": "Pending",
+        "Scheduled": "Scheduled",
         "Dispatching": "Dispatching",
+        "RetryWaiting": "Retry waiting",
         "Launched": "Launched",
         "Cancelled": "Cancelled",
-        "Failed": "Failed",
-        "Overdue": "Overdue"
+        "Failed": "Failed"
       }
     },
     "panel": {

@@ -82,11 +82,11 @@ function FilterToggleChip({
   onClick: () => void;
 }): ReactElement {
   return (
-    <button
+    <Button
       aria-label={ariaLabel}
       aria-pressed={active}
       className={clsx(
-        "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
+        "h-auto min-h-0 rounded-md px-2 py-1 font-mono text-[10.5px] font-normal",
         CHIP_FOCUS_CLASS,
         active
           ? "border-amber-line bg-amber-soft text-amber"
@@ -94,18 +94,26 @@ function FilterToggleChip({
       )}
       data-testid={testId}
       disabled={disabled}
+      size="sm"
       type="button"
+      variant="secondary"
       onClick={onClick}
     >
       {label}
-    </button>
+    </Button>
   );
 }
+
+const MAX_CUSTOM_FILTER_TOKENS = 32;
+const MAX_FILTER_TOKEN_LENGTH = 128;
 
 function TokenAxisInput({
   ariaLabel,
   placeholder,
   addLabel,
+  currentCount,
+  limitReachedMessage,
+  uncommittedHint,
   value,
   onChange,
   onAdd,
@@ -113,42 +121,59 @@ function TokenAxisInput({
   ariaLabel: string;
   placeholder: string;
   addLabel: string;
+  currentCount: number;
+  limitReachedMessage: string;
+  uncommittedHint: string;
   value: string;
   onChange: (next: string) => void;
   onAdd: (token: string) => void;
 }): ReactElement {
+  const limitReached = currentCount >= MAX_CUSTOM_FILTER_TOKENS;
   const commit = (): void => {
     const trimmed = value.trim();
 
-    if (!trimmed) return;
+    if (!trimmed || limitReached) return;
     onAdd(trimmed);
     onChange("");
   };
 
   return (
-    <div className="flex items-center gap-1.5">
-      <TextField
-        aria-label={ariaLabel}
-        className="flex-1"
-        placeholder={placeholder}
-        size="sm"
-        value={value}
-        onChange={onChange}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commit();
-          }
-        }}
-      />
-      <Button
-        isDisabled={value.trim().length === 0}
-        size="sm"
-        variant="secondary"
-        onClick={commit}
-      >
-        {addLabel}
-      </Button>
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5">
+        <TextField
+          aria-label={ariaLabel}
+          className="flex-1"
+          disabled={limitReached}
+          maxLength={MAX_FILTER_TOKEN_LENGTH}
+          placeholder={placeholder}
+          size="sm"
+          value={value}
+          onChange={onChange}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            }
+          }}
+        />
+        <Button
+          isDisabled={limitReached || value.trim().length === 0}
+          size="sm"
+          variant="secondary"
+          onClick={commit}
+        >
+          {addLabel}
+        </Button>
+      </div>
+      {limitReached ? (
+        <span className="font-mono text-[10px] text-attention" role="status">
+          {limitReachedMessage}
+        </span>
+      ) : value.trim().length > 0 ? (
+        <span className="font-mono text-[10px] text-mute" role="status">
+          {uncommittedHint}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -307,8 +332,13 @@ export function EventTriggerPicker({
     scheduleUiDebug("event-picker", "restoreRecommended", {
       count: recommendedEvents.length,
     });
+    const nextFilters = normalizeAgentEventFilters(recommendedFilters);
+
     onEventsChange([...recommendedEvents]);
-    onFiltersChange?.(normalizeAgentEventFilters(recommendedFilters));
+    onFiltersChange?.(nextFilters);
+    if (countActiveEventFilters(nextFilters) > 0) {
+      setFiltersOpen(true);
+    }
   };
 
   const updateFilterAxis = <K extends keyof AgentEventMatchFilters>(
@@ -426,18 +456,21 @@ export function EventTriggerPicker({
                   {isUnknown ? kind : t(`events.catalog.${kind}.title`)}
                 </span>
                 {!isInert ? (
-                  <button
+                  <Button
+                    isIconOnly
                     aria-label={t("events.removeEventAria", { event: kind })}
                     className={clsx(
-                      "ml-0.5 rounded-full p-0.5 hover:opacity-75",
+                      "ml-0.5 h-4 min-h-0 w-4 min-w-0 rounded-full p-0 text-current hover:opacity-75",
                       CHIP_FOCUS_CLASS,
                     )}
                     data-testid={`event-remove-chip-${kind}`}
+                    size="sm"
                     type="button"
+                    variant="ghost"
                     onClick={() => toggleEvent(kind)}
                   >
                     <XMarkIcon aria-hidden="true" className="h-3 w-3" />
-                  </button>
+                  </Button>
                 ) : null}
               </span>
             );
@@ -461,11 +494,11 @@ export function EventTriggerPicker({
             );
 
             return (
-              <button
+              <Button
                 key={bundle.id}
                 aria-pressed={allSelected}
                 className={clsx(
-                  "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
+                  "h-auto min-h-0 rounded-md px-2 py-1 font-mono text-[10.5px] font-normal",
                   CHIP_FOCUS_CLASS,
                   allSelected
                     ? "border-amber-line bg-amber-soft text-amber"
@@ -473,11 +506,13 @@ export function EventTriggerPicker({
                 )}
                 data-testid={`event-bundle-${bundle.id}`}
                 disabled={isInert}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => toggleBundle(bundle.id, bundle.kinds)}
               >
                 {t(`events.bundles.${bundle.id}`)}
-              </button>
+              </Button>
             );
           })}
         </div>
@@ -520,11 +555,11 @@ export function EventTriggerPicker({
                   const selected = selectedEvents.includes(entry.kind);
 
                   return (
-                    <button
+                    <Button
                       key={entry.kind}
                       aria-pressed={selected}
                       className={clsx(
-                        "flex flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:opacity-60",
+                        "h-auto min-h-0 w-full flex-col items-start justify-start gap-0.5 whitespace-normal rounded-lg px-2.5 py-2 text-left font-normal",
                         CHIP_FOCUS_CLASS,
                         selected
                           ? "border-amber-line bg-amber-soft"
@@ -532,7 +567,9 @@ export function EventTriggerPicker({
                       )}
                       data-testid={`event-option-${entry.kind}`}
                       disabled={isInert}
+                      size="sm"
                       type="button"
+                      variant="secondary"
                       onClick={() => toggleEvent(entry.kind)}
                     >
                       <div className="flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
@@ -551,7 +588,7 @@ export function EventTriggerPicker({
                       <span className="text-[11px] leading-snug text-mute">
                         {t(`events.catalog.${entry.kind}.description`)}
                       </span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -564,14 +601,16 @@ export function EventTriggerPicker({
       {showFilters && onFiltersChange ? (
         <div className="rounded-[10px] border border-line bg-ivory p-2.5">
           <div className="flex items-center justify-between gap-2">
-            <button
+            <Button
               aria-expanded={filtersOpen}
               className={clsx(
-                "flex items-center gap-1.5 rounded font-mono text-[11px] font-semibold text-ink-2 transition-colors hover:text-ink",
+                "h-auto min-h-0 gap-1.5 rounded px-1 py-0.5 font-mono text-[11px] font-semibold text-ink-2 hover:text-ink",
                 CHIP_FOCUS_CLASS,
               )}
               data-testid="event-filters-toggle"
+              size="sm"
               type="button"
+              variant="ghost"
               onClick={() => setFiltersOpen((open) => !open)}
             >
               {filtersOpen ? (
@@ -586,19 +625,21 @@ export function EventTriggerPicker({
                   {t("events.filtersCount", { count: activeFilterCount })}
                 </StatusChip>
               ) : null}
-            </button>
+            </Button>
             {activeFilterCount > 0 && !isInert ? (
-              <button
+              <Button
                 className={clsx(
-                  "rounded font-mono text-[10.5px] text-mute underline-offset-2 hover:text-ink hover:underline",
+                  "h-auto min-h-0 rounded px-1 py-0.5 font-mono text-[10.5px] font-normal text-mute underline-offset-2 hover:text-ink hover:underline",
                   CHIP_FOCUS_CLASS,
                 )}
                 data-testid="event-clear-filters"
+                size="sm"
                 type="button"
+                variant="ghost"
                 onClick={() => onFiltersChange(undefined)}
               >
                 {t("events.clearFilters")}
-              </button>
+              </Button>
             ) : null}
           </div>
 
@@ -715,25 +756,45 @@ export function EventTriggerPicker({
                     {(filters?.flowIds ?? [])
                       .filter((id) => !availableFlows.some((f) => f.id === id))
                       .map((id) => (
-                        <FilterToggleChip
+                        <span
                           key={id}
-                          active
-                          ariaLabel={
-                            isInert
-                              ? id
-                              : t("events.removeEventAria", { event: id })
-                          }
-                          disabled={isInert}
-                          label={isInert ? id : `${id} ×`}
-                          onClick={() => toggleAxisValue("flowIds", id)}
-                        />
+                          className="inline-flex items-center gap-1 rounded-md border border-amber-line bg-amber-soft px-2 py-1 font-mono text-[10.5px] text-amber"
+                        >
+                          <span>{id}</span>
+                          {!isInert ? (
+                            <Button
+                              isIconOnly
+                              aria-label={t("events.removeEventAria", {
+                                event: id,
+                              })}
+                              className={clsx(
+                                "h-4 min-h-0 w-4 min-w-0 rounded-full p-0 text-current hover:opacity-75",
+                                CHIP_FOCUS_CLASS,
+                              )}
+                              size="sm"
+                              type="button"
+                              variant="ghost"
+                              onClick={() => toggleAxisValue("flowIds", id)}
+                            >
+                              <XMarkIcon
+                                aria-hidden="true"
+                                className="h-3 w-3"
+                              />
+                            </Button>
+                          ) : null}
+                        </span>
                       ))}
                   </div>
                   {!isInert ? (
                     <TokenAxisInput
                       addLabel={t("events.addToken")}
                       ariaLabel={t("events.axes.flowIds")}
+                      currentCount={(filters?.flowIds ?? []).length}
+                      limitReachedMessage={t("events.tokenLimitReached", {
+                        max: MAX_CUSTOM_FILTER_TOKENS,
+                      })}
                       placeholder={t("events.customFlowPlaceholder")}
+                      uncommittedHint={t("events.uncommittedTokenHint")}
                       value={customFlowDraft}
                       onAdd={(trimmed) =>
                         updateFilterAxis("flowIds", [
@@ -779,7 +840,12 @@ export function EventTriggerPicker({
                     <TokenAxisInput
                       addLabel={t("events.addToken")}
                       ariaLabel={t("events.axes.causes")}
+                      currentCount={(filters?.causes ?? []).length}
+                      limitReachedMessage={t("events.tokenLimitReached", {
+                        max: MAX_CUSTOM_FILTER_TOKENS,
+                      })}
                       placeholder={t("events.customCausePlaceholder")}
+                      uncommittedHint={t("events.uncommittedTokenHint")}
                       value={customCauseDraft}
                       onAdd={(trimmed) =>
                         updateFilterAxis("causes", [

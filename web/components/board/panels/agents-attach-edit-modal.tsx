@@ -388,13 +388,15 @@ export function AttachEditModal({
       onClose={onClose}
     >
       <CheckboxField
+        disabled={busy}
         isSelected={enabled}
         onChange={(nextValue) => setEnabled(nextValue)}
       >
         {t("linkEnabled")}
       </CheckboxField>
       <SelectField
-        aria-label={t("runnerOverride")}
+        disabled={busy}
+        label={t("runnerOverride")}
         options={[
           { value: "", label: t("runnerNone") },
           ...runners.map((runner) => ({
@@ -407,6 +409,7 @@ export function AttachEditModal({
         onChange={(nextValue) => setRunnerOverrideId(nextValue)}
       />
       <TextField
+        disabled={busy}
         label={t("branchBase")}
         placeholder={rec?.branchBase ?? t("branchBaseInherit")}
         size="sm"
@@ -414,6 +417,7 @@ export function AttachEditModal({
         onChange={(nextValue) => setBranchBase(nextValue)}
       />
       <SelectField
+        disabled={busy}
         label={t("autoApply")}
         options={[
           { value: "", label: autoApplyInheritLabel },
@@ -426,6 +430,7 @@ export function AttachEditModal({
         onChange={(nextValue) => setAutoApply(nextValue as "" | AutoApplyMode)}
       />
       <SelectField
+        disabled={busy}
         label={t("onBudgetBreach")}
         options={[
           { value: "", label: budgetInheritLabel },
@@ -446,6 +451,7 @@ export function AttachEditModal({
       <section className="flex flex-col gap-2" data-testid="brain-section">
         <span className={fieldLabel}>{t("brainSection")}</span>
         <CheckboxField
+          disabled={busy}
           isSelected={canReadBrain}
           testId="brain-read"
           onChange={(nextValue) => setCanReadBrain(nextValue)}
@@ -453,6 +459,7 @@ export function AttachEditModal({
           {t("brainRead")}
         </CheckboxField>
         <CheckboxField
+          disabled={busy}
           isSelected={canWriteBrain}
           testId="brain-write"
           onChange={(nextValue) => setCanWriteBrain(nextValue)}
@@ -460,7 +467,7 @@ export function AttachEditModal({
           {t("brainWrite")}
         </CheckboxField>
         <CheckboxField
-          disabled={sharesSession}
+          disabled={busy || sharesSession}
           isSelected={memoryEnabled && !sharesSession}
           testId="memory-enabled"
           onChange={(nextValue) => setMemoryEnabled(nextValue)}
@@ -469,6 +476,7 @@ export function AttachEditModal({
         </CheckboxField>
         {memoryEnabled && !sharesSession ? (
           <CheckboxField
+            disabled={busy}
             isSelected={memoryWritePolicy === "review"}
             onChange={(nextValue) =>
               setMemoryWritePolicy(nextValue ? "review" : "auto")
@@ -492,7 +500,7 @@ export function AttachEditModal({
       >
         <span className={fieldLabel}>{t("crossProjectSection")}</span>
         <CheckboxField
-          disabled={reachInert}
+          disabled={busy || reachInert}
           isSelected={crossProjectReach}
           testId="cross-project-reach"
           onChange={(nextValue) => setCrossProjectReach(nextValue)}
@@ -686,8 +694,8 @@ export function AttachEditModal({
               {schedule.triggerType === "event" ? (
                 <>
                   <CheckboxField
-                    aria-describedby={`schedule-sharing-help-${index}`}
-                    disabled={!schedule.reviewForAssignments}
+                    aria-describedby={`schedule-sharing-help-${schedule.uid}`}
+                    disabled={busy || !schedule.reviewForAssignments}
                     isSelected={schedule.shareEventContext}
                     onChange={(nextValue) =>
                       patchSchedule(index, {
@@ -699,7 +707,7 @@ export function AttachEditModal({
                   </CheckboxField>
                   <p
                     className="mt-1 text-mute"
-                    id={`schedule-sharing-help-${index}`}
+                    id={`schedule-sharing-help-${schedule.uid}`}
                   >
                     {t("shareEventContextHint")}
                   </p>
@@ -733,6 +741,7 @@ export function AttachEditModal({
                   description={t("requestHint", {
                     limit: SCHEDULED_REQUEST_MAX_CODE_POINTS,
                   })}
+                  disabled={busy}
                   errorMessage={
                     requestErrors[index]
                       ? t(

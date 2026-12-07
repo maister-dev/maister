@@ -85,7 +85,7 @@ describe("StandInspectionScheduleForm (RSF-12)", () => {
           {
             targetId: "stand-prod",
             componentId: "api-server",
-          } as never,
+          },
         ],
       }),
     );
@@ -97,12 +97,20 @@ describe("StandInspectionScheduleForm (RSF-12)", () => {
       document.querySelector('[data-testid="timezone-combobox"]'),
     ).not.toBeNull();
 
-    // Fill required request textarea
+    // Submit is disabled when request contains only whitespace
+    const submitBtn = document.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
     const textarea = document.querySelector<HTMLTextAreaElement>(
       'textarea[name="request"]',
     )!;
 
-    setControlValue(textarea, "Inspect API health");
+    setControlValue(textarea, "   ");
+    expect(submitBtn.disabled).toBe(true);
+
+    // Fill required request textarea with outer whitespace -> trimmed on submit
+    setControlValue(textarea, "  Inspect API health  ");
+    expect(submitBtn.disabled).toBe(false);
 
     // Open raw cron editor and type invalid cron -> submit must be blocked
     await act(async () =>
@@ -149,11 +157,29 @@ describe("StandInspectionScheduleForm (RSF-12)", () => {
         cronExpr: "15 4 * * 1-5",
         timezone: "UTC",
         requestAtLaunch: "Inspect API health",
-        standInspection: { targetId: "stand-prod", componentId: "api-server" },
+        standInspection: expect.objectContaining({
+          targetId: "stand-prod",
+          componentId: "api-server",
+        }),
         enabled: true,
         idempotencyKey: expect.any(String),
       }),
     );
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      "specialistAssignments.inspectionSaved",
+    );
+
+    // Editing request clears saved banner and refusal surfaces role="alert"
+    setControlValue(textarea, "Second inspection");
+    expect(document.querySelector('[role="status"]')).toBeNull();
+
+    createActionMock.mockResolvedValueOnce({ ok: false, code: "CONFLICT" });
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
   });
 
   it("preserves DisableStandInspection action behavior", async () => {

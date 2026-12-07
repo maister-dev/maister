@@ -148,6 +148,7 @@ function overlapLabelKey(policy: RunScheduleOverlapPolicy): string {
 export function OneTimeAutomationRow({
   row,
   labels,
+  canManage,
   canLaunchRun,
   busy,
   onRunNow,
@@ -156,6 +157,7 @@ export function OneTimeAutomationRow({
 }: {
   row: AutomationPanelRow;
   labels: AutomationPanelLabels;
+  canManage: boolean;
   canLaunchRun: boolean;
   busy: boolean;
   onRunNow: () => void;
@@ -192,7 +194,7 @@ export function OneTimeAutomationRow({
         ) : null}
       </div>
       <div className="flex items-center gap-2">
-        {isMutableOneTimeLaunch(row) && canLaunchRun ? (
+        {isMutableOneTimeLaunch(row) && canManage && canLaunchRun ? (
           <>
             <Button
               aria-label={`${labels.runNow} · ${row.name}`}
@@ -359,6 +361,7 @@ export function RecurringAutomationRow({
         ) : null}
         {row.resultingRun ? (
           <Link
+            aria-label={`${labels.viewRun} · ${row.name}`}
             className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
             href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
           >

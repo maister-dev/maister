@@ -108,10 +108,10 @@ stateDiagram-v2
     [*] --> Loading
     Loading --> Empty: no automation rows
     Loading --> Ready: aggregate rows loaded
-    Ready --> ScheduleModal: choose Schedule run
-    ScheduleModal --> Ready: intent created or cancelled
-    Ready --> Editing: pending one-time row edit
-    Editing --> Ready: saved or conflict refreshed
+    Ready --> ScheduleModal: New schedule or Edit (one-time / recurring)
+    ScheduleModal --> Ready: saved, deleted, conflict refreshed, or cancelled
+    Ready --> RecurringAction: Pause / Resume or Trigger now
+    RecurringAction --> Ready: updated or outcome banner shown
     Ready --> Dispatching: due claim or Run now wins
     Dispatching --> Ready: launched, retry waiting, or failed outcome
     Ready --> AgentSettings: Manage agent automation

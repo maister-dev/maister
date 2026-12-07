@@ -12,7 +12,11 @@ vi.mock("next-intl", () => ({
   useLocale: () => "en",
 }));
 
-import { OneTimeScheduleFields } from "@/components/schedules/one-time-schedule-fields";
+import {
+  isOneTimeScheduleInPast,
+  isToday18PastInTimezone,
+  OneTimeScheduleFields,
+} from "@/components/schedules/one-time-schedule-fields";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -41,7 +45,7 @@ describe("OneTimeScheduleFields", () => {
     const onLocalTimeChange = vi.fn();
     const host = mount(
       createElement(OneTimeScheduleFields, {
-        scheduledLocalTime: "2026-06-15T09:30",
+        scheduledLocalTime: "2027-06-15T09:30",
         timezone: "Europe/Moscow",
         disambiguation: "later",
         onLocalTimeChange,
@@ -54,8 +58,11 @@ describe("OneTimeScheduleFields", () => {
       host.querySelector('[data-testid="one-time-dst-selector"]'),
     ).toBeNull();
     expect(
+      host.querySelector('[data-testid="one-time-past-error"]'),
+    ).toBeNull();
+    expect(
       host.querySelector('[data-testid="one-time-utc-preview"]')?.textContent,
-    ).toContain("2026-06-15T06:30:00.000Z");
+    ).toContain("2027-06-15T06:30:00.000Z");
     expect(
       host.querySelector('[data-testid="one-time-tick-note"]'),
     ).not.toBeNull();
@@ -78,7 +85,7 @@ describe("OneTimeScheduleFields", () => {
     const onDisambiguationChange = vi.fn();
     const host = mount(
       createElement(OneTimeScheduleFields, {
-        scheduledLocalTime: "2026-10-25T02:30",
+        scheduledLocalTime: "2027-10-31T02:30",
         timezone: "Europe/Berlin",
         disambiguation: "later",
         onLocalTimeChange: vi.fn(),
@@ -90,8 +97,8 @@ describe("OneTimeScheduleFields", () => {
     const dst = host.querySelector('[data-testid="one-time-dst-selector"]');
 
     expect(dst).not.toBeNull();
-    expect(dst?.textContent).toContain("2026-10-25T00:30:00.000Z");
-    expect(dst?.textContent).toContain("2026-10-25T01:30:00.000Z");
+    expect(dst?.textContent).toContain("2027-10-31T00:30:00.000Z");
+    expect(dst?.textContent).toContain("2027-10-31T01:30:00.000Z");
 
     const earlierRadio = host.querySelector<HTMLInputElement>(
       'input[type="radio"][value="earlier"]',
@@ -107,7 +114,7 @@ describe("OneTimeScheduleFields", () => {
   it("shows nonexistent spring-forward alert for invalid local wall time", () => {
     const host = mount(
       createElement(OneTimeScheduleFields, {
-        scheduledLocalTime: "2026-03-29T02:30",
+        scheduledLocalTime: "2027-03-28T02:30",
         timezone: "Europe/Berlin",
         disambiguation: "later",
         onLocalTimeChange: vi.fn(),
@@ -120,5 +127,39 @@ describe("OneTimeScheduleFields", () => {
     expect(
       host.querySelector('[data-testid="one-time-dst-selector"]'),
     ).toBeNull();
+  });
+
+  it("shows past-time alert for historical instants and detects passed Today 18:00 chip accurately", () => {
+    const host = mount(
+      createElement(OneTimeScheduleFields, {
+        scheduledLocalTime: "2020-01-01T10:00",
+        timezone: "UTC",
+        disambiguation: "earlier",
+        onLocalTimeChange: vi.fn(),
+        onTimezoneChange: vi.fn(),
+        onDisambiguationChange: vi.fn(),
+      }),
+    );
+
+    expect(
+      host.querySelector('[data-testid="one-time-past-error"]')?.textContent,
+    ).toContain("oneTime.pastError");
+    expect(
+      isOneTimeScheduleInPast(
+        {
+          resolvedAt: "2020-01-01T10:00:00.000Z",
+          earlierAt: "2020-01-01T10:00:00.000Z",
+          laterAt: "2020-01-01T10:00:00.000Z",
+          isAmbiguous: false,
+        },
+        Date.parse("2026-12-07T00:00:00.000Z"),
+      ),
+    ).toBe(true);
+    expect(
+      isToday18PastInTimezone("UTC", new Date("2026-12-07T19:00:00.000Z")),
+    ).toBe(true);
+    expect(
+      isToday18PastInTimezone("UTC", new Date("2026-12-07T12:00:00.000Z")),
+    ).toBe(false);
   });
 });

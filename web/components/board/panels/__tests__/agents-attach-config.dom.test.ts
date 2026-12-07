@@ -308,7 +308,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
         ],
       });
       const checkbox = document.body.querySelector<HTMLInputElement>(
-        'input[aria-describedby="schedule-sharing-help-0"]',
+        'input[aria-describedby^="schedule-sharing-help-"]',
       );
 
       expect(checkbox).not.toBeNull();

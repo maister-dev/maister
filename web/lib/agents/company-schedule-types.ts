@@ -39,7 +39,14 @@ export const companyEventScheduleInputSchema = z
         (kinds) => new Set(kinds).size === kinds.length,
         "Company event kinds must be distinct",
       ),
-    eventFilters: agentEventMatchFiltersSchema.nullable().optional(),
+    eventFilters: agentEventMatchFiltersSchema
+      .refine(
+        (value) =>
+          value.taskStatuses === undefined || value.taskStatuses.length === 0,
+        "Company event schedules do not support taskStatuses filters",
+      )
+      .nullable()
+      .optional(),
     enabled: z.boolean().default(false),
     idempotencyKey: knowledgeDeliveryKeySchema,
   })

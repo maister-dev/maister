@@ -374,7 +374,7 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
       expect(loadedAllKinds.agentId).toBe(agentId);
       expect(loadedAllKinds.event.id).toBe(String(ev.id));
 
-      // Mutating stored event_match.filters invalidates retry eligibility in SQL
+      // Mutating stored event_match.filters invalidates retry eligibility in SQL AND appointment admission
       await pool.query(
         `UPDATE agent_schedules
          SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["system"]}}'::jsonb
@@ -387,6 +387,65 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
       );
 
       expect(retryAfter.rows[0]?.ok).toBe(false);
+
+      await pool.query(
+        `UPDATE agent_schedules
+         SET event_match = '{"kinds":["task.created"],"filters":{"actorTypes":["system"]}}'::jsonb
+         WHERE id = $1`,
+        [allKindsScheduleId],
+      );
+      await expect(
+        db.transaction((tx) =>
+          loadProjectEventAppointment(tx, {
+            schemaVersion: 1,
+            kind: "event",
+            runId: allKindsRunId,
+            attemptId: allKindsAttemptId,
+            scheduleId: allKindsScheduleId,
+            eventId: ev.id,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        details: { reason: "project_source_review_changed" },
+      });
+
+      // TOCTOU defense: claimEventAgentAttempt revalidates locked row under FOR UPDATE
+      const { claimEventAgentAttempt } = await import(
+        "@/lib/agents/trigger-attempts"
+      );
+      const [secondEv] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "task.created",
+          projectId,
+          companyId: null,
+          actorType: "user",
+          actorId: userId,
+          occurredAt: new Date(Date.now() + 20_000),
+          payload: { taskId: randomUUID() },
+        })
+        .returning();
+      const driftedClaim = await claimEventAgentAttempt(
+        db,
+        scheduleId,
+        new Date(),
+        Number(secondEv.id),
+        {
+          verifyLockedBinding: (locked) =>
+            Boolean(locked.eventMatch?.filters?.actorTypes?.includes("user")),
+        },
+      );
+
+      expect(driftedClaim).toBeNull();
+      const attemptCountForSecondEv = (
+        await pool.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM agent_trigger_attempts WHERE schedule_id = $1 AND trigger_event_id = $2`,
+          [scheduleId, secondEv.id],
+        )
+      ).rows[0]!;
+
+      expect(Number(attemptCountForSecondEv.count)).toBe(0);
     } finally {
       await database.stop();
     }
@@ -1386,6 +1445,39 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
       ).rows[0]!;
 
       expect(malformedCompany.last_outcome).toBe("refused");
+
+      // Company event filter axes (runKinds + actorTypes) reject non-matching events cleanly
+      const runScopedBinding = await createCompanyEventSchedule(db, requesterId, {
+        owner: { kind: "company", companyId },
+        specialistBindingId: watcherBindingId,
+        eventKinds: ["run.done"],
+        eventFilters: { runKinds: ["scratch"], actorTypes: ["user"] },
+        enabled: true,
+        idempotencyKey: randomUUID(),
+      });
+      const [otherDoneEvent] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "run.done",
+          projectId: null,
+          companyId,
+          runId: producingRunId,
+          actorType: "system",
+          actorId: null,
+          occurredAt: new Date(Date.now() + 20_000),
+          payload: { runId: producingRunId },
+        })
+        .returning();
+
+      await dispatchCompanyAgentEvents(db, [otherDoneEvent], hosts);
+      const runScopedOutcome = (
+        await pool.query<{ last_outcome: string | null }>(
+          `SELECT last_outcome FROM agent_schedules WHERE id = $1`,
+          [runScopedBinding.scheduleId],
+        )
+      ).rows[0]!;
+
+      expect(runScopedOutcome.last_outcome).toBeNull();
     } finally {
       homedirSpy.mockRestore();
       await database.stop();

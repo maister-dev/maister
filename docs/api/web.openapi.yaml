@@ -40426,8 +40426,12 @@ components:
         (ADR-239 — Implemented) Optional structured, bounded, secret-free attribute
         filters for `triggerType = 'event'` bindings. Evaluated with AND across
         axes, OR within each axis, and fail-closed when the event context lacks
-        a filtered attribute. Normalized by deduplicating, sorting, and omitting
-        empty axes so filterless bindings serialize without `filters`.
+        a filtered attribute. Each string token (`flowIds`, `causes`) is trimmed
+        to 1–128 characters, must be valid PostgreSQL text (rejecting NUL `\u0000`
+        and unpaired UTF-16 surrogates), and the serialized UTF-8 JSON object must
+        not exceed 4096 bytes. Normalized by deduplicating, sorting in codepoint
+        order, and omitting empty axes so filterless bindings serialize without
+        `filters`. Company event schedules do not accept `taskStatuses`.
       properties:
         flowIds:
           type: array
@@ -40443,7 +40447,7 @@ components:
           items: { type: string, minLength: 1, maxLength: 128 }
         taskStatuses:
           type: array
-          maxItems: 8
+          maxItems: 4
           items: { type: string, enum: [Backlog, InFlight, Done, Abandoned] }
         runKinds:
           type: array
@@ -40482,7 +40486,7 @@ components:
           anyOf:
             - $ref: "#/components/schemas/AgentEventMatchFilters"
             - { type: object, nullable: true, enum: [null] }
-          description: Optional structured filters valid only for `triggerType = 'event'` (refused with `422 CONFIG` on `cron` and `mention`, including explicit `null`).
+          description: Optional structured filters valid only for `triggerType = 'event'` (refused with `422 CONFIG` on `cron` and `mention`, including explicit `null`). Omitted, `null`, or `{}` clears `eventFilters` on an `event` binding during PATCH reconciliation.
         enabled: { type: boolean, default: true }
         requestAtLaunch:
           type: string
@@ -41952,6 +41956,7 @@ components:
         runnerId:
           type: string
           minLength: 1
+          maxLength: 128
           nullable: true
           description: Optional `platform_acp_runners` launch override.
         enabled: { type: boolean, default: true }
@@ -41972,6 +41977,7 @@ components:
         runnerId:
           type: string
           minLength: 1
+          maxLength: 128
           nullable: true
           description: "`null` clears the override (SET/CLEAR/RE-SET symmetry)."
         enabled: { type: boolean }
@@ -42371,6 +42377,7 @@ components:
           name,
           target,
           trigger,
+          eventFilters,
           timezone,
           state,
           nextActionAt,

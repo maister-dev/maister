@@ -10,13 +10,16 @@ import type { ReactElement } from "react";
 
 import { Temporal } from "@js-temporal/polyfill";
 import { ChevronDownIcon, ChevronRightIcon } from "@heroicons/react/24/outline";
-import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { Tabs } from "@/components/navigation/tabs";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import { pad2 } from "@/components/schedules/cron-summary-text";
-import { OneTimeScheduleFields } from "@/components/schedules/one-time-schedule-fields";
+import {
+  isOneTimeScheduleInPast,
+  OneTimeScheduleFields,
+} from "@/components/schedules/one-time-schedule-fields";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { Button } from "@/components/ui/button";
@@ -199,19 +202,18 @@ const KNOWN_LAUNCH_REASON_KEYS = new Set([
 ]);
 
 const KNOWN_ONE_TIME_STATE_KEYS = new Set([
-  "Pending",
+  "Scheduled",
   "Dispatching",
+  "RetryWaiting",
   "Launched",
   "Cancelled",
   "Failed",
-  "Overdue",
 ]);
 
 const TERMINAL_ONE_TIME_STATES = new Set([
   "Launched",
   "Cancelled",
   "Failed",
-  "Dispatching",
 ]);
 
 function defaultOneTimeLocalTime(timezone: string): string {
@@ -329,7 +331,6 @@ export function AutomationScheduleModal({
     useState<ScheduledLaunchDisambiguation>(
       editingOneTime?.disambiguation ?? "earlier",
     );
-  const [isAmbiguous, setIsAmbiguous] = useState(false);
   const [oneTimeRevision, setOneTimeRevision] = useState<number>(
     editingOneTime?.revision ?? 1,
   );
@@ -339,6 +340,7 @@ export function AutomationScheduleModal({
   const [oneTimeLaunchRequest, setOneTimeLaunchRequest] =
     useState<ScheduledLaunchRequest>(editingOneTime?.launchRequest ?? {});
   const [oneTimeTerminal, setOneTimeTerminal] = useState(false);
+  const [staleRefreshOccurred, setStaleRefreshOccurred] = useState(false);
 
   // Launch options state (used for runner picker in recurring mode & preflight in one-time create)
   const [launchOptionsState, setLaunchOptionsState] = useState<{
@@ -447,21 +449,25 @@ export function AutomationScheduleModal({
     [cronExpr, mode, timezone],
   );
 
-  const oneTimeTimeValid = useMemo(() => {
-    if (mode !== "one_time") return true;
-    if (!scheduledLocalTime || !timezone) return false;
+  const oneTimeDescription = useMemo(() => {
+    if (mode !== "one_time") return null;
+    if (!scheduledLocalTime || !timezone) return null;
     try {
-      describeScheduledLaunchTime({
+      return describeScheduledLaunchTime({
         scheduledLocalTime,
         timezone,
         disambiguation,
       });
-
-      return true;
     } catch {
-      return false;
+      return null;
     }
   }, [disambiguation, mode, scheduledLocalTime, timezone]);
+
+  const isAmbiguous = oneTimeDescription?.isAmbiguous ?? false;
+  const oneTimeTimeValid =
+    mode !== "one_time" ||
+    (oneTimeDescription !== null &&
+      !isOneTimeScheduleInPast(oneTimeDescription));
 
   const oneTimePreflight: OneTimePreflightResult | null = useMemo(() => {
     if (
@@ -574,6 +580,7 @@ export function AutomationScheduleModal({
     id: string,
   ): Promise<
     | { outcome: "refreshed" }
+    | { outcome: "in_flight" }
     | { outcome: "terminal"; state: string }
     | { outcome: "failed" }
   > {
@@ -596,6 +603,7 @@ export function AutomationScheduleModal({
       };
 
       if (!body.intent) return { outcome: "failed" };
+      setStaleRefreshOccurred(true);
       if (typeof body.intent.revision === "number") {
         setOneTimeRevision(body.intent.revision);
       }
@@ -615,6 +623,9 @@ export function AutomationScheduleModal({
         setOneTimeTerminal(true);
 
         return { outcome: "terminal", state: body.intent.state };
+      }
+      if (body.intent.state === "Dispatching") {
+        return { outcome: "in_flight" };
       }
 
       return { outcome: "refreshed" };
@@ -683,6 +694,8 @@ export function AutomationScheduleModal({
             setError(
               t("modal.staleConflictTerminal", { state: localizedState }),
             );
+          } else if (refreshed.outcome === "in_flight") {
+            setError(t("modal.staleConflictInFlight"));
           } else {
             setError(t("modal.staleConflict"));
           }
@@ -889,7 +902,14 @@ export function AutomationScheduleModal({
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <Button disabled={busy} type="button" onClick={onClose}>
+              <Button
+                disabled={busy}
+                type="button"
+                onClick={() => {
+                  if (staleRefreshOccurred) onSaved();
+                  onClose();
+                }}
+              >
                 {tSchedules("modal.cancel")}
               </Button>
               <Button
@@ -907,7 +927,10 @@ export function AutomationScheduleModal({
         size="lg"
         subtitle={subtitle}
         title={title}
-        onClose={onClose}
+        onClose={() => {
+          if (staleRefreshOccurred) onSaved();
+          onClose();
+        }}
       >
         <form
           className="flex flex-col gap-4"
@@ -921,42 +944,31 @@ export function AutomationScheduleModal({
               <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
                 {t("modal.modeLabel")}
               </span>
-              <div
-                aria-label={t("modal.modeLabel")}
-                className="grid grid-cols-2 gap-1.5 rounded-[10px] border border-line bg-ivory p-1"
-                role="group"
-              >
-                <button
-                  aria-pressed={mode === "one_time"}
-                  className={clsx(
-                    "rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35 disabled:cursor-not-allowed disabled:opacity-50",
-                    mode === "one_time"
-                      ? "bg-paper text-ink shadow-xs ring-1 ring-line"
-                      : "text-ink-2 hover:text-ink",
-                  )}
-                  data-testid="automation-mode-one-time"
-                  disabled={busy || !canLaunchRun}
-                  type="button"
-                  onClick={() => handleModeSwitch("one_time")}
-                >
-                  {t("modal.modeOneTime")}
-                </button>
-                <button
-                  aria-pressed={mode === "recurring"}
-                  className={clsx(
-                    "rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35 disabled:opacity-50",
-                    mode === "recurring"
-                      ? "bg-paper text-ink shadow-xs ring-1 ring-line"
-                      : "text-ink-2 hover:text-ink",
-                  )}
-                  data-testid="automation-mode-recurring"
-                  disabled={busy}
-                  type="button"
-                  onClick={() => handleModeSwitch("recurring")}
-                >
-                  {t("modal.modeRecurring")}
-                </button>
-              </div>
+              <Tabs
+                activeKey={mode}
+                ariaLabel={t("modal.modeLabel")}
+                disabled={busy}
+                items={[
+                  {
+                    key: "one_time",
+                    label: t("modal.modeOneTime"),
+                    disabled: !canLaunchRun,
+                    testId: "automation-mode-one-time",
+                  },
+                  {
+                    key: "recurring",
+                    label: t("modal.modeRecurring"),
+                    testId: "automation-mode-recurring",
+                  },
+                ]}
+                layout="fill"
+                mode="group"
+                size="sm"
+                tone="sans"
+                onSelect={(nextKey) =>
+                  handleModeSwitch(nextKey as AutomationScheduleMode)
+                }
+              />
               {!canLaunchRun ? (
                 <p
                   className="text-[11.5px] text-mute"
@@ -1048,12 +1060,15 @@ export function AutomationScheduleModal({
               />
 
               <div className="rounded-[10px] border border-line bg-ivory/60">
-                <button
+                <Button
+                  fullWidth
                   aria-expanded={advancedOpen}
-                  className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[12px] font-medium text-ink-2 transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35"
+                  className="h-auto min-h-0 justify-between rounded-[10px] px-3 py-2 text-left text-[12px] font-medium text-ink-2 hover:text-ink"
                   data-testid="automation-advanced-toggle"
                   disabled={busy}
+                  size="sm"
                   type="button"
+                  variant="ghost"
                   onClick={() => setAdvancedOpen((open) => !open)}
                 >
                   <span className="flex items-center gap-1.5">
@@ -1070,7 +1085,7 @@ export function AutomationScheduleModal({
                     )}
                     {t("modal.advancedToggle")}
                   </span>
-                </button>
+                </Button>
 
                 {advancedOpen ? (
                   <div className="flex flex-col gap-3 border-t border-line px-3 py-3">
@@ -1095,21 +1110,49 @@ export function AutomationScheduleModal({
                         </span>
                       </div>
 
-                      <SelectField
-                        disabled={busy}
-                        label={t("modal.runnerLabel")}
-                        options={[
-                          { label: t("modal.runnerDefault"), value: "" },
-                          ...runners.map((runner) => ({
-                            label: runner.model
-                              ? `${runner.id} · ${runner.model}`
-                              : runner.id,
-                            value: runner.id,
-                          })),
-                        ]}
-                        value={runnerId ?? ""}
-                        onChange={(nextValue) => setRunnerId(nextValue || null)}
-                      />
+                      <div className="flex flex-col gap-1">
+                        <SelectField
+                          disabled={busy}
+                          label={t("modal.runnerLabel")}
+                          options={[
+                            { label: t("modal.runnerDefault"), value: "" },
+                            ...runners.map((runner) => ({
+                              label: runner.model
+                                ? `${runner.id} · ${runner.model}`
+                                : runner.id,
+                              value: runner.id,
+                            })),
+                          ]}
+                          value={runnerId ?? ""}
+                          onChange={(nextValue) =>
+                            setRunnerId(nextValue || null)
+                          }
+                        />
+                        {taskId && loadingLaunchOptions ? (
+                          <span
+                            className="font-mono text-[10px] text-mute"
+                            role="status"
+                          >
+                            {t("modal.loadingRunners")}
+                          </span>
+                        ) : taskId && launchOptionsFetchFailed ? (
+                          <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-attention">
+                            <span>{t("modal.runnerOptionsLoadFailed")}</span>
+                            <Button
+                              size="sm"
+                              type="button"
+                              variant="ghost"
+                              onClick={() =>
+                                setLaunchOptionsRetryNonce(
+                                  (current) => current + 1,
+                                )
+                              }
+                            >
+                              {t("modal.retryLaunchOptions")}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
 
                     <CheckboxField
@@ -1175,7 +1218,6 @@ export function AutomationScheduleModal({
                 disambiguation={disambiguation}
                 scheduledLocalTime={scheduledLocalTime}
                 timezone={timezone}
-                onAmbiguityChange={setIsAmbiguous}
                 onDisambiguationChange={setDisambiguation}
                 onLocalTimeChange={setScheduledLocalTime}
                 onTimezoneChange={setTimezone}

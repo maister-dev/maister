@@ -305,7 +305,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   });
 
   await page.goto(`/projects/${fx.projectSlug}?tab=automations`);
-  const refusedRow = page
+  const refusedRow = panel
     .getByRole("listitem")
     .filter({ hasText: scheduleName })
     .filter({ hasText: "Scheduled" });
@@ -341,7 +341,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
   expect(await refusedResponse.json()).toMatchObject({
     intent: { state: "Failed", errorCode: "CONFLICT", resultingRun: null },
   });
-  const failedRow = page
+  const failedRow = panel
     .getByRole("listitem")
     .filter({ hasText: scheduleName })
     .filter({ hasText: "Failed" });

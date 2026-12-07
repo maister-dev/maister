@@ -7,7 +7,7 @@ import type { AgentConfigParam } from "@/lib/agents/definition";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 
 import { Tooltip } from "@heroui/react";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { DocumentTextIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -22,6 +22,7 @@ import {
   sendJson,
 } from "@/components/board/panels/agents-attach-edit-modal";
 import { countActiveEventFilters } from "@/lib/agents/event-match";
+import { getEventCatalogEntry } from "@/lib/domain-events/event-catalog";
 
 export type AttachScheduleView = {
   id?: string;
@@ -148,15 +149,21 @@ function scheduleSummary(
 
       if (s.triggerType === "cron") {
         const expr = s.cronExpr ?? "?";
+        const tzSuffix = s.timezone ? ` · ${s.timezone}` : "";
         const human = s.cronExpr ? formatCronSummary(s.cronExpr, tBuilder) : "";
 
         return human
-          ? `${human} (${expr})`
-          : `${tBuilder("panel.triggerKind.cron")} ${expr}`;
+          ? `${human} (${expr}${tzSuffix})`
+          : `${tBuilder("panel.triggerKind.cron")} ${expr}${tzSuffix}`;
       }
 
       const filterCount = countActiveEventFilters(s.eventFilters);
-      const base = `${tBuilder("panel.triggerKind.event")}: ${(s.eventKinds ?? []).join(", ")}`;
+      const eventLabels = (s.eventKinds ?? []).map((kind) => {
+        const entry = getEventCatalogEntry(kind);
+
+        return entry ? tBuilder(`events.catalog.${entry.kind}.title`) : kind;
+      });
+      const base = `${tBuilder("panel.triggerKind.event")}: ${eventLabels.join(", ")}`;
 
       return filterCount > 0
         ? `${base} (${tBuilder("panel.filtersBadge", { count: filterCount })})`
@@ -250,6 +257,14 @@ export function AgentsAttachPanel({
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attachId, setAttachId] = useState(available[0]?.id ?? "");
+
+  useEffect(() => {
+    setAttachId((current) =>
+      available.some((row) => row.id === current)
+        ? current
+        : (available[0]?.id ?? ""),
+    );
+  }, [available]);
   const [editing, setEditing] = useState<AttachedAgentRow | null>(null);
   const [attaching, setAttaching] = useState<AvailableAgentRow | null>(null);
   const [retryOffer, setRetryOffer] = useState<{

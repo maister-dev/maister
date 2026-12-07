@@ -489,4 +489,91 @@ describe("AutomationsPanel interactions", () => {
       host.querySelector('[data-testid="automations-create-cta"]'),
     ).toBeNull();
   });
+
+  it("aborts in-flight Edit hydration when New schedule CTA is clicked (no dual modal overlap)", async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    let resolveEdit!: (res: Response) => void;
+
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveEdit = resolve;
+        }),
+    );
+
+    const { host } = mount({ rows: [recurringRow] });
+
+    act(() => {
+      buttonByText(host, "Edit").click();
+    });
+    // Click New schedule before Edit GET resolves
+    await click(
+      host.querySelector<HTMLButtonElement>(
+        '[data-testid="automations-create-cta"]',
+      )!,
+    );
+    await act(async () => {
+      resolveEdit(
+        Response.json({
+          schedule: {
+            id: "sched-1",
+            projectId: "proj-1",
+            taskId: "task-1",
+            taskTitle: "Nightly check",
+            name: "Nightly check",
+            cronExpr: "0 9 * * 1-5",
+            timezone: "UTC",
+            overlapPolicy: "skip",
+            runnerId: null,
+            enabled: true,
+            nextFireAt: "2027-06-11T07:00:00.000Z",
+            lastFiredAt: null,
+            lastFireOutcome: null,
+            lastFireRunId: null,
+            lastFireError: null,
+            queueOnePending: false,
+            queuedFireAt: null,
+            createdAt: "2026-06-01T00:00:00.000Z",
+            updatedAt: "2026-06-01T00:00:00.000Z",
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(document.body.textContent).toContain(
+      "scheduleBuilder.modal.createTitle",
+    );
+  });
+
+  it("hides one-time actions when canManage=true & canLaunchRun=false and localizes trigger errorCode", async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ outcome: "refused", errorCode: "PRECONDITION" }),
+    );
+
+    const { host } = mount({
+      rows: [firstRow, recurringRow],
+      canManage: true,
+      canLaunchRun: false,
+    });
+
+    // Create CTA still visible, recurring View run has row-specific aria-label, one-time buttons hidden
+    expect(
+      host.querySelector('[data-testid="automations-create-cta"]'),
+    ).not.toBeNull();
+    expect(host.textContent).not.toContain("Run now");
+    expect(
+      host
+        .querySelector('a[href="/runs/run-9"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("View Run · Nightly bugfix sweep");
+
+    await click(buttonByText(host, "scheduleBuilder.panel.triggerNow"));
+    const banner = host.querySelector('[role="status"]');
+
+    expect(banner?.textContent).toContain("apiErrors.PRECONDITION");
+    expect(banner?.textContent).not.toContain(" · PRECONDITION");
+  });
 });

@@ -235,5 +235,35 @@ describe("CronScheduleBuilder", () => {
       host.querySelector('[data-testid="cron-server-validated-notice"]'),
     ).not.toBeNull();
     expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    // Invalid raw cron hides misleading "Custom cron" summary line
+    act(() => {
+      root.render(
+        createElement(CronScheduleBuilder, {
+          variant: "full",
+          cronExpr: "not-a-cron",
+          timezone: "UTC",
+          onCronChange,
+        }),
+      );
+    });
+    expect(host.querySelector('[data-testid="cron-summary"]')).toBeNull();
+
+    // Sole remaining weekday in Weekly mode exposes aria-disabled
+    act(() => {
+      root.render(
+        createElement(CronScheduleBuilder, {
+          variant: "full",
+          cronExpr: "0 9 * * 1",
+          timezone: "UTC",
+          onCronChange,
+        }),
+      );
+    });
+    expect(
+      host
+        .querySelector('[data-testid="cron-day-1"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 });

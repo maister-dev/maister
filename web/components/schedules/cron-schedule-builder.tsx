@@ -61,6 +61,7 @@ function NumericDraftField({
   min,
   max,
   label,
+  rangeError,
   size,
   disabled,
   readOnly,
@@ -71,6 +72,7 @@ function NumericDraftField({
   min: number;
   max: number;
   label: string;
+  rangeError: string;
   size: "sm" | "md";
   disabled: boolean;
   readOnly: boolean;
@@ -83,9 +85,18 @@ function NumericDraftField({
     setDraft(String(value));
   }, [value]);
 
+  const trimmedDraft = draft.trim();
+  const parsedDraft = Number(trimmedDraft);
+  const draftValid =
+    trimmedDraft.length > 0 &&
+    Number.isInteger(parsedDraft) &&
+    parsedDraft >= min &&
+    parsedDraft <= max;
+
   return (
     <TextField
       disabled={disabled}
+      errorMessage={draftValid ? null : rangeError}
       inputMode="numeric"
       label={label}
       max={max}
@@ -96,16 +107,9 @@ function NumericDraftField({
       type="number"
       value={draft}
       onBlur={() => {
-        const parsed = Number(draft.trim());
-
-        if (
-          draft.trim().length > 0 &&
-          Number.isInteger(parsed) &&
-          parsed >= min &&
-          parsed <= max
-        ) {
-          setDraft(String(parsed));
-          if (parsed !== value) onCommit(parsed);
+        if (draftValid) {
+          setDraft(String(parsedDraft));
+          if (parsedDraft !== value) onCommit(parsedDraft);
         } else {
           setDraft(String(value));
         }
@@ -320,10 +324,19 @@ export function CronScheduleBuilder({
         value={timeVal}
         onChange={(next) => {
           const [hStr, mStr] = next.split(":");
+
+          if (!hStr || !mStr) return;
           const h = Number(hStr);
           const m = Number(mStr);
 
-          if (Number.isInteger(h) && Number.isInteger(m)) {
+          if (
+            Number.isInteger(h) &&
+            Number.isInteger(m) &&
+            h >= 0 &&
+            h <= 23 &&
+            m >= 0 &&
+            m <= 59
+          ) {
             onTimeChange(h, m);
           }
         }}
@@ -350,6 +363,10 @@ export function CronScheduleBuilder({
             label={t("cron.intervalEvery")}
             max={st.unit === "minutes" ? 59 : 23}
             min={1}
+            rangeError={t("cron.rangeError", {
+              min: 1,
+              max: st.unit === "minutes" ? 59 : 23,
+            })}
             readOnly={readOnly}
             size={variant === "compact" ? "sm" : "md"}
             testId="cron-interval-every"
@@ -384,6 +401,7 @@ export function CronScheduleBuilder({
               label={t("cron.minuteOffset")}
               max={59}
               min={0}
+              rangeError={t("cron.rangeError", { min: 0, max: 59 })}
               readOnly={readOnly}
               size={variant === "compact" ? "sm" : "md"}
               testId="cron-interval-offset"
@@ -447,37 +465,43 @@ export function CronScheduleBuilder({
                 {t("cron.daysOfWeek")}
               </span>
               <div className="flex flex-wrap gap-1.5">
-                <button
+                <Button
                   className={clsx(
-                    "rounded-md border border-line bg-ivory px-2 py-0.5 font-mono text-[10.5px] text-ink-2 transition-colors hover:border-amber disabled:opacity-50",
+                    "h-auto min-h-0 rounded-md border-line bg-ivory px-2 py-0.5 font-mono text-[10.5px] font-normal text-ink-2 hover:border-amber",
                     CHIP_FOCUS_CLASS,
                   )}
                   disabled={isInert}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() =>
                     commitState({ ...st, days: [1, 2, 3, 4, 5] }, "weekly")
                   }
                 >
                   {t("cron.quickWeekdays")}
-                </button>
-                <button
+                </Button>
+                <Button
                   className={clsx(
-                    "rounded-md border border-line bg-ivory px-2 py-0.5 font-mono text-[10.5px] text-ink-2 transition-colors hover:border-amber disabled:opacity-50",
+                    "h-auto min-h-0 rounded-md border-line bg-ivory px-2 py-0.5 font-mono text-[10.5px] font-normal text-ink-2 hover:border-amber",
                     CHIP_FOCUS_CLASS,
                   )}
                   disabled={isInert}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() => commitState({ ...st, days: [0, 6] }, "weekly")}
                 >
                   {t("cron.quickWeekend")}
-                </button>
-                <button
+                </Button>
+                <Button
                   className={clsx(
-                    "rounded-md border border-line bg-ivory px-2 py-0.5 font-mono text-[10.5px] text-ink-2 transition-colors hover:border-amber disabled:opacity-50",
+                    "h-auto min-h-0 rounded-md border-line bg-ivory px-2 py-0.5 font-mono text-[10.5px] font-normal text-ink-2 hover:border-amber",
                     CHIP_FOCUS_CLASS,
                   )}
                   disabled={isInert}
+                  size="sm"
                   type="button"
+                  variant="secondary"
                   onClick={() =>
                     commitState(
                       {
@@ -491,19 +515,21 @@ export function CronScheduleBuilder({
                   }
                 >
                   {t("cron.quickEveryDay")}
-                </button>
+                </Button>
               </div>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {WEEKDAY_DISPLAY_ORDER.map((day) => {
                 const active = st.days.includes(day);
+                const isLastSelected = active && st.days.length === 1;
 
                 return (
-                  <button
+                  <Button
                     key={day}
+                    aria-disabled={isLastSelected || undefined}
                     aria-pressed={active}
                     className={clsx(
-                      "min-w-[42px] rounded-md border px-2.5 py-1.5 font-mono text-[11px] font-medium transition-colors disabled:opacity-50",
+                      "h-auto min-h-0 min-w-[42px] rounded-md px-2.5 py-1.5 font-mono text-[11px] font-medium",
                       CHIP_FOCUS_CLASS,
                       active
                         ? "border-amber-line bg-amber-soft text-amber"
@@ -511,11 +537,16 @@ export function CronScheduleBuilder({
                     )}
                     data-testid={`cron-day-${day}`}
                     disabled={isInert}
+                    size="sm"
+                    title={
+                      isLastSelected ? t("cron.lastDayRequiredHint") : undefined
+                    }
                     type="button"
+                    variant="secondary"
                     onClick={() => toggleDay(day)}
                   >
                     {t(`cron.daysShort.${day}`)}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -542,6 +573,7 @@ export function CronScheduleBuilder({
             label={t("cron.dayOfMonth")}
             max={31}
             min={1}
+            rangeError={t("cron.rangeError", { min: 1, max: 31 })}
             readOnly={readOnly}
             size={variant === "compact" ? "sm" : "md"}
             testId="cron-day-of-month"
@@ -592,7 +624,10 @@ export function CronScheduleBuilder({
                 <div className="truncate text-[11.5px] font-semibold">
                   {rawFields[idx] || "—"}
                 </div>
-                <div className="truncate text-[9.5px] text-mute">
+                <div
+                  className="truncate text-[9.5px] text-mute"
+                  title={t(`cron.fieldNames.${idx}`)}
+                >
                   {t(`cron.fieldNames.${idx}`)}
                 </div>
               </div>
@@ -605,15 +640,17 @@ export function CronScheduleBuilder({
           </span>
           <div className="flex flex-wrap gap-1.5">
             {CRON_POWER_TEMPLATES.map((tpl) => (
-              <button
+              <Button
                 key={tpl.id}
                 className={clsx(
-                  "rounded-md border border-line bg-paper px-2 py-1 font-mono text-[10.5px] text-ink-2 transition-colors hover:border-amber disabled:opacity-50",
+                  "h-auto min-h-0 rounded-md border-line bg-paper px-2 py-1 font-mono text-[10.5px] font-normal text-ink-2 hover:border-amber",
                   CHIP_FOCUS_CLASS,
                 )}
                 data-testid={`cron-template-${tpl.id}`}
                 disabled={isInert}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => {
                   if (isInert) return;
                   scheduleUiDebug("cron-builder", "templateClick", {
@@ -624,7 +661,7 @@ export function CronScheduleBuilder({
                 }}
               >
                 {t(`cron.templates.${tpl.id}`)}
-              </button>
+              </Button>
             ))}
           </div>
         </div>
@@ -685,12 +722,14 @@ export function CronScheduleBuilder({
     return (
       <div className="flex flex-col gap-2 rounded-[10px] border border-line bg-ivory p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span
-            className="text-[12.5px] font-medium text-ink"
-            data-testid="cron-summary"
-          >
-            {summary}
-          </span>
+          {preview === null || preview.ok ? (
+            <span
+              className="text-[12.5px] font-medium text-ink"
+              data-testid="cron-summary"
+            >
+              {summary}
+            </span>
+          ) : null}
           <code className="rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
             {cronExpr.trim()}
           </code>
@@ -782,18 +821,20 @@ export function CronScheduleBuilder({
             const selected = cronExpr.trim() === preset.expr;
 
             return (
-              <button
+              <Button
                 key={preset.id}
                 aria-pressed={selected}
                 className={clsx(
-                  "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
+                  "h-auto min-h-0 rounded-md px-2 py-1 font-mono text-[10.5px] font-normal",
                   CHIP_FOCUS_CLASS,
                   selected
                     ? "border-amber-line bg-amber-soft text-amber"
                     : "border-line bg-ivory text-ink-2 hover:border-amber",
                 )}
                 disabled={isInert}
+                size="sm"
                 type="button"
+                variant="secondary"
                 onClick={() => {
                   if (isInert) return;
                   setForcedTab(null);
@@ -801,18 +842,20 @@ export function CronScheduleBuilder({
                 }}
               >
                 {formatCronSummary(preset.expr, (k, v) => t(k, v))}
-              </button>
+              </Button>
             );
           })}
-          <button
+          <Button
             aria-expanded={compactRawOpen}
             className={clsx(
-              "ml-auto rounded-md border border-line bg-paper px-2 py-1 font-mono text-[10.5px] text-ink-2 transition-colors hover:border-amber disabled:opacity-50",
+              "ml-auto h-auto min-h-0 rounded-md border-line bg-paper px-2 py-1 font-mono text-[10.5px] font-normal text-ink-2 hover:border-amber",
               CHIP_FOCUS_CLASS,
             )}
             data-testid="cron-compact-toggle-raw"
             disabled={disabled}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => setCompactRawOpen((open) => !open)}
           >
             {compactRawOpen
@@ -820,7 +863,7 @@ export function CronScheduleBuilder({
               : readOnly
                 ? t("cron.showCron")
                 : t("cron.editCron")}
-          </button>
+          </Button>
         </div>
 
         {compactRawOpen ? (

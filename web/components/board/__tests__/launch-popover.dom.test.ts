@@ -384,9 +384,25 @@ describe("launch destination", () => {
       '[data-testid="one-time-time-input"] input, input[data-testid="one-time-time-input"]',
     )!;
 
-    // 2026-10-25T02:30 Europe/Berlin occurs twice (fall-back DST)
+    // Past date disables Confirm schedule and shows inline past-time alert
     act(() => {
-      setValue.call(reopenedDateInput, "2026-10-25");
+      setValue.call(reopenedDateInput, "2020-01-01");
+      reopenedDateInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(reopenedTimeInput, "10:00");
+      reopenedTimeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      document.querySelector('[data-testid="one-time-past-error"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="launch-confirm-schedule"]',
+      )?.disabled,
+    ).toBe(true);
+
+    // 2027-10-31T02:30 Europe/Berlin occurs twice (fall-back DST)
+    act(() => {
+      setValue.call(reopenedDateInput, "2027-10-31");
       reopenedDateInput.dispatchEvent(new Event("input", { bubbles: true }));
       setValue.call(reopenedTimeInput, "02:30");
       reopenedTimeInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -412,7 +428,7 @@ describe("launch destination", () => {
     expect(postCalls[2]!.headers["Idempotency-Key"]).not.toBe(
       postCalls[0]!.headers["Idempotency-Key"],
     );
-    expect(postCalls[2]!.body.scheduledLocalTime).toBe("2026-10-25T02:30");
+    expect(postCalls[2]!.body.scheduledLocalTime).toBe("2027-10-31T02:30");
     expect(postCalls[2]!.body.timezone).toBe("Europe/Berlin");
     expect(postCalls[2]!.body.disambiguation).toBe("later");
   });

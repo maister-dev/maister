@@ -93,7 +93,7 @@ export async function createSchedule(
   const derivedNameUsed = trimmedName.length === 0;
   const resolvedName = derivedNameUsed
     ? deriveDefaultScheduleName(task.title)
-    : trimmedName.slice(0, 120);
+    : Array.from(trimmedName).slice(0, 120).join("");
 
   const scheduleId = crypto.randomUUID();
   const firstFireAt = nextFireAt(input.cronExpr, input.timezone, new Date());
@@ -182,7 +182,7 @@ export async function updateSchedule(
       const trimmedName = patch.name?.trim() ?? "";
 
       if (trimmedName.length > 0) {
-        values.name = trimmedName.slice(0, 120);
+        values.name = Array.from(trimmedName).slice(0, 120).join("");
       } else {
         const taskRows = await tx
           .select({ title: tasks.title })

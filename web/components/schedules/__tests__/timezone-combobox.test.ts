@@ -83,11 +83,12 @@ describe("TimezoneCombobox", () => {
     expect(onChange).toHaveBeenCalledWith("America/New_York");
   });
 
-  it("renders inert readOnly state without firing onChange", () => {
+  it("blocks keyboard popup and user edits under readOnly while keeping hidden input submittable", () => {
     const onChange = vi.fn();
     const host = mount(
       createElement(TimezoneCombobox, {
         value: "UTC",
+        name: "timezone",
         onChange,
         readOnly: true,
       }),
@@ -96,8 +97,29 @@ describe("TimezoneCombobox", () => {
     const input = host.querySelector<HTMLInputElement>(
       'input[role="combobox"]',
     );
+    const hidden = host.querySelector<HTMLInputElement>(
+      'input[type="hidden"][name="timezone"]',
+    );
 
-    expect(input?.disabled || input?.readOnly).toBe(true);
+    expect(input?.readOnly).toBe(true);
+    expect(hidden?.disabled).toBe(false);
+    expect(hidden?.value).toBe("UTC");
+
+    act(() => {
+      input?.focus();
+      input?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+      input?.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          altKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });
 });

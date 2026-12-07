@@ -12,9 +12,13 @@ import { useTranslations } from "next-intl";
 import { pad2 } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { TimezoneCombobox } from "@/components/schedules/timezone-combobox";
+import { Button } from "@/components/ui/button";
 import { NATIVE_RADIO_CLASS } from "@/components/ui/primitives";
 import { TextField } from "@/components/ui/text-field";
-import { describeScheduledLaunchTime } from "@/lib/scheduled-launches/time";
+import {
+  describeScheduledLaunchTime,
+  type ScheduledLaunchTimeDescription,
+} from "@/lib/scheduled-launches/time";
 
 export interface OneTimeScheduleFieldsProps {
   scheduledLocalTime: string;
@@ -34,6 +38,36 @@ export interface OneTimeScheduleFieldsProps {
 
 function formatZdtLocalInput(zdt: Temporal.ZonedDateTime): string {
   return `${zdt.year}-${pad2(zdt.month)}-${pad2(zdt.day)}T${pad2(zdt.hour)}:${pad2(zdt.minute)}`;
+}
+
+export function isOneTimeScheduleInPast(
+  description: ScheduledLaunchTimeDescription,
+  nowMs: number = Date.now(),
+): boolean {
+  const resolvedMs = Date.parse(description.resolvedAt);
+
+  return Number.isNaN(resolvedMs) || resolvedMs <= nowMs;
+}
+
+export function isToday18PastInTimezone(
+  timezone: string,
+  now: Date = new Date(),
+): boolean {
+  try {
+    const zdtNow = Temporal.Instant.fromEpochMilliseconds(
+      now.getTime(),
+    ).toZonedDateTimeISO(timezone);
+    const candidate = zdtNow.with({
+      hour: 18,
+      minute: 0,
+      second: 0,
+      millisecond: 0,
+    });
+
+    return candidate.epochMilliseconds <= zdtNow.epochMilliseconds;
+  } catch {
+    return false;
+  }
 }
 
 function computeQuickChipLocalTime(
@@ -111,6 +145,13 @@ export function OneTimeScheduleFields({
     date: string;
     time: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (scheduledLocalTime) {
+      setPartialDraft(null);
+    }
+  }, [scheduledLocalTime]);
+
   const { date: datePart, time: timePart } = useMemo(() => {
     if (scheduledLocalTime) {
       return splitLocalDateTime(scheduledLocalTime);
@@ -118,6 +159,11 @@ export function OneTimeScheduleFields({
 
     return partialDraft ?? { date: "", time: "" };
   }, [partialDraft, scheduledLocalTime]);
+
+  const hasIncompleteDraft =
+    !scheduledLocalTime &&
+    partialDraft !== null &&
+    Boolean(partialDraft.date || partialDraft.time);
 
   const previewState = useMemo(() => {
     if (!scheduledLocalTime || !timezone) {
@@ -130,8 +176,9 @@ export function OneTimeScheduleFields({
         timezone,
         disambiguation,
       });
+      const isPast = isOneTimeScheduleInPast(description);
 
-      return { status: "ok" as const, description };
+      return { status: "ok" as const, description, isPast };
     } catch (error) {
       const msg = error instanceof Error ? error.message : "";
       const isNonexistent = msg.toLowerCase().includes("does not exist");
@@ -188,13 +235,17 @@ export function OneTimeScheduleFields({
     onLocalTimeChange(`${nextDate}T${nextTime}`);
   };
 
+  const today18Label = isToday18PastInTimezone(timezone)
+    ? t("oneTime.chips.tomorrow18")
+    : t("oneTime.chips.today18");
+
   const chips: Array<{
     id: "plus15m" | "plus1h" | "today18" | "tomorrow09";
     label: string;
   }> = [
     { id: "plus15m", label: t("oneTime.chips.plus15m") },
     { id: "plus1h", label: t("oneTime.chips.plus1h") },
-    { id: "today18", label: t("oneTime.chips.today18") },
+    { id: "today18", label: today18Label },
     { id: "tomorrow09", label: t("oneTime.chips.tomorrow09") },
   ];
 
@@ -213,16 +264,18 @@ export function OneTimeScheduleFields({
         </span>
         <div className="flex flex-wrap gap-1.5">
           {chips.map((chip) => (
-            <button
+            <Button
               key={chip.id}
-              className="rounded-md border border-line bg-ivory px-2.5 py-1 font-mono text-[11px] text-ink-2 transition-colors hover:border-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35 disabled:opacity-50"
+              className="h-auto min-h-0 rounded-md border-line bg-ivory px-2.5 py-1 font-mono text-[11px] font-normal text-ink-2 hover:border-amber"
               data-testid={`one-time-chip-${chip.id}`}
               disabled={isInert}
+              size="sm"
               type="button"
+              variant="secondary"
               onClick={() => handleChipClick(chip.id)}
             >
               {chip.label}
-            </button>
+            </Button>
           ))}
         </div>
       </div>
@@ -258,6 +311,20 @@ export function OneTimeScheduleFields({
         onChange={onTimezoneChange}
       />
 
+      {hasIncompleteDraft ? (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-attention bg-attention-soft px-3 py-2 text-[12px] text-attention"
+          data-testid="one-time-incomplete-error"
+          role="alert"
+        >
+          <ExclamationTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0"
+          />
+          <span>{t("oneTime.incompleteError")}</span>
+        </div>
+      ) : null}
+
       {previewState.status === "error" ? (
         <div
           className="flex items-start gap-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[12px] text-danger"
@@ -272,6 +339,20 @@ export function OneTimeScheduleFields({
               ? t("oneTime.nonexistentError", { timezone })
               : t("oneTime.invalidError")}
           </span>
+        </div>
+      ) : null}
+
+      {previewState.status === "ok" && previewState.isPast ? (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[12px] text-danger"
+          data-testid="one-time-past-error"
+          role="alert"
+        >
+          <ExclamationTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0"
+          />
+          <span>{t("oneTime.pastError")}</span>
         </div>
       ) : null}
 

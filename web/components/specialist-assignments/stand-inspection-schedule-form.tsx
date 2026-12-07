@@ -40,17 +40,29 @@ export function StandInspectionScheduleForm({
   });
   const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
   const [timezone, setTimezone] = useState("UTC");
+  const [request, setRequest] = useState("");
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const delivery = useRef<KnowledgeDelivery | null>(null);
   const [state, setState] = useState<"idle" | "pending" | "saved" | "refused">(
     "idle",
   );
+  const clearFeedback = (): void => {
+    if (state === "saved" || state === "refused") {
+      setState("idle");
+      setErrorCode(null);
+    }
+  };
   const cronValid = useMemo(
     () =>
       cronExpr.trim().length > 0 &&
       previewCronSchedule(cronExpr, timezone, { count: 1 }).ok,
     [cronExpr, timezone],
   );
+  const canSubmit =
+    cronValid &&
+    inspectors.length > 0 &&
+    components.length > 0 &&
+    (request.length === 0 || request.trim().length > 0);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -73,7 +85,14 @@ export function StandInspectionScheduleForm({
     );
 
     setSelectionErrors({ inspector: !inspector, component: !appointment });
-    if (!inspector || !appointment) {
+    const rawRequest = String(form.get("request") ?? request);
+    const trimmedRequest = rawRequest.trim();
+
+    if (
+      !inspector ||
+      !appointment ||
+      (rawRequest.length > 0 && trimmedRequest.length === 0)
+    ) {
       setErrorCode(null);
       setState("idle");
 
@@ -84,7 +103,7 @@ export function StandInspectionScheduleForm({
       specialistBindingId: inspector.id,
       cronExpr: cronExpr.trim(),
       timezone: timezone.trim(),
-      requestAtLaunch: String(form.get("request") ?? ""),
+      requestAtLaunch: trimmedRequest,
       standInspection: appointment,
       enabled: true,
     };
@@ -136,9 +155,10 @@ export function StandInspectionScheduleForm({
         name="inspector"
         options={inspectors.map(({ id, name }) => ({ value: id, label: name }))}
         size="sm"
-        onChange={() =>
-          setSelectionErrors((current) => ({ ...current, inspector: false }))
-        }
+        onChange={() => {
+          setSelectionErrors((current) => ({ ...current, inspector: false }));
+          clearFeedback();
+        }}
       />
       <SelectField
         required
@@ -158,9 +178,10 @@ export function StandInspectionScheduleForm({
           label: `${componentId} · ${targetId}`,
         }))}
         size="sm"
-        onChange={() =>
-          setSelectionErrors((current) => ({ ...current, component: false }))
-        }
+        onChange={() => {
+          setSelectionErrors((current) => ({ ...current, component: false }));
+          clearFeedback();
+        }}
       />
       <div className="flex flex-col gap-1.5">
         <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
@@ -169,24 +190,16 @@ export function StandInspectionScheduleForm({
         <CronScheduleBuilder
           showTimezone
           cronExpr={cronExpr}
-          cronInputName="cron"
           disabled={state === "pending"}
           timezone={timezone}
-          timezoneInputName="timezone"
           variant="compact"
           onCronChange={(nextCron) => {
             setCronExpr(nextCron);
-            if (state === "refused") {
-              setState("idle");
-              setErrorCode(null);
-            }
+            clearFeedback();
           }}
           onTimezoneChange={(nextTimezone) => {
             setTimezone(nextTimezone);
-            if (state === "refused") {
-              setState("idle");
-              setErrorCode(null);
-            }
+            clearFeedback();
           }}
         />
       </div>
@@ -198,9 +211,14 @@ export function StandInspectionScheduleForm({
         name="request"
         rows={3}
         size="sm"
+        value={request}
+        onChange={(nextRequest) => {
+          setRequest(nextRequest);
+          clearFeedback();
+        }}
       />
       <Button
-        disabled={!cronValid}
+        disabled={!canSubmit}
         isPending={state === "pending"}
         type="submit"
         variant="primary"

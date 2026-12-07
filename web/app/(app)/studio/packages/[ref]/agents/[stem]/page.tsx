@@ -132,6 +132,7 @@ export default async function StudioAgentDetailPage({
             };
           })
         : null,
+      recommendedEventFilters: def.recommended?.eventFilters ?? null,
       recommendedMention: def.recommended?.mention === true,
       prompt: def.prompt,
     };

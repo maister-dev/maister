@@ -612,6 +612,19 @@ function SkillAgentFields({
     eventFilters?: AgentEventMatchFilters;
     mention?: boolean;
   };
+  // Hold timezone selection locally when no cron expression is entered yet so
+  // choosing a timezone first never writes an invalid `{ expr: "", timezone }`
+  // block into frontmatter.
+  const [pendingCronTz, setPendingCronTz] = useState<string>(
+    () => recommended.cron?.timezone?.trim() || "UTC",
+  );
+  // Hold the last normalized event filters locally when the user temporarily
+  // clears the final event while swapping triggers, keeping the YAML valid
+  // (no `eventFilters` without `events`) without wiping their filters.
+  const [preservedEventFilters, setPreservedEventFilters] = useState<
+    AgentEventMatchFilters | undefined
+  >(undefined);
+  const effectiveCronTz = recommended.cron?.timezone?.trim() || pendingCronTz;
   const editRecommended = (
     patch: Partial<{
       runner: string;
@@ -637,6 +650,7 @@ function SkillAgentFields({
 
     if (patch.clearCron) {
       delete next.cron;
+      setPendingCronTz("UTC");
     } else if ("cronExpr" in patch || "cronTz" in patch) {
       // Preserve raw user keystrokes (including trailing spaces while typing a
       // 5-field cron expression); trim only when checking emptiness.
@@ -644,14 +658,14 @@ function SkillAgentFields({
         "cronExpr" in patch
           ? (patch.cronExpr ?? "")
           : (recommended.cron?.expr ?? "");
-      const cronTz = (
-        patch.cronTz ??
-        recommended.cron?.timezone ??
-        (cronExpr.trim() !== "" ? "UTC" : "")
-      ).trim();
+      const cronTz = (patch.cronTz ?? effectiveCronTz).trim() || "UTC";
 
-      if (cronExpr.trim() !== "" || cronTz !== "") {
-        next.cron = { expr: cronExpr, timezone: cronTz || "UTC" };
+      if ("cronTz" in patch) {
+        setPendingCronTz(cronTz);
+      }
+
+      if (cronExpr.trim() !== "") {
+        next.cron = { expr: cronExpr, timezone: cronTz };
       } else {
         delete next.cron;
       }
@@ -662,7 +676,18 @@ function SkillAgentFields({
 
       if (events.length > 0) {
         next.events = events;
+        if (next.eventFilters === undefined && preservedEventFilters) {
+          next.eventFilters = preservedEventFilters;
+          setPreservedEventFilters(undefined);
+        }
       } else {
+        const currentNormalized = normalizeAgentEventFilters(
+          recommended.eventFilters,
+        );
+
+        if (currentNormalized) {
+          setPreservedEventFilters(currentNormalized);
+        }
         delete next.events;
         delete next.eventFilters;
       }
@@ -675,6 +700,7 @@ function SkillAgentFields({
           ? normalizeAgentEventFilters(patch.eventFilters)
           : undefined;
 
+      setPreservedEventFilters(undefined);
       if (normalized) {
         next.eventFilters = normalized;
       } else {
@@ -808,7 +834,7 @@ function SkillAgentFields({
               cronExpr={asText(recommended.cron?.expr)}
               hasClearableValue={Boolean(recommended.cron)}
               readOnly={readOnly}
-              timezone={asText(recommended.cron?.timezone) || "UTC"}
+              timezone={effectiveCronTz}
               variant="compact"
               onClear={() => editRecommended({ clearCron: true })}
               onCronChange={(next) => editRecommended({ cronExpr: next })}

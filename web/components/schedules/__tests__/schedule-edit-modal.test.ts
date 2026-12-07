@@ -159,33 +159,25 @@ describe("ScheduleEditModal", () => {
       document.querySelector('[data-testid="automation-delete-trigger"]'),
     ).not.toBeNull();
   });
-});
 
-describe("buildSchedulePatch", () => {
-  it("includes only dirty fields", () => {
-    const patch = buildSchedulePatch(
-      schedule(),
-      draft({ cronExpr: "*/30 * * * *", enabled: false }),
+  it("locks create mode to recurring (hides one-time mode toggle)", async () => {
+    render(
+      createElement(ScheduleEditModal, {
+        schedule: null,
+        slug: "proj",
+        tasks: [{ id: "task-1", title: "Fix flaky tests", status: "Backlog" }],
+        onClose: () => {},
+        onSaved: () => {},
+      }),
     );
 
-    expect(patch).toEqual({ cronExpr: "*/30 * * * *", enabled: false });
-  });
-
-  it("includes an explicit runnerId null when cleared", () => {
-    const patch = buildSchedulePatch(schedule(), draft({ runnerId: null }));
-
-    expect(patch).toEqual({ runnerId: null });
-    expect("runnerId" in patch).toBe(true);
-  });
-
-  it("includes an explicit name null when cleared", () => {
-    const patch = buildSchedulePatch(schedule(), draft({ name: "" }));
-
-    expect(patch).toEqual({ name: null });
-  });
-
-  it("returns an empty patch when nothing changed", () => {
-    expect(buildSchedulePatch(schedule(), draft())).toEqual({});
+    await act(async () => {});
+    expect(
+      document.querySelector('[data-testid="automation-mode-one-time"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="automation-name-input"]'),
+    ).not.toBeNull();
   });
 });
 

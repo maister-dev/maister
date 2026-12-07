@@ -391,4 +391,39 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
     expect(impossible.ok).toBe(false);
     if (!impossible.ok) expect(impossible.errorCode).toBe("never_matches");
   });
+
+  it("keeps runs chronological without false high-frequency flag on sub-hour DST spring-forward and matches croner@10 extended DOW L rules", () => {
+    const lordHowe = previewCronSchedule("25,35 2 * * *", "Australia/Lord_Howe", {
+      count: 3,
+      from: new Date("2026-10-03T15:00:00.000Z"),
+    });
+
+    expect(lordHowe.ok).toBe(true);
+    if (lordHowe.ok) {
+      expect(lordHowe.runs).toEqual([
+        "2026-10-03T15:35:00.000Z",
+        "2026-10-03T15:55:00.000Z",
+        "2026-10-04T15:25:00.000Z",
+      ]);
+      expect(lordHowe.isHighFrequency).toBe(false);
+    }
+
+    // Inverted L ranges must be rejected (matching croner@10)
+    for (const invalidDow of [
+      "0 9 * * 5-1L",
+      "0 9 * * FRI-MONL",
+      "0 9 * * 7-0L",
+    ]) {
+      expect(previewCronSchedule(invalidDow, "UTC").ok, invalidDow).toBe(false);
+    }
+
+    // Stepped L ranges accepted by croner@10 pass through as serverValidatedOnly
+    const steppedL = previewCronSchedule("0 9 * * 1-5/2L", "UTC");
+
+    expect(steppedL.ok).toBe(true);
+    if (steppedL.ok) {
+      expect(steppedL.serverValidatedOnly).toBe(true);
+    }
+    expect(() => validateCronExpression("0 9 * * 1-5/2L", "UTC")).not.toThrow();
+  });
 });

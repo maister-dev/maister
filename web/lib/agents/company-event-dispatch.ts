@@ -125,53 +125,64 @@ export async function dispatchCompanyAgentEvents(
         let claim: Awaited<ReturnType<typeof claimEventAgentAttempt>>;
 
         try {
-          const kinds =
-            companyTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
-              source.eventMatch?.kinds,
-            );
+          const evaluateCompanyEventMatch = (
+            eventMatch: typeof source.eventMatch,
+          ): boolean => {
+            const kinds =
+              companyTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
+                eventMatch?.kinds,
+              );
 
-          if (!kinds.success || kinds.data.length === 0)
-            throw new MaisterError(
-              "CONFIG",
-              "Company event source kinds must be a nonempty validated list",
-              {
-                details: { reason: "company_event_source_kinds_invalid" },
-              },
-            );
-          if (!kinds.data.includes(event.kind)) continue;
-          if (source.eventMatch?.filters !== undefined) {
-            const parsedFilters = agentEventMatchFiltersSchema.safeParse(
-              source.eventMatch.filters,
-            );
-
-            if (!parsedFilters.success)
+            if (!kinds.success || kinds.data.length === 0)
               throw new MaisterError(
                 "CONFIG",
-                "Company event source filters are invalid",
+                "Company event source kinds must be a nonempty validated list",
                 {
                   details: { reason: "company_event_source_kinds_invalid" },
                 },
               );
-            const filterEval = evaluateAgentEventFilter(
-              parsedFilters.data,
-              companyFilterContext,
-            );
+            if (!kinds.data.includes(event.kind)) return false;
+            if (eventMatch?.filters !== undefined) {
+              const parsedFilters = agentEventMatchFiltersSchema.safeParse(
+                eventMatch.filters,
+              );
 
-            log.debug(
-              {
-                scheduleId: source.id,
-                eventId: event.id,
-                kind: event.kind,
-                matched: filterEval.matched,
-                ...(filterEval.matched
-                  ? {}
-                  : { failedAxis: filterEval.failedAxis }),
-              },
-              "company event filter evaluated",
-            );
-            if (!filterEval.matched) continue;
-          }
-          claim = await claimEventAgentAttempt(db, source.id, now, event.id);
+              if (!parsedFilters.success)
+                throw new MaisterError(
+                  "CONFIG",
+                  "Company event source filters are invalid",
+                  {
+                    details: { reason: "company_event_source_kinds_invalid" },
+                  },
+                );
+              const filterEval = evaluateAgentEventFilter(
+                parsedFilters.data,
+                companyFilterContext,
+              );
+
+              log.debug(
+                {
+                  scheduleId: source.id,
+                  eventId: event.id,
+                  kind: event.kind,
+                  matched: filterEval.matched,
+                  ...(filterEval.matched
+                    ? {}
+                    : { failedAxis: filterEval.failedAxis }),
+                },
+                "company event filter evaluated",
+              );
+              if (!filterEval.matched) return false;
+            }
+
+            return true;
+          };
+
+          if (!evaluateCompanyEventMatch(source.eventMatch)) continue;
+          claim = await claimEventAgentAttempt(db, source.id, now, event.id, {
+            verifyLockedBinding: (locked) =>
+              evaluateCompanyEventMatch(locked.eventMatch),
+          });
         } catch (error) {
           if (!isMaisterError(error)) throw error;
           await db

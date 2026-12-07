@@ -597,5 +597,60 @@ describe("run-schedule service (integration)", () => {
 
     expect(ownedDto?.id).toBe(createdOmitted.id);
     expect(foreignDto).toBeNull();
+
+    // Code-point-safe custom name truncation (never splits an emoji surrogate pair)
+    const emojiName = `${"x".repeat(119)}🚀tail`;
+    const renamedEmoji = await service.updateSchedule(
+      seed.projectId,
+      createdOmitted.id,
+      { name: emojiName },
+      actor,
+    );
+
+    expect(renamedEmoji?.name).toBe(`${"x".repeat(119)}🚀`);
+
+    // Invalid timezone and unknown runnerId are refused with CONFIG
+    await expect(
+      service.updateSchedule(
+        seed.projectId,
+        createdOmitted.id,
+        { timezone: "Mars/Olympus" },
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+    await expect(
+      service.updateSchedule(
+        seed.projectId,
+        createdOmitted.id,
+        { runnerId: "nonexistent-runner-id" },
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG" });
+
+    // Concurrent updateSchedule calls serialize cleanly under FOR UPDATE
+    const [u1, u2] = await Promise.all([
+      service.updateSchedule(
+        seed.projectId,
+        createdOmitted.id,
+        { overlapPolicy: "queue_one" },
+        actor,
+      ),
+      service.updateSchedule(
+        seed.projectId,
+        createdOmitted.id,
+        { enabled: false },
+        actor,
+      ),
+    ]);
+
+    expect(u1).not.toBeNull();
+    expect(u2).not.toBeNull();
+    const afterConcurrent = await queries.getProjectScheduleDTO(
+      seed.projectId,
+      createdOmitted.id,
+    );
+
+    expect(afterConcurrent?.overlapPolicy).toBe("queue_one");
+    expect(afterConcurrent?.enabled).toBe(false);
   });
 });

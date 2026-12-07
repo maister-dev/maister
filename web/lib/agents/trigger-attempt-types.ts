@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import {
-  agentEventMatchFiltersSchema,
+  nonEmptyAgentEventMatchFiltersSchema,
 } from "./event-match";
 import { projectSourceReviewSchema } from "./project-source-review-types";
 
@@ -28,7 +28,7 @@ const legacyBindingSchema = z
     cronExpr: z.string().nullable(),
     timezone: z.string().nullable(),
     eventKinds: z.array(z.string()),
-    eventFilters: agentEventMatchFiltersSchema.optional(),
+    eventFilters: nonEmptyAgentEventMatchFiltersSchema.optional(),
   })
   .strict();
 
@@ -58,7 +58,7 @@ export const companyTriggerBindingSnapshotSchema = legacyBindingSchema
         (kinds) => new Set(kinds).size === kinds.length,
         "Company event kinds must be distinct",
       ),
-    eventFilters: agentEventMatchFiltersSchema.optional(),
+    eventFilters: nonEmptyAgentEventMatchFiltersSchema.optional(),
   })
   .strict()
   .superRefine((snapshot, context) => {
@@ -97,7 +97,7 @@ export const projectTriggerBindingSnapshotSchema = legacyBindingSchema
         (kinds) => new Set(kinds).size === kinds.length,
         "Project event kinds must be distinct",
       ),
-    eventFilters: agentEventMatchFiltersSchema.optional(),
+    eventFilters: nonEmptyAgentEventMatchFiltersSchema.optional(),
   })
   .strict()
   .superRefine((snapshot, context) => {
@@ -124,8 +124,14 @@ export const projectTriggerBindingSnapshotSchema = legacyBindingSchema
       });
   });
 
+const legacyTriggerBindingSnapshotSchema = legacyBindingSchema.refine(
+  (snapshot) =>
+    snapshot.triggerType === "event" || snapshot.eventFilters === undefined,
+  "Legacy non-event trigger binding snapshots must not include eventFilters",
+);
+
 export const agentTriggerBindingSnapshotSchema = z.union([
-  legacyBindingSchema,
+  legacyTriggerBindingSnapshotSchema,
   companyTriggerBindingSnapshotSchema,
   projectTriggerBindingSnapshotSchema,
 ]);

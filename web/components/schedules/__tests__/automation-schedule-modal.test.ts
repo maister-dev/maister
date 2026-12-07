@@ -138,7 +138,7 @@ function makeOneTimeSeed(
     etag: '"3"',
     taskId: "task-1",
     taskLabel: "Fix flaky tests",
-    scheduledLocalTime: "2026-07-15T10:30",
+    scheduledLocalTime: "2027-07-15T10:30",
     timezone: "Europe/Berlin",
     disambiguation: null,
     launchRequest: { flowId: "flow-1" },
@@ -435,7 +435,7 @@ describe("AutomationScheduleModal", () => {
         )!
         .click(),
     );
-    fillInput(getInput("one-time-date-input"), "2026-07-15");
+    fillInput(getInput("one-time-date-input"), "2027-07-15");
     fillInput(getInput("one-time-time-input"), "14:00");
     await vi.waitFor(() => {
       expect(
@@ -556,7 +556,7 @@ describe("AutomationScheduleModal", () => {
     });
 
     // Set an unambiguous date/time
-    fillInput(getInput("one-time-date-input"), "2026-07-15");
+    fillInput(getInput("one-time-date-input"), "2027-07-15");
     fillInput(getInput("one-time-time-input"), "14:00");
 
     const submitBtn = document.querySelector<HTMLButtonElement>(
@@ -597,7 +597,7 @@ describe("AutomationScheduleModal", () => {
             intent: {
               id: "launch-1",
               revision: 4,
-              scheduledLocalTime: "2026-07-16T11:00",
+              scheduledLocalTime: "2027-07-16T11:00",
               timezone: "Europe/Berlin",
               disambiguation: null,
               launchRequest: { flowId: "flow-1" },
@@ -650,36 +650,22 @@ describe("AutomationScheduleModal", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  it("wires ambiguous DST disambiguation, surfaces real launchability reasons & retryable fetch failure, and localizes 409 terminal states", async () => {
+  it("surfaces real launchability reasons & retryable launch-options fetch failure", async () => {
     // 1. Fetch failure shows dedicated retryable alert instead of false 'unconfigured'
     let attempts = 0;
-    const postBodies: Record<string, unknown>[] = [];
-    const request = vi.fn<typeof fetch>(async (url, init) => {
+    const request = vi.fn<typeof fetch>(async (url) => {
       if (String(url).includes("/api/runs/launch-options")) {
         attempts += 1;
         if (attempts === 1) {
           return new Response("upstream error", { status: 500 });
-        }
-        if (attempts === 2) {
-          return Response.json({
-            selectedFlowId: "flow-1",
-            flows: [{ id: "flow-1", name: "Dev" }],
-            runners: [{ id: "r1", model: "claude", enabled: true }],
-            launchability: { launchable: false, reason: "busy" },
-          });
         }
 
         return Response.json({
           selectedFlowId: "flow-1",
           flows: [{ id: "flow-1", name: "Dev" }],
           runners: [{ id: "r1", model: "claude", enabled: true }],
-          launchability: { launchable: true, reason: null },
+          launchability: { launchable: false, reason: "busy" },
         });
-      }
-      if (init?.method === "POST") {
-        postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-
-        return Response.json({ intent: { id: "new-dst" } }, { status: 201 });
       }
 
       return Response.json({});
@@ -768,7 +754,7 @@ describe("AutomationScheduleModal", () => {
       ).toBeNull();
     });
 
-    // Select Europe/Berlin and ambiguous fall-back time 2026-10-25T02:30
+    // Select Europe/Berlin and ambiguous fall-back time 2027-10-31T02:30
     const tzInput = document.querySelector<HTMLInputElement>(
       '[data-testid="timezone-combobox"] input[role="combobox"]',
     )!;
@@ -783,7 +769,7 @@ describe("AutomationScheduleModal", () => {
 
     act(() => berlinOpt.click());
 
-    fillInput(getInput("one-time-date-input"), "2026-10-25");
+    fillInput(getInput("one-time-date-input"), "2027-10-31");
     fillInput(getInput("one-time-time-input"), "02:30");
 
     expect(
@@ -802,12 +788,14 @@ describe("AutomationScheduleModal", () => {
     );
 
     expect(postBodies).toHaveLength(1);
-    expect(postBodies[0]!.scheduledLocalTime).toBe("2026-10-25T02:30");
+    expect(postBodies[0]!.scheduledLocalTime).toBe("2027-10-31T02:30");
     expect(postBodies[0]!.timezone).toBe("Europe/Berlin");
     expect(postBodies[0]!.disambiguation).toBe("later");
   });
 
-  it("localizes terminal state and disables submit on 409 CONFLICT refresh", async () => {
+  it("localizes terminal state, disables submit, and calls onSaved on close after 409 CONFLICT refresh", async () => {
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
     const terminalRequest = vi.fn<typeof fetch>(async (url, init) => {
       if (init?.method === "PATCH") {
         return Response.json({ error: { code: "CONFLICT" } }, { status: 409 });
@@ -818,7 +806,7 @@ describe("AutomationScheduleModal", () => {
             id: "launch-1",
             state: "Cancelled",
             revision: 4,
-            scheduledLocalTime: "2026-07-16T11:00",
+            scheduledLocalTime: "2027-07-16T11:00",
             timezone: "Europe/Berlin",
             disambiguation: null,
             launchRequest: { flowId: "flow-1" },
@@ -835,8 +823,8 @@ describe("AutomationScheduleModal", () => {
           slug: "proj",
           tasks: [],
           editingOneTime: makeOneTimeSeed(),
-          onClose: () => {},
-          onSaved: () => {},
+          onClose,
+          onSaved,
         }),
         terminalRequest,
       ),
@@ -858,5 +846,94 @@ describe("AutomationScheduleModal", () => {
         '[data-testid="automation-submit"]',
       )?.disabled,
     ).toBe(true);
+
+    // Closing modal after terminal refresh notifies parent to refresh stale row
+    const cancelBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((b) => b.textContent?.includes("projectSchedules.modal.cancel"));
+
+    await act(async () => cancelBtn?.click());
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("treats Dispatching on 409 as in-flight (not terminal), blocks past times, and succeeds on 200 PATCH", async () => {
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+    let patchCount = 0;
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method === "PATCH") {
+        patchCount += 1;
+        if (patchCount === 1) {
+          return Response.json({ error: { code: "CONFLICT" } }, { status: 409 });
+        }
+
+        return Response.json({ intent: { id: "launch-1", revision: 5 } });
+      }
+      if (String(url).includes("/scheduled-launches/launch-1")) {
+        return Response.json(
+          {
+            intent: {
+              id: "launch-1",
+              state: "Dispatching",
+              revision: 4,
+              scheduledLocalTime: "2027-07-16T11:00",
+              timezone: "Europe/Berlin",
+              disambiguation: null,
+              launchRequest: { flowId: "flow-1" },
+            },
+          },
+          { headers: { ETag: '"4"' } },
+        );
+      }
+
+      return Response.json({});
+    });
+
+    await act(async () =>
+      render(
+        createElement(AutomationScheduleModal, {
+          slug: "proj",
+          tasks: [],
+          editingOneTime: makeOneTimeSeed(),
+          onClose,
+          onSaved,
+        }),
+        request,
+      ),
+    );
+
+    // Past date disables submit immediately
+    fillInput(getInput("one-time-date-input"), "2020-01-01");
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="automation-submit"]',
+      )?.disabled,
+    ).toBe(true);
+
+    // Restore future date and submit -> 409 Dispatching shows staleConflictInFlight without locking permanently
+    fillInput(getInput("one-time-date-input"), "2027-07-16");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="automation-submit"]')!
+        .click(),
+    );
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "scheduleBuilder.modal.staleConflictInFlight",
+    );
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="automation-submit"]',
+      )?.disabled,
+    ).toBe(false);
+
+    // Second submit succeeds (200) -> calls onSaved and onClose
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="automation-submit"]')!
+        .click(),
+    );
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

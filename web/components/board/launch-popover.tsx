@@ -64,7 +64,10 @@ import {
   blindShipLockedOptions,
   expandExecutionPolicy,
 } from "@/lib/runs/execution-policy";
-import { OneTimeScheduleFields } from "@/components/schedules/one-time-schedule-fields";
+import {
+  isOneTimeScheduleInPast,
+  OneTimeScheduleFields,
+} from "@/components/schedules/one-time-schedule-fields";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { getBrowserTimezone } from "@/lib/run-schedules/timezones";
 import {
@@ -1796,6 +1799,7 @@ function LaunchPopoverContent({
   const scheduleDisabled =
     createDisabled ||
     schedulePreview === null ||
+    isOneTimeScheduleInPast(schedulePreview) ||
     flowRunnerDraft !== null ||
     options?.flowPublicationRequired;
   const budgetFieldLabels: Record<BudgetField, string> = {

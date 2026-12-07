@@ -213,8 +213,8 @@ a name, effective target, trigger/timezone when meaningful, state, safe latest
 outcome, result Run link when any, and a type-specific read-only `detailHref`.
 Under ADR-239, `recurring_task_schedule` rows also project `overlapPolicy`,
 `queueOnePending`, and `queuedFireAt` from the already-selected `run_schedules`
-row (zero extra joins), and `agent_event` rows include optional `eventFilters`
-when configured on `agent_schedules.event_match`.
+row (zero extra joins), and `agent_event` rows serialize `eventFilters`
+(`AgentEventMatchFilters | null`) from `agent_schedules.event_match`.
 Recurring mutation stays in `/schedules` (including single-row edit hydration
 via `GET /api/projects/{slug}/schedules/{scheduleId}`); agent rows only link to
 their authoritative Settings editor. Phase 1 never fabricates an agent Run now
@@ -307,7 +307,8 @@ Per-cron current input and immutable claim/run retention are specified in [sched
 - Existing `run_schedules` rows, APIs, overlap policies, catch-up flags, and
   W1/W2 recurrence behavior are unchanged.
 - Existing `agent_schedules` remain the project-agent PATCH owner's data;
-  additions are stable identity, revision, and truthful telemetry only.
+  additions are stable identity, revision, truthful telemetry, and backward-compatible
+  optional `event_match.filters` (`0484_agent_event_match_filters.sql`, ADR-239).
 - The legacy board URL `?tab=schedules` renders the Automations tab; new
   links use `automations`. The alias remains until a documented retirement
   release after external links have migrated.

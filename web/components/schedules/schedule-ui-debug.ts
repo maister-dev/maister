@@ -1,5 +1,6 @@
 // Dev/debug-gated structured UI diagnostics for schedule & event builders (ADR-239).
-// Silent in production unless `DEBUG` is enabled; never logs prompts or secrets.
+// Silent in production unless `NEXT_PUBLIC_DEBUG` (browser) or `DEBUG` (Node) is enabled;
+// never logs prompts or secrets.
 
 export function scheduleUiDebug(
   scope: string,
@@ -8,7 +9,7 @@ export function scheduleUiDebug(
 ): void {
   if (
     typeof process !== "undefined" &&
-    process.env.DEBUG &&
+    (process.env.NEXT_PUBLIC_DEBUG || process.env.DEBUG) &&
     typeof console.debug === "function"
   ) {
     // eslint-disable-next-line no-console -- DEBUG-gated client diagnostics

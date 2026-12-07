@@ -1,7 +1,7 @@
 # Project Settings → Agents
 
-- **Name / route:** Project Settings → **Agents** block · `/projects/{slug}?tab=settings` (Agents section)
-- **Status:** Implemented (ADR-106)
+- **Name / route:** Project **Agents** tab · `/projects/{slug}?tab=agents`
+- **Status:** Implemented (ADR-106, amended by ADR-239)
 - **Source:** `web/components/board/panels/agents-attach-panel.tsx` +
   `web/components/board/panels/agents-attach-edit-modal.tsx` — a second instance
   of the data-management-page pattern (precedent: admin
@@ -34,8 +34,7 @@ always server-derived from the URL `slug`, never a body field.
 
 ```mermaid
 flowchart TD
-    Board["Project board /projects/SLUG"] --> Settings["Settings tab ?tab=settings"]
-    Settings --> Agents["Agents block (this doc)"]
+    Board["Project board /projects/SLUG"] --> Agents["Agents tab ?tab=agents (this doc)"]
     Agents -->|Attach| Modal["Bindings modal — pre-filled from recommended"]
     Agents -->|Edit ⚙| Modal
     Agents -->|Launch ▶| Run["Agent run — /runs/ID (run_kind=agent) or /runs/ID (run_kind=flow, with flow_ref)"]

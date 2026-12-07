@@ -232,10 +232,12 @@ under the new `package_name` key.
 - Process flows: [`../system-analytics/agents.md`](../system-analytics/agents.md).
 - Global ERD: [`erd.md`](erd.md); run columns also in [`runs-domain.md`](runs-domain.md).
 - Narrative: [`../database-schema.md`](../database-schema.md).
-- Decision records: ADR-089, ADR-090, ADR-106 (per-package re-key) in
+- Decision records: ADR-089, ADR-090, ADR-106 (per-package re-key),
+  [ADR-239](../decisions.md#adr-239-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux) in
   [`../decisions.md`](../decisions.md).
 - Source (Implemented): `web/lib/db/schema.ts` (migration `0049_platform_agents.sql`);
-  per-package reshape `web/lib/db/migrations/0068_m39_package_agents.sql` (Implemented — ADR-106).
+  per-package reshape `web/lib/db/migrations/0068_m39_package_agents.sql` (Implemented — ADR-106);
+  structured `event_match.filters` `web/lib/db/migrations/0484_agent_event_match_filters.sql` (Implemented — ADR-239).
 
 ## Operational agents
 

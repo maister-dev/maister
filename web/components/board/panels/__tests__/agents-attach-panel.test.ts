@@ -99,7 +99,9 @@ describe("AgentsAttachPanel (M34 D11)", () => {
     expect(html).toContain("runner-2");
     expect(html).toContain("*/30 * * * *");
     expect(html).toContain("scheduleBuilder.cron.summary.everyMinutes");
-    expect(html).toContain("task.created, task.comment_added");
+    expect(html).toContain(
+      "scheduleBuilder.events.catalog.task.created.title, scheduleBuilder.events.catalog.task.comment_added.title",
+    );
     expect(html).toContain("agentsAttach.detach");
     expect(html).toContain("agentsAttach.edit");
 

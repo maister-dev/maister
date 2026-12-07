@@ -147,5 +147,34 @@ describe("EventTriggerPicker", () => {
       userActor!.click();
     });
     expect(onFiltersChange).toHaveBeenCalledWith({ actorTypes: ["user"] });
+
+    // Custom flow chip uses dedicated remove button (no aria-pressed) & clear-filters resets all
+    act(() => {
+      root.render(
+        createElement(EventTriggerPicker, {
+          selectedEvents: ["run.failed"],
+          filters: { flowIds: ["custom-flow-1"], actorTypes: ["user"] },
+          onEventsChange: vi.fn(),
+          onFiltersChange,
+          availableFlows: [{ id: "aif-dev", label: "aif-dev" }],
+        }),
+      );
+    });
+    const removeFlowBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label*="custom-flow-1"]',
+    );
+
+    expect(removeFlowBtn).not.toBeNull();
+    expect(removeFlowBtn?.getAttribute("aria-pressed")).toBeNull();
+
+    const clearBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="event-clear-filters"]',
+    );
+
+    expect(clearBtn).not.toBeNull();
+    act(() => {
+      clearBtn!.click();
+    });
+    expect(onFiltersChange).toHaveBeenCalledWith(undefined);
   });
 });

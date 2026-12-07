@@ -2,6 +2,7 @@ import "server-only";
 
 import type {
   AgentTriggerClaim,
+  ClaimEventAgentAttemptOptions,
   ProjectAgentTriggerClaim,
 } from "@/lib/agents/trigger-attempts";
 import type { DomainEventConsumer } from "@/lib/domain-events/consumers";
@@ -91,12 +92,16 @@ async function claimAgentScheduleTelemetry(input: {
   scheduleId: string;
   now: Date;
   eventId: number;
+  verifyLockedBinding?: ClaimEventAgentAttemptOptions["verifyLockedBinding"];
 }): Promise<ProjectAgentTriggerClaim | null> {
   const claim = await claimEventAgentAttempt(
     input.db,
     input.scheduleId,
     input.now,
     input.eventId,
+    input.verifyLockedBinding
+      ? { verifyLockedBinding: input.verifyLockedBinding }
+      : undefined,
   );
 
   if (claim) assertProjectAgentTriggerClaim(claim);
@@ -1042,50 +1047,84 @@ export function buildAgentTriggersConsumer(
             let native = false;
 
             try {
-              const kinds =
-                projectTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
-                  row.eventMatch?.kinds,
-                );
+              const evaluateRowEventMatch = async (
+                eventMatch: EventMatchRow["eventMatch"],
+                sourceReview: EventMatchRow["projectSourceReview"],
+                checkNativeReview: boolean,
+              ): Promise<boolean> => {
+                const kinds =
+                  projectTriggerBindingSnapshotSchema.shape.eventKinds.safeParse(
+                    eventMatch?.kinds,
+                  );
 
-              if (!kinds.success || kinds.data.length === 0)
-                throw new MaisterError(
-                  "CONFIG",
-                  "Project event source requires validated event kinds",
-                  { details: { reason: "project_event_source_kinds_invalid" } },
-                );
-              if (!kinds.data.includes(event.kind)) continue;
-              if (row.eventMatch?.filters !== undefined) {
-                const parsedFilters = agentEventMatchFiltersSchema.safeParse(
-                  row.eventMatch.filters,
-                );
-
-                if (!parsedFilters.success)
+                if (!kinds.success || kinds.data.length === 0)
                   throw new MaisterError(
                     "CONFIG",
-                    "Project event source filters are invalid",
+                    "Project event source requires validated event kinds",
                     {
                       details: { reason: "project_event_source_kinds_invalid" },
                     },
                   );
-                const filterEval = evaluateAgentEventFilter(
-                  parsedFilters.data,
-                  await resolveEventFilterContext(),
-                );
+                if (!kinds.data.includes(event.kind)) return false;
+                if (eventMatch?.filters !== undefined) {
+                  const parsedFilters = agentEventMatchFiltersSchema.safeParse(
+                    eventMatch.filters,
+                  );
 
-                log.debug(
-                  {
-                    scheduleId: row.scheduleId,
-                    eventId: event.id,
-                    kind: event.kind,
-                    matched: filterEval.matched,
-                    ...(filterEval.matched
-                      ? {}
-                      : { failedAxis: filterEval.failedAxis }),
-                  },
-                  "project event filter evaluated",
-                );
-                if (!filterEval.matched) continue;
-              }
+                  if (!parsedFilters.success)
+                    throw new MaisterError(
+                      "CONFIG",
+                      "Project event source filters are invalid",
+                      {
+                        details: {
+                          reason: "project_event_source_kinds_invalid",
+                        },
+                      },
+                    );
+                  const filterEval = evaluateAgentEventFilter(
+                    parsedFilters.data,
+                    await resolveEventFilterContext(),
+                  );
+
+                  log.debug(
+                    {
+                      scheduleId: row.scheduleId,
+                      eventId: event.id,
+                      kind: event.kind,
+                      matched: filterEval.matched,
+                      ...(filterEval.matched
+                        ? {}
+                        : { failedAxis: filterEval.failedAxis }),
+                    },
+                    "project event filter evaluated",
+                  );
+                  if (!filterEval.matched) return false;
+                }
+                if (checkNativeReview) {
+                  const review =
+                    projectEventSourceReviewSchema.safeParse(sourceReview);
+
+                  if (!review.success)
+                    throw new MaisterError(
+                      "NEEDS_INPUT",
+                      "Native project events require a current explicit event review",
+                      { details: { reason: "project_event_review_required" } },
+                    );
+                  if (BigInt(event.id) <= BigInt(review.data.eventCursor))
+                    return false;
+                }
+
+                return true;
+              };
+
+              if (
+                !(await evaluateRowEventMatch(
+                  row.eventMatch,
+                  row.projectSourceReview,
+                  false,
+                ))
+              )
+                continue;
               native =
                 row.projectSourceReview !== null ||
                 (await isNativeProjectSpecialist(_db, {
@@ -1111,6 +1150,12 @@ export function buildAgentTriggersConsumer(
                 scheduleId: row.scheduleId,
                 now: new Date(),
                 eventId: Number(event.id),
+                verifyLockedBinding: (locked) =>
+                  evaluateRowEventMatch(
+                    locked.eventMatch,
+                    locked.projectSourceReview,
+                    native || locked.projectSourceReview !== null,
+                  ),
               });
             } catch (error) {
               if (
