@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { PromptContentBlock } from "@/lib/execution-host";
 import type { BoundClient } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
 import type { DialogueAttachmentOwnerKind } from "@/lib/db/schema";
@@ -10,7 +11,6 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { objectDigest } from "../../../runtime/object-integrity";
-import type { PromptContentBlock } from "@/lib/supervisor-client";
 
 export type RuntimeObjectContentBlock = Extract<
   PromptContentBlock,

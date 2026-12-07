@@ -107,17 +107,21 @@ function ImagePreviewLightbox({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4"
+      className="fixed inset-0 z-[200] flex items-center justify-center p-4"
       data-testid="message-image-lightbox-backdrop"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
     >
+      <button
+        aria-label={t("closePreview")}
+        className="absolute inset-0 cursor-default bg-black/70"
+        tabIndex={-1}
+        type="button"
+        onClick={onClose}
+      />
       <div
         ref={dialogRef}
         aria-label={attachment.fileName}
         aria-modal="true"
-        className="flex max-h-[90vh] max-w-[90vw] flex-col gap-3 rounded-xl border border-line bg-paper p-4 shadow-xl"
+        className="relative z-10 flex max-h-[90vh] max-w-[90vw] flex-col gap-3 rounded-xl border border-line bg-paper p-4 shadow-xl"
         data-testid="message-image-lightbox"
         role="dialog"
       >

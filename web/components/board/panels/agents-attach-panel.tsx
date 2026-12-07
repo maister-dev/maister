@@ -7,7 +7,7 @@ import type { AgentConfigParam } from "@/lib/agents/definition";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 
 import { Tooltip } from "@heroui/react";
-import { useEffect, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { DocumentTextIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -263,15 +263,12 @@ export function AgentsAttachPanel({
   const [, startTransition] = useTransition();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [attachId, setAttachId] = useState(available[0]?.id ?? "");
-
-  useEffect(() => {
-    setAttachId((current) =>
-      available.some((row) => row.id === current)
-        ? current
-        : (available[0]?.id ?? ""),
-    );
-  }, [available]);
+  const [selectedAttachId, setSelectedAttachId] = useState(
+    available[0]?.id ?? "",
+  );
+  const attachId = available.some((row) => row.id === selectedAttachId)
+    ? selectedAttachId
+    : (available[0]?.id ?? "");
   const [editing, setEditing] = useState<AttachedAgentRow | null>(null);
   const [attaching, setAttaching] = useState<AvailableAgentRow | null>(null);
   const [retryOffer, setRetryOffer] = useState<{
@@ -322,7 +319,7 @@ export function AgentsAttachPanel({
                 label: `${agent.name} (${agent.packageName})`,
               }))}
               value={attachId}
-              onChange={setAttachId}
+              onChange={setSelectedAttachId}
             />
             <Button
               disabled={pending !== null || attachId === ""}

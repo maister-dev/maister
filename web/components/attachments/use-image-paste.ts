@@ -53,9 +53,15 @@ export function useImagePaste(
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<Map<File, string>>(() => new Map());
   const [isDragging, setIsDragging] = useState(false);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
   const [errorReason, setErrorReason] = useState<PasteRejectionReason | null>(
     null,
   );
+
+  if (prevDisabled !== disabled) {
+    setPrevDisabled(disabled);
+    if (disabled) setIsDragging(false);
+  }
   const filesRef = useRef<File[]>(files);
   const previewsRef = useRef<Map<File, string>>(previews);
   const limitsRef = useRef(limits);
@@ -74,7 +80,6 @@ export function useImagePaste(
 
   useEffect(() => {
     disabledRef.current = disabled;
-    if (disabled) setIsDragging(false);
   }, [disabled]);
 
   // Track mount lifecycle and revoke any remaining blob URLs on unmount.

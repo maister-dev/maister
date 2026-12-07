@@ -240,7 +240,7 @@ async function signIn(
   await page.close();
 }
 
-test.beforeAll(async ({ browser }) => {
+test.beforeAll(async ({ baseURL, browser }) => {
   const context = await browser.newContext({
     storageState: "e2e/.auth/admin.json",
   });
@@ -270,7 +270,10 @@ test.beforeAll(async ({ browser }) => {
       entry.fileName,
     );
   }
-  const launch = await request.post("/api/scratch-runs", { multipart: form });
+  const launch = await request.post("/api/scratch-runs", {
+    headers: { Origin: new URL(baseURL!).origin },
+    multipart: form,
+  });
 
   expect(launch.status()).toBe(200);
   ({ runId } = await readLaunchResult(launch));
@@ -593,7 +596,7 @@ test("E2E-MRV-03 switches an addressed CSV between a literal table and Raw", asy
   await expect(page.locator("pre").getByText(/=1\+1,"quoted, value"/u)).toBeVisible();
 });
 
-test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correction across Run, Inbox and decisions", async ({ browser, page, request }) => {
+test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correction across Run, Inbox and decisions", async ({ baseURL, browser, page, request }) => {
   test.setTimeout(120_000);
   const layout = randomUUID();
   const brainRecord = randomUUID();
@@ -629,7 +632,12 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
     attachments: [],
   }));
   form.append("files", new Blob([raster], { type: "image/png" }), "layout.png");
-  const launching = request.post("/api/scratch-runs", { multipart: form }).then(async (response) => {
+  const launching = request
+    .post("/api/scratch-runs", {
+      headers: { Origin: new URL(baseURL!).origin },
+      multipart: form,
+    })
+    .then(async (response) => {
     expect(response.status()).toBe(200);
     return readLaunchResult(response);
   });

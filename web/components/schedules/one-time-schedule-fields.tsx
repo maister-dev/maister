@@ -139,18 +139,23 @@ export function OneTimeScheduleFields({
   const radioName = useId();
   const isInert = disabled || readOnly;
   const onAmbiguityChangeRef = useRef(onAmbiguityChange);
-
-  onAmbiguityChangeRef.current = onAmbiguityChange;
   const [partialDraft, setPartialDraft] = useState<{
     date: string;
     time: string;
   } | null>(null);
+  const [prevScheduledLocalTime, setPrevScheduledLocalTime] =
+    useState(scheduledLocalTime);
 
-  useEffect(() => {
+  if (prevScheduledLocalTime !== scheduledLocalTime) {
+    setPrevScheduledLocalTime(scheduledLocalTime);
     if (scheduledLocalTime) {
       setPartialDraft(null);
     }
-  }, [scheduledLocalTime]);
+  }
+
+  useEffect(() => {
+    onAmbiguityChangeRef.current = onAmbiguityChange;
+  }, [onAmbiguityChange]);
 
   const { date: datePart, time: timePart } = useMemo(() => {
     if (scheduledLocalTime) {

@@ -11,7 +11,13 @@ import type { ReactElement, ReactNode } from "react";
 import { PlusIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useRef, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 
 import {
   AgentAutomationRow,
@@ -100,6 +106,12 @@ export function AutomationsPanel(props: {
   const router = useRouter();
   const [creating, setCreating] = useState(false);
   const cancelListModalsRef = useRef<(() => void) | null>(null);
+  const registerCancelListModals = useCallback(
+    (fn: (() => void) | null) => {
+      cancelListModalsRef.current = fn;
+    },
+    [],
+  );
 
   const initialModalMode =
     props.kind === "one_time_task_launch" ? "one_time" : "recurring";
@@ -167,13 +179,13 @@ export function AutomationsPanel(props: {
             key={props.kind ?? "all"}
             canLaunchRun={props.canLaunchRun ?? props.canManage}
             canManage={props.canManage}
-            cancelModalsRef={cancelListModalsRef}
             initialPage={props.initialPage}
             kind={props.kind}
             labels={props.labels}
             slug={props.slug}
             tasks={props.tasks ?? []}
             onCloseCreate={() => setCreating(false)}
+            onRegisterCancelModals={registerCancelListModals}
           />
         ) : (
           props.unavailable
@@ -198,11 +210,11 @@ export function AutomationsPanel(props: {
 function AutomationList(props: {
   canLaunchRun: boolean;
   canManage: boolean;
-  cancelModalsRef: { current: (() => void) | null };
   initialPage: AutomationPage;
   kind?: AutomationListKind;
   labels: Labels;
   onCloseCreate: () => void;
+  onRegisterCancelModals: (fn: (() => void) | null) => void;
   slug: string;
   tasks: ScheduleTaskOption[];
 }): ReactElement {
@@ -264,21 +276,23 @@ function AutomationList(props: {
     };
   }, [props.initialPage]);
 
+  const { onRegisterCancelModals } = props;
+
   useEffect(() => {
-    props.cancelModalsRef.current = () => {
+    onRegisterCancelModals(() => {
       editHydrateController.current?.abort();
       editHydrateController.current = null;
       setEditingOneTime(null);
       setEditingRecurring(null);
       setCancelling(null);
-    };
+    });
 
     return () => {
-      props.cancelModalsRef.current = null;
+      onRegisterCancelModals(null);
       editHydrateController.current?.abort();
       editHydrateController.current = null;
     };
-  }, [props.cancelModalsRef]);
+  }, [onRegisterCancelModals]);
 
   async function fetchPage(
     cursor: string,

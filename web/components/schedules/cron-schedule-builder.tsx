@@ -84,13 +84,17 @@ function NumericDraftField({
   onInvalidChange?: (invalid: boolean) => void;
 }): ReactElement {
   const [draft, setDraft] = useState(String(value));
+  const [prevValue, setPrevValue] = useState(value);
   const onInvalidRef = useRef(onInvalidChange);
 
-  onInvalidRef.current = onInvalidChange;
+  if (prevValue !== value) {
+    setPrevValue(value);
+    setDraft(String(value));
+  }
 
   useEffect(() => {
-    setDraft(String(value));
-  }, [value]);
+    onInvalidRef.current = onInvalidChange;
+  }, [onInvalidChange]);
 
   const trimmedDraft = draft.trim();
   const parsedDraft = Number(trimmedDraft);
@@ -222,7 +226,9 @@ export function CronScheduleBuilder({
   >({});
   const onDraftInvalidRef = useRef(onDraftInvalidChange);
 
-  onDraftInvalidRef.current = onDraftInvalidChange;
+  useEffect(() => {
+    onDraftInvalidRef.current = onDraftInvalidChange;
+  }, [onDraftInvalidChange]);
 
   const setFieldInvalid = useCallback((fieldKey: string, invalid: boolean) => {
     setInvalidDraftFields((prev) => {

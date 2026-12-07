@@ -340,12 +340,13 @@ export function AutomationScheduleModal({
 
   // Launch options state (used for runner picker in recurring mode & preflight in one-time create)
   const [launchOptionsState, setLaunchOptionsState] = useState<{
-    taskId: string;
+    requestKey: string;
     payload: LaunchOptionsPayload | null;
     fetchFailed: boolean;
   } | null>(null);
   const [launchOptionsRetryNonce, setLaunchOptionsRetryNonce] = useState(0);
-  const [loadingLaunchOptions, setLoadingLaunchOptions] = useState(false);
+  const launchOptionsRequestKey =
+    !taskId || isEditOneTime ? null : `${taskId}:${launchOptionsRetryNonce}`;
 
   // Lifecycle state
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -371,17 +372,12 @@ export function AutomationScheduleModal({
   ]);
 
   useEffect(() => {
-    if (!taskId || isEditOneTime) {
-      setLaunchOptionsState(null);
-      setLoadingLaunchOptions(false);
-
+    if (!launchOptionsRequestKey || !taskId) {
       return;
     }
 
     let cancelled = false;
 
-    setLaunchOptionsState(null);
-    setLoadingLaunchOptions(true);
     scheduleUiDebug("automation-modal", "launchOptionsFetch", {
       isCreate,
       slug,
@@ -401,26 +397,37 @@ export function AutomationScheduleModal({
       })
       .then(({ payload, fetchFailed }) => {
         if (cancelled) return;
-        setLaunchOptionsState({ taskId, payload, fetchFailed });
-        setLoadingLaunchOptions(false);
+        setLaunchOptionsState({
+          requestKey: launchOptionsRequestKey,
+          payload,
+          fetchFailed,
+        });
       })
       .catch(() => {
         if (cancelled) return;
-        setLaunchOptionsState({ taskId, payload: null, fetchFailed: true });
-        setLoadingLaunchOptions(false);
+        setLaunchOptionsState({
+          requestKey: launchOptionsRequestKey,
+          payload: null,
+          fetchFailed: true,
+        });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isCreate, isEditOneTime, launchOptionsRetryNonce, slug, taskId]);
+  }, [isCreate, launchOptionsRequestKey, slug, taskId]);
 
-  const launchOptions =
-    launchOptionsState?.taskId === taskId ? launchOptionsState.payload : null;
+  const launchOptionsResolved =
+    launchOptionsRequestKey !== null &&
+    launchOptionsState?.requestKey === launchOptionsRequestKey;
+  const loadingLaunchOptions =
+    launchOptionsRequestKey !== null && !launchOptionsResolved;
+  const launchOptions = launchOptionsResolved
+    ? (launchOptionsState?.payload ?? null)
+    : null;
   const launchOptionsFetchFailed =
-    launchOptionsState?.taskId === taskId && launchOptionsState.fetchFailed;
-  const launchOptionsReadyForTask =
-    launchOptionsState?.taskId === taskId && !loadingLaunchOptions;
+    launchOptionsResolved && Boolean(launchOptionsState?.fetchFailed);
+  const launchOptionsReadyForTask = launchOptionsResolved;
 
   const runners = useMemo(() => {
     const enabledRunners = (launchOptions?.runners ?? [])

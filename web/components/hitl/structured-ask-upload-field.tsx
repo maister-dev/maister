@@ -120,21 +120,32 @@ export function StructuredAskUploadField({
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  function updateFile(nextFile: File | null): void {
+    setFile(nextFile);
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    if (nextFile && nextFile.type.startsWith("image/")) {
+      const nextUrl = URL.createObjectURL(nextFile);
+
+      previewUrlRef.current = nextUrl;
+      setPreviewUrl(nextUrl);
+    } else {
+      setPreviewUrl(null);
+    }
+  }
 
   useEffect(() => {
-    if (!file || !file.type.startsWith("image/")) {
-      setPreviewUrl(null);
-
-      return;
-    }
-    const nextUrl = URL.createObjectURL(file);
-
-    setPreviewUrl(nextUrl);
-
     return () => {
-      URL.revokeObjectURL(nextUrl);
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
     };
-  }, [file]);
+  }, []);
   const applyDraft = useEffectEvent((next: Draft) => {
     const pending = reconcile(next);
     setError(pending && next.state !== "reserved" && next.state !== "uploading");
@@ -215,7 +226,7 @@ export function StructuredAskUploadField({
   async function start(candidate: File): Promise<void> {
     if (disabledRef.current || busyRef.current) return;
     actionRevision.current++;
-    setFile(candidate);
+    updateFile(candidate);
     setProgress(0);
     setError(false);
     setRejectError(false);
@@ -302,7 +313,7 @@ export function StructuredAskUploadField({
         setError(true);
         return;
       }
-      setFile(null);
+      updateFile(null);
       setSelection(null);
       retry.current = null;
       onPending(false);
@@ -344,6 +355,13 @@ export function StructuredAskUploadField({
   const disabledRef = useRef(disabled);
   const busyRef = useRef(busy);
   const controlsBusy = busy || normalizing;
+  const dragDisabled = disabled || busy || normalizing;
+  const [prevDragDisabled, setPrevDragDisabled] = useState(dragDisabled);
+
+  if (prevDragDisabled !== dragDisabled) {
+    setPrevDragDisabled(dragDisabled);
+    if (dragDisabled) setIsDragging(false);
+  }
 
   disabledRef.current = disabled;
   busyRef.current = busy;
@@ -354,10 +372,6 @@ export function StructuredAskUploadField({
       mountedRef.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    if (disabled || busy || normalizing) setIsDragging(false);
-  }, [disabled, busy, normalizing]);
 
   function receiveCandidate(candidate: File): void {
     if (disabledRef.current || busyRef.current || normalizingRef.current) return;

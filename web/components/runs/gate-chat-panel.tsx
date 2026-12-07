@@ -145,6 +145,20 @@ export function GateChatPanel(props: {
   canAct: boolean;
   labels: GateChatLabels;
 }): ReactElement {
+  return (
+    <GateChatPanelInner
+      key={`${props.runId}:${props.hitlRequestId}`}
+      {...props}
+    />
+  );
+}
+
+function GateChatPanelInner(props: {
+  runId: string;
+  hitlRequestId: string;
+  canAct: boolean;
+  labels: GateChatLabels;
+}): ReactElement {
   const tApiErrors = useTranslations("apiErrors");
   const [state, setState] = useState<ChatState>({
     availability: null,
@@ -159,29 +173,14 @@ export function GateChatPanel(props: {
   const scopeGenerationRef = useRef(0);
   const sendAbortRef = useRef<AbortController | null>(null);
   const paste = useImagePaste({ disabled: busy });
-  const { clearFiles: clearPastedFiles, clearError: clearPasteError } = paste;
 
   useEffect(() => {
-    scopeGenerationRef.current += 1;
-    sendAbortRef.current?.abort();
-    sendAbortRef.current = null;
-    setState({
-      availability: null,
-      idleResumeCost: false,
-      messages: [],
-    });
-    setBusy(false);
-    setDraft("");
-    setError(null);
-    clearPastedFiles();
-    clearPasteError();
-
     return () => {
       scopeGenerationRef.current += 1;
       sendAbortRef.current?.abort();
       sendAbortRef.current = null;
     };
-  }, [props.runId, props.hitlRequestId, clearPastedFiles, clearPasteError]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

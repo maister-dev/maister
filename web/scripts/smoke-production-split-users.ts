@@ -1716,6 +1716,7 @@ ${adapterScript}EOF
     );
     const scratch = await api("/api/scratch-runs", {
       method: "POST",
+      headers: { origin },
       body: form,
       signal: AbortSignal.timeout(60_000),
     });

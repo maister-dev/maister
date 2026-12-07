@@ -12,6 +12,7 @@ import { git } from "../test-support/git-fixture";
 const supervisor = `http://127.0.0.1:${process.env.MAISTER_SUPERVISOR_PORT ?? 7777}`;
 
 test("QL-MQ-05 an actual adapter reads a fact supplied only through the accepted file", async ({
+  baseURL,
   page,
   request,
 }) => {
@@ -104,6 +105,7 @@ test("QL-MQ-05 an actual adapter reads a fact supplied only through the accepted
     }),
   );
   const launched = await request.post("/api/scratch-runs", {
+    headers: { Origin: new URL(baseURL!).origin },
     multipart: form,
     timeout: 45_000,
   });

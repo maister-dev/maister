@@ -63,6 +63,29 @@ function selectTrigger(scope: ParentNode = document): HTMLButtonElement {
   return trigger;
 }
 
+function selectTriggerByLabel(
+  label: string,
+  scope: ParentNode = document,
+): HTMLButtonElement | null {
+  for (const trigger of scope.querySelectorAll<HTMLButtonElement>(
+    'button[aria-haspopup="listbox"]',
+  )) {
+    if (trigger.getAttribute("aria-label") === label) return trigger;
+
+    const labelledBy = trigger.getAttribute("aria-labelledby");
+
+    if (
+      labelledBy
+        ?.split(/\s+/)
+        .some((id) => document.getElementById(id)?.textContent?.trim() === label)
+    ) {
+      return trigger;
+    }
+  }
+
+  return null;
+}
+
 async function chooseRunner(
   trigger: HTMLButtonElement,
   value: string,
@@ -368,9 +391,7 @@ it("only offers failed work after successfully saving a changed enabled agent ru
     document.querySelector('[data-testid="agent-retry-batch-dialog"]'),
   ).toBeNull();
   await click("edit");
-  const runner = document.querySelector<HTMLButtonElement>(
-    'button[aria-haspopup="listbox"][aria-label="runnerOverride"]',
-  );
+  const runner = selectTriggerByLabel("runnerOverride");
 
   if (!runner) throw new Error("Attachment runner selector is missing");
   await chooseRunner(runner, "current");

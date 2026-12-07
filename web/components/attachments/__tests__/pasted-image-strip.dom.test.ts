@@ -2,7 +2,7 @@
 
 import type { Root } from "react-dom/client";
 
-import { act, createElement, useRef } from "react";
+import { act, createElement, createRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -207,10 +207,9 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
 
   it("coordinates stacked modal Escape and ref-counted scroll lock, focuses Close first, handles Arrow navigation and image onError", async () => {
     const outerClose = vi.fn();
+    const ref = createRef<HTMLDivElement>();
 
     function OuterModalHarness({ outerOpen }: { outerOpen: boolean }) {
-      const ref = useRef<HTMLDivElement>(null);
-
       useModalA11y(ref, outerClose, outerOpen);
 
       return createElement(
@@ -313,18 +312,30 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
     );
     let capturedAdd!: (files: File[]) => Promise<File[]>;
 
-    function AsyncHarness() {
+    function AsyncHarness({
+      onCapture,
+    }: {
+      onCapture: (add: (files: File[]) => Promise<File[]>) => void;
+    }) {
       const paste = useImagePaste({
         limits: { ...DIALOGUE_IMAGE_LIMITS, rasterizeToPng },
       });
 
-      capturedAdd = (files) => paste.addFiles(files, "paste");
+      useEffect(() => {
+        onCapture((files) => paste.addFiles(files, "paste"));
+      }, [onCapture, paste]);
 
       return createElement("div");
     }
 
     await act(async () => {
-      root.render(createElement(AsyncHarness));
+      root.render(
+        createElement(AsyncHarness, {
+          onCapture: (add) => {
+            capturedAdd = add;
+          },
+        }),
+      );
     });
 
     const webp = new File([new Uint8Array(32)], "clip.webp", {
@@ -348,11 +359,18 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
 
   it("restores keyboard focus on remove (adjacent item and returnFocusContainerRef fallback), clears isDragging in addFiles, and guards restoreFiles after unmount", async () => {
     let capturedPaste!: ReturnType<typeof useImagePaste>;
+    const containerRef = createRef<HTMLDivElement>();
 
-    function FocusAndDragHarness() {
-      const containerRef = useRef<HTMLDivElement>(null);
+    function FocusAndDragHarness({
+      onCapture,
+    }: {
+      onCapture: (paste: ReturnType<typeof useImagePaste>) => void;
+    }) {
       const paste = useImagePaste({ limits: DIALOGUE_IMAGE_LIMITS });
-      capturedPaste = paste;
+
+      useEffect(() => {
+        onCapture(paste);
+      }, [onCapture, paste]);
 
       return createElement(
         "div",
@@ -373,7 +391,13 @@ describe("UT-CLIP-02 reusable preview strip, URL revocation and lightbox", () =>
     }
 
     await act(async () => {
-      root.render(createElement(FocusAndDragHarness));
+      root.render(
+        createElement(FocusAndDragHarness, {
+          onCapture: (paste) => {
+            capturedPaste = paste;
+          },
+        }),
+      );
     });
 
     const hostDiv = container.firstElementChild as HTMLDivElement;
