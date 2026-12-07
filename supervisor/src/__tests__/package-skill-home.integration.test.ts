@@ -217,9 +217,13 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION thr
     expect(res.body).toMatchObject({
       code: "PRECONDITION",
       details: {
+        reason: "unsupported_adapter_skill_discovery",
+        adapter: "agy",
         sessionCreateQuiescence: { version: 1, process: "not_started" },
       },
     });
+
+    const treeDigest = await packageSkillTreeDigest(skillDir);
 
     await expect(
       preparePackageSkillHome(
@@ -230,7 +234,7 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION thr
           addressedPackageSkills: [
             {
               slug: "design",
-              treeDigest: "0".repeat(64),
+              treeDigest,
             },
           ],
         } as StartSessionRequest,
@@ -239,20 +243,29 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION thr
           projectSlug: "demo",
           runId,
           cwd,
+          runDir: path.join(root, "runs", runId),
+          logPath: path.join(root, "runs", runId, "design.log"),
           ownershipKind: "host_owned",
           baseCommit: null,
           branch: null,
           contextMounts: [],
-          addressedPackageSkills: {
-            bundlesRoot: path.join(root, "bundles"),
-            entries: [],
-          },
+          addressedPackageSkills: [
+            {
+              slug: "design",
+              treeDigest,
+              files: [{ relativePath: "SKILL.md", sourcePath: path.join(skillDir, "design", "SKILL.md") }],
+            },
+          ],
         } as never,
       ),
     ).rejects.toMatchObject({
       name: SupervisorError.name,
       code: "PRECONDITION",
       message: "Unsupported adapter skill discovery",
+      details: {
+        reason: "unsupported_adapter_skill_discovery",
+        adapter: "agy",
+      },
     });
   } finally {
     await host.stop();

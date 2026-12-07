@@ -62,7 +62,7 @@ const agyRunner: RunnerRow = {
   id: "agy-native",
   adapter: "agy",
   capabilityAgent: "agy",
-  model: "default",
+  model: "gemini-4-neon",
   provider: { kind: "agent_native" },
   permissionPolicy: "default",
   readinessStatus: "NotReady",
@@ -107,9 +107,34 @@ describe("AcpRunnerModal", () => {
     expect(markup).toContain("fromPreset");
     expect(markup).toContain('value="v:gemini"');
     expect(markup).toContain('value="v:opencode"');
+    expect(markup).toContain('value="v:agy"');
     // the model field is the discovery-backed input + suggestion affordances
     expect(markup).toContain('aria-label="fieldModel"');
     expect(markup).toContain("modelSuggestions.refresh");
+  });
+
+  it("prefills the create form from an agy-native preset", async () => {
+    const markup = await render(
+      createElement(AcpRunnerModal, {
+        mode: "create",
+        presets: [
+          {
+            id: "agy-native",
+            adapter: "agy",
+            model: "gemini-4-neon",
+            provider: { kind: "agent_native" },
+            permissionPolicy: "default",
+          },
+        ],
+        initialPresetId: "agy-native",
+        onClose() {},
+        onSaved() {},
+      }),
+    );
+
+    expect(markup).toContain('value="gemini-4-neon"');
+    expect(markup).toContain("policyDangerous");
+    expect(markup).not.toContain("fieldBaseUrl");
   });
 
   it("prefills the create form from initialPresetId (Use-prefill)", async () => {

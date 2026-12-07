@@ -406,15 +406,15 @@ describe("applyAndVerifyModel", () => {
       }),
     );
 
-    // 2. Adapter acknowledges RPC without switching currentValue -> emits advisory.
+    // 2. Adapter clamps to a different model -> advisory must report the clamped model, not stale initial observed.
     const silentClamp = vi.fn().mockResolvedValue({
       configOptions: [
         {
           id: "model",
           category: "model",
           type: "select",
-          currentValue: "gemini-4-neon",
-          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          currentValue: "gemini-4-flash",
+          options: [{ value: "gemini-4-flash", name: "Gemini 4 Flash" }],
         },
       ],
     });
@@ -424,7 +424,7 @@ describe("applyAndVerifyModel", () => {
     await applyAndVerifyModel({
       connection: fakeConnection(silentClamp),
       runner: runnerFor("agy", "gemini-4-carbon"),
-      models: state("gemini-4-neon"),
+      models: state(null),
       acpSessionId: "acp-1",
       sessionId: "s",
       record: makeRecord(),
@@ -438,13 +438,13 @@ describe("applyAndVerifyModel", () => {
         update: expect.objectContaining({
           sessionUpdate: "model_advisory",
           configuredModel: "gemini-4-carbon",
-          observedModelId: "gemini-4-neon",
+          observedModelId: "gemini-4-flash",
         }),
       }),
     );
   });
 
-  it("readSessionModels ignores malformed configOptions entries without throwing", () => {
+  it("readSessionModels ignores malformed configOptions and legacy entries without throwing", () => {
     expect(
       readSessionModels({
         configOptions: [
@@ -459,7 +459,12 @@ describe("applyAndVerifyModel", () => {
               { group: "bad", options: null },
               {
                 group: "valid",
-                options: [null, { value: "gemini-4-neon", name: "Neon" }],
+                options: [
+                  null,
+                  { value: "", name: "Empty" },
+                  { value: "gemini-4-neon", name: "Neon" },
+                  { value: "gemini-4-carbon", name: 42 },
+                ],
               },
             ],
           },
@@ -468,7 +473,26 @@ describe("applyAndVerifyModel", () => {
     ).toEqual({
       configId: "model",
       currentModelId: "gemini-4-neon",
-      availableModels: [{ modelId: "gemini-4-neon", name: "Neon" }],
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Neon" },
+        { modelId: "gemini-4-carbon" },
+      ],
+    });
+
+    expect(
+      readSessionModels({
+        models: {
+          currentModelId: "",
+          availableModels: [
+            { modelId: "", name: "Empty" },
+            { modelId: "m-1", name: 123, description: "Valid desc" },
+          ],
+        },
+      }),
+    ).toEqual({
+      configId: null,
+      currentModelId: null,
+      availableModels: [{ modelId: "m-1", description: "Valid desc" }],
     });
   });
 });

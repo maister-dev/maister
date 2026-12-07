@@ -248,13 +248,14 @@ describe("validateRunnerDraft", () => {
     expect(result.errors.providerKind).toBeTruthy();
   });
 
-  it("accepts agent_native + dangerously_skip_permissions for agy and rejects anthropic", () => {
+  it("accepts agent_native + dangerously_skip_permissions for agy, ignores stale baseUrl, and rejects anthropic", () => {
     expect(
       validateRunnerDraft({
         id: "agy-yolo",
         adapter: "agy",
-        model: "default",
+        model: "gemini-4-neon",
         providerKind: "agent_native",
+        baseUrl: "not-a-url",
         permissionPolicy: "dangerously_skip_permissions",
         enabled: true,
       }),

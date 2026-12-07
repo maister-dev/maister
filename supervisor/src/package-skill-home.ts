@@ -194,6 +194,12 @@ async function prepareSkillHome(
     throw new SupervisorError(
       "PRECONDITION",
       "Unsupported adapter skill discovery",
+      {
+        details: {
+          reason: "unsupported_adapter_skill_discovery",
+          adapter: adapterId,
+        },
+      },
     );
   const source = view
     ? await legacySkillViewSource(request, workspace)

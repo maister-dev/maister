@@ -28,6 +28,13 @@ function resolveEnvRef(name: string, context: string): string {
   return value;
 }
 
+function isDangerousSkipPermissionsArg(arg: string): boolean {
+  return (
+    arg === DANGEROUS_SKIP_PERMISSIONS_FLAG ||
+    arg.startsWith(`${DANGEROUS_SKIP_PERMISSIONS_FLAG}=`)
+  );
+}
+
 function assertNoUnauthorizedDangerousFlag(
   args: readonly string[] | undefined,
   policy: RunnerLaunch["permissionPolicy"],
@@ -35,7 +42,7 @@ function assertNoUnauthorizedDangerousFlag(
   runnerId: string,
 ): void {
   if (!args || policy === "dangerously_skip_permissions") return;
-  if (args.includes(DANGEROUS_SKIP_PERMISSIONS_FLAG)) {
+  if (args.some(isDangerousSkipPermissionsArg)) {
     throw new SupervisorError(
       "EXECUTOR_UNAVAILABLE",
       `runner ${runnerId} cannot inject ${DANGEROUS_SKIP_PERMISSIONS_FLAG} under ${policy} policy for ${adapter}`,
@@ -51,9 +58,11 @@ function dedupeDangerousFlag(
   let seenDangerous = false;
 
   for (const arg of args) {
-    if (arg === DANGEROUS_SKIP_PERMISSIONS_FLAG) {
+    if (isDangerousSkipPermissionsArg(arg)) {
       if (seenDangerous) continue;
       seenDangerous = true;
+      deduped.push(DANGEROUS_SKIP_PERMISSIONS_FLAG);
+      continue;
     }
     deduped.push(arg);
   }
@@ -78,10 +87,10 @@ function mergeAdapterLaunch(
   const rawPostArgs = mergeArgs(base?.postArgs, patch?.postArgs);
   // Prevent a duplicate --dangerously-skip-permissions split across preArgs and postArgs.
   const hasDangerousInPre =
-    preArgs?.includes(DANGEROUS_SKIP_PERMISSIONS_FLAG) ?? false;
+    preArgs?.some(isDangerousSkipPermissionsArg) ?? false;
   const postArgs = rawPostArgs
     ? rawPostArgs.filter(
-        (arg) => !(hasDangerousInPre && arg === DANGEROUS_SKIP_PERMISSIONS_FLAG),
+        (arg) => !(hasDangerousInPre && isDangerousSkipPermissionsArg(arg)),
       )
     : undefined;
   const merged: AdapterLaunch = {
@@ -308,17 +317,69 @@ export function provisionRunnerLaunch(
 
 export function effectiveStartSessionRequest(
   request: StartSessionRequest,
+  options?: { readonly readOnlyCheckout?: boolean },
 ): StartSessionRequest {
-  if (!request.runner) return request;
+  const effective = (() => {
+    if (!request.runner) {
+      assertNoUnauthorizedDangerousFlag(
+        request.adapterLaunch?.preArgs,
+        "default",
+        request.executor.agent,
+        "legacy",
+      );
+      assertNoUnauthorizedDangerousFlag(
+        request.adapterLaunch?.postArgs,
+        "default",
+        request.executor.agent,
+        "legacy",
+      );
 
-  const provisioned = provisionRunnerLaunch(
-    request.runner,
-    request.adapterLaunch,
-  );
+      return request;
+    }
 
-  return {
-    ...request,
-    executor: provisioned.executor,
-    adapterLaunch: provisioned.adapterLaunch,
-  };
+    const provisioned = provisionRunnerLaunch(
+      request.runner,
+      request.adapterLaunch,
+    );
+
+    return {
+      ...request,
+      executor: provisioned.executor,
+      adapterLaunch: provisioned.adapterLaunch,
+    };
+  })();
+
+  const hasDangerousPermissions =
+    effective.runner?.permissionPolicy === "dangerously_skip_permissions" ||
+    (effective.adapterLaunch?.preArgs?.some(isDangerousSkipPermissionsArg) ??
+      false) ||
+    (effective.adapterLaunch?.postArgs?.some(isDangerousSkipPermissionsArg) ??
+      false);
+
+  if (hasDangerousPermissions) {
+    const adapter = effective.executor.agent;
+    const runtime = getAdapterRuntime(adapter);
+    const blockedBySessionGate =
+      effective.readOnlySession === true ||
+      Boolean(effective.enforcementProfile);
+    const blockedByUnmaterializedGate =
+      runtime.readOnlyMaterializer === "none" &&
+      (Boolean(effective.hooksConfig?.pathGuard) ||
+        options?.readOnlyCheckout === true);
+
+    if (blockedBySessionGate || blockedByUnmaterializedGate) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        `dangerously_skip_permissions is incompatible with active read-only or enforcement guards for ${adapter}`,
+        {
+          details: {
+            reason: "dangerous_permissions_incompatible",
+            adapter,
+          },
+        },
+      );
+    }
+  }
+
+  return effective;
 }

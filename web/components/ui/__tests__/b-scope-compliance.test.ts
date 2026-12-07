@@ -307,7 +307,7 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   // The verdict winner is a labelled native radio group.
   "components/evaluations/study-lab.tsx:598:native-control:<input",
   // The complete card is a native keyboard disclosure and contains no actions.
-  "components/inbox/hitl-card.tsx:112:native-control:<button",
+  "components/inbox/hitl-card.tsx:101:native-control:<button",
 ]);
 
 function isNativeChoice(

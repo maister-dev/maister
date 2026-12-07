@@ -65,7 +65,7 @@ export const ADAPTER_UI: Readonly<Record<AdapterId, AdapterUiMeta>> = {
     initials: "ag",
     mark: "A",
     dotClass: "bg-[var(--cv-violet)]",
-    avatarClass: "bg-[var(--cv-violet)] text-white",
+    avatarClass: "bg-[var(--cv-violet)] text-paper",
     pillClass:
       "text-[var(--cv-violet)] bg-[var(--cv-violet-soft)] border-[color-mix(in_oklab,var(--cv-violet)_30%,var(--line))]",
     markClass: "bg-[var(--cv-violet-soft)] text-[var(--cv-violet)]",

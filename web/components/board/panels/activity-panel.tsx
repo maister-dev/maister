@@ -12,16 +12,16 @@ export interface ActivityPanelProps {
 
 // An event whose run session carries no recorded adapter keeps its row and
 // renders a muted avatar (queries/runner-agent.ts).
-const AVA_UNKNOWN = "bg-mute";
+const AVA_UNKNOWN = "bg-mute text-paper";
 
 const AVA: Record<NonNullable<ActivityEvent["agent"]>, string> = {
-  claude: ADAPTER_UI.claude.dotClass,
-  codex: ADAPTER_UI.codex.dotClass,
-  gemini: ADAPTER_UI.gemini.dotClass,
-  opencode: ADAPTER_UI.opencode.dotClass,
-  mimo: ADAPTER_UI.mimo.dotClass,
-  agy: ADAPTER_UI.agy.dotClass,
-  dev: "bg-accent-4",
+  claude: ADAPTER_UI.claude.avatarClass,
+  codex: ADAPTER_UI.codex.avatarClass,
+  gemini: ADAPTER_UI.gemini.avatarClass,
+  opencode: ADAPTER_UI.opencode.avatarClass,
+  mimo: ADAPTER_UI.mimo.avatarClass,
+  agy: ADAPTER_UI.agy.avatarClass,
+  dev: "bg-accent-4 text-paper",
 };
 
 function avaInitials(agent: ActivityEvent["agent"]): string {
@@ -57,7 +57,7 @@ export async function ActivityPanel({
           >
             <span
               className={clsx(
-                "inline-flex h-7 w-7 flex-none items-center justify-center rounded-lg font-mono text-[9.5px] font-extrabold tracking-[0.02em] text-white",
+                "inline-flex h-7 w-7 flex-none items-center justify-center rounded-lg font-mono text-[9.5px] font-extrabold tracking-[0.02em]",
                 event.agent ? AVA[event.agent] : AVA_UNKNOWN,
               )}
             >

@@ -5,7 +5,7 @@ import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 // codex uses `wire_api = responses` for OpenAI-compatible providers; the
 // opencode package is `opencode-ai`; gemini is Google-only natively (non-Google
 // needs a translating gateway); mimo is a native OpenCode fork; agy is the
-// Antigravity CLI (`agy acp`, ADR-239) signed in via `agy auth login`. The
+// Antigravity CLI (`agy acp`, ADR-239) signed in via `agy acp --login`. The
 // actionable setup is the adapter binary plus provider credentials, where
 // needed.
 const SETUP_HINT_KEY_BY_ADAPTER: Record<AdapterId, string> = {

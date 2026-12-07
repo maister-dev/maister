@@ -2229,7 +2229,14 @@ paths:
         `gemini --acp`, `opencode` launches `opencode acp`, `mimo` launches
         `mimo acp`, and `agy` launches `agy acp`. Unsupported
         adapter/provider/policy combinations, missing required env refs, and
-        unsupported checkpoint strategies are rejected before spawn.
+        unsupported checkpoint strategies are rejected before spawn. Caller-supplied
+        `--dangerously-skip-permissions` (including `=<value>` forms) is rejected
+        when `runner` is omitted or `permissionPolicy !== "dangerously_skip_permissions"`.
+        Combining `dangerously_skip_permissions` with `readOnlySession` or
+        `enforcementProfile` (or, for adapters with `readOnlyMaterializer: "none"`
+        such as `agy`, with `hooksConfig.pathGuard` or `readOnlyCheckout`) is
+        rejected before spawn with `409 PRECONDITION`
+        (`details.reason = "dangerous_permissions_incompatible"`).
         Returns after the adapter process starts and the ACP handshake returns
         an `acpSessionId`; everything after that is observable via the SSE
         stream.
@@ -5346,7 +5353,7 @@ components:
           properties:
             skillsDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
             settingsDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
-          description: The assigned host verifies the selected skill tree and optional native settings before opening the node's private adapter home. Requires nodeAttemptId.
+          description: The assigned host verifies the selected skill tree and optional native settings before opening the node's private adapter home. Requires nodeAttemptId. Adapters without an env-only skill-home redirect (such as `agy`, ADR-239) return `409 PRECONDITION` (`details.reason = "unsupported_adapter_skill_discovery"`).
         addressedPackageSkills:
           type: array
           maxItems: 255
@@ -5359,7 +5366,9 @@ components:
             packaged skills. Omission retains the existing discovery behavior.
             Mutually exclusive with packageSkillView. A missing or changed
             selected tree returns PRECONDITION (409), package_skill_view_integrity
-            and quiescence not_started.
+            and quiescence not_started. Adapters without an env-only skill-home
+            redirect (such as `agy`, ADR-239) return PRECONDITION (409),
+            unsupported_adapter_skill_discovery and quiescence not_started.
           items:
             type: object
             additionalProperties: false
@@ -6226,6 +6235,8 @@ components:
         - mcp_distribution_untrusted
         - mcp_distribution_integrity
         - package_skill_view_integrity
+        - unsupported_adapter_skill_discovery
+        - dangerous_permissions_incompatible
         - context_exhausted
         - max_output_tokens
         - session_delete_exit_unconfirmed
@@ -6385,6 +6396,7 @@ components:
         the web-tier `MaisterError.details`.
       properties:
         reason: { $ref: "#/components/schemas/ReasonToken" }
+        adapter: { $ref: "#/components/schemas/ExecutorAgent" }
         artifactDigest:
           type: string
           pattern: '^[a-f0-9]{64}$'

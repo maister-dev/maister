@@ -204,6 +204,11 @@ export function AcpRunnerModal({
       adapter,
       providerKind: providerKindsForAdapter(adapter)[0],
       permissionPolicy: permissionPoliciesForAdapter(adapter)[0],
+      baseUrl: undefined,
+      authToken: undefined,
+      apiKey: undefined,
+      projectId: undefined,
+      location: undefined,
     });
   }
 

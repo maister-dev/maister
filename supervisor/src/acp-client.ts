@@ -1393,7 +1393,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
     emitter,
     logger,
   } = args;
-  const observed = models.currentModelId ?? undefined;
+  let observed = models.currentModelId ?? undefined;
 
   // `!runner` narrows `runner` to non-undefined for the accesses below;
   // `!runner.model` is defensive (the schema enforces min(1)).
@@ -1447,6 +1447,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
 
           return;
         }
+        observed = appliedModelId;
         logger.warn(
           {
             sessionId,

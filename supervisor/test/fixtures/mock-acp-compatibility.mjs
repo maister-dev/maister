@@ -12,6 +12,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { serveAgent } from "./acp-agent-app.mjs";
 
 const useConfigOptionsModel = process.argv.includes("--config-options-model");
+const clampModelIdx = process.argv.indexOf("--clamp-model");
+const clampModelId =
+  clampModelIdx >= 0 ? process.argv[clampModelIdx + 1] : null;
+const emitStderrAndFail = process.argv.includes("--emit-stderr-and-fail");
 const noResume = process.argv.includes("--no-resume");
 const recordWireIdx = process.argv.indexOf("--record-wire");
 const recordWirePath =
@@ -112,6 +116,12 @@ class CompatibilityAgent {
   }
 
   async newSession(params) {
+    if (emitStderrAndFail) {
+      process.stderr.write(
+        `fatal auth error Authorization: Bearer sk-smoke-secret-value ${"x".repeat(900)}\n`,
+      );
+      throw new Error("simulated newSession failure");
+    }
     wireTrace.newSessionMcpServers = params?.mcpServers ?? null;
     if (recordWirePath) {
       await writeFile(recordWirePath, JSON.stringify(wireTrace), "utf8");
@@ -164,7 +174,9 @@ class CompatibilityAgent {
 
   async setSessionConfigOption(params) {
     if (useConfigOptionsModel && params?.configId === "model" && typeof params?.value === "string") {
-      return { configOptions: configOptionsModelState(params.value) };
+      return {
+        configOptions: configOptionsModelState(clampModelId ?? params.value),
+      };
     }
     return { configOptions: [] };
   }

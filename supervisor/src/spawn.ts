@@ -162,8 +162,10 @@ export async function spawnSession(
 
   try {
     const { sessionId, logger } = opts;
-    const request = effectiveStartSessionRequest(opts.request);
     const workspace = opts.workspace;
+    const request = effectiveStartSessionRequest(opts.request, {
+      readOnlyCheckout: workspace.readOnlyCheckout,
+    });
     const adapterRuntime = getAdapterRuntime(request.executor.agent);
     const binaryResolution = resolveAdapterBinary({
       adapter: request.executor.agent,

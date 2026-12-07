@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { provisionRunnerLaunch } from "../runner-provisioner";
-import { SupervisorError } from "../types";
+import {
+  effectiveStartSessionRequest,
+  provisionRunnerLaunch,
+} from "../runner-provisioner";
+import { SupervisorError, type StartSessionRequest } from "../types";
 
 describe("provisionRunnerLaunch", () => {
   it("maps Claude dangerous policy to an allow-listed preArg", () => {
@@ -274,10 +277,12 @@ describe("provisionRunnerLaunch", () => {
     });
   });
 
-  it("rejects caller-supplied --dangerously-skip-permissions in preArgs or postArgs under default policy", () => {
+  it("rejects caller-supplied --dangerously-skip-permissions (including =value form) under default policy or omitted runner", () => {
     for (const adapterLaunch of [
       { preArgs: ["--dangerously-skip-permissions"] },
       { postArgs: ["--dangerously-skip-permissions"] },
+      { preArgs: ["--dangerously-skip-permissions=true"] },
+      { postArgs: ["--dangerously-skip-permissions=1"] },
     ]) {
       expect(() =>
         provisionRunnerLaunch(
@@ -308,7 +313,111 @@ describe("provisionRunnerLaunch", () => {
           adapterLaunch,
         ),
       ).toThrow(SupervisorError);
+
+      expect(() =>
+        effectiveStartSessionRequest({
+          executionWorkspaceId: "ws_1",
+          stepId: "step-1",
+          executor: { agent: "agy", model: "gemini-4-neon" },
+          adapterLaunch,
+        }),
+      ).toThrow(SupervisorError);
     }
+  });
+
+  it("normalizes =value dangerous flag forms when dangerously_skip_permissions is authorized and blocks incompatible guards", () => {
+    const normalized = provisionRunnerLaunch(
+      {
+        version: 1,
+        runnerId: "agy-dangerous",
+        adapter: "agy",
+        capabilityAgent: "agy",
+        model: "gemini-4-neon",
+        provider: { kind: "agent_native" },
+        permissionPolicy: "dangerously_skip_permissions",
+      },
+      {
+        preArgs: ["--dangerously-skip-permissions=true"],
+        postArgs: ["--dangerously-skip-permissions=1", "--trace"],
+      },
+    );
+
+    expect(normalized.adapterLaunch).toEqual({
+      preArgs: ["--dangerously-skip-permissions"],
+      postArgs: ["--trace"],
+    });
+
+    const agyDangerousRunner = {
+      version: 1 as const,
+      runnerId: "agy-dangerous",
+      adapter: "agy" as const,
+      capabilityAgent: "agy" as const,
+      model: "gemini-4-neon",
+      provider: { kind: "agent_native" as const },
+      permissionPolicy: "dangerously_skip_permissions" as const,
+    };
+    const baseReq: StartSessionRequest = {
+      executionWorkspaceId: "ws_1",
+      stepId: "step-1",
+      executor: { agent: "agy", model: "gemini-4-neon" },
+      runner: agyDangerousRunner,
+    };
+
+    const blockedCases: Array<
+      [StartSessionRequest, { readonly readOnlyCheckout?: boolean } | undefined]
+    > = [
+      [{ ...baseReq, readOnlySession: true }, undefined],
+      [
+        {
+          ...baseReq,
+          enforcementProfile: {
+            tools: { allow: ["Read"] },
+            enforcedClasses: ["tools"],
+            escalationThreshold: 3,
+          },
+        },
+        undefined,
+      ],
+      [
+        {
+          ...baseReq,
+          hooksConfig: { pathGuard: { allowedPaths: ["src/**"] } },
+        },
+        undefined,
+      ],
+      [baseReq, { readOnlyCheckout: true }],
+    ];
+
+    for (const [req, opts] of blockedCases) {
+      expect(() => effectiveStartSessionRequest(req, opts)).toThrow(
+        expect.objectContaining({
+          code: "PRECONDITION",
+          details: {
+            reason: "dangerous_permissions_incompatible",
+            adapter: "agy",
+          },
+        }),
+      );
+    }
+
+    // Claude has a native PreToolUse hook materializer, so pathGuard remains allowed.
+    expect(() =>
+      effectiveStartSessionRequest({
+        executionWorkspaceId: "ws_1",
+        stepId: "step-1",
+        executor: { agent: "claude", model: "sonnet" },
+        runner: {
+          version: 1,
+          runnerId: "claude-default",
+          adapter: "claude",
+          capabilityAgent: "claude",
+          model: "sonnet",
+          provider: { kind: "anthropic" },
+          permissionPolicy: "dangerously_skip_permissions",
+        },
+        hooksConfig: { pathGuard: { allowedPaths: ["src/**"] } },
+      }),
+    ).not.toThrow();
   });
 
   it("rejects non-agent_native providers on agy and dangerous policy on adapters that forbid it", () => {

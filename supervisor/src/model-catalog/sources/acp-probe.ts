@@ -86,19 +86,27 @@ function errorMessage(err: unknown): string {
 const PROBE_TEARDOWN_GRACE_MS = 2_000;
 
 function childIsDead(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
+  return (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  );
 }
 
 function waitForChildExit(child: ChildProcess, ms: number): Promise<boolean> {
   if (childIsDead(child)) return Promise.resolve(true);
 
   return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
-
-    child.once("exit", () => {
+    const onExit = () => {
       clearTimeout(timer);
       resolve(true);
-    });
+    };
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, ms);
+
+    child.once("exit", onExit);
   });
 }
 
@@ -125,6 +133,7 @@ async function terminateProbeChild(
   } finally {
     child.stdin?.destroy();
     child.stdout?.destroy();
+    child.stderr?.destroy();
   }
 }
 

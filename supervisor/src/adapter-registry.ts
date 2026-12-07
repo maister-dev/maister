@@ -177,7 +177,7 @@ export function resolveAdapterBinary(args: {
 
   const runtime = getAdapterRuntime(args.adapter);
   const env = args.env ?? process.env;
-  const override = env[runtime.binaryOverrideEnv];
+  const override = env[runtime.binaryOverrideEnv]?.trim();
 
   if (override) {
     return {
