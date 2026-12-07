@@ -106,7 +106,7 @@ Every modified `POST` endpoint remains **100% backward-compatible** with `applic
 
 ### Exact Database Schema & Migration Design (Frozen in Phase 0, Implemented in Task 7)
 
-Allocate the next main-lineage migration via `pnpm --filter maister-web db:generate` (after `0483_stage_d_interactive_runner_demand.sql`, rechecked against target branch head) and regenerate `docs/db/schema.dbml` via `pnpm --filter maister-web db:erd`.
+Allocate the next main-lineage migration via `pnpm --filter maister-web db:generate` (renumbered to `0487_dialogue_attachments.sql` after `0486_stage_d_terminal_launch_settlement.sql` on rebase onto master) and regenerate `docs/db/erd.dbml` via `pnpm --filter maister-web db:erd`.
 
 1. **New table `dialogue_attachments` (`web/lib/db/schema.ts`):**
    - `id text PRIMARY KEY`

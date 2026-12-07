@@ -21,8 +21,8 @@ async function expectCheckViolation(query: Promise<unknown>, label: string): Pro
   }
 }
 
-it("IT-CLIP-07 enforces dialogue_attachments XOR/bounds/cascade constraints and preserves populated rows across 0484 upgrade", async () => {
-  const predecessor = "0483_stage_d_interactive_runner_demand";
+it("IT-CLIP-07 enforces dialogue_attachments XOR/bounds/cascade constraints and preserves populated rows across 0487 upgrade", async () => {
+  const predecessor = "0486_stage_d_terminal_launch_settlement";
   const database = await startMainPostgresTestDbUpTo(
     { databaseName: "dialogue_attachments_schema" },
     predecessor,
@@ -73,7 +73,7 @@ it("IT-CLIP-07 enforces dialogue_attachments XOR/bounds/cascade constraints and 
       [preSpaceMsgId, discId, userId],
     );
 
-    // Upgrade to 0484_dialogue_attachments
+    // Upgrade to 0487_dialogue_attachments
     await upgradeMainTestDb(database, predecessor);
 
     // 1. Pre-upgrade rows remain intact with clean defaults
