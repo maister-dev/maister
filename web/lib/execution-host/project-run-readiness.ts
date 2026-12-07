@@ -33,6 +33,7 @@ import { requireAppliedProjectBinding } from "./project-binding-delivery";
 import { WorkspaceRevisionObservationSchema } from "./workspace-prepare-schema";
 
 const readinessLifetimeMs = 60_000;
+const failedReadinessLifetimeMs = 20_000;
 const readinessRefreshLeadMs = 15_000;
 const smokeLifetimeMs = 24 * 60 * 60_000;
 const interactiveDemandSeconds = 120;
@@ -205,7 +206,10 @@ export async function refreshProjectRunnerReadiness(
       observationId: observation.observationId,
       effectiveProfileDigest: executionProfileDigest(lease),
       checkedAt,
-      expiresAt: new Date(checkedAt.getTime() + readinessLifetimeMs),
+      expiresAt: new Date(
+        checkedAt.getTime() +
+          (reason === null ? readinessLifetimeMs : failedReadinessLifetimeMs),
+      ),
       reason,
     };
     await declareStageDHostRegistryWriter(tx);

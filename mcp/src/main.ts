@@ -86,7 +86,7 @@ function buildServer(transportType: "stdio" | "http"): Server {
         const reply = await fetch(new URL(deliveryRequestPaths.facadeProbe, BASE_URL), {
           method: "POST", headers: { authorization: args.authorization, "content-type": "application/json" },
           body: JSON.stringify(args.proof), redirect: "error",
-          signal: AbortSignal.any([extra.signal, AbortSignal.timeout(2500)]),
+          signal: AbortSignal.any([extra.signal, AbortSignal.timeout(6_000)]),
         });
         if (reply.status !== 204) {
           await reply.body?.cancel();

@@ -380,7 +380,10 @@ function SpaceDiscussionLibrarianPanel({
     return (
       <LibrarianPanelBody
         key={librarian.ownerId}
-        onReturnToSpace={() => { imagePaste.clearError(); setPersonalMode(false); }}
+        onReturnToSpace={() => {
+          imagePaste.clearError();
+          setPersonalMode(false);
+        }}
       />
     );
   }
@@ -388,6 +391,7 @@ function SpaceDiscussionLibrarianPanel({
   async function handleSend(): Promise<void> {
     if (pasteDisabled) return;
     const ok = await thread.sendMessage({ files: imagePaste.files });
+
     if (ok) imagePaste.clearFiles();
   }
 
@@ -413,7 +417,11 @@ function SpaceDiscussionLibrarianPanel({
         id="librarian-panel"
         role={modal ? "dialog" : "complementary"}
         onKeyDown={(event) => {
-          if (!modal && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
+          if (
+            !modal &&
+            event.key === "Escape" &&
+            event.currentTarget.contains(event.target as Node)
+          ) {
             event.stopPropagation();
             closePanel();
           }
@@ -675,7 +683,9 @@ function SpaceDiscussionLibrarianPanel({
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ImageAttachButton
               disabled={pasteDisabled}
-              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+              onFiles={(incoming) =>
+                void imagePaste.addFiles(incoming, "picker")
+              }
             />
             <Button
               data-testid="librarian-send"
@@ -775,7 +785,10 @@ function SpaceNewLibrarianPanel({
     return (
       <LibrarianPanelBody
         key={librarian.ownerId}
-        onReturnToSpace={() => { imagePaste.clearError(); setPersonalMode(false); }}
+        onReturnToSpace={() => {
+          imagePaste.clearError();
+          setPersonalMode(false);
+        }}
       />
     );
   }
@@ -870,7 +883,11 @@ function SpaceNewLibrarianPanel({
         id="librarian-panel"
         role={modal ? "dialog" : "complementary"}
         onKeyDown={(event) => {
-          if (!modal && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
+          if (
+            !modal &&
+            event.key === "Escape" &&
+            event.currentTarget.contains(event.target as Node)
+          ) {
             event.stopPropagation();
             closePanel();
           }
@@ -986,7 +1003,9 @@ function SpaceNewLibrarianPanel({
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ImageAttachButton
               disabled={sending}
-              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+              onFiles={(incoming) =>
+                void imagePaste.addFiles(incoming, "picker")
+              }
             />
             <Button
               data-testid="librarian-send"
@@ -1405,7 +1424,12 @@ function LibrarianPanelBody({
     pendingClientIdRef.current = null;
   }, [imagePaste.fingerprint]);
 
-  const sendBlock = sendBlockOf(view, draft, sending, imagePaste.files.length > 0);
+  const sendBlock = sendBlockOf(
+    view,
+    draft,
+    sending,
+    imagePaste.files.length > 0,
+  );
   const attachable = attachableSubject(pathname);
 
   async function send(): Promise<void> {
@@ -1440,6 +1464,7 @@ function LibrarianPanelBody({
         const nextErrorKey = refusalKey(
           (await response.json().catch(() => null)) as RefusalBody,
         );
+
         setErrorKey(nextErrorKey);
         logPasteDebug("LibrarianPanelBody", "warn", "sendFailed", {
           errorKey: nextErrorKey,
@@ -1570,7 +1595,11 @@ function LibrarianPanelBody({
         onKeyDown={(event) => {
           // Docked Escape lives on the panel root, never on `window`, so an
           // Escape meant for another dialog cannot collapse the librarian.
-          if (!modal && event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
+          if (
+            !modal &&
+            event.key === "Escape" &&
+            event.currentTarget.contains(event.target as Node)
+          ) {
             event.stopPropagation();
             closePanel();
           }
@@ -2007,7 +2036,8 @@ function LibrarianPanelBody({
             value={draft}
             onChange={(event) => {
               pendingClientIdRef.current = null;
-              imagePaste.clearError(); setErrorKey(null);
+              imagePaste.clearError();
+              setErrorKey(null);
               setDraft(event.target.value);
             }}
             onKeyDown={(event) => {
@@ -2024,7 +2054,9 @@ function LibrarianPanelBody({
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ImageAttachButton
               disabled={pasteDisabled}
-              onFiles={(incoming) => void imagePaste.addFiles(incoming, "picker")}
+              onFiles={(incoming) =>
+                void imagePaste.addFiles(incoming, "picker")
+              }
             />
             <Button
               aria-describedby={sendBlock ? "librarian-send-reason" : undefined}

@@ -89,7 +89,7 @@ function apiFor(target: RealWeb) {
   return async (pathname: string, init: RequestInit = {}): Promise<Response> =>
     fetch(`${target.url}${pathname}`, {
       ...init,
-      headers: { ...(init.headers ?? {}), cookie },
+      headers: { origin: new URL(target.url).origin, ...(init.headers ?? {}), cookie },
     });
 }
 

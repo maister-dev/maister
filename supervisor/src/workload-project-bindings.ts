@@ -58,7 +58,7 @@ export function registerWorkloadProjectBindings(
         transport: "stdio",
         env: { ...httpsEnvironment, NODE_USE_ENV_PROXY: "1", MAISTER_MCP_FACADE_PROBE: "1",
           MAISTER_API_BASE_URL: origin, MAISTER_MCP_TOOLSET: "project-run" },
-      }, { timeoutMs: 3500, requiredTools: ["flow_list", "runner_list", "ask_human"],
+      }, { timeoutMs: 10_000, requiredTools: ["flow_list", "runner_list", "ask_human"],
         projectFacadeProof: { proof, authorization: scoped.data.authorization, challenge: proof.challenge } });
       if (!result.ok || result.serverInfo?.name !== "maister-mcp")
         return reply.send({ state: "unready", reason: "facade_web_unreachable" });

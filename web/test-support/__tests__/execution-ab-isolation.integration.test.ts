@@ -98,7 +98,7 @@ async function api(
 ): Promise<Response> {
   return fetch(`${web.url}${pathname}`, {
     ...init,
-    headers: { ...(init.headers ?? {}), cookie },
+    headers: { origin: new URL(web.url).origin, ...(init.headers ?? {}), cookie },
   });
 }
 
