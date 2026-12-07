@@ -314,8 +314,8 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   // The complete card is a native keyboard disclosure and contains no actions.
   "components/inbox/hitl-card.tsx:101:native-control:<button",
   // DST disambiguation choices retain native radio-group keyboard navigation.
-  "components/schedules/one-time-schedule-fields.tsx:388:native-control:<input",
-  "components/schedules/one-time-schedule-fields.tsx:404:native-control:<input",
+  "components/schedules/one-time-schedule-fields.tsx:393:native-control:<input",
+  "components/schedules/one-time-schedule-fields.tsx:409:native-control:<input",
 ]);
 
 function isNativeChoice(
