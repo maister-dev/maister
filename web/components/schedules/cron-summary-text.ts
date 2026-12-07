@@ -53,6 +53,9 @@ export function formatCronSummary(
       const time = `${pad2(state.hour)}:${pad2(state.minute)}`;
       const sorted = [...state.days].sort((a, b) => a - b);
 
+      if (sameDays(sorted, [0, 1, 2, 3, 4, 5, 6])) {
+        return t("cron.summary.dailyAt", { time });
+      }
       if (sameDays(sorted, [1, 2, 3, 4, 5])) {
         return t("cron.summary.weekdaysAt", { time });
       }
@@ -73,6 +76,6 @@ export function formatCronSummary(
       return t("cron.summary.monthlyAt", { day: state.dayOfMonth, time });
     }
     case "cron":
-      return t("cron.summary.customCron", { expr: state.raw });
+      return t("cron.summary.customCron");
   }
 }

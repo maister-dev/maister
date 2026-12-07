@@ -3,6 +3,8 @@
 
 import { z } from "zod";
 
+import { postgresTextSchema } from "@/lib/text-schema";
+
 export const AGENT_EVENT_FILTER_ACTOR_TYPES = [
   "user",
   "system",
@@ -28,12 +30,9 @@ export const AGENT_EVENT_FILTER_RUN_KINDS = [
 export type AgentEventFilterRunKind =
   (typeof AGENT_EVENT_FILTER_RUN_KINDS)[number];
 
-const nonEmptyTokenSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(128)
-  .refine((v) => !v.includes("\0"), "token must not contain NUL bytes");
+const MAX_EVENT_FILTERS_JSON_BYTES = 4096;
+
+const nonEmptyTokenSchema = postgresTextSchema.trim().min(1).max(128);
 
 export const agentEventMatchFiltersSchema = z
   .object({
@@ -46,7 +45,13 @@ export const agentEventMatchFiltersSchema = z
       .optional(),
     runKinds: z.array(z.enum(AGENT_EVENT_FILTER_RUN_KINDS)).max(3).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) =>
+      new TextEncoder().encode(JSON.stringify(value)).byteLength <=
+      MAX_EVENT_FILTERS_JSON_BYTES,
+    `eventFilters serialized size must not exceed ${MAX_EVENT_FILTERS_JSON_BYTES} bytes`,
+  );
 
 export type AgentEventMatchFilters = z.infer<typeof agentEventMatchFiltersSchema>;
 

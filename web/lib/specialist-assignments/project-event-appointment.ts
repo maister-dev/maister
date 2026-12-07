@@ -11,6 +11,7 @@ import { z } from "zod";
 import { queuedProjectSourceHandoffPredicate } from "./project-source-handoff-query";
 import { projectEventAppointmentSchema } from "./project-source-types";
 
+import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import { projectTriggerBindingSnapshotSchema } from "@/lib/agents/trigger-attempt-types";
 import { captureTriggerBindingSnapshot } from "@/lib/agents/trigger-binding-snapshot";
 import { projectEventSourceReviewSchema } from "@/lib/agents/project-source-review-types";
@@ -32,7 +33,8 @@ const sourceSchema = z.object({
   project_source_review: projectEventSourceReviewSchema,
   event_match: z
     .object({
-      kinds: z.array(postgresTextSchema.min(1).max(128)).min(1).max(16),
+      kinds: z.array(postgresTextSchema.min(1).max(128)).min(1).max(32),
+      filters: agentEventMatchFiltersSchema.optional(),
     })
     .strict(),
   event_kind: postgresTextSchema.refine(isAgentTriggerEventKind),

@@ -850,6 +850,11 @@ function LaunchPopoverContent({
     setPreviewSelection(null);
     setExecutionHostId(undefined);
     setScheduleMode(false);
+    setScheduledLocalTime("");
+    setScheduleTimezone(getBrowserTimezone());
+    setScheduleDisambiguation("earlier");
+    setError(null);
+    scheduleIdempotencyCache.current.clear();
     setOpen(false);
     dismissBoardDialog?.();
   };

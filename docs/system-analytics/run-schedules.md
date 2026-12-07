@@ -108,7 +108,7 @@ states cannot silently change the overlap matrix.
 
 ## Process flows
 
-## Project Automations compatibility (Implemented)
+### Project Automations compatibility (Implemented)
 
 The one-time task-launch intent is a distinct
 `scheduled_task_launches` domain shown with recurring rows in the project

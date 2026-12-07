@@ -78,6 +78,8 @@ const KNOWN_RUN_STATUS_KEYS = new Set([
   "NeedsInput",
   "NeedsInputIdle",
   "HumanWorking",
+  "Waiting",
+  "WaitingOnChildren",
   "Review",
   "Done",
   "Abandoned",
@@ -193,6 +195,7 @@ export function OneTimeAutomationRow({
         {isMutableOneTimeLaunch(row) && canLaunchRun ? (
           <>
             <Button
+              aria-label={`${labels.runNow} · ${row.name}`}
               disabled={busy}
               size="sm"
               type="button"
@@ -202,6 +205,7 @@ export function OneTimeAutomationRow({
               {labels.runNow}
             </Button>
             <Button
+              aria-label={`${labels.edit} · ${row.name}`}
               disabled={busy}
               size="sm"
               type="button"
@@ -211,6 +215,7 @@ export function OneTimeAutomationRow({
               {labels.edit}
             </Button>
             <Button
+              aria-label={`${labels.cancel} · ${row.name}`}
               disabled={busy}
               size="sm"
               type="button"
@@ -223,6 +228,7 @@ export function OneTimeAutomationRow({
         ) : null}
         {row.resultingRun ? (
           <Link
+            aria-label={`${labels.viewRun} · ${row.name}`}
             className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
             href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
           >
@@ -309,12 +315,9 @@ export function RecurringAutomationRow({
           {runStatusLabel ? ` · ${runStatusLabel}` : ""}
         </p>
 
-        {row.errorMessage ? (
-          <p
-            className="max-w-[420px] truncate font-mono text-[10.5px] text-danger"
-            title={row.errorMessage}
-          >
-            {row.errorMessage}
+        {row.errorCode ? (
+          <p className="max-w-[420px] truncate font-mono text-[10.5px] text-danger">
+            {localizedValue(labels.errorLabels, row.errorCode)}
           </p>
         ) : null}
       </div>
@@ -479,6 +482,7 @@ export function AgentAutomationRow({
 
       <div className="flex items-center gap-2">
         <Link
+          aria-label={`${labels.manageAgent} · ${row.name}`}
           className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
           href={`/projects/${encodeURIComponent(slug)}?tab=agents`}
         >
@@ -486,6 +490,7 @@ export function AgentAutomationRow({
         </Link>
         {row.resultingRun ? (
           <Link
+            aria-label={`${labels.viewRun} · ${row.name}`}
             className="font-mono text-[10px] font-bold uppercase text-amber hover:underline"
             href={`/runs/${encodeURIComponent(row.resultingRun.id)}`}
           >

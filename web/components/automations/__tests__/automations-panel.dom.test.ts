@@ -100,7 +100,7 @@ const recurringRow: AutomationPanelRow = {
   nextActionAt: "2026-06-11T07:00:00.000Z",
   state: "Enabled",
   latestOutcome: "launched",
-  errorCode: null,
+  errorCode: "PRECONDITION",
   errorMessage: "CONFIG: legacy steps[] flow",
   lateByMs: null,
   resultingRun: { id: "run-9", status: "Running" },
@@ -222,6 +222,7 @@ afterEach(() => {
   for (const root of roots) act(() => root.unmount());
   roots.length = 0;
   document.body.innerHTML = "";
+  fetchMock.mockReset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -243,7 +244,7 @@ describe("AutomationsPanel interactions", () => {
         document.body.querySelector(
           '[data-testid="automation-cancel-confirm"]',
         )!,
-        "Discard",
+        "scheduleBuilder.panel.keepScheduled",
       ),
     );
 
@@ -397,7 +398,9 @@ describe("AutomationsPanel interactions", () => {
     expect(host.textContent).toContain("Europe/Berlin");
     expect(host.textContent).toContain("scheduleBuilder.panel.overlapQueueOne");
     expect(host.textContent).toContain("scheduleBuilder.panel.queuedCatchUp");
-    expect(host.textContent).toContain("CONFIG: legacy steps[] flow");
+    // RecurringAutomationRow maps errorCode to safe localized label without leaking raw errorMessage
+    expect(host.textContent).toContain("Needs attention");
+    expect(host.textContent).not.toContain("CONFIG: legacy steps[] flow");
 
     await click(buttonByText(host, "scheduleBuilder.panel.pause"));
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -423,6 +426,7 @@ describe("AutomationsPanel interactions", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
       "/api/projects/demo/schedules/sched-1",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     expect(

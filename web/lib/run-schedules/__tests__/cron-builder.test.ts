@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { nextFireAt } from "@/lib/run-schedules/cron";
+import {
+  nextFireAt,
+  validateCronExpression,
+} from "@/lib/run-schedules/cron";
 import {
   CRON_POWER_TEMPLATES,
   buildCronFromState,
@@ -286,20 +289,74 @@ describe("previewCronSchedule parity against croner nextFireAt", () => {
     }
   });
 
-  it("allows server-validated passthrough for croner extended tokens (L, #, ?)", () => {
+  it("matches croner@10 on extended tokens (L, LW, 1..31W, #, ?), step upper bounds, and SUN-SUN while rejecting L-N/0W/32W", () => {
     const from = new Date("2026-06-10T00:00:00.000Z");
 
-    for (const expr of ["0 9 L * *", "0 9 * * 1#1", "0 9 ? * 1"]) {
-      // Server-side croner accepts these expressions
+    // Server-validated passthrough expressions accepted by croner@10
+    for (const expr of [
+      "0 9 L * *",
+      "0 9 LW * *",
+      "0 9 15W * *",
+      "0 9 * * 1#1",
+      "0 9 * * 5L",
+      "0 9 ? * 1",
+    ]) {
       expect(nextFireAt(expr, "UTC", from)).toBeInstanceOf(Date);
-      const preview = previewCronSchedule(expr, "UTC");
+      const preview = previewCronSchedule(expr, "UTC", { from });
 
-      expect(preview.ok).toBe(true);
+      expect(preview.ok, `expected previewCronSchedule to accept ${expr}`).toBe(
+        true,
+      );
       if (preview.ok) {
         expect(preview.serverValidatedOnly).toBe(true);
         expect(preview.runs).toEqual([]);
       }
     }
+
+    // Invalid extended DOM expressions rejected by BOTH croner@10 and cron-builder
+    for (const expr of [
+      "0 9 L-3 * *",
+      "0 9 0W * *",
+      "0 9 32W * *",
+      "0 9 99W * *",
+    ]) {
+      expect(() => nextFireAt(expr, "UTC", from)).toThrow();
+      const preview = previewCronSchedule(expr, "UTC", { from });
+
+      expect(preview.ok, `expected previewCronSchedule to reject ${expr}`).toBe(
+        false,
+      );
+    }
+
+    // Valid croner@10 step upper bounds (60, 24, 7) and SUN-SUN
+    for (const expr of [
+      "*/60 * * * *",
+      "0 */24 * * *",
+      "0 0 * * */7",
+      "0 9 * * SUN-SUN",
+    ]) {
+      const serverNext = nextFireAt(expr, "UTC", from);
+      const preview = previewCronSchedule(expr, "UTC", { from, count: 1 });
+
+      expect(preview.ok, `expected previewCronSchedule to accept ${expr}`).toBe(
+        true,
+      );
+      if (preview.ok) {
+        expect(preview.runs[0]).toBe(serverNext.toISOString());
+      }
+    }
+
+    // Impossible calendar date returns MaisterError("CONFIG") instead of RangeError stack overflow
+    expect(() => validateCronExpression("0 9 31 4,6,9,11 *", "UTC")).toThrow(
+      /invalid cron|never matches/i,
+    );
+
+    // deriveDefaultScheduleName never bisects a UTF-16 surrogate pair at char 120
+    const emojiTitle = `${"a".repeat(119)}🚀tail`;
+    const derived = deriveDefaultScheduleName(emojiTitle);
+
+    expect(Array.from(derived).length).toBeLessThanOrEqual(120);
+    expect(derived).toBe(`${"a".repeat(119)}🚀`);
   });
 
   it("reports field-level errors, invalid timezone, invalid reference Date, and impossible-date refusal", () => {

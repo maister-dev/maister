@@ -352,5 +352,68 @@ describe("launch destination", () => {
     expect(router.refresh).toHaveBeenCalledOnce();
     expect(router.push).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Re-opening standalone LaunchPopover resets schedule state & mints a fresh Idempotency-Key,
+    // and an ambiguous fall-back DST time shows the DST selector and submits disambiguation.
+    await clickButton("Launch");
+    await clickButton("launch.scheduleRun");
+
+    const tzInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="timezone-combobox"] input[role="combobox"]',
+    );
+
+    if (!tzInput) throw new Error("Timezone combobox missing");
+    act(() => {
+      tzInput.focus();
+      setValue.call(tzInput, "Europe/Berlin");
+      tzInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const berlinOption = [...document.querySelectorAll('[role="option"]')].find(
+      (el) => el.textContent?.includes("Europe/Berlin"),
+    );
+
+    if (!berlinOption) throw new Error("Europe/Berlin option missing");
+    act(() => {
+      (berlinOption as HTMLElement).click();
+    });
+
+    const reopenedDateInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="one-time-date-input"] input, input[data-testid="one-time-date-input"]',
+    )!;
+    const reopenedTimeInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="one-time-time-input"] input, input[data-testid="one-time-time-input"]',
+    )!;
+
+    // 2026-10-25T02:30 Europe/Berlin occurs twice (fall-back DST)
+    act(() => {
+      setValue.call(reopenedDateInput, "2026-10-25");
+      reopenedDateInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(reopenedTimeInput, "02:30");
+      reopenedTimeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(
+      document.querySelector('[data-testid="one-time-dst-selector"]'),
+    ).not.toBeNull();
+
+    const laterRadio = document.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="later"]',
+    );
+
+    if (!laterRadio) throw new Error("DST later radio missing");
+    act(() => {
+      laterRadio.click();
+    });
+
+    await clickButton("launch.confirmSchedule");
+
+    expect(postCalls).toHaveLength(3);
+    expect(postCalls[2]!.headers["Idempotency-Key"]).toBeTruthy();
+    expect(postCalls[2]!.headers["Idempotency-Key"]).not.toBe(
+      postCalls[0]!.headers["Idempotency-Key"],
+    );
+    expect(postCalls[2]!.body.scheduledLocalTime).toBe("2026-10-25T02:30");
+    expect(postCalls[2]!.body.timezone).toBe("Europe/Berlin");
+    expect(postCalls[2]!.body.disambiguation).toBe("later");
   });
 });

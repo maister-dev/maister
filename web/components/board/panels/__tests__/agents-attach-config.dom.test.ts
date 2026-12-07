@@ -253,7 +253,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
         ],
       });
       const checkbox = document.body.querySelector<HTMLInputElement>(
-        'input[aria-describedby="schedule-review-help-0"]',
+        'input[aria-describedby^="schedule-review-help-"]',
       );
 
       expect(checkbox).not.toBeNull();

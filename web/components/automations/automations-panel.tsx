@@ -87,7 +87,7 @@ export function AutomationsPanel(props: {
 
   return (
     <section aria-label={props.labels.title} className="flex flex-col gap-6">
-      <div className="rounded-[12px] border border-line bg-paper p-5">
+      <div className="rounded-[14px] border border-line bg-paper p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-[18px] font-semibold text-ink">
             {props.labels.title}
@@ -227,6 +227,7 @@ function AutomationList(props: {
     loading: boolean;
   } | null>(null);
   const listRequest = useRef<AbortController | null>(null);
+  const editHydrateController = useRef<AbortController | null>(null);
   const current =
     continuation?.source === props.initialPage ? continuation : null;
   const { rows, nextCursor } = current?.page ?? props.initialPage;
@@ -236,6 +237,8 @@ function AutomationList(props: {
     () => () => {
       listRequest.current?.abort();
       listRequest.current = null;
+      editHydrateController.current?.abort();
+      editHydrateController.current = null;
     },
     [props.initialPage],
   );
@@ -366,7 +369,22 @@ function AutomationList(props: {
     setError(null);
   }
 
+  function openCancellation(row: AutomationPanelRow): void {
+    editHydrateController.current?.abort();
+    editHydrateController.current = null;
+    setEditingRecurring(null);
+    setEditingOneTime(null);
+    setError(null);
+    setCancelling(row);
+  }
+
   async function beginEditOneTime(row: AutomationPanelRow): Promise<void> {
+    editHydrateController.current?.abort();
+    const controller = new AbortController();
+
+    editHydrateController.current = controller;
+    setEditingRecurring(null);
+    setCancelling(null);
     addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
@@ -380,7 +398,10 @@ function AutomationList(props: {
     try {
       const response = await fetch(
         `/api/projects/${encodeURIComponent(props.slug)}/scheduled-launches/${encodeURIComponent(row.id)}`,
+        { signal: controller.signal },
       );
+
+      if (controller.signal.aborted) return;
       const etag = response.headers.get("ETag") ?? undefined;
 
       if (!response.ok) {
@@ -391,6 +412,10 @@ function AutomationList(props: {
 
       const body = (await response.json()) as ScheduledLaunchDetail;
 
+      if (controller.signal.aborted) return;
+
+      setEditingRecurring(null);
+      setCancelling(null);
       setEditingOneTime({
         id: body.intent.id,
         revision: body.intent.revision,
@@ -403,13 +428,23 @@ function AutomationList(props: {
         launchRequest: body.intent.launchRequest,
       });
     } catch {
+      if (controller.signal.aborted) return;
       setError(tBuilder("panel.editLoadFailed"));
     } finally {
+      if (editHydrateController.current === controller) {
+        editHydrateController.current = null;
+      }
       removeBusy(row.id);
     }
   }
 
   async function beginEditRecurring(row: AutomationPanelRow): Promise<void> {
+    editHydrateController.current?.abort();
+    const controller = new AbortController();
+
+    editHydrateController.current = controller;
+    setEditingOneTime(null);
+    setCancelling(null);
     addBusy(row.id);
     setError(null);
     setTriggerOutcome(null);
@@ -423,7 +458,10 @@ function AutomationList(props: {
     try {
       const response = await fetch(
         `/api/projects/${encodeURIComponent(props.slug)}/schedules/${encodeURIComponent(row.id)}`,
+        { signal: controller.signal },
       );
+
+      if (controller.signal.aborted) return;
 
       if (!response.ok) {
         setError(await readApiError(response, tApiErrors));
@@ -433,10 +471,18 @@ function AutomationList(props: {
 
       const body = (await response.json()) as { schedule: ScheduleDTO };
 
+      if (controller.signal.aborted) return;
+
+      setEditingOneTime(null);
+      setCancelling(null);
       setEditingRecurring(body.schedule);
     } catch {
+      if (controller.signal.aborted) return;
       setError(tBuilder("panel.editLoadFailed"));
     } finally {
+      if (editHydrateController.current === controller) {
+        editHydrateController.current = null;
+      }
       removeBusy(row.id);
     }
   }
@@ -588,10 +634,7 @@ function AutomationList(props: {
                 canLaunchRun={props.canLaunchRun}
                 labels={props.labels}
                 row={row}
-                onCancel={() => {
-                  setError(null);
-                  setCancelling(row);
-                }}
+                onCancel={() => openCancellation(row)}
                 onEdit={() => void beginEditOneTime(row)}
                 onRunNow={() => void mutateOneTime(row, "run-now")}
               />
@@ -640,7 +683,7 @@ function AutomationList(props: {
         <ConfirmDialog
           body={props.labels.cancelConfirm}
           busy={busyIds.has(cancelling.id)}
-          cancelLabel={props.labels.cancelEdit}
+          cancelLabel={tBuilder("panel.keepScheduled")}
           testId="automation-cancel-confirm"
           title={props.labels.cancel}
           titleId="automation-cancel-confirm-title"
@@ -663,7 +706,7 @@ function AutomationList(props: {
               variant="secondary"
               onClick={closeCancellation}
             >
-              {props.labels.cancelEdit}
+              {tBuilder("panel.keepScheduled")}
             </Button>
             <Button
               data-testid="automation-cancel-confirm-submit"

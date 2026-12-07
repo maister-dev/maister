@@ -76,7 +76,7 @@ erDiagram
         text timezone "cron rows only"
         timestamp next_fire_at "cron rows only"
         timestamp last_fired_at
-        jsonb event_match "{ kinds: string[] } for event rows"
+        jsonb event_match "{ kinds: string[], filters?: AgentEventMatchFilters } for event rows"
         boolean enabled
         timestamp created_at
         timestamp updated_at

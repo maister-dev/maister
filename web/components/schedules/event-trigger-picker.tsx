@@ -15,6 +15,31 @@ import clsx from "clsx";
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
+import { Button } from "@/components/ui/button";
+import { StatusChip } from "@/components/ui/status-chip";
+import { SearchField, TextField } from "@/components/ui/text-field";
+import {
+  AGENT_EVENT_FILTER_ACTOR_TYPES,
+  AGENT_EVENT_FILTER_RUN_KINDS,
+  AGENT_EVENT_FILTER_TASK_STATUSES,
+  areAgentEventFiltersEqual,
+  countActiveEventFilters,
+  normalizeAgentEventFilters,
+  type AgentEventFilterActorType,
+  type AgentEventFilterRunKind,
+  type AgentEventFilterTaskStatus,
+  type AgentEventMatchFilters,
+} from "@/lib/agents/event-match";
+import {
+  AGENT_EVENT_BUNDLES,
+  AGENT_EVENT_CATEGORIES,
+  filterCatalogByAllowedKinds,
+  relevantFilterAxesForKinds,
+  suggestedCausesForKinds,
+  type EventCategoryId,
+} from "@/lib/domain-events/event-catalog";
+
 const CHIP_FOCUS_CLASS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/35";
 
@@ -43,12 +68,14 @@ const KNOWN_CAUSE_KEYS = new Set<string>([
 
 function FilterToggleChip({
   active,
+  ariaLabel,
   disabled,
   label,
   testId,
   onClick,
 }: {
   active: boolean;
+  ariaLabel?: string;
   disabled: boolean;
   label: string;
   testId?: string;
@@ -56,6 +83,7 @@ function FilterToggleChip({
 }): ReactElement {
   return (
     <button
+      aria-label={ariaLabel}
       aria-pressed={active}
       className={clsx(
         "rounded-md border px-2 py-1 font-mono text-[10.5px] transition-colors disabled:opacity-50",
@@ -124,31 +152,6 @@ function TokenAxisInput({
     </div>
   );
 }
-
-import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
-import { Button } from "@/components/ui/button";
-import { StatusChip } from "@/components/ui/status-chip";
-import { SearchField, TextField } from "@/components/ui/text-field";
-import {
-  AGENT_EVENT_FILTER_ACTOR_TYPES,
-  AGENT_EVENT_FILTER_RUN_KINDS,
-  AGENT_EVENT_FILTER_TASK_STATUSES,
-  areAgentEventFiltersEqual,
-  countActiveEventFilters,
-  normalizeAgentEventFilters,
-  type AgentEventFilterActorType,
-  type AgentEventFilterRunKind,
-  type AgentEventFilterTaskStatus,
-  type AgentEventMatchFilters,
-} from "@/lib/agents/event-match";
-import {
-  AGENT_EVENT_BUNDLES,
-  AGENT_EVENT_CATEGORIES,
-  filterCatalogByAllowedKinds,
-  relevantFilterAxesForKinds,
-  suggestedCausesForKinds,
-  type EventCategoryId,
-} from "@/lib/domain-events/event-catalog";
 
 export interface EventFlowChoice {
   id: string;
@@ -532,16 +535,16 @@ export function EventTriggerPicker({
                       type="button"
                       onClick={() => toggleEvent(entry.kind)}
                     >
-                      <div className="flex w-full items-center justify-between gap-2">
+                      <div className="flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                         <span
                           className={clsx(
-                            "text-[12px] font-medium",
+                            "min-w-0 break-words text-[12px] font-medium",
                             selected ? "text-amber" : "text-ink",
                           )}
                         >
                           {t(`events.catalog.${entry.kind}.title`)}
                         </span>
-                        <code className="shrink-0 font-mono text-[10px] text-mute">
+                        <code className="max-w-full break-all font-mono text-[10px] text-mute">
                           {entry.kind}
                         </code>
                       </div>
@@ -715,8 +718,13 @@ export function EventTriggerPicker({
                         <FilterToggleChip
                           key={id}
                           active
+                          ariaLabel={
+                            isInert
+                              ? id
+                              : t("events.removeEventAria", { event: id })
+                          }
                           disabled={isInert}
-                          label={`${id} ×`}
+                          label={isInert ? id : `${id} ×`}
                           onClick={() => toggleAxisValue("flowIds", id)}
                         />
                       ))}

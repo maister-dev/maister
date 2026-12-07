@@ -715,7 +715,9 @@ async function listProjectAutomationRows(input: {
       return {
         ...common,
         type: "agent_event",
-        trigger: row.eventMatch?.kinds.join(", ") ?? "",
+        trigger: Array.isArray(row.eventMatch?.kinds)
+          ? row.eventMatch.kinds.join(", ")
+          : "",
         eventFilters: row.eventMatch?.filters ?? null,
         detailHref: `/api/projects/${projectIdentifier}/automations/agent_event/${row.id}`,
       };

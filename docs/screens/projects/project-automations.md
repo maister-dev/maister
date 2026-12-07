@@ -146,10 +146,11 @@ this surface document.
 
 ## i18n
 
-`automations`, `run`, `projectSchedules`, `scheduleBuilder`, `apiErrors`, and `common` provide
-matching English and Russian copy. Every rendered aggregate state, outcome,
-schedule rhythm/summary, DST prompt, retry state, action, and safe remediation
-has a localized label.
+Server-rendered labels come from `automations` and `run`, while client components
+use `projectSchedules`, `scheduleBuilder`, `apiErrors`, and `common` with matching
+English and Russian copy. Every rendered aggregate state, outcome, schedule
+rhythm/summary, DST prompt, retry state, action, and safe remediation has a
+localized label.
 
 ## Linked artifacts
 

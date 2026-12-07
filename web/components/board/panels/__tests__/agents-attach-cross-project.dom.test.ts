@@ -17,17 +17,23 @@ vi.mock("next-intl", () => ({
   useTranslations:
     (namespace: string) =>
     (key: string): string => {
-      const catalog = en as unknown as Record<
-        string,
-        Record<string, string> | undefined
-      >;
-      const value = catalog[namespace]?.[key];
+      const catalog = en as unknown as Record<string, unknown>;
+      let current: unknown = catalog[namespace];
 
-      if (value === undefined) {
+      for (const part of key.split(".")) {
+        if (current && typeof current === "object") {
+          current = (current as Record<string, unknown>)[part];
+        } else {
+          current = undefined;
+          break;
+        }
+      }
+
+      if (typeof current !== "string") {
         throw new Error(`missing en.json key: ${namespace}.${key}`);
       }
 
-      return value;
+      return current;
     },
 }));
 

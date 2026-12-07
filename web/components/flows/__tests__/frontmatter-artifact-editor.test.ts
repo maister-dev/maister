@@ -1,6 +1,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: (ns?: string) => (key: string) =>
+    ns ? `${ns}.${key}` : key,
+}));
 
 import {
   FrontmatterArtifactEditor,
@@ -258,13 +264,13 @@ describe("FrontmatterArtifactEditor — agent_definition", () => {
     // an UNSET option still renders, and set values are checked.
     expect(html).toContain("webhook");
     expect(html).toContain("checked");
-    // recommended sub-fields pre-populate.
+    // recommended sub-fields pre-populate through shared CronScheduleBuilder + EventTriggerPicker.
     expect(html).toContain("Recommended bindings");
-    expect(html).toContain('value="*/30 * * * *"');
-    expect(html).toContain('value="UTC"');
-    // recommended events render as a checkbox group over DOMAIN_EVENT_KINDS.
-    expect(html).toContain("run.failed"); // set (checked)
-    expect(html).toContain("run.done"); // an UNSET event option still renders
+    expect(html).toContain("*/30 * * * *");
+    expect(html).toContain("UTC");
+    // recommended events render through EventTriggerPicker over AGENT_TRIGGER_EVENT_KINDS.
+    expect(html).toContain("run.failed");
+    expect(html).toContain("run.done");
     // capability_profile renders as a JSON object field (label + serialized value).
     expect(html).toContain("Capability profile");
     expect(html).toContain("github");

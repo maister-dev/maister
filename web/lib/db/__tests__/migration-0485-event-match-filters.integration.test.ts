@@ -28,6 +28,10 @@ import * as schema from "@/lib/db/schema";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { installPackageRevision } from "@/lib/packages/attach";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
+import {
+  loadProjectEventAppointment,
+  loadProjectEventReplacementSource,
+} from "@/lib/specialist-assignments/project-event-appointment";
 import { createSpecialistAssignment } from "@/lib/specialist-assignments/store";
 import { git, initRepo } from "@/test-support/git-fixture";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
@@ -267,20 +271,108 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         ],
       );
 
-      const appointment = JSON.stringify({
-        schemaVersion: 1,
-        kind: "event",
+      const appointmentObj = {
+        schemaVersion: 1 as const,
+        kind: "event" as const,
         runId: reservedRunId,
         attemptId: validAttemptId,
         scheduleId,
         eventId: ev.id,
-      });
+      };
+      const appointment = JSON.stringify(appointmentObj);
       const retryBefore = await pool.query<{ ok: boolean }>(
         `SELECT public.project_event_retry_source_matches($1, $2, $3::jsonb) AS ok`,
         [reservedRunId, userId, appointment],
       );
 
       expect(retryBefore.rows[0]?.ok).toBe(true);
+
+      // Verify project-event-appointment.ts (reviewed native admission + replacement retry)
+      // accepts BOTH eventFilters AND >16 eventKinds (all 19 AGENT_TRIGGER_EVENT_KINDS)!
+      await pool.query(
+        `INSERT INTO project_members (id, project_id, user_id, role)
+         VALUES ($1, $2, $3, 'admin')
+         ON CONFLICT DO NOTHING`,
+        [randomUUID(), projectId, userId],
+      );
+      const loadedReplacement = await db.transaction((tx) =>
+        loadProjectEventReplacementSource(tx, appointmentObj),
+      );
+
+      expect(loadedReplacement.agentId).toBe(agentId);
+      expect(loadedReplacement.event.kind).toBe("task.created");
+
+      const allKindsScheduleId = randomUUID();
+      const allKindsReview = {
+        schemaVersion: 2 as const,
+        reviewerUserId: userId,
+        reviewedAt,
+        sourceRevision: 1,
+        sourceSha256: projectSourceContentDigest({
+          triggerType: "event",
+          cronExpr: null,
+          timezone: null,
+          eventMatch: {
+            kinds: [...AGENT_TRIGGER_EVENT_KINDS],
+            filters: { actorTypes: ["user"] },
+          },
+        }),
+        eventCursor: "0",
+        sourceSharing: "none" as const,
+      };
+
+      await pool.query(
+        `INSERT INTO agent_schedules
+           (id, project_id, agent_id, trigger_type, event_match, enabled, project_source_review, last_attempt_fence, created_at)
+         VALUES ($1, $2, $3, 'event', $4::jsonb, true, $5::jsonb, 1, now() - interval '10 seconds')`,
+        [
+          allKindsScheduleId,
+          projectId,
+          agentId,
+          JSON.stringify({
+            kinds: [...AGENT_TRIGGER_EVENT_KINDS],
+            filters: { actorTypes: ["user"] },
+          }),
+          JSON.stringify(allKindsReview),
+        ],
+      );
+      const allKindsAttemptId = randomUUID();
+      const allKindsRunId = randomUUID();
+
+      await pool.query(
+        `INSERT INTO agent_trigger_attempts
+           (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, claimed_at, due_at)
+         VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8, now(), now())`,
+        [
+          allKindsAttemptId,
+          allKindsScheduleId,
+          agentId,
+          projectId,
+          ev.id,
+          `event:${ev.id}:all19`,
+          JSON.stringify({
+            ...baseSnapshot,
+            scheduleId: allKindsScheduleId,
+            eventKinds: [...AGENT_TRIGGER_EVENT_KINDS],
+            eventFilters: { actorTypes: ["user"] },
+            review: allKindsReview,
+          }),
+          allKindsRunId,
+        ],
+      );
+      const loadedAllKinds = await db.transaction((tx) =>
+        loadProjectEventAppointment(tx, {
+          schemaVersion: 1,
+          kind: "event",
+          runId: allKindsRunId,
+          attemptId: allKindsAttemptId,
+          scheduleId: allKindsScheduleId,
+          eventId: ev.id,
+        }),
+      );
+
+      expect(loadedAllKinds.agentId).toBe(agentId);
+      expect(loadedAllKinds.event.id).toBe(String(ev.id));
 
       // Mutating stored event_match.filters invalidates retry eligibility in SQL
       await pool.query(
@@ -634,6 +726,48 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
         flowIds: ["flow-a"],
       });
 
+      const savedScheduleId = savedAgent!.schedules[0]!.id;
+
+      // Clear eventFilters (null) on the existing binding by stable id -> drops filters key, keeps id
+      await updateAgentLink(
+        {
+          projectId,
+          agentId: agentIdA,
+          actorUserId: "admin-1",
+          patch: {
+            schedulesRevision: savedAgent!.schedulesRevision,
+            schedules: [
+              {
+                id: savedScheduleId,
+                triggerType: "event",
+                eventKinds: ["task.created"],
+                eventFilters: null,
+                enabled: true,
+              },
+            ],
+          },
+        },
+        db,
+      );
+
+      const viewAfterClear = await getProjectAgentsView(projectId, db);
+      const clearedAgent = viewAfterClear.attached.find(
+        (a) => a.agent.id === agentIdA,
+      );
+
+      expect(clearedAgent?.schedules).toHaveLength(1);
+      expect(clearedAgent?.schedules[0]?.id).toBe(savedScheduleId);
+      expect(clearedAgent?.schedules[0]?.eventFilters).toBeUndefined();
+      const rawCleared = (
+        await pool.query<{ event_match: Record<string, unknown> }>(
+          `SELECT event_match FROM agent_schedules WHERE id = $1`,
+          [savedScheduleId],
+        )
+      ).rows[0]!;
+
+      expect("filters" in rawCleared.event_match).toBe(false);
+
+      // Single-enabled-owner-per-eventKind refusal (ADR-239 Decision #3) even with disjoint filters
       await expect(
         updateAgentLink(
           {
@@ -641,7 +775,36 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
             agentId: agentIdA,
             actorUserId: "admin-1",
             patch: {
-              schedulesRevision: savedAgent!.schedulesRevision,
+              schedulesRevision: clearedAgent!.schedulesRevision,
+              schedules: [
+                {
+                  id: savedScheduleId,
+                  triggerType: "event",
+                  eventKinds: ["task.created"],
+                  eventFilters: { actorTypes: ["user"] },
+                  enabled: true,
+                },
+                {
+                  triggerType: "event",
+                  eventKinds: ["task.created"],
+                  eventFilters: { actorTypes: ["system"] },
+                  enabled: true,
+                },
+              ],
+            },
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "CONFIG" });
+
+      await expect(
+        updateAgentLink(
+          {
+            projectId,
+            agentId: agentIdA,
+            actorUserId: "admin-1",
+            patch: {
+              schedulesRevision: clearedAgent!.schedulesRevision,
               schedules: [
                 {
                   triggerType: "cron",
@@ -1127,6 +1290,102 @@ describe("migration 0484 & structured event_match.filters (integration)", () => 
       );
 
       expect(companyRetryMismatch.rows).toHaveLength(0);
+
+      // createCompanyEventSchedule filterless creation_digest idempotency (ADR-239 Decision #2):
+      // omitted, null, and {} eventFilters produce identical creation_digest -> duplicate: true;
+      // differing eventFilters under the same idempotencyKey -> CONFLICT; invalid -> CONFIG.
+      const idemKey = randomUUID();
+      const firstFilterless = await createCompanyEventSchedule(
+        db,
+        requesterId,
+        {
+          owner: { kind: "company", companyId },
+          specialistBindingId: watcherBindingId,
+          eventKinds: ["run.done"],
+          enabled: true,
+          idempotencyKey: idemKey,
+        },
+      );
+
+      expect(firstFilterless.duplicate).toBe(false);
+
+      const replayNull = await createCompanyEventSchedule(db, requesterId, {
+        owner: { kind: "company", companyId },
+        specialistBindingId: watcherBindingId,
+        eventKinds: ["run.done"],
+        eventFilters: null,
+        enabled: true,
+        idempotencyKey: idemKey,
+      });
+
+      expect(replayNull.duplicate).toBe(true);
+      expect(replayNull.scheduleId).toBe(firstFilterless.scheduleId);
+
+      const replayEmpty = await createCompanyEventSchedule(db, requesterId, {
+        owner: { kind: "company", companyId },
+        specialistBindingId: watcherBindingId,
+        eventKinds: ["run.done"],
+        eventFilters: {},
+        enabled: true,
+        idempotencyKey: idemKey,
+      });
+
+      expect(replayEmpty.duplicate).toBe(true);
+      expect(replayEmpty.scheduleId).toBe(firstFilterless.scheduleId);
+
+      await expect(
+        createCompanyEventSchedule(db, requesterId, {
+          owner: { kind: "company", companyId },
+          specialistBindingId: watcherBindingId,
+          eventKinds: ["run.done"],
+          eventFilters: { causes: ["budget_exceeded"] },
+          enabled: true,
+          idempotencyKey: idemKey,
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+
+      await expect(
+        createCompanyEventSchedule(db, requesterId, {
+          owner: { kind: "company", companyId },
+          specialistBindingId: watcherBindingId,
+          eventKinds: ["run.done"],
+          eventFilters: { flowIds: ["bad\uD800"] },
+          enabled: true,
+          idempotencyKey: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: "CONFIG" });
+
+      // Malformed stored company event_match.filters fails closed (last_outcome = 'refused')
+      await pool.query(
+        `UPDATE agent_schedules
+           SET event_match = '{"kinds":["run.done"],"filters":{"actorTypes":["bogus"]}}'::jsonb,
+               company_config_revision = company_config_revision + 1
+         WHERE id = $1`,
+        [firstFilterless.scheduleId],
+      );
+      const [doneEvent] = await db
+        .insert(schema.domainEvents)
+        .values({
+          kind: "run.done",
+          projectId: null,
+          companyId,
+          runId: producingRunId,
+          actorType: "system",
+          actorId: null,
+          occurredAt: new Date(Date.now() + 10_000),
+          payload: { runId: producingRunId },
+        })
+        .returning();
+
+      await dispatchCompanyAgentEvents(db, [doneEvent], hosts);
+      const malformedCompany = (
+        await pool.query<{ last_outcome: string | null }>(
+          `SELECT last_outcome FROM agent_schedules WHERE id = $1`,
+          [firstFilterless.scheduleId],
+        )
+      ).rows[0]!;
+
+      expect(malformedCompany.last_outcome).toBe("refused");
     } finally {
       homedirSpy.mockRestore();
       await database.stop();

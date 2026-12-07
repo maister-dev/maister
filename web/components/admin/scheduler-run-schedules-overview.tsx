@@ -44,6 +44,8 @@ const KNOWN_RUN_STATUSES = new Set([
   "NeedsInput",
   "NeedsInputIdle",
   "HumanWorking",
+  "Waiting",
+  "WaitingOnChildren",
   "Review",
   "Done",
   "Abandoned",
@@ -201,7 +203,10 @@ function ScheduleRow({
               {t("schedules.queuedCatchUp")}
             </StatusChip>
             {schedule.queuedFireAt ? (
-              <div className="mt-1 text-[10px] tabular-nums text-mute">
+              <div
+                suppressHydrationWarning
+                className="mt-1 text-[10px] tabular-nums text-mute"
+              >
                 {formatInTimezone(
                   schedule.queuedFireAt,
                   schedule.timezone,
@@ -249,7 +254,10 @@ function ScheduleRow({
           </div>
         ) : null}
         {schedule.lastFiredAt ? (
-          <div className="mt-1 font-mono text-[10px] tabular-nums text-mute">
+          <div
+            suppressHydrationWarning
+            className="mt-1 font-mono text-[10px] tabular-nums text-mute"
+          >
             {formatInTimezone(schedule.lastFiredAt, schedule.timezone, locale)}
           </div>
         ) : null}

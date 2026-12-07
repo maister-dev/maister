@@ -26,7 +26,7 @@ const patchBodySchema = z
     cronExpr: z.string().min(1).max(100).optional(),
     timezone: z.string().min(1).max(64).optional(),
     overlapPolicy: z.enum(["skip", "queue_one", "start_anyway"]).optional(),
-    runnerId: z.string().min(1).nullable().optional(),
+    runnerId: postgresTextSchema.min(1).max(128).nullable().optional(),
     enabled: z.boolean().optional(),
   })
   .strict()

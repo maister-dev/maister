@@ -138,7 +138,10 @@ export function deriveDefaultScheduleName(
 
   if (trimmed.length === 0) return DEFAULT_SCHEDULE_NAME;
 
-  return trimmed.slice(0, MAX_SCHEDULE_NAME_LENGTH).trim() || DEFAULT_SCHEDULE_NAME;
+  return (
+    Array.from(trimmed).slice(0, MAX_SCHEDULE_NAME_LENGTH).join("").trim() ||
+    DEFAULT_SCHEDULE_NAME
+  );
 }
 
 function clampInt(value: number, min: number, max: number): number {
@@ -279,7 +282,10 @@ function parseCronField(
 
       if (!/^\d+$/.test(stepStr)) return null;
       step = Number(stepStr);
-      if (!Number.isInteger(step) || step <= 0 || step > max) return null;
+      // Match croner@10 step upper bounds: minute 60, hour 24, dom 31, month 12, dow 7.
+      const maxStep = max - min + 1;
+
+      if (!Number.isInteger(step) || step <= 0 || step > maxStep) return null;
     }
 
     let start: number;
@@ -296,9 +302,9 @@ function parseCronField(
       const e = parseFieldAtom(dashParts[1]!, min, max, names, isDow);
 
       if (s === null || e === null) return null;
-      // Match croner@10: allow named FRI-SUN wrapping to 7, but reject numeric
-      // inverted ranges like 5-0 (croner throws "From value is larger than to value").
-      if (isDow && dashParts[1]!.toUpperCase() === "SUN" && s > 0) {
+      // Match croner@10: allow named *-SUN wrapping to 7 (including SUN-SUN -> 0-7),
+      // while rejecting numeric inverted ranges like 5-0.
+      if (isDow && dashParts[1]!.toUpperCase() === "SUN") {
         start = s;
         end = 7;
       } else {
@@ -565,7 +571,7 @@ export function previewCronSchedule(
         parts.length > 0 &&
         parts.every(
           (part) =>
-            /^(\?|L|LW|L-\d+|\d+W)$/i.test(part) ||
+            /^(\?|L|LW|([1-9]|[12]\d|3[01])W)$/i.test(part) ||
             parseCronField(part, spec.min, spec.max, spec.names, false) !== null,
         );
       const isExtendedDow =
@@ -573,7 +579,9 @@ export function previewCronSchedule(
         parts.length > 0 &&
         parts.every(
           (part) =>
-            /^(\?|([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(L|#[1-5]))$/i.test(part) ||
+            /^(\?|([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)(L|#[1-5])|([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)-([0-7]|SUN|MON|TUE|WED|THU|FRI|SAT)L)$/i.test(
+              part,
+            ) ||
             parseCronField(part, spec.min, spec.max, spec.names, true) !== null,
         );
 

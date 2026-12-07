@@ -22,6 +22,7 @@ vi.mock("next-intl", () => ({
 import {
   AutomationScheduleModal,
   buildSchedulePatch,
+  evaluateOneTimeLaunchOptions,
   type OneTimeLaunchEditSeed,
   type ScheduleDraft,
 } from "@/components/schedules/automation-schedule-modal";
@@ -647,5 +648,215 @@ describe("AutomationScheduleModal", () => {
     );
     expect(getInput("one-time-time-input").value).toBe("11:00");
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("wires ambiguous DST disambiguation, surfaces real launchability reasons & retryable fetch failure, and localizes 409 terminal states", async () => {
+    // 1. Fetch failure shows dedicated retryable alert instead of false 'unconfigured'
+    let attempts = 0;
+    const postBodies: Record<string, unknown>[] = [];
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes("/api/runs/launch-options")) {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response("upstream error", { status: 500 });
+        }
+        if (attempts === 2) {
+          return Response.json({
+            selectedFlowId: "flow-1",
+            flows: [{ id: "flow-1", name: "Dev" }],
+            runners: [{ id: "r1", model: "claude", enabled: true }],
+            launchability: { launchable: false, reason: "busy" },
+          });
+        }
+
+        return Response.json({
+          selectedFlowId: "flow-1",
+          flows: [{ id: "flow-1", name: "Dev" }],
+          runners: [{ id: "r1", model: "claude", enabled: true }],
+          launchability: { launchable: true, reason: null },
+        });
+      }
+      if (init?.method === "POST") {
+        postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+
+        return Response.json({ intent: { id: "new-dst" } }, { status: 201 });
+      }
+
+      return Response.json({});
+    });
+
+    await act(async () =>
+      render(
+        createElement(AutomationScheduleModal, {
+          slug: "proj",
+          initialMode: "one_time",
+          tasks: [{ id: "task-1", title: "Task 1", status: "Backlog" }],
+          onClose: () => {},
+          onSaved: () => {},
+        }),
+        request,
+      ),
+    );
+
+    await openSelectByLabel("scheduleBuilder.modal.taskLabel");
+    await chooseOption("Task 1");
+
+    // Attempt 1 failed (500) -> shows fetchFailed + Retry button
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="one-time-launch-blocked"]')
+          ?.textContent,
+      ).toContain("scheduleBuilder.modal.launchOptionsFetchFailed");
+    });
+    const retryBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="one-time-launch-retry"]',
+    );
+
+    expect(retryBtn).not.toBeNull();
+
+    // Attempt 2 returns server launchability reason "busy" -> localized busy reason
+    await act(async () => retryBtn!.click());
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="one-time-launch-blocked"]')
+          ?.textContent,
+      ).toContain("scheduleBuilder.modal.launchReasons.busy");
+    });
+
+    expect(
+      evaluateOneTimeLaunchOptions(null, { fetchFailed: true }),
+    ).toEqual({ ready: false, kind: "fetchFailed" });
+  });
+
+  it("shows DST selector and submits disambiguation: 'later' for ambiguous fall-back times", async () => {
+    const postBodies: Record<string, unknown>[] = [];
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes("/api/runs/launch-options")) {
+        return Response.json({
+          selectedFlowId: "flow-1",
+          flows: [{ id: "flow-1", name: "Dev" }],
+          runners: [{ id: "r1", model: "claude", enabled: true }],
+          launchability: { launchable: true, reason: null },
+        });
+      }
+      if (init?.method === "POST") {
+        postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+
+        return Response.json({ intent: { id: "new-dst" } }, { status: 201 });
+      }
+
+      return Response.json({});
+    });
+
+    await act(async () =>
+      render(
+        createElement(AutomationScheduleModal, {
+          slug: "proj",
+          initialMode: "one_time",
+          tasks: [{ id: "task-1", title: "Task 1", status: "Backlog" }],
+          onClose: () => {},
+          onSaved: () => {},
+        }),
+        request,
+      ),
+    );
+    await openSelectByLabel("scheduleBuilder.modal.taskLabel");
+    await chooseOption("Task 1");
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="one-time-launch-blocked"]'),
+      ).toBeNull();
+    });
+
+    // Select Europe/Berlin and ambiguous fall-back time 2026-10-25T02:30
+    const tzInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="timezone-combobox"] input[role="combobox"]',
+    )!;
+
+    act(() => {
+      tzInput.focus();
+      fillInput(tzInput, "Europe/Berlin");
+    });
+    const berlinOpt = [...document.querySelectorAll('[role="option"]')].find(
+      (el) => el.textContent?.includes("Europe/Berlin"),
+    ) as HTMLElement;
+
+    act(() => berlinOpt.click());
+
+    fillInput(getInput("one-time-date-input"), "2026-10-25");
+    fillInput(getInput("one-time-time-input"), "02:30");
+
+    expect(
+      document.querySelector('[data-testid="one-time-dst-selector"]'),
+    ).not.toBeNull();
+    const laterRadio = document.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="later"]',
+    )!;
+
+    act(() => laterRadio.click());
+
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="automation-submit"]')!
+        .click(),
+    );
+
+    expect(postBodies).toHaveLength(1);
+    expect(postBodies[0]!.scheduledLocalTime).toBe("2026-10-25T02:30");
+    expect(postBodies[0]!.timezone).toBe("Europe/Berlin");
+    expect(postBodies[0]!.disambiguation).toBe("later");
+  });
+
+  it("localizes terminal state and disables submit on 409 CONFLICT refresh", async () => {
+    const terminalRequest = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method === "PATCH") {
+        return Response.json({ error: { code: "CONFLICT" } }, { status: 409 });
+      }
+      if (String(url).includes("/scheduled-launches/launch-1")) {
+        return Response.json({
+          intent: {
+            id: "launch-1",
+            state: "Cancelled",
+            revision: 4,
+            scheduledLocalTime: "2026-07-16T11:00",
+            timezone: "Europe/Berlin",
+            disambiguation: null,
+            launchRequest: { flowId: "flow-1" },
+          },
+        });
+      }
+
+      return Response.json({});
+    });
+
+    await act(async () =>
+      render(
+        createElement(AutomationScheduleModal, {
+          slug: "proj",
+          tasks: [],
+          editingOneTime: makeOneTimeSeed(),
+          onClose: () => {},
+          onSaved: () => {},
+        }),
+        terminalRequest,
+      ),
+    );
+    fillInput(getInput("one-time-time-input"), "12:15");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="automation-submit"]')!
+        .click(),
+    );
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "scheduleBuilder.modal.staleConflictTerminal",
+    );
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "scheduleBuilder.modal.oneTimeStates.Cancelled",
+    );
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="automation-submit"]',
+      )?.disabled,
+    ).toBe(true);
   });
 });

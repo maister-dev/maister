@@ -358,7 +358,27 @@ describe("PATCH /api/projects/[slug]/schedules/[scheduleId]", () => {
     );
 
     expect(nulRes.status).toBe(400);
+
+    const nulRunnerPatch = await item.PATCH(
+      jsonRequest("PATCH", { runnerId: "claude\u0000" }),
+      params({ scheduleId: "sched-1" }),
+    );
+
+    expect(nulRunnerPatch.status).toBe(400);
+
+    const nulRunnerPost = await collection.POST(
+      jsonRequest("POST", {
+        taskId: "task-1",
+        cronExpr: "0 9 * * *",
+        timezone: "UTC",
+        runnerId: "claude\u0000",
+      }),
+      params(),
+    );
+
+    expect(nulRunnerPost.status).toBe(400);
     expect(mocks.updateSchedule).not.toHaveBeenCalled();
+    expect(mocks.createSchedule).not.toHaveBeenCalled();
   });
 
   it("passes null or blank name through for clearable re-derivation", async () => {

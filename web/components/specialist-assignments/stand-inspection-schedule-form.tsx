@@ -174,8 +174,20 @@ export function StandInspectionScheduleForm({
           timezone={timezone}
           timezoneInputName="timezone"
           variant="compact"
-          onCronChange={setCronExpr}
-          onTimezoneChange={setTimezone}
+          onCronChange={(nextCron) => {
+            setCronExpr(nextCron);
+            if (state === "refused") {
+              setState("idle");
+              setErrorCode(null);
+            }
+          }}
+          onTimezoneChange={(nextTimezone) => {
+            setTimezone(nextTimezone);
+            if (state === "refused") {
+              setState("idle");
+              setErrorCode(null);
+            }
+          }}
         />
       </div>
       <TextareaField

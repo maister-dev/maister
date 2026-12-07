@@ -6,7 +6,7 @@ import type { ScheduledLaunchDisambiguation } from "@/lib/scheduled-launches/typ
 import { Temporal } from "@js-temporal/polyfill";
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
-import { useEffect, useId, useMemo, useRef } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { pad2 } from "@/components/schedules/cron-summary-text";
@@ -107,10 +107,17 @@ export function OneTimeScheduleFields({
   const onAmbiguityChangeRef = useRef(onAmbiguityChange);
 
   onAmbiguityChangeRef.current = onAmbiguityChange;
-  const { date: datePart, time: timePart } = useMemo(
-    () => splitLocalDateTime(scheduledLocalTime),
-    [scheduledLocalTime],
-  );
+  const [partialDraft, setPartialDraft] = useState<{
+    date: string;
+    time: string;
+  } | null>(null);
+  const { date: datePart, time: timePart } = useMemo(() => {
+    if (scheduledLocalTime) {
+      return splitLocalDateTime(scheduledLocalTime);
+    }
+
+    return partialDraft ?? { date: "", time: "" };
+  }, [partialDraft, scheduledLocalTime]);
 
   const previewState = useMemo(() => {
     if (!scheduledLocalTime || !timezone) {
@@ -155,6 +162,7 @@ export function OneTimeScheduleFields({
     if (isInert) return;
     const next = computeQuickChipLocalTime(chip, timezone);
 
+    setPartialDraft(null);
     scheduleUiDebug("one-time-fields", "quickChip", { chip, timezone });
     onLocalTimeChange(next);
   };
@@ -162,15 +170,22 @@ export function OneTimeScheduleFields({
   const updateDateOrTime = (nextDate: string, nextTime: string): void => {
     if (isInert) return;
     if (!nextDate && !nextTime) {
+      setPartialDraft(null);
       onLocalTimeChange("");
 
       return;
     }
-    const resolvedDate =
-      nextDate || computeQuickChipLocalTime("plus1h", timezone).slice(0, 10);
-    const resolvedTime = nextTime || "09:00";
+    if (!nextDate || !nextTime) {
+      setPartialDraft({ date: nextDate, time: nextTime });
+      if (scheduledLocalTime !== "") {
+        onLocalTimeChange("");
+      }
 
-    onLocalTimeChange(`${resolvedDate}T${resolvedTime}`);
+      return;
+    }
+
+    setPartialDraft(null);
+    onLocalTimeChange(`${nextDate}T${nextTime}`);
   };
 
   const chips: Array<{

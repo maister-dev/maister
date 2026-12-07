@@ -501,7 +501,8 @@
       "launch_failed": "Launch failed",
       "incompatible_disabled": "Disabled — incompatible Flow",
       "dispatching": "Dispatching…",
-      "skipped_unconfigured": "Skipped — no flow configured"
+      "skipped_unconfigured": "Skipped — no flow configured",
+      "skipped_clarification_pending": "Skipped — awaiting clarification"
     },
     "triggerOutcome": {
       "launched": "Run launched",
@@ -516,7 +517,8 @@
       "launch_failed": "Launch failed",
       "incompatible_disabled": "Schedule disabled: its Flow is incompatible",
       "dispatching": "Dispatching",
-      "skipped_unconfigured": "Skipped: task has no flow configured"
+      "skipped_unconfigured": "Skipped: task has no flow configured",
+      "skipped_clarification_pending": "Skipped: task is waiting for clarification"
     },
     "modal": {
       "createTitle": "New schedule",
@@ -3293,6 +3295,7 @@
       "skipped_flagged": "Task is flagged",
       "skipped_blocked": "Task is blocked",
       "skipped_unconfigured": "Task is not configured",
+      "skipped_clarification_pending": "Awaiting clarification",
       "launch_failed": "Launch failed",
       "incompatible_disabled": "Incompatible flow disabled"
     },
@@ -5136,7 +5139,8 @@
         "launch_failed": "Launch failed",
         "incompatible_disabled": "Disabled — incompatible Flow",
         "dispatching": "Dispatching…",
-        "skipped_unconfigured": "Skipped — no flow configured"
+        "skipped_unconfigured": "Skipped — no flow configured",
+        "skipped_clarification_pending": "Skipped — awaiting clarification"
       }
     }
   },
@@ -9599,7 +9603,7 @@
         "weekendAt": "Weekends (Sat–Sun) at {time}",
         "weeklyAt": "Weekly on {days} at {time}",
         "monthlyAt": "Monthly on day {day} at {time}",
-        "customCron": "Custom cron ({expr})"
+        "customCron": "Custom cron"
       },
       "errors": {
         "empty": "Enter a 5-field cron expression.",
@@ -9611,6 +9615,7 @@
       "packageRecommended": "Package recommended",
       "restoreRecommended": "Restore recommended",
       "editCron": "Edit cron",
+      "showCron": "Show cron",
       "hideCron": "Hide cron",
       "clear": "Clear schedule",
       "emptyHint": "No schedule set"
@@ -9809,18 +9814,30 @@
       "runnerDefault": "Project / platform default",
       "enabledLabel": "Enabled",
       "loadingLaunchOptions": "Checking task launch configuration…",
+      "launchOptionsFetchFailed": "Could not load launch configuration. Please try again.",
+      "retryLaunchOptions": "Retry",
       "launchNotReady": "This task is not ready to schedule a one-time launch: {reason}",
       "launchReasons": {
         "unconfigured": "No Flow or runner is configured for this task",
+        "busy": "Task already has an active run",
+        "blocked": "Task is blocked by unresolved dependencies",
+        "crashed": "Task's latest run crashed and needs recovery",
+        "flagged": "Task is flagged for human review",
+        "clarification_pending": "Task is waiting on an open clarification",
+        "queue_paused": "Project launch queue is paused",
+        "not_enabled": "Selected Flow is not enabled in this project",
+        "untrusted": "Selected Flow package is not trusted",
+        "incompatible": "Selected Flow is incompatible with the host engine",
+        "no_revision": "Selected Flow has no installed revision",
+        "not_installed": "Selected Flow package is not installed",
+        "setup_pending": "Project workspace setup is still pending",
+        "setup_failed": "Project workspace setup failed",
+        "unsupported_schema": "Selected Flow uses an unsupported schema",
+        "flow_capability_unavailable": "Required Flow capability is unavailable",
+        "launch_task_held": "Task is held from automatic launch",
         "flow_missing": "Selected Flow is missing",
-        "flow_not_enabled": "Selected Flow is not enabled in this project",
-        "flow_untrusted": "Selected Flow package is not trusted",
         "runner_unresolved": "No compatible runner is available",
         "target_terminal": "Task is already in a terminal status",
-        "active_run_exists": "Task already has an active run",
-        "project_archived": "Project is archived",
-        "task_blocked": "Task is blocked by unresolved dependencies",
-        "no_launchable_flow": "No launchable Flow is available for this task",
         "unknown": "Launch preconditions are not met"
       },
       "flowPublicationRequired": "Publish the selected Flow draft before scheduling a one-time launch.",
@@ -9831,20 +9848,27 @@
       "deleteAction": "Delete schedule",
       "staleConflict": "This one-time launch was modified elsewhere. The latest state has been refreshed.",
       "staleConflictRefreshFailed": "This one-time launch was modified elsewhere, and refreshing its latest state failed. Close and reopen to reload.",
-      "staleConflictTerminal": "This one-time launch was modified elsewhere and is now {state}. No further edits can be saved."
+      "staleConflictTerminal": "This one-time launch was modified elsewhere and is now {state}. No further edits can be saved.",
+      "oneTimeStates": {
+        "Pending": "Pending",
+        "Dispatching": "Dispatching",
+        "Launched": "Launched",
+        "Cancelled": "Cancelled",
+        "Failed": "Failed",
+        "Overdue": "Overdue"
+      }
     },
     "panel": {
       "createCta": "New schedule",
       "pause": "Pause",
       "resume": "Resume",
       "triggerNow": "Trigger now",
-      "triggering": "Triggering…",
+      "keepScheduled": "Keep",
       "queuedCatchUp": "Catch-up queued",
       "overlapSkip": "Skip if busy",
       "overlapQueueOne": "Queue one",
       "overlapStartAnyway": "Start anyway",
       "filtersBadge": "{count, plural, one {# filter} other {# filters}}",
-      "editLoading": "Loading…",
       "editLoadFailed": "Could not load the latest schedule details.",
       "nextFirePrefix": "Next:",
       "triggerKind": {
@@ -9858,6 +9882,8 @@
         "NeedsInput": "Needs input",
         "NeedsInputIdle": "Idle (needs input)",
         "HumanWorking": "Human working",
+        "Waiting": "Waiting",
+        "WaitingOnChildren": "Waiting on children",
         "Review": "In review",
         "Done": "Done",
         "Abandoned": "Abandoned",

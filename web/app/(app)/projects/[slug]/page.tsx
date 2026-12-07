@@ -980,6 +980,9 @@ export default async function ProjectBoardPage({
               skipped_unconfigured: tAutomations(
                 "outcomes.skipped_unconfigured",
               ),
+              skipped_clarification_pending: tAutomations(
+                "outcomes.skipped_clarification_pending",
+              ),
               launch_failed: tAutomations("outcomes.launch_failed"),
               incompatible_disabled: tAutomations(
                 "outcomes.incompatible_disabled",

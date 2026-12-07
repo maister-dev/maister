@@ -203,5 +203,21 @@ describe("matchesAgentEventFilter", () => {
     expect(
       areAgentEventFiltersEqual({ actorTypes: ["user"] }, { actorTypes: ["agent"] }),
     ).toBe(false);
+
+    // Rejects unpaired UTF-16 surrogates and oversized serialized filter objects (> 4096 bytes)
+    expect(
+      agentEventMatchFiltersSchema.safeParse({ flowIds: ["bad\uD800surrogate"] })
+        .success,
+    ).toBe(false);
+    expect(
+      agentEventMatchFiltersSchema.safeParse({
+        flowIds: Array.from({ length: 32 }, (_, i) =>
+          `flow-${i}-${"x".repeat(115)}`,
+        ),
+        causes: Array.from({ length: 32 }, (_, i) =>
+          `cause-${i}-${"y".repeat(115)}`,
+        ),
+      }).success,
+    ).toBe(false);
   });
 });

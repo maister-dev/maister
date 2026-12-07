@@ -107,11 +107,16 @@ interface LaunchOptionsPayload {
 export type OneTimePreflightResult =
   | { ready: true }
   | { ready: false; kind: "flowPublicationRequired" }
+  | { ready: false; kind: "fetchFailed" }
   | { ready: false; kind: "notReady"; reason: string };
 
 export function evaluateOneTimeLaunchOptions(
   payload: LaunchOptionsPayload | null,
+  options?: { fetchFailed?: boolean },
 ): OneTimePreflightResult {
+  if (options?.fetchFailed) {
+    return { ready: false, kind: "fetchFailed" };
+  }
   if (!payload) {
     return { ready: false, kind: "notReady", reason: "unconfigured" };
   }
@@ -171,16 +176,35 @@ const KNOWN_TASK_STATUS_KEYS = new Set([
 
 const KNOWN_LAUNCH_REASON_KEYS = new Set([
   "unconfigured",
+  "busy",
+  "blocked",
+  "crashed",
+  "flagged",
+  "clarification_pending",
+  "queue_paused",
+  "not_enabled",
+  "untrusted",
+  "incompatible",
+  "no_revision",
+  "not_installed",
+  "setup_pending",
+  "setup_failed",
+  "unsupported_schema",
+  "flow_capability_unavailable",
+  "launch_task_held",
   "flow_missing",
-  "flow_not_enabled",
-  "flow_untrusted",
   "runner_unresolved",
   "target_terminal",
-  "active_run_exists",
-  "project_archived",
-  "task_blocked",
-  "no_launchable_flow",
   "unknown",
+]);
+
+const KNOWN_ONE_TIME_STATE_KEYS = new Set([
+  "Pending",
+  "Dispatching",
+  "Launched",
+  "Cancelled",
+  "Failed",
+  "Overdue",
 ]);
 
 const TERMINAL_ONE_TIME_STATES = new Set([
@@ -320,7 +344,9 @@ export function AutomationScheduleModal({
   const [launchOptionsState, setLaunchOptionsState] = useState<{
     taskId: string;
     payload: LaunchOptionsPayload | null;
+    fetchFailed: boolean;
   } | null>(null);
+  const [launchOptionsRetryNonce, setLaunchOptionsRetryNonce] = useState(0);
   const [loadingLaunchOptions, setLoadingLaunchOptions] = useState(false);
 
   // Lifecycle state
@@ -365,27 +391,36 @@ export function AutomationScheduleModal({
     });
 
     fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`)
-      .then((res) =>
-        res.ok ? (res.json() as Promise<LaunchOptionsPayload>) : null,
-      )
-      .then((body) => {
+      .then(async (res) => {
+        if (!res.ok) {
+          return { payload: null, fetchFailed: true };
+        }
+
+        return {
+          payload: (await res.json()) as LaunchOptionsPayload,
+          fetchFailed: false,
+        };
+      })
+      .then(({ payload, fetchFailed }) => {
         if (cancelled) return;
-        setLaunchOptionsState({ taskId, payload: body });
+        setLaunchOptionsState({ taskId, payload, fetchFailed });
         setLoadingLaunchOptions(false);
       })
       .catch(() => {
         if (cancelled) return;
-        setLaunchOptionsState({ taskId, payload: null });
+        setLaunchOptionsState({ taskId, payload: null, fetchFailed: true });
         setLoadingLaunchOptions(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isCreate, isEditOneTime, slug, taskId]);
+  }, [isCreate, isEditOneTime, launchOptionsRetryNonce, slug, taskId]);
 
   const launchOptions =
     launchOptionsState?.taskId === taskId ? launchOptionsState.payload : null;
+  const launchOptionsFetchFailed =
+    launchOptionsState?.taskId === taskId && launchOptionsState.fetchFailed;
   const launchOptionsReadyForTask =
     launchOptionsState?.taskId === taskId && !loadingLaunchOptions;
 
@@ -429,12 +464,26 @@ export function AutomationScheduleModal({
   }, [disambiguation, mode, scheduledLocalTime, timezone]);
 
   const oneTimePreflight: OneTimePreflightResult | null = useMemo(() => {
-    if (mode !== "one_time" || !isCreate || !taskId || !launchOptionsReadyForTask) {
+    if (
+      mode !== "one_time" ||
+      !isCreate ||
+      !taskId ||
+      !launchOptionsReadyForTask
+    ) {
       return null;
     }
 
-    return evaluateOneTimeLaunchOptions(launchOptions);
-  }, [isCreate, launchOptions, launchOptionsReadyForTask, mode, taskId]);
+    return evaluateOneTimeLaunchOptions(launchOptions, {
+      fetchFailed: launchOptionsFetchFailed,
+    });
+  }, [
+    isCreate,
+    launchOptions,
+    launchOptionsFetchFailed,
+    launchOptionsReadyForTask,
+    mode,
+    taskId,
+  ]);
 
   const submitBlockedByValidation =
     busy ||
@@ -625,8 +674,14 @@ export function AutomationScheduleModal({
           if (refreshed.outcome === "failed") {
             setError(t("modal.staleConflictRefreshFailed"));
           } else if (refreshed.outcome === "terminal") {
+            const localizedState = KNOWN_ONE_TIME_STATE_KEYS.has(
+              refreshed.state,
+            )
+              ? t(`modal.oneTimeStates.${refreshed.state}`)
+              : refreshed.state;
+
             setError(
-              t("modal.staleConflictTerminal", { state: refreshed.state }),
+              t("modal.staleConflictTerminal", { state: localizedState }),
             );
           } else {
             setError(t("modal.staleConflict"));
@@ -935,7 +990,10 @@ export function AutomationScheduleModal({
                     }),
                   ]}
                   value={taskId}
-                  onChange={setTaskId}
+                  onChange={(nextTaskId) => {
+                    setTaskId(nextTaskId);
+                    setRunnerId(null);
+                  }}
                 />
               ) : (
                 <p className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
@@ -1077,19 +1135,38 @@ export function AutomationScheduleModal({
               oneTimePreflight !== null &&
               !oneTimePreflight.ready ? (
                 <div
-                  className="rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[12px] text-danger"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[12px] text-danger"
                   data-testid="one-time-launch-blocked"
                   role="alert"
                 >
-                  {oneTimePreflight.kind === "flowPublicationRequired"
-                    ? t("modal.flowPublicationRequired")
-                    : t("modal.launchNotReady", {
-                        reason: KNOWN_LAUNCH_REASON_KEYS.has(
-                          oneTimePreflight.reason,
-                        )
-                          ? t(`modal.launchReasons.${oneTimePreflight.reason}`)
-                          : t("modal.launchReasons.unknown"),
-                      })}
+                  <span>
+                    {oneTimePreflight.kind === "fetchFailed"
+                      ? t("modal.launchOptionsFetchFailed")
+                      : oneTimePreflight.kind === "flowPublicationRequired"
+                        ? t("modal.flowPublicationRequired")
+                        : t("modal.launchNotReady", {
+                            reason: KNOWN_LAUNCH_REASON_KEYS.has(
+                              oneTimePreflight.reason,
+                            )
+                              ? t(
+                                  `modal.launchReasons.${oneTimePreflight.reason}`,
+                                )
+                              : t("modal.launchReasons.unknown"),
+                          })}
+                  </span>
+                  {oneTimePreflight.kind === "fetchFailed" ? (
+                    <Button
+                      data-testid="one-time-launch-retry"
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        setLaunchOptionsRetryNonce((current) => current + 1)
+                      }
+                    >
+                      {t("modal.retryLaunchOptions")}
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
 

@@ -134,7 +134,92 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-23
     expect(mocks.updateAgentLink).not.toHaveBeenCalled();
   });
 
-  it("refuses eventKinds > 32 and enforces auth-first before body validation", async () => {
+  it("accepts eventFilters: null on event schedules (clear path) and rejects invalid eventFilters / missing schedulesRevision / bad JSON with 422 CONFIG", async () => {
+    const existingScheduleId = "11111111-1111-4111-8111-111111111111";
+    const clearRes = await route.PATCH(
+      patchRequest({
+        schedulesRevision: 2,
+        schedules: [
+          {
+            id: existingScheduleId,
+            triggerType: "event",
+            eventKinds: ["task.created"],
+            eventFilters: null,
+            enabled: true,
+          },
+        ],
+      }),
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(clearRes.status).toBe(200);
+    expect(mocks.updateAgentLink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        patch: expect.objectContaining({
+          schedulesRevision: 2,
+          schedules: [
+            expect.objectContaining({
+              id: existingScheduleId,
+              triggerType: "event",
+              eventFilters: null,
+            }),
+          ],
+        }),
+      }),
+    );
+
+    mocks.updateAgentLink.mockClear();
+
+    for (const badBody of [
+      // Unknown filter key
+      {
+        schedulesRevision: 2,
+        schedules: [
+          {
+            triggerType: "event",
+            eventKinds: ["task.created"],
+            eventFilters: { unknownKey: ["x"] },
+          },
+        ],
+      },
+      // Unpaired UTF-16 surrogate in flowIds
+      {
+        schedulesRevision: 2,
+        schedules: [
+          {
+            triggerType: "event",
+            eventKinds: ["task.created"],
+            eventFilters: { flowIds: ["\uD800"] },
+          },
+        ],
+      },
+      // Missing schedulesRevision when schedules provided
+      {
+        schedules: [{ triggerType: "event", eventKinds: ["task.created"] }],
+      },
+    ]) {
+      const res = await route.PATCH(patchRequest(badBody), {
+        params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }),
+      });
+
+      expect(res.status).toBe(422);
+      expect((await res.json()).code).toBe("CONFIG");
+    }
+
+    const badJsonRes = await route.PATCH(
+      new Request("http://localhost/api/projects/proj/agents/core%3Atriager", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: "{not-json",
+      }) as NextRequest,
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(badJsonRes.status).toBe(422);
+    expect(mocks.updateAgentLink).not.toHaveBeenCalled();
+  });
+
+  it("refuses eventKinds > 32 and enforces 401/403 auth-first before body parsing or validation", async () => {
     const tooMany = Array.from({ length: 33 }, (_, i) => `event.${i}`);
     const overLimit = await route.PATCH(
       patchRequest({
@@ -151,10 +236,29 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-23
       new MaisterError("UNAUTHENTICATED", "Sign in required"),
     );
     const unauthed = await route.PATCH(
-      patchRequest({ schedules: [{ triggerType: "cron", eventFilters: {} }] }),
+      new Request("http://localhost/api/projects/proj/agents/core%3Atriager", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: "{bad json",
+      }) as NextRequest,
       { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
     );
 
     expect(unauthed.status).toBe(401);
+
+    mocks.requireProjectAction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "editSettings required"),
+    );
+    const forbidden = await route.PATCH(
+      new Request("http://localhost/api/projects/proj/agents/core%3Atriager", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: "{bad json",
+      }) as NextRequest,
+      { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
+    );
+
+    expect(forbidden.status).toBe(403);
+    expect(mocks.updateAgentLink).not.toHaveBeenCalled();
   });
 });

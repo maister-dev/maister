@@ -268,10 +268,6 @@ export function CronScheduleBuilder({
 
   const errorMessage = useMemo(() => {
     if (!preview || preview.ok) return null;
-    scheduleUiDebug("cron-builder", "invalidCron", {
-      errorCode: preview.errorCode,
-      fieldIndex: preview.fieldIndex,
-    });
     if (
       preview.errorCode === "invalid_field" &&
       preview.fieldIndex !== undefined
@@ -594,7 +590,7 @@ export function CronScheduleBuilder({
                 )}
               >
                 <div className="truncate text-[11.5px] font-semibold">
-                  {rawFields[idx] ?? "—"}
+                  {rawFields[idx] || "—"}
                 </div>
                 <div className="truncate text-[9.5px] text-mute">
                   {t(`cron.fieldNames.${idx}`)}
@@ -819,7 +815,11 @@ export function CronScheduleBuilder({
             type="button"
             onClick={() => setCompactRawOpen((open) => !open)}
           >
-            {compactRawOpen ? t("cron.hideCron") : t("cron.editCron")}
+            {compactRawOpen
+              ? t("cron.hideCron")
+              : readOnly
+                ? t("cron.showCron")
+                : t("cron.editCron")}
           </button>
         </div>
 
