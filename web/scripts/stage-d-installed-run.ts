@@ -265,26 +265,47 @@ export async function submitInstalledRun(
   } finally {
     page.off("framenavigated", onFrameNavigated);
   }
-  const launchButton = page.getByRole("region", { name: "Task board", exact: true })
-    .getByText(title, { exact: true }).locator("xpath=ancestor::article")
-    .getByRole("button", { name: "Launch", exact: true });
-  const dialog = page.getByTestId("task-launch-dialog");
-  await expect(async () => {
-    if (!(await dialog.isVisible())) await launchButton.click();
-    await expect(dialog).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 15_000 });
-  if (pinnedHostLabel) {
-    const selector = dialog.getByRole("button", { name: /\bSupervisor$/u });
-    await expect(selector).toBeVisible({ timeout: 15_000 });
-    await selector.click();
-    await page.getByRole("option", { name: pinnedHostLabel, exact: true }).click();
+  const launchOptionsStatuses: string[] = [];
+  const onLaunchOptionsResponse = (result: { request(): { method(): string }; url(): string; status(): number }): void => {
+    if (new URL(result.url()).pathname === "/api/runs/launch-options")
+      launchOptionsStatuses.push(`${result.request().method()} ${result.status()}`);
+  };
+  page.on("response", onLaunchOptionsResponse);
+  try {
+    const launchButton = page.getByRole("region", { name: "Task board", exact: true })
+      .getByText(title, { exact: true }).locator("xpath=ancestor::article")
+      .getByRole("button", { name: "Launch", exact: true });
+    const dialog = page.getByTestId("task-launch-dialog");
+    await expect(async () => {
+      if (!(await dialog.isVisible())) await launchButton.click();
+      await expect(dialog).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
+    if (pinnedHostLabel) {
+      const selector = dialog.getByRole("button", { name: /\bSupervisor$/u });
+      await expect(selector).toBeVisible({ timeout: 15_000 });
+      await selector.click();
+      await page.getByRole("option", { name: pinnedHostLabel, exact: true }).click();
+    }
+    const submitButton = dialog.getByRole("button", { name: "Launch", exact: true });
+    try {
+      await expect(submitButton).toBeEnabled({ timeout: 45_000 });
+    } catch (error) {
+      const dialogText = await dialog.innerText().catch(() => "<unreadable>");
+      throw new Error(
+        `Launch button did not become enabled for "${title}" (launch-options: ${launchOptionsStatuses.join(", ") || "none"}; dialog: ${dialogText.replace(/\s+/gu, " ").trim()})`,
+        { cause: error },
+      );
+    }
+    const response = page.waitForResponse((result) => result.request().method() === "POST" &&
+      new URL(result.url()).pathname === "/api/task-launch-intents", { timeout: 45_000 });
+    void response.catch(() => undefined);
+    await submitButton.click();
+    const submitted = await response;
+    assert.equal(submitted.status(), 202, await submitted.text());
+    return taskLaunchV2ReceiptSchema.parse(await submitted.json());
+  } finally {
+    page.off("response", onLaunchOptionsResponse);
   }
-  const response = page.waitForResponse((result) => result.request().method() === "POST" &&
-    new URL(result.url()).pathname === "/api/task-launch-intents");
-  await dialog.getByRole("button", { name: "Launch", exact: true }).click();
-  const submitted = await response;
-  assert.equal(submitted.status(), 202, await submitted.text());
-  return taskLaunchV2ReceiptSchema.parse(await submitted.json());
 }
 
 export async function waitForOccupiedSlot(database: StartedPostgresTestDb, requestId: string, hostId: string): Promise<string> {

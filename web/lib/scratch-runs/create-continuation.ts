@@ -306,6 +306,7 @@ export async function dispatchOwnedScratchCreatePrompt(
   owner: ScratchCreateOwner,
   sessionId: string,
   continuation: ScratchCreateContinuation,
+  signal?: AbortSignal,
 ): Promise<ScratchPromptResult | null> {
   if (!continuation.payload) return null;
   const result = await sendScratchPromptAndProjectEvents({
@@ -315,6 +316,7 @@ export async function dispatchOwnedScratchCreatePrompt(
     ...continuation.payload,
     execution,
     owner: promptOwner(owner, continuation),
+    signal,
   });
 
   if (owner.variant === "package_scratch" && result.stopReason === "end_turn") {

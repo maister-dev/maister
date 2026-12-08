@@ -31,6 +31,7 @@ export async function redriveOwnedScratchCreate(
   db: Db,
   runId: string,
   hosts: ExecutionHosts,
+  signal?: AbortSignal,
 ): Promise<void> {
   const [command] = await db
     .select({ command: executionCommands })
@@ -150,7 +151,7 @@ export async function redriveOwnedScratchCreate(
     session,
   );
 
-  if (!continuation) return;
+  if (!continuation || signal?.aborted) return;
   try {
     await dispatchOwnedScratchCreatePrompt(
       db,
@@ -158,8 +159,10 @@ export async function redriveOwnedScratchCreate(
       owner,
       session.sessionId,
       continuation,
+      signal,
     );
   } catch (error) {
+    if (signal?.aborted) return;
     const { failScratchMessageTurn } = await import("./service");
 
     await failScratchMessageTurn({

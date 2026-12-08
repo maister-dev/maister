@@ -3380,7 +3380,7 @@ export async function dispatchQueuedScratchMessages(
   db: Db,
   runId: string,
   executionHosts?: ExecutionHosts,
-  opts: { source?: "redrive" } = {},
+  opts: { source?: "redrive"; signal?: AbortSignal } = {},
 ): Promise<{
   dispatched: boolean;
   skipped?: "not_waiting" | "nothing_queued" | "cas_lost";
@@ -3665,8 +3665,10 @@ export async function dispatchQueuedScratchMessages(
       ...claim.intent.payload,
       execution,
       owner: scratchOwnerFromIntent(claim.intent),
+      signal: opts.signal,
     });
   } catch (err) {
+    if (opts.signal?.aborted) return { dispatched: true };
     await failScratchMessageTurn({
       db,
       runId,

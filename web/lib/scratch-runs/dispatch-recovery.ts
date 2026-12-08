@@ -27,6 +27,7 @@ export async function redriveRunningScratchPrompt(
   db: Db,
   runId: string,
   hosts: ExecutionHosts,
+  signal?: AbortSignal,
 ): Promise<void> {
   const intent = await db.transaction(async (tx) => {
     await lockScratchRunRows(tx, runId);
@@ -103,11 +104,12 @@ export async function redriveRunningScratchPrompt(
     return frozen;
   });
 
-  if (!intent) return;
+  if (!intent || signal?.aborted) return;
   const execution = await hosts.executionFor(runId, {
     assignmentId: intent.owner.ref.assignmentId,
   });
 
+  if (signal?.aborted) return;
   log.info(
     {
       runId,
@@ -124,6 +126,7 @@ export async function redriveRunningScratchPrompt(
     ...intent.payload,
     execution,
     owner: scratchOwnerFromIntent(intent),
+    signal,
   });
   if ("localPackageId" in intent.owner.ref) {
     const { postProcessRecoveredPackageTurn } = await import("./service");

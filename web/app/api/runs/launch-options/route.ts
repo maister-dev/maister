@@ -973,7 +973,13 @@ async function finalizeLaunchOptions(
           branches: page.refs.map((ref) => ref.slice("refs/heads/".length)),
           branchesNextCursor: page.nextCursor,
         })).catch((error: unknown) => {
-          if (!versioned || branchCursor || !isMaisterError(error) || !["EXECUTOR_UNAVAILABLE", "UNAUTHORIZED"].includes(error.code)) throw error;
+          if (
+            !versioned ||
+            branchCursor ||
+            !isMaisterError(error) ||
+            !["EXECUTOR_UNAVAILABLE", "UNAUTHORIZED", "NOT_FOUND", "ACP_PROTOCOL"].includes(error.code)
+          )
+            throw error;
           return { branches: [versioned.mainBranch] };
         })
       : versioned ? Promise.resolve({ branches: [versioned.mainBranch] })

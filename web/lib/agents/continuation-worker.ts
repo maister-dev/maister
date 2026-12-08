@@ -68,18 +68,21 @@ function redriveScratchContinuation(
   db: Db,
   runId: string,
   hosts: ExecutionHosts,
-): void {
-  void (async () => {
+  signal: AbortSignal,
+): Promise<void> {
+  return (async () => {
+    if (signal.aborted) return;
     const [scratch] = await db
       .select({ status: scratchRuns.dialogStatus })
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId));
 
+    if (signal.aborted) return;
     if (scratch?.status === "Starting") {
       const { redriveOwnedScratchCreate } =
         await import("@/lib/scratch-runs/create-recovery");
 
-      await redriveOwnedScratchCreate(db, runId, hosts);
+      await redriveOwnedScratchCreate(db, runId, hosts, signal);
 
       return;
     }
@@ -87,7 +90,7 @@ function redriveScratchContinuation(
       const { redriveRunningScratchPrompt } =
         await import("@/lib/scratch-runs/dispatch-recovery");
 
-      await redriveRunningScratchPrompt(db, runId, hosts);
+      await redriveRunningScratchPrompt(db, runId, hosts, signal);
 
       return;
     }
@@ -97,12 +100,13 @@ function redriveScratchContinuation(
       db as never,
       runId,
       hosts,
-      { source: "redrive" },
+      { source: "redrive", signal },
     );
 
     if (!dispatched)
       log.debug({ runId, reason: skipped }, "scratch-redrive-skipped");
-  })().catch((error: unknown) =>
+  })().catch((error: unknown) => {
+    if (signal.aborted) return;
     log.warn(
       {
         runId,
@@ -110,8 +114,8 @@ function redriveScratchContinuation(
         err: error instanceof Error ? error.message : String(error),
       },
       "scratch-redrive-failed",
-    ),
-  );
+    );
+  });
 }
 
 /** Accepted turns and pending choices are the queue. Each bounded pass enters
@@ -132,6 +136,7 @@ export function startAgentContinuationWorker(input: {
   const controller = new AbortController();
   const workerId = `agent-continuation-worker:${randomUUID()}`;
   const hosts = input.executionHosts ?? createExecutionHosts({ db: input.db });
+  const inflightScratch = new Map<string, Promise<void>>();
   let reason: string | null = null;
   let stopped = false;
   const serve = async (): Promise<void> => {
@@ -407,7 +412,18 @@ export function startAgentContinuationWorker(input: {
             { workerId, tick, runId: candidate.id },
             "scratch-continuation-visit",
           );
-          redriveScratchContinuation(input.db, candidate.id, hosts);
+          if (!inflightScratch.has(candidate.id)) {
+            const task = redriveScratchContinuation(
+              input.db,
+              candidate.id,
+              hosts,
+              controller.signal,
+            ).finally(() => {
+              inflightScratch.delete(candidate.id);
+            });
+
+            inflightScratch.set(candidate.id, task);
+          }
           reason = null;
 
           return;
@@ -492,6 +508,7 @@ export function startAgentContinuationWorker(input: {
       shutdown ??= (async () => {
         controller.abort();
         await running;
+        await Promise.allSettled([...inflightScratch.values()]);
         stopped = true;
         log.info({ workerId }, "agent-continuation-worker-stopped");
       })();
