@@ -175,7 +175,9 @@ async function nestedStack(
     runner.once("exit", resolve);
     runner.once("error", reject);
   });
-  const timeout = AbortSignal.timeout(180_000);
+  // Cold Colima container startup + 485 migrations on Intel macOS can consume
+  // >140s before real-web begins booting; keep readiness well inside the 600s test timeout.
+  const timeout = AbortSignal.timeout(300_000);
 
   try {
     const ready = await Promise.race([

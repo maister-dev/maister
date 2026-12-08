@@ -373,8 +373,8 @@ export async function transferTaskLaunchHostReservation(
 ): Promise<void> {
   await declareStageDPlacementWriter(tx);
   await tx.execute(sql`
-    INSERT INTO execution_host_slot_reservations (assignment_id)
-    SELECT ${assignment.id} FROM task_launch_host_reservations reservation
+    INSERT INTO execution_host_slot_reservations (assignment_id, reserved_at)
+    SELECT ${assignment.id}, clock_timestamp() FROM task_launch_host_reservations reservation
     WHERE reservation.run_id = ${assignment.runId} AND reservation.state = 'provisional'
     ON CONFLICT DO NOTHING
   `);

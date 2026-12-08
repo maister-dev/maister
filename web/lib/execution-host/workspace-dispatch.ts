@@ -14,11 +14,28 @@ import {
 } from "./workspace-input-recovery";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 
+const QUEUED_WORKSPACE_COMMAND_KINDS = [
+  "workspace.prepare",
+  "workspace.materialize",
+  "workspace.run",
+  "workspace.cancel",
+  "workspace.checkpoint",
+  "workspace.restore",
+  "workspace.publish",
+] as const;
+
+type QueuedWorkspaceCommandKind =
+  (typeof QUEUED_WORKSPACE_COMMAND_KINDS)[number];
+
 /** Drive newly reserved work through its existing ledger claim. Recovery owns any uncertain attempt. */
 export async function dispatchQueuedWorkspaceCommand(
   db: Db,
-  selector: Readonly<{ runId: string; commandId?: string }>,
-): Promise<void> {
+  selector: Readonly<{
+    runId: string;
+    commandId?: string;
+    kinds?: readonly QueuedWorkspaceCommandKind[];
+  }>,
+): Promise<boolean> {
   const at = new Date();
   const [command] = await db
     .select()
@@ -29,15 +46,12 @@ export async function dispatchQueuedWorkspaceCommand(
         selector.commandId
           ? eq(executionCommands.id, selector.commandId)
           : undefined,
-        inArray(executionCommands.kind, [
-          "workspace.prepare",
-          "workspace.materialize",
-          "workspace.run",
-          "workspace.cancel",
-          "workspace.checkpoint",
-          "workspace.restore",
-          "workspace.publish",
-        ]),
+        inArray(
+          executionCommands.kind,
+          selector.kinds
+            ? [...selector.kinds]
+            : [...QUEUED_WORKSPACE_COMMAND_KINDS],
+        ),
         eq(executionCommands.state, "queued"),
         eq(executionCommands.attempts, 0),
         or(
@@ -48,8 +62,11 @@ export async function dispatchQueuedWorkspaceCommand(
     )
     .orderBy(asc(executionCommands.createdAt), asc(executionCommands.id))
     .limit(1);
-  if (command)
-    await recoverWorkspacePreparation(db, command, defaultTransport(), at);
+
+  if (!command) return false;
+  await recoverWorkspacePreparation(db, command, defaultTransport(), at);
+
+  return true;
 }
 
 /** A board Run stays pending while the canonical receipt opens each preparation phase. */
@@ -78,6 +95,7 @@ export async function advanceAddressedWorkspaceAdmission(
       ),
     )
     .limit(1);
+
   if (refused)
     throw new MaisterError(
       "PRECONDITION",
@@ -90,9 +108,20 @@ export async function advanceAddressedWorkspaceAdmission(
       },
     );
 
+  // Input capture and preflight queries cannot match until `workspace.prepare`
+  // completes and populates `executionWorkspaceId`; dispatch a queued prepare first.
+  if (
+    await dispatchQueuedWorkspaceCommand(db, {
+      runId,
+      kinds: ["workspace.prepare"],
+    })
+  )
+    return;
+
   const fail = (_runId: string, error: unknown): never => {
     throw error;
   };
+
   await recoverWorkspaceInputCaptures(db, defaultTransport(), fail, runId);
   await recoverWorkspacePreflight(db, fail, runId);
   await dispatchQueuedWorkspaceCommand(db, { runId });
