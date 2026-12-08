@@ -201,10 +201,32 @@ export async function nativeExecutable(
   return executable;
 }
 
-async function readDarwinProcessOutput(
+export const DARWIN_PROCESS_INSPECTION_TIMEOUT_MS = 30_000;
+
+export function shouldRetryDarwinProcessInspectionFailure(
+  failure: Readonly<{
+    attempt: number;
+    code: string | number | null;
+    signal: string | null;
+    killed: boolean | null;
+  }>,
+): boolean {
+  if (failure.attempt !== 1 || failure.code !== null) return false;
+
+  // Transport loss or our own execFile deadline grants no authority: only a
+  // complete fresh native read can establish identity or ownership. External
+  // SIGTERM (killed !== true) remains immediately fatal.
+  return (
+    failure.signal === "SIGPIPE" ||
+    (failure.killed === true && failure.signal === "SIGTERM")
+  );
+}
+
+export async function readDarwinProcessOutput(
   invocation: Invocation,
   executable: string,
   pids?: readonly number[],
+  timeoutMs: number = DARWIN_PROCESS_INSPECTION_TIMEOUT_MS,
 ): Promise<Readonly<{ stdout: string; stderr: string }>> {
   const env = {
     ...process.env,
@@ -221,7 +243,7 @@ async function readDarwinProcessOutput(
         [invocation.id, ...(pids === undefined ? [] : pids.map(String))],
         {
           env,
-          timeout: 10_000,
+          timeout: timeoutMs,
           maxBuffer: 4 * 1024 * 1024,
         },
       );
@@ -250,8 +272,12 @@ async function readDarwinProcessOutput(
         typeof cause.stderr === "string"
           ? cause.stderr.slice(-4096).trim()
           : "";
-      // Transport loss grants no authority: only a complete fresh native read can do so.
-      const retrying = attempt === 1 && code === null && signal === "SIGPIPE";
+      const retrying = shouldRetryDarwinProcessInspectionFailure({
+        attempt,
+        code,
+        signal,
+        killed,
+      });
 
       logInvocation(invocation, "process-inspection-command-failed", {
         level: "warn",

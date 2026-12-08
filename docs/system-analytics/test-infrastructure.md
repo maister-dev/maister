@@ -446,11 +446,14 @@ The existing O-identity control schedules real child `setpgid`/`SIGSTOP` and
 exit transitions around those reads; no synthetic ownership fields are used.
 The real sandbox-denial control verifies actionable
 diagnostics and that the inspected child survives the refusal.
-An inspector command terminated by `SIGPIPE` permits one fresh command attempt,
-with the same selected PIDs, 10-second per-command deadline and 4 MiB output
+An inspector command terminated by `SIGPIPE` or killed by its own
+30-second per-command deadline (`killed: true`, `signal: "SIGTERM"`, `code: null`)
+permits one fresh command attempt,
+with the same selected PIDs, 30-second per-command deadline and 4 MiB output
 bound. The failed command's bytes never establish identity or ownership. Only
 the complete replacement read, including its kernel identity and exact tag
-checks, can authorize a signal. A second transport failure, any other command
+checks, can authorize a signal. A second transport or deadline failure, an
+external `SIGTERM` (`killed: false`), any other command
 failure, malformed output and unreadable live identities remain fatal. Structured
 failure diagnostics retain attempt, elapsed time, exit code, signal and `killed`
 without argv or environment bytes. O-identity controls both a recovered real
