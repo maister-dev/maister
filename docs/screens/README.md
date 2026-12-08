@@ -202,7 +202,7 @@ flowchart TD
 | [`specialist-assignments.md`](specialist-assignments.md) | Specialist assignment list, detail, delegated work, delivery and stand operation controls | `/specialist-assignments`, `/specialist-assignments/{assignmentId}` | Implemented |
 | [`settings-specialists.md`](settings-specialists.md) | Settings → company specialist and coordinator bindings, stand inspection schedules | `/settings/specialists` | Implemented |
 | [`admin-users.md`](admin-users.md) | User management (admin) | `/admin/users` | Implemented |
-| [`admin-scheduler.md`](admin-scheduler.md) | Scheduler cockpit (admin) | `/admin/scheduler` | Implemented (ADR-071) |
+| [`admin-scheduler.md`](admin-scheduler.md) | Scheduler cockpit (admin) | `/admin/scheduler` | Implemented (ADR-071, ADR-241) |
 | [`admin/execution-host.md`](admin/execution-host.md) | Execution-host and event-plane diagnostics (admin) | `/admin/execution-host` | Implemented (P0-7) |
 | [`projects/project-agent-history.md`](projects/project-agent-history.md) | Agent detail and retained run/attempt history | `/projects/{slug}/agents/{agentId}` | Implemented (ADR-196) |
 | [`projects/incoming-requests.md`](projects/incoming-requests.md) | Incoming requests before accepted backlog | `/projects/{slug}?tab=incoming` | Implemented (ADR-198) |

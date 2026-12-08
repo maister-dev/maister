@@ -1,106 +1,84 @@
 import { describe, expect, it } from "vitest";
 
+import { createSchedulerJobSchema } from "@/lib/scheduler/job-admin-schema";
 import {
   ALL_SCHEDULER_JOB_KINDS,
   CREATABLE_SCHEDULER_JOB_KINDS,
   FILTERABLE_SCHEDULER_JOB_KINDS,
   isCreatableSchedulerJobKind,
+  isReservedSingletonIdMismatch,
   isSeededSingletonSchedulerJob,
   isSystemManagedSchedulerJobKind,
+  NON_SINGLETON_SCHEDULER_JOB_KINDS,
   SCHEDULER_JOB_KIND_CATALOG,
+  SEEDED_SINGLETON_JOB_IDS,
+  SEEDED_SINGLETON_JOB_ID_SET,
 } from "@/lib/scheduler/job-catalog";
 
-const ALL_JOB_KINDS = [
-  "system_sweep",
-  "command",
-  "agent_tick",
-  "flow_run",
-  "run_schedule",
-  "webhook_delivery",
-  "domain_event_dispatch",
-  "auto_launch_triaged",
-  "auto_promote",
-  "repo_delivery_scan",
-  "pr_state_scan",
-  "evaluation_dispatch",
-  "evaluation_suite_scan",
-] as const;
-
 describe("scheduler job catalog", () => {
-  it("describes every scheduler job kind exactly once", () => {
-    expect(ALL_SCHEDULER_JOB_KINDS).toEqual(ALL_JOB_KINDS);
-    expect(FILTERABLE_SCHEDULER_JOB_KINDS).toEqual(ALL_JOB_KINDS);
-    expect(Object.keys(SCHEDULER_JOB_KIND_CATALOG)).toEqual(ALL_JOB_KINDS);
+  it("describes every scheduler job kind consistently across catalog exports", () => {
+    expect(FILTERABLE_SCHEDULER_JOB_KINDS).toEqual(ALL_SCHEDULER_JOB_KINDS);
+    expect(Object.keys(SCHEDULER_JOB_KIND_CATALOG)).toEqual(
+      ALL_SCHEDULER_JOB_KINDS,
+    );
+    expect(SEEDED_SINGLETON_JOB_IDS).toHaveLength(9);
+    expect(SEEDED_SINGLETON_JOB_ID_SET.size).toBe(9);
+    // Every kind in ALL_SCHEDULER_JOB_KINDS is either creatable or system-managed (disjoint partition)
+    for (const kind of ALL_SCHEDULER_JOB_KINDS) {
+      expect(
+        isCreatableSchedulerJobKind(kind) !==
+          isSystemManagedSchedulerJobKind(kind),
+      ).toBe(true);
+    }
   });
 
-  it("keeps creatable job kinds aligned with the admin create schema", () => {
-    expect(CREATABLE_SCHEDULER_JOB_KINDS).toEqual([
-      "system_sweep",
-      "command",
-      "flow_run",
-      "webhook_delivery",
-    ]);
+  it("keeps creatable job kinds aligned with createSchedulerJobSchema", () => {
+    for (const kind of ALL_SCHEDULER_JOB_KINDS) {
+      const parsed = createSchedulerJobSchema.safeParse({
+        jobKind: kind,
+        cadenceIntervalSeconds: 60,
+      });
 
-    expect(isCreatableSchedulerJobKind("command")).toBe(true);
-    expect(isCreatableSchedulerJobKind("webhook_delivery")).toBe(true);
-    expect(isCreatableSchedulerJobKind("agent_tick")).toBe(false);
-    expect(isCreatableSchedulerJobKind("run_schedule")).toBe(false);
-    expect(isCreatableSchedulerJobKind("domain_event_dispatch")).toBe(false);
-    expect(isCreatableSchedulerJobKind("auto_launch_triaged")).toBe(false);
-    expect(isCreatableSchedulerJobKind("auto_promote")).toBe(false);
-    expect(isCreatableSchedulerJobKind("repo_delivery_scan")).toBe(false);
+      expect(parsed.success).toBe(isCreatableSchedulerJobKind(kind));
+    }
+    expect(CREATABLE_SCHEDULER_JOB_KINDS).toEqual(
+      ALL_SCHEDULER_JOB_KINDS.filter((kind) =>
+        isCreatableSchedulerJobKind(kind),
+      ),
+    );
   });
 
-  it("classifies seeded singleton rows separately from creatable kinds", () => {
-    expect(isSystemManagedSchedulerJobKind("agent_tick")).toBe(true);
-    expect(isSystemManagedSchedulerJobKind("run_schedule")).toBe(true);
-    expect(isSystemManagedSchedulerJobKind("domain_event_dispatch")).toBe(true);
-    expect(isSystemManagedSchedulerJobKind("auto_launch_triaged")).toBe(true);
-    expect(isSystemManagedSchedulerJobKind("auto_promote")).toBe(true);
-    expect(isSystemManagedSchedulerJobKind("repo_delivery_scan")).toBe(true);
-    expect(isSystemManagedSchedulerJobKind("command")).toBe(false);
+  it("classifies seeded singletons separately from custom jobs and detects reserved ID mismatches", () => {
+    for (const id of SEEDED_SINGLETON_JOB_IDS) {
+      const kind = id.split(".")[0] as (typeof ALL_SCHEDULER_JOB_KINDS)[number];
 
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "system_sweep.default",
-        jobKind: "system_sweep",
-      }),
-    ).toBe(true);
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "run_schedule.dispatcher",
-        jobKind: "run_schedule",
-      }),
-    ).toBe(true);
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "webhook_delivery.default",
-        jobKind: "webhook_delivery",
-      }),
-    ).toBe(true);
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "domain_event_dispatch.default",
-        jobKind: "domain_event_dispatch",
-      }),
-    ).toBe(true);
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "agent_tick.dispatcher",
-        jobKind: "agent_tick",
-      }),
-    ).toBe(true);
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "auto_launch_triaged.default",
-        jobKind: "auto_launch_triaged",
-      }),
-    ).toBe(true);
-    expect(
-      isSeededSingletonSchedulerJob({
-        id: "custom-healthcheck",
-        jobKind: "command",
-      }),
-    ).toBe(false);
+      expect(isSeededSingletonSchedulerJob({ id, jobKind: kind })).toBe(true);
+      expect(isReservedSingletonIdMismatch({ id, jobKind: kind })).toBe(false);
+      const otherKind = kind === "command" ? "system_sweep" : "command";
+
+      expect(isReservedSingletonIdMismatch({ id, jobKind: otherKind })).toBe(
+        true,
+      );
+    }
+
+    // Custom IDs of creatable or per-project scanner kinds are NOT seeded singletons
+    for (const nonSingleton of [
+      { id: "system_sweep.custom", jobKind: "system_sweep" as const },
+      { id: "webhook_delivery.custom", jobKind: "webhook_delivery" as const },
+      {
+        id: "repo_delivery_scan.proj-1",
+        jobKind: "repo_delivery_scan" as const,
+      },
+      { id: "pr_state_scan.proj-1", jobKind: "pr_state_scan" as const },
+      { id: "custom-healthcheck", jobKind: "command" as const },
+    ]) {
+      expect(isSeededSingletonSchedulerJob(nonSingleton)).toBe(false);
+      expect(isReservedSingletonIdMismatch(nonSingleton)).toBe(false);
+    }
+
+    // Every non-singleton kind must be present in ALL_SCHEDULER_JOB_KINDS
+    for (const kind of NON_SINGLETON_SCHEDULER_JOB_KINDS) {
+      expect(ALL_SCHEDULER_JOB_KINDS).toContain(kind);
+    }
   });
 });

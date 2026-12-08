@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+import type { SchedulerJobRow } from "@/types/scheduler";
 import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "en-US",
   useTranslations: () => (key: string) => key,
 }));
 
@@ -196,138 +197,315 @@ describe("SchedulerJobEditModal", () => {
       ),
     ).not.toContain("delete");
   });
-});
 
-it("blocks invalid saves and submits the edited form values", async () => {
-  const onClose = vi.fn();
-  const onSaved = vi.fn();
-  const request = vi.fn<typeof fetch>(async (_url, init) =>
-    Response.json(init?.method === "PATCH" ? { ok: true } : { runners: [] }),
-  );
+  it("blocks invalid saves and submits the edited form values", async () => {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const request = vi.fn<typeof fetch>(async (_url, init) =>
+      Response.json(init?.method === "PATCH" ? { ok: true } : { runners: [] }),
+    );
 
-  vi.stubGlobal("fetch", request);
-  await act(async () =>
-    render(
-      createElement(SchedulerJobEditModal, {
-        job: job({ id: "custom-sweep" }),
-        onClose,
-        onSaved,
-      }),
-    ),
-  );
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  const save = action(dialog, "save");
-  const input = document.querySelector<HTMLInputElement>(
-    'input[type="number"]',
-  )!;
+    vi.stubGlobal("fetch", request);
+    await act(async () =>
+      render(
+        createElement(SchedulerJobEditModal, {
+          job: job({ id: "custom-sweep" }),
+          onClose,
+          onSaved,
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const save = action(dialog, "save");
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="number"]',
+    )!;
 
-  fill(input, "0");
+    fill(input, "0");
 
-  await act(async () => save.click());
-  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
-    "cadenceInvalid",
-  );
-  expect(
-    request.mock.calls.filter(([, init]) => init?.method === "PATCH"),
-  ).toHaveLength(0);
+    await act(async () => save.click());
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+      "cadenceInvalid",
+    );
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === "PATCH"),
+    ).toHaveLength(0);
 
-  fill(input, "75");
-  await act(async () => save.click());
-  expect(request).toHaveBeenLastCalledWith(
-    "/api/admin/scheduler-jobs/custom-sweep",
-    {
-      body: JSON.stringify({
-        cadenceIntervalSeconds: 75,
-        enabled: true,
-        maxFailures: 3,
-      }),
-      headers: { "content-type": "application/json" },
-      method: "PATCH",
-    },
-  );
-  expect(onSaved).toHaveBeenCalledOnce();
-  expect(onClose).toHaveBeenCalledOnce();
-});
-
-it("keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
-  const onClose = vi.fn();
-  const onSaved = vi.fn();
-  const request = vi.fn<typeof fetch>(async (_url, init) =>
-    Response.json(init?.method === "DELETE" ? { ok: true } : { runners: [] }),
-  );
-
-  vi.stubGlobal("fetch", request);
-  await act(async () =>
-    render(
-      createElement(SchedulerJobEditModal, {
-        job: job({ id: "custom-sweep" }),
-        onClose,
-        onSaved,
-      }),
-    ),
-  );
-  const opener = action(document, "delete");
-
-  act(() => opener.focus());
-  await act(async () => opener.click());
-  const confirm = document.querySelector<HTMLElement>(
-    '[data-testid="scheduler-job-delete-confirm"]',
-  )!;
-
-  expect(confirm).not.toBeNull();
-  expect(opener.isConnected).toBe(true);
-  expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(
-    false,
-  );
-
-  await act(async () => action(confirm, "deleteConfirmNo").click());
-  expect(confirm.isConnected).toBe(false);
-  await act(async () =>
-    vi.waitFor(() => expect(document.activeElement).toBe(opener)),
-  );
-  await act(async () => opener.click());
-  await act(async () =>
-    action(
-      document.querySelector('[data-testid="scheduler-job-delete-confirm"]')!,
-      "deleteConfirmYes",
-    ).click(),
-  );
-  expect(request).toHaveBeenLastCalledWith(
-    "/api/admin/scheduler-jobs/custom-sweep",
-    { method: "DELETE" },
-  );
-  expect(onSaved).toHaveBeenCalledOnce();
-  expect(onClose).toHaveBeenCalledOnce();
-});
-
-it("UT-UIB-05 localizes a duplicate scheduler job ID without closing the draft", async () => {
-  const onClose = vi.fn();
-  const request = vi.fn<typeof fetch>(async () =>
-    Response.json(
+    fill(input, "75");
+    await act(async () => save.click());
+    expect(request).toHaveBeenLastCalledWith(
+      "/api/admin/scheduler-jobs/custom-sweep",
       {
-        code: "CONFLICT",
-        message: "scheduler job already exists: repeated",
-        details: { reason: "scheduler_job_id_in_use" },
+        body: JSON.stringify({
+          cadenceIntervalSeconds: 75,
+          enabled: true,
+          maxFailures: 3,
+        }),
+        headers: { "content-type": "application/json" },
+        method: "PATCH",
       },
-      { status: 409 },
-    ),
-  );
+    );
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 
-  vi.stubGlobal("fetch", request);
-  render(
-    createElement(SchedulerJobEditModal, {
-      job: null,
-      onClose,
-      onSaved: vi.fn(),
-    }),
-  );
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  it("keeps the Delete trigger mounted, restores focus on cancel and confirms the mutation", async () => {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const request = vi.fn<typeof fetch>(async (_url, init) =>
+      Response.json(init?.method === "DELETE" ? { ok: true } : { runners: [] }),
+    );
 
-  await act(async () => action(dialog, "save").click());
+    vi.stubGlobal("fetch", request);
+    await act(async () =>
+      render(
+        createElement(SchedulerJobEditModal, {
+          job: job({ id: "custom-sweep" }),
+          onClose,
+          onSaved,
+        }),
+      ),
+    );
+    const opener = action(document, "delete");
 
-  expect(request).toHaveBeenCalledOnce();
-  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
-    "schedulerJobIdInUse",
-  );
-  expect(onClose).not.toHaveBeenCalled();
+    act(() => opener.focus());
+    await act(async () => opener.click());
+    const confirm = document.querySelector<HTMLElement>(
+      '[data-testid="scheduler-job-delete-confirm"]',
+    )!;
+
+    expect(confirm).not.toBeNull();
+    expect(opener.isConnected).toBe(true);
+    expect(
+      request.mock.calls.some(([, init]) => init?.method === "DELETE"),
+    ).toBe(false);
+
+    await act(async () => action(confirm, "deleteConfirmNo").click());
+    expect(confirm.isConnected).toBe(false);
+    await act(async () =>
+      vi.waitFor(() => expect(document.activeElement).toBe(opener)),
+    );
+    await act(async () => opener.click());
+    await act(async () =>
+      action(
+        document.querySelector('[data-testid="scheduler-job-delete-confirm"]')!,
+        "deleteConfirmYes",
+      ).click(),
+    );
+    expect(request).toHaveBeenLastCalledWith(
+      "/api/admin/scheduler-jobs/custom-sweep",
+      { method: "DELETE" },
+    );
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("UT-UIB-05 localizes a duplicate scheduler job ID without closing the draft", async () => {
+    const onClose = vi.fn();
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        {
+          code: "CONFLICT",
+          message: "scheduler job already exists: repeated",
+          details: { reason: "scheduler_job_id_in_use" },
+        },
+        { status: 409 },
+      ),
+    );
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: null,
+        onClose,
+        onSaved: vi.fn(),
+      }),
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+    await act(async () => action(dialog, "save").click());
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+      "schedulerJobIdInUse",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("defaults new non-singleton engine jobs to Cron + Timezone and submits cronExpr/timezone + projectId", async () => {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({ ok: true, id: "nightly-sweep" }, { status: 201 }),
+    );
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: null,
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        initialProjectId: "proj-1",
+        onClose,
+        onSaved,
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+    expect(
+      dialog.querySelector('[data-testid="cron-builder-full"]'),
+    ).not.toBeNull();
+    expect(dialog.querySelector('input[role="combobox"]')).not.toBeNull();
+    expect(
+      dialog.querySelector('[data-testid="scheduler-job-mode-cron"]'),
+    ).not.toBeNull();
+
+    await act(async () => action(dialog, "save").click());
+
+    expect(request).toHaveBeenCalledOnce();
+    const [url, init] = request.mock.calls[0]!;
+
+    expect(url).toBe("/api/admin/scheduler-jobs");
+    expect(init?.method).toBe("POST");
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+    expect(body.cronExpr).toBe("0 9 * * 1-5");
+    expect(typeof body.timezone).toBe("string");
+    expect(body.cadenceIntervalSeconds).toBeUndefined();
+    expect(body.projectId).toBe("proj-1");
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("locks seeded singletons to interval-only mode even without forceIntervalMode and shows read-only kind/project on edit", () => {
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({ id: "system_sweep.default", jobKind: "system_sweep" }),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+    expect(
+      dialog.querySelector('[data-testid="cron-builder-full"]'),
+    ).toBeNull();
+    expect(
+      dialog.querySelector('[data-testid="scheduler-job-mode-cron"]'),
+    ).toBeNull();
+    expect(dialog.textContent).toContain("kind.system_sweep");
+    expect(dialog.textContent).toContain("globalProjectLabel");
+    expect(
+      [...dialog.querySelectorAll("button")].map(
+        (button) => button.textContent,
+      ),
+    ).not.toContain("delete");
+  });
+
+  it("normalizes __global__ initialProjectId to null and supports switching between cron and interval modes", async () => {
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({ ok: true, id: "interval-job" }, { status: 201 }),
+    );
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: null,
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        initialProjectId: "__global__",
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const intervalTab = dialog.querySelector<HTMLButtonElement>(
+      '[data-testid="scheduler-job-mode-interval"]',
+    )!;
+
+    await act(async () => intervalTab.click());
+    expect(
+      dialog.querySelector('[data-testid="cron-builder-full"]'),
+    ).toBeNull();
+
+    await act(async () => action(dialog, "save").click());
+
+    const [, init] = request.mock.calls[0]!;
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+    expect(body.cadenceIntervalSeconds).toBe(60);
+    expect(body.cronExpr).toBeUndefined();
+    expect(body.projectId).toBeUndefined();
+  });
+
+  it("validates id format and required target fields at the field level without calling fetch", async () => {
+    const request = vi.fn<typeof fetch>();
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: null,
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const idInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="idPlaceholder"]',
+    )!;
+
+    fill(idInput, "bad id with space");
+    await act(async () => action(dialog, "save").click());
+
+    expect(request).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain("idInvalidFormat");
+  });
+
+  it("opens an existing cron-mode job in cron mode and supports switching cron -> interval on PATCH", async () => {
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({ ok: true }),
+    );
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({
+          id: "cron-healthcheck",
+          jobKind: "command",
+          cadenceIntervalSeconds: null,
+          cronExpr: "0 9 * * 1-5",
+          timezone: "Europe/Berlin",
+          target: { commandKind: "http_ping", url: "https://example.com/ok" },
+        }),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+    expect(
+      dialog.querySelector('[data-testid="cron-builder-full"]'),
+    ).not.toBeNull();
+
+    const intervalTab = dialog.querySelector<HTMLButtonElement>(
+      '[data-testid="scheduler-job-mode-interval"]',
+    )!;
+
+    await act(async () => intervalTab.click());
+    await act(async () => action(dialog, "save").click());
+
+    expect(request).toHaveBeenCalledOnce();
+    const [url, init] = request.mock.calls[0]!;
+
+    expect(url).toBe("/api/admin/scheduler-jobs/cron-healthcheck");
+    expect(init?.method).toBe("PATCH");
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+    expect(body.cadenceIntervalSeconds).toBe(60);
+    expect(body.cronExpr).toBeUndefined();
+    expect(body.timezone).toBeUndefined();
+  });
 });

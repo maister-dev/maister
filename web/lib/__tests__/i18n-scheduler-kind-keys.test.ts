@@ -6,12 +6,12 @@ import ru from "@/messages/ru.json";
 
 // ---------------------------------------------------------------------------
 // CONTRACT under test — `adminScheduler.kind` label-map closure:
-//   components/admin/scheduler-jobs-table.tsx renders t(`kind.${kind}`) for
-//   EVERY kind in FILTERABLE_SCHEDULER_JOB_KINDS (= ALL_SCHEDULER_JOB_KINDS)
-//   — in the kind filter select and on every job-row badge — and
-//   scheduler-job-edit-modal.tsx does the same for creatable kinds. A kind
-//   missing from the map renders the raw `adminScheduler.kind.<kind>`
-//   fallback on the admin scheduler page (system-managed kinds included).
+//   components/admin/scheduler-unified-table.tsx renders t(`kind.${kind}`) for
+//   kinds in NON_SINGLETON_SCHEDULER_JOB_KINDS in the kind filter select and
+//   components/admin/scheduler-unified-rows.tsx renders t(`kind.${kind}`) on
+//   every job-row badge; scheduler-job-edit-modal.tsx does the same for
+//   creatable kinds. A kind missing from the map renders the raw
+//   `adminScheduler.kind.<kind>` fallback on the admin scheduler page.
 //
 // The label map in BOTH locales must therefore stay exactly closed over
 // ALL_SCHEDULER_JOB_KINDS — no missing kinds, no stale extras.

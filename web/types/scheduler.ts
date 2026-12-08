@@ -2,7 +2,48 @@ import type {
   RunScheduleFireOutcome,
   RunScheduleOverlapPolicy,
   RunStatus,
+  SchedulerJobKind,
 } from "@/lib/db/schema";
+
+export type SchedulerProjectOption = {
+  id: string;
+  slug: string;
+  name: string;
+};
+
+export type SchedulerJobRow = {
+  id: string;
+  projectId: string | null;
+  projectName?: string | null;
+  projectSlug?: string | null;
+  jobKind: SchedulerJobKind;
+  target: Record<string, unknown>;
+  cadenceIntervalSeconds: number | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
+  nextRunAt: string;
+  lastFiredAt: string | null;
+  disabledAt: string | null;
+  consecutiveFailures: number;
+  maxFailures: number;
+  lastStatus: string | null;
+  lastFinishedAt: string | null;
+  lastErrorCode: string | null;
+};
+
+export type SchedulerScheduledLaunchOverviewView = {
+  scheduledLaunchId: string;
+  projectSlug: string;
+  projectName: string;
+  taskKey: string;
+  taskNumber: number;
+  taskTitle: string;
+  state: string;
+  nextAttemptAt: string | null;
+  attemptCount: number;
+  latestOutcome: string | null;
+  errorCode: string | null;
+};
 
 export type SchedulerRunScheduleOverviewShape<TDate> = {
   scheduleId: string;
@@ -68,6 +109,10 @@ export type SchedulerClockStatus = SchedulerClockConfiguration & {
 
 export type SchedulerCoreJobClockRow = {
   id: string;
+  jobKind?: SchedulerJobKind;
+  cadenceIntervalSeconds?: number | null;
+  maxFailures?: number;
+  consecutiveFailures?: number;
   // `scheduler_jobs.next_run_at` is NOT NULL, so a core row always carries one
   // — an optional type here would invite a dead "never scheduled" branch.
   nextRunAt: string;

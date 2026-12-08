@@ -55,6 +55,10 @@ export async function PATCH(
   try {
     await requireGlobalRole("admin");
 
+    if (jobId.includes("\0") || jobId.length === 0 || jobId.length > 128) {
+      throw new MaisterError("CONFIG", "invalid jobId");
+    }
+
     const body = await parseJson(req);
     const parsed = updateSchedulerJobSchema.safeParse(body);
 
@@ -68,6 +72,8 @@ export async function PATCH(
     await updateSchedulerJob(jobId, {
       target: parsed.data.target,
       cadenceIntervalSeconds: parsed.data.cadenceIntervalSeconds,
+      cronExpr: parsed.data.cronExpr,
+      timezone: parsed.data.timezone,
       maxFailures: parsed.data.maxFailures,
       nextRunAt: parsed.data.nextRunAt
         ? new Date(parsed.data.nextRunAt)
@@ -89,6 +95,11 @@ export async function DELETE(
 
   try {
     await requireGlobalRole("admin");
+
+    if (jobId.includes("\0") || jobId.length === 0 || jobId.length > 128) {
+      throw new MaisterError("CONFIG", "invalid jobId");
+    }
+
     await deleteSchedulerJob(jobId);
 
     return NextResponse.json({ ok: true });

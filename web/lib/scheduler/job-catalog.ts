@@ -25,6 +25,20 @@ export const CREATABLE_SCHEDULER_JOB_KINDS = [
 
 export const FILTERABLE_SCHEDULER_JOB_KINDS = ALL_SCHEDULER_JOB_KINDS;
 
+/**
+ * Job kinds that can appear in the Layer 2 Unified Schedules & Jobs table
+ * (`excludeSeededSingletons: true`). Excludes the 7 singleton-only system
+ * dispatcher kinds that live exclusively in `SchedulerClockCard` (ADR-241).
+ */
+export const NON_SINGLETON_SCHEDULER_JOB_KINDS = [
+  "command",
+  "flow_run",
+  "system_sweep",
+  "webhook_delivery",
+  "repo_delivery_scan",
+  "pr_state_scan",
+] as const satisfies readonly SchedulerJobKind[];
+
 export type SchedulerJobKindCatalogEntry = {
   creatable: boolean;
   filterable: boolean;
@@ -116,6 +130,27 @@ const SEEDED_SINGLETON_IDS: Partial<Record<SchedulerJobKind, string>> = {
   webhook_delivery: "webhook_delivery.default",
 };
 
+/**
+ * Ordered list of all 9 global seeded singleton system dispatchers (ADR-241).
+ * Displayed and configured exclusively in `SchedulerClockCard` (interval-only)
+ * and excluded from the unified non-singleton Schedules & Jobs table.
+ */
+export const SEEDED_SINGLETON_JOB_IDS = [
+  "system_sweep.default",
+  "domain_event_dispatch.default",
+  "run_schedule.dispatcher",
+  "agent_tick.dispatcher",
+  "webhook_delivery.default",
+  "auto_launch_triaged.default",
+  "auto_promote.default",
+  "evaluation_dispatch.dispatcher",
+  "evaluation_suite_scan.dispatcher",
+] as const;
+
+export const SEEDED_SINGLETON_JOB_ID_SET: ReadonlySet<string> = new Set(
+  SEEDED_SINGLETON_JOB_IDS,
+);
+
 export function isCreatableSchedulerJobKind(
   jobKind: SchedulerJobKind,
 ): boolean {
@@ -132,5 +167,22 @@ export function isSeededSingletonSchedulerJob(job: {
   id: string;
   jobKind: SchedulerJobKind;
 }): boolean {
-  return SEEDED_SINGLETON_IDS[job.jobKind] === job.id;
+  return (
+    SEEDED_SINGLETON_IDS[job.jobKind] === job.id ||
+    SEEDED_SINGLETON_JOB_ID_SET.has(job.id)
+  );
+}
+
+/**
+ * True when `job.id` is one of the 9 reserved seeded-singleton IDs, but
+ * `job.jobKind` does not match the kind that owns that singleton ID.
+ */
+export function isReservedSingletonIdMismatch(job: {
+  id: string;
+  jobKind: SchedulerJobKind;
+}): boolean {
+  return (
+    SEEDED_SINGLETON_JOB_ID_SET.has(job.id) &&
+    SEEDED_SINGLETON_IDS[job.jobKind] !== job.id
+  );
 }

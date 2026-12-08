@@ -13,6 +13,7 @@ import type {
   BrainIndexQueueData,
   BrainIndexQueueDataRow,
   SchedulerClockStatus,
+  SchedulerProjectOption,
   SchedulerRunScheduleOverviewDataRow,
 } from "@/types/scheduler";
 
@@ -25,7 +26,10 @@ import {
   DEFAULT_DOMAIN_EVENT_DISPATCH_JOB_ID,
   DEFAULT_SYSTEM_SWEEP_JOB_ID,
 } from "@/lib/scheduler/jobs";
+import { SEEDED_SINGLETON_JOB_IDS } from "@/lib/scheduler/job-catalog";
 import { readSchedulerClockStatus } from "@/lib/scheduler/timer-config";
+
+export type { SchedulerProjectOption };
 
 export type SchedulerStatusRow = {
   id: string;
@@ -34,7 +38,9 @@ export type SchedulerStatusRow = {
   projectName: string | null;
   jobKind: SchedulerJobKind;
   target: Record<string, unknown>;
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds: number | null;
+  cronExpr: string | null;
+  timezone: string | null;
   nextRunAt: Date;
   lastFiredAt: Date | null;
   disabledAt: Date | null;
@@ -77,7 +83,9 @@ type SchedulerStatusDbRow = {
   project_name: string | null;
   job_kind: SchedulerJobKind;
   target: Record<string, unknown> | null;
-  cadence_interval_seconds: number;
+  cadence_interval_seconds: number | null;
+  cron_expr: string | null;
+  timezone: string | null;
   next_run_at: Date | string;
   last_fired_at: Date | string | null;
   disabled_at: Date | string | null;
@@ -202,9 +210,42 @@ export async function listCoreSchedulerStatusRows(
   });
 }
 
+export async function listSystemSingletonSchedulerStatusRows(
+  args: { db?: SchedulerQueryDb } = {},
+): Promise<SchedulerStatusRow[]> {
+  const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
+  const idList = sql.join(
+    SEEDED_SINGLETON_JOB_IDS.map((id) => sql`${id}`),
+    sql`, `,
+  );
+
+  return querySchedulerStatusRows({
+    db,
+    limit: SEEDED_SINGLETON_JOB_IDS.length,
+    predicate: sql`j.id IN (${idList})`,
+  });
+}
+
+export async function listActiveSchedulerProjects(
+  args: { db?: SchedulerQueryDb } = {},
+): Promise<SchedulerProjectOption[]> {
+  const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
+  const result = await db.execute(sql`
+    SELECT id, slug, name
+    FROM projects
+    WHERE archived_at IS NULL
+    ORDER BY name ASC, slug ASC
+    LIMIT 500
+  `);
+
+  return (result.rows ?? []) as SchedulerProjectOption[];
+}
+
 export async function listSchedulerStatusPage(input: {
   jobKind?: SchedulerJobKind;
   state?: "active" | "disabled";
+  projectId?: string;
+  excludeSeededSingletons?: boolean;
   page: number;
   db?: ReturnType<typeof getDb>;
 }): Promise<{
@@ -215,10 +256,27 @@ export async function listSchedulerStatusPage(input: {
 }> {
   const db = input.db ?? getDb();
   const limit = 50;
+  const singletonIds = sql.join(
+    SEEDED_SINGLETON_JOB_IDS.map((id) => sql`${id}`),
+    sql`, `,
+  );
   const predicate = sql`true
+    ${input.excludeSeededSingletons ? sql`AND j.id NOT IN (${singletonIds})` : sql``}
+    ${
+      input.excludeSeededSingletons
+        ? sql`AND (j.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = j.project_id AND p.archived_at IS NULL))`
+        : sql``
+    }
     ${input.jobKind ? sql`AND j.job_kind = ${input.jobKind}` : sql``}
     ${input.state === "active" ? sql`AND j.disabled_at IS NULL` : sql``}
     ${input.state === "disabled" ? sql`AND j.disabled_at IS NOT NULL` : sql``}
+    ${
+      input.projectId === "__global__"
+        ? sql`AND j.project_id IS NULL`
+        : input.projectId
+          ? sql`AND j.project_id = ${input.projectId}`
+          : sql``
+    }
   `;
 
   return db.transaction(
@@ -258,6 +316,8 @@ async function querySchedulerStatusRows(input: {
       j.job_kind,
       j.target,
       j.cadence_interval_seconds,
+      j.cron_expr,
+      j.timezone,
       j.next_run_at,
       j.last_fired_at,
       j.disabled_at,
@@ -293,11 +353,15 @@ async function querySchedulerStatusRows(input: {
 export async function listSchedulerRunScheduleOverviewRows(
   args: {
     limit?: number;
+    projectId?: string;
+    state?: "active" | "disabled";
     db?: SchedulerQueryDb;
   } = {},
 ): Promise<SchedulerRunScheduleOverviewRow[]> {
   const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
   const limit = args.limit ?? 100;
+
+  if (args.projectId === "__global__") return [];
   const result = await db.execute(sql`
     SELECT
       s.id AS schedule_id,
@@ -327,6 +391,9 @@ export async function listSchedulerRunScheduleOverviewRows(
     INNER JOIN tasks t ON t.id = s.task_id
     LEFT JOIN runs r ON r.id = s.last_run_id
     WHERE p.archived_at IS NULL
+      ${args.projectId ? sql`AND s.project_id = ${args.projectId}` : sql``}
+      ${args.state === "active" ? sql`AND s.enabled = true` : sql``}
+      ${args.state === "disabled" ? sql`AND s.enabled = false` : sql``}
     ORDER BY s.next_fire_at ASC, p.slug ASC, t.number ASC, s.name ASC
     LIMIT ${limit}
   `);
@@ -339,11 +406,15 @@ export async function listSchedulerRunScheduleOverviewRows(
 export async function listSchedulerScheduledLaunchOverviewRows(
   args: {
     limit?: number;
+    projectId?: string;
+    state?: "active" | "disabled";
     db?: SchedulerQueryDb;
   } = {},
 ): Promise<SchedulerScheduledLaunchOverviewRow[]> {
   const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
   const limit = args.limit ?? 100;
+
+  if (args.projectId === "__global__") return [];
   const result = await db.execute(sql`
     SELECT
       l.id AS scheduled_launch_id,
@@ -361,6 +432,14 @@ export async function listSchedulerScheduledLaunchOverviewRows(
     FROM scheduled_task_launches l
     INNER JOIN projects p ON p.id = l.project_id
     WHERE p.archived_at IS NULL
+      ${args.projectId ? sql`AND l.project_id = ${args.projectId}` : sql``}
+      ${
+        args.state === "active"
+          ? sql`AND l.state IN ('Scheduled', 'Dispatching', 'RetryWaiting')`
+          : args.state === "disabled"
+            ? sql`AND l.state NOT IN ('Scheduled', 'Dispatching', 'RetryWaiting')`
+            : sql``
+      }
     ORDER BY
       (l.next_attempt_at IS NULL) ASC,
       l.next_attempt_at ASC NULLS LAST,
@@ -475,6 +554,8 @@ function toSchedulerStatusRow(row: SchedulerStatusDbRow): SchedulerStatusRow {
     jobKind: row.job_kind,
     target: row.target ?? {},
     cadenceIntervalSeconds: row.cadence_interval_seconds,
+    cronExpr: row.cron_expr,
+    timezone: row.timezone,
     nextRunAt: coerceDate(row.next_run_at),
     lastFiredAt: coerceNullableDate(row.last_fired_at),
     disabledAt: coerceNullableDate(row.disabled_at),

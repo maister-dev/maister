@@ -73,6 +73,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       jobKind: parsed.data.jobKind,
       target: parsed.data.target,
       cadenceIntervalSeconds: parsed.data.cadenceIntervalSeconds,
+      cronExpr: parsed.data.cronExpr,
+      timezone: parsed.data.timezone,
       maxFailures: parsed.data.maxFailures,
       nextRunAt: parsed.data.nextRunAt
         ? new Date(parsed.data.nextRunAt)

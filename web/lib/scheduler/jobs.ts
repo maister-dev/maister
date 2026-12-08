@@ -10,6 +10,7 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { nextFireAt } from "@/lib/run-schedules/cron";
 import {
   schedulerBudgetLimits,
   type SchedulerBudgetKey,
@@ -35,8 +36,18 @@ export type ClaimedSchedulerJob = {
   target: Record<string, unknown>;
   previousNextRunAt: Date;
   nextRunAt: Date;
-  cadenceIntervalSeconds: number;
+  cadenceIntervalSeconds: number | null;
+  cronExpr: string | null;
+  timezone: string | null;
   leaseExpiresAt: Date;
+};
+
+export type ClaimedCronFailure = {
+  attemptId: string;
+  jobId: string;
+  jobKind: SchedulerJobKind;
+  errorCode: string;
+  errorMessage: string;
 };
 
 export type ClaimDueJobsInput = {
@@ -50,6 +61,7 @@ export type ClaimDueJobsInput = {
   dispatchDeadline?: number;
   excludedJobKinds?: readonly SchedulerJobKind[];
   servedByKind?: Readonly<Partial<Record<SchedulerJobKind, number>>>;
+  onClaimedCronFailure?: (failure: ClaimedCronFailure) => void;
   db?: SchedulerClaimDb;
 };
 
@@ -109,7 +121,19 @@ type ComputeNextRunAtInput = {
 
 type SchedulerDb = {
   execute(query: SQL): Promise<QueryResult>;
+  transaction?<T>(operation: (tx: SchedulerDb) => Promise<T>): Promise<T>;
 };
+
+async function withOptionalSchedulerTransaction<T>(
+  database: SchedulerDb,
+  operation: (tx: SchedulerDb) => Promise<T>,
+): Promise<T> {
+  if (typeof database.transaction === "function") {
+    return database.transaction((tx) => operation(tx));
+  }
+
+  return operation(database);
+}
 
 type SchedulerClaimDb = SchedulerDb & {
   transaction<T>(
@@ -130,7 +154,9 @@ type SchedulerRow = {
   target: Record<string, unknown> | null;
   previous_next_run_at: Date | string;
   next_run_at: Date | string;
-  cadence_interval_seconds: number;
+  cadence_interval_seconds: number | null;
+  cron_expr: string | null;
+  timezone: string | null;
   lease_expires_at: Date | string;
 };
 
@@ -492,9 +518,8 @@ export async function ensureDefaultSchedulerJobs(
   `);
 
   await ensureRepoDeliveryScanJobs({ now, db });
-  await disableArchivedRepoDeliveryScanJobs({ now, db });
   await ensurePrStateScanJobs({ now, db });
-  await disableArchivedPrStateScanJobs({ now, db });
+  await disableArchivedProjectSchedulerJobs({ now, db });
 }
 
 export function repoDeliveryScanJobId(projectId: string): string {
@@ -505,45 +530,108 @@ export function prStateScanJobId(projectId: string): string {
   return `pr_state_scan.${projectId}`;
 }
 
+async function recomputeUnarchivedCronNextRuns(
+  rows: Array<{
+    id: string;
+    cron_expr: string | null;
+    timezone: string | null;
+    next_run_at: Date | string;
+  }>,
+  now: Date,
+  tx: SchedulerDb,
+): Promise<void> {
+  for (const row of rows) {
+    if (row.cron_expr === null || row.timezone === null) continue;
+    const currentNext = coerceDate(row.next_run_at);
+
+    if (currentNext.getTime() > now.getTime()) continue;
+    try {
+      const next = nextFireAt(row.cron_expr, row.timezone, now);
+
+      await tx.execute(sql`
+        UPDATE scheduler_jobs
+        SET next_run_at = ${next}, updated_at = ${now}
+        WHERE id = ${row.id}
+          AND next_run_at = ${currentNext}
+          AND updated_at = ${now}
+      `);
+    } catch (err) {
+      log.warn(
+        {
+          jobId: row.id,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        "[FIX:scheduler-unarchive] failed to recompute cron next_run_at on unarchive; keeping job disabled",
+      );
+      await tx.execute(sql`
+        UPDATE scheduler_jobs
+        SET disabled_at = ${now}, updated_at = ${now}
+        WHERE id = ${row.id}
+          AND next_run_at = ${currentNext}
+          AND updated_at = ${now}
+      `);
+    }
+  }
+}
+
 export async function ensureRepoDeliveryScanJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
   const db = input.db ?? (getDb() as unknown as SchedulerDb);
 
-  await db.execute(sql`
-    INSERT INTO scheduler_jobs (
-      id,
-      project_id,
-      job_kind,
-      target,
-      cadence_interval_seconds,
-      next_run_at,
-      max_failures,
-      created_at,
-      updated_at
-    )
-    SELECT
-      'repo_delivery_scan.' || p.id,
-      p.id,
-      'repo_delivery_scan',
-      jsonb_build_object('projectId', p.id),
-      ${REPO_DELIVERY_SCAN_CADENCE_SECONDS},
-      ${now},
-      3,
-      ${now},
-      ${now}
-    FROM projects p
-    WHERE p.archived_at IS NULL
-    ON CONFLICT (id) DO UPDATE
-    SET
-      disabled_at = NULL,
-      consecutive_failures = 0,
-      next_run_at = EXCLUDED.next_run_at,
-      updated_at = EXCLUDED.updated_at
-    WHERE scheduler_jobs.disabled_at IS NOT NULL
-      AND scheduler_jobs.consecutive_failures < scheduler_jobs.max_failures
-  `);
+  await withOptionalSchedulerTransaction(db, async (tx) => {
+    const result = await tx.execute(sql`
+      INSERT INTO scheduler_jobs (
+        id,
+        project_id,
+        job_kind,
+        target,
+        cadence_interval_seconds,
+        next_run_at,
+        max_failures,
+        created_at,
+        updated_at
+      )
+      SELECT
+        'repo_delivery_scan.' || p.id,
+        p.id,
+        'repo_delivery_scan',
+        jsonb_build_object('projectId', p.id),
+        ${REPO_DELIVERY_SCAN_CADENCE_SECONDS},
+        ${now},
+        3,
+        ${now},
+        ${now}
+      FROM projects p
+      WHERE p.archived_at IS NULL
+      ON CONFLICT (id) DO UPDATE
+      SET
+        disabled_at = NULL,
+        consecutive_failures = 0,
+        target = scheduler_jobs.target - 'archivedDisabled',
+        next_run_at = CASE
+          WHEN scheduler_jobs.cron_expr IS NULL THEN EXCLUDED.next_run_at
+          ELSE greatest(scheduler_jobs.next_run_at, EXCLUDED.next_run_at)
+        END,
+        updated_at = EXCLUDED.updated_at
+      WHERE scheduler_jobs.disabled_at IS NOT NULL
+        AND (scheduler_jobs.target->>'archivedDisabled') = 'true'
+        AND scheduler_jobs.consecutive_failures < scheduler_jobs.max_failures
+      RETURNING id, cron_expr, timezone, next_run_at
+    `);
+
+    await recomputeUnarchivedCronNextRuns(
+      (result.rows ?? []) as Array<{
+        id: string;
+        cron_expr: string | null;
+        timezone: string | null;
+        next_run_at: Date | string;
+      }>,
+      now,
+      tx,
+    );
+  });
 }
 
 /**
@@ -574,7 +662,10 @@ export async function disableArchivedRepoDeliveryScanJobs(
 
   await db.execute(sql`
     UPDATE scheduler_jobs j
-    SET disabled_at = ${now}, updated_at = ${now}
+    SET
+      disabled_at = ${now},
+      target = coalesce(j.target, '{}'::jsonb) || '{"archivedDisabled":true}'::jsonb,
+      updated_at = ${now}
     FROM projects p
     WHERE j.project_id = p.id
       AND j.job_kind = 'repo_delivery_scan'
@@ -589,39 +680,58 @@ export async function ensurePrStateScanJobs(
   const now = input.now ?? new Date();
   const db = input.db ?? (getDb() as unknown as SchedulerDb);
 
-  await db.execute(sql`
-    INSERT INTO scheduler_jobs (
-      id,
-      project_id,
-      job_kind,
-      target,
-      cadence_interval_seconds,
-      next_run_at,
-      max_failures,
-      created_at,
-      updated_at
-    )
-    SELECT
-      'pr_state_scan.' || p.id,
-      p.id,
-      'pr_state_scan',
-      jsonb_build_object('projectId', p.id),
-      ${PR_STATE_SCAN_CADENCE_SECONDS},
-      ${now},
-      3,
-      ${now},
-      ${now}
-    FROM projects p
-    WHERE p.archived_at IS NULL
-    ON CONFLICT (id) DO UPDATE
-    SET
-      disabled_at = NULL,
-      consecutive_failures = 0,
-      next_run_at = EXCLUDED.next_run_at,
-      updated_at = EXCLUDED.updated_at
-    WHERE scheduler_jobs.disabled_at IS NOT NULL
-      AND scheduler_jobs.consecutive_failures < scheduler_jobs.max_failures
-  `);
+  await withOptionalSchedulerTransaction(db, async (tx) => {
+    const result = await tx.execute(sql`
+      INSERT INTO scheduler_jobs (
+        id,
+        project_id,
+        job_kind,
+        target,
+        cadence_interval_seconds,
+        next_run_at,
+        max_failures,
+        created_at,
+        updated_at
+      )
+      SELECT
+        'pr_state_scan.' || p.id,
+        p.id,
+        'pr_state_scan',
+        jsonb_build_object('projectId', p.id),
+        ${PR_STATE_SCAN_CADENCE_SECONDS},
+        ${now},
+        3,
+        ${now},
+        ${now}
+      FROM projects p
+      WHERE p.archived_at IS NULL
+      ON CONFLICT (id) DO UPDATE
+      SET
+        disabled_at = NULL,
+        consecutive_failures = 0,
+        target = scheduler_jobs.target - 'archivedDisabled',
+        next_run_at = CASE
+          WHEN scheduler_jobs.cron_expr IS NULL THEN EXCLUDED.next_run_at
+          ELSE greatest(scheduler_jobs.next_run_at, EXCLUDED.next_run_at)
+        END,
+        updated_at = EXCLUDED.updated_at
+      WHERE scheduler_jobs.disabled_at IS NOT NULL
+        AND (scheduler_jobs.target->>'archivedDisabled') = 'true'
+        AND scheduler_jobs.consecutive_failures < scheduler_jobs.max_failures
+      RETURNING id, cron_expr, timezone, next_run_at
+    `);
+
+    await recomputeUnarchivedCronNextRuns(
+      (result.rows ?? []) as Array<{
+        id: string;
+        cron_expr: string | null;
+        timezone: string | null;
+        next_run_at: Date | string;
+      }>,
+      now,
+      tx,
+    );
+  });
 }
 
 export async function disableArchivedPrStateScanJobs(
@@ -632,10 +742,45 @@ export async function disableArchivedPrStateScanJobs(
 
   await db.execute(sql`
     UPDATE scheduler_jobs j
-    SET disabled_at = ${now}, updated_at = ${now}
+    SET
+      disabled_at = ${now},
+      target = coalesce(j.target, '{}'::jsonb) || '{"archivedDisabled":true}'::jsonb,
+      updated_at = ${now}
     FROM projects p
     WHERE j.project_id = p.id
       AND j.job_kind = 'pr_state_scan'
+      AND p.archived_at IS NOT NULL
+      AND j.disabled_at IS NULL
+  `);
+}
+
+/**
+ * Disables any remaining enabled project-scoped scheduler jobs (such as custom
+ * `command`, `flow_run`, `system_sweep`, or `webhook_delivery` jobs) once their
+ * owning project is archived so they do not stay falsely active in the DB.
+ */
+export async function disableArchivedProjectSchedulerJobs(
+  input: EnsureDefaultSchedulerJobsInput = {},
+): Promise<void> {
+  const now = input.now ?? new Date();
+  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+
+  // Only system-managed per-project scanners auto-re-enable on unarchive and
+  // strip the `archivedDisabled` marker. Non-scanner jobs (`command`,
+  // `flow_run`, `system_sweep`, `webhook_delivery`) have strict target schemas
+  // and must NOT receive unknown keys inside `target`.
+  await db.execute(sql`
+    UPDATE scheduler_jobs j
+    SET
+      disabled_at = ${now},
+      target = CASE
+        WHEN j.job_kind IN ('repo_delivery_scan', 'pr_state_scan')
+          THEN coalesce(j.target, '{}'::jsonb) || '{"archivedDisabled":true}'::jsonb
+        ELSE j.target
+      END,
+      updated_at = ${now}
+    FROM projects p
+    WHERE j.project_id = p.id
       AND p.archived_at IS NOT NULL
       AND j.disabled_at IS NULL
   `);
@@ -687,128 +832,230 @@ export async function claimDueJobs(
       ? sql`NULL::timestamptz`
       : sql`history.last_dispatch_at`;
   const db = input.db ?? getDb();
+  const maxCorruptCronPasses = 10;
+  let claimed: ClaimedSchedulerJob[] = [];
 
-  const claimed = await db.transaction(
-    async (tx) => {
-      // Take the lock in its own statement so capacity is read from a snapshot
-      // that includes every preceding claimant's commit. Handlers run after commit.
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended('maister:scheduler-job-claim', 0))`,
-      );
-      if (
-        input.dispatchDeadline !== undefined &&
-        performance.now() >= input.dispatchDeadline
-      )
-        return [];
-      const now = input.now ?? new Date();
-      const dueThrough = input.dueThrough ?? now;
-      const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1_000);
+  for (let pass = 0; pass < maxCorruptCronPasses; pass++) {
+    const passResult = await db.transaction(
+      async (tx) => {
+        // Take the lock in its own statement so capacity is read from a snapshot
+        // that includes every preceding claimant's commit. Handlers run after commit.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended('maister:scheduler-job-claim', 0))`,
+        );
+        if (
+          input.dispatchDeadline !== undefined &&
+          performance.now() >= input.dispatchDeadline
+        ) {
+          return { ready: [], corruptFailures: [] };
+        }
+        const now = input.now ?? new Date();
+        const dueThrough = input.dueThrough ?? now;
+        const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1_000);
 
-      const result = await tx.execute(sql`
-        WITH budget_limits (job_kind, capacity, served) AS (
-          VALUES ${sql.join(budgetRows, sql`, `)}
-        ),
-        unfinished AS MATERIALIZED (
-          SELECT job_id, job_kind, lease_expires_at FROM scheduler_job_runs
-          WHERE status IN ('Claimed', 'Running')
-        ),
-        active_budget AS (
-          SELECT job_kind, count(*)::int AS active_count
-          FROM unfinished WHERE lease_expires_at > ${now}
-          GROUP BY job_kind
-        ),
-        kind_history AS (
-          SELECT job_kind, max(last_fired_at) AS last_dispatch_at
-          FROM scheduler_jobs GROUP BY job_kind
-        ),
-        candidate AS (
-          SELECT due.*, budget.served, ${kindRecency} AS kind_last_dispatch_at
-          FROM budget_limits budget
-          LEFT JOIN active_budget active USING (job_kind)
-          LEFT JOIN kind_history history USING (job_kind)
-          CROSS JOIN LATERAL (
-            SELECT j.id, j.next_run_at, j.cadence_interval_seconds
-            FROM scheduler_jobs j
-            WHERE j.job_kind = budget.job_kind AND j.disabled_at IS NULL
-              AND j.next_run_at <= ${dueThrough}
-              AND NOT EXISTS (
-                SELECT 1 FROM unfinished r WHERE r.job_id = j.id
-              )
-            ORDER BY j.next_run_at, j.id
-            LIMIT least(${limit}::int, greatest(budget.capacity - coalesce(active.active_count, 0), 0))
-            FOR UPDATE OF j SKIP LOCKED
-          ) due
-          ORDER BY budget.served, kind_last_dispatch_at NULLS FIRST, due.next_run_at, due.id
-          LIMIT ${limit}
-        ),
-        updated AS (
-          UPDATE scheduler_jobs j
-          SET
-            last_fired_at = ${now},
-            lease_expires_at = ${leaseExpiresAt},
-            next_run_at = (
-              candidate.next_run_at
-              + (
-                (
-                  floor(
-                    greatest(
-                      extract(epoch from (${now}::timestamptz - candidate.next_run_at)),
-                      0
-                    ) / candidate.cadence_interval_seconds
-                  )::int + 1
+        const result = await tx.execute(sql`
+          WITH budget_limits (job_kind, capacity, served) AS (
+            VALUES ${sql.join(budgetRows, sql`, `)}
+          ),
+          unfinished AS MATERIALIZED (
+            SELECT job_id, job_kind, lease_expires_at FROM scheduler_job_runs
+            WHERE status IN ('Claimed', 'Running')
+          ),
+          active_budget AS (
+            SELECT job_kind, count(*)::int AS active_count
+            FROM unfinished WHERE lease_expires_at > ${now}
+            GROUP BY job_kind
+          ),
+          kind_history AS (
+            SELECT job_kind, max(last_fired_at) AS last_dispatch_at
+            FROM scheduler_jobs GROUP BY job_kind
+          ),
+          candidate AS (
+            SELECT due.*, budget.served, ${kindRecency} AS kind_last_dispatch_at
+            FROM budget_limits budget
+            LEFT JOIN active_budget active USING (job_kind)
+            LEFT JOIN kind_history history USING (job_kind)
+            CROSS JOIN LATERAL (
+              SELECT j.id, j.next_run_at, j.cadence_interval_seconds, j.cron_expr, j.timezone
+              FROM scheduler_jobs j
+              WHERE j.job_kind = budget.job_kind AND j.disabled_at IS NULL
+                AND j.next_run_at <= ${dueThrough}
+                AND (
+                  j.project_id IS NULL
+                  OR EXISTS (
+                    SELECT 1 FROM projects p
+                    WHERE p.id = j.project_id AND p.archived_at IS NULL
+                  )
                 )
-                * candidate.cadence_interval_seconds
-              ) * interval '1 second'
-            ),
-            updated_at = ${now}
-          FROM candidate
-          WHERE j.id = candidate.id
-          RETURNING
-            j.id,
-            candidate.served,
-            candidate.kind_last_dispatch_at,
-            gen_random_uuid()::text AS attempt_id,
-            j.job_kind,
-            j.project_id,
-            j.target,
-            candidate.next_run_at AS previous_next_run_at,
-            j.next_run_at,
-            j.cadence_interval_seconds,
-            j.lease_expires_at
-        ),
-        inserted AS (
-          INSERT INTO scheduler_job_runs (
-            id,
-            job_id,
-            job_kind,
-            status,
-            claimed_at,
-            lease_expires_at,
-            created_at,
-            updated_at
+                AND NOT EXISTS (
+                  SELECT 1 FROM unfinished r WHERE r.job_id = j.id
+                )
+              ORDER BY j.next_run_at, j.id
+              LIMIT least(${limit}::int, greatest(budget.capacity - coalesce(active.active_count, 0), 0))
+              FOR UPDATE OF j SKIP LOCKED
+            ) due
+            ORDER BY budget.served, kind_last_dispatch_at NULLS FIRST, due.next_run_at, due.id
+            LIMIT ${limit}
+          ),
+          updated AS (
+            UPDATE scheduler_jobs j
+            SET
+              last_fired_at = ${now},
+              lease_expires_at = ${leaseExpiresAt},
+              next_run_at = CASE
+                WHEN candidate.cadence_interval_seconds IS NOT NULL THEN (
+                  candidate.next_run_at
+                  + (
+                    (
+                      floor(
+                        greatest(
+                          extract(epoch from (${now}::timestamptz - candidate.next_run_at)),
+                          0
+                        ) / candidate.cadence_interval_seconds
+                      )::bigint + 1
+                    )
+                    * candidate.cadence_interval_seconds::bigint
+                  ) * interval '1 second'
+                )
+                ELSE j.next_run_at
+              END,
+              updated_at = ${now}
+            FROM candidate
+            WHERE j.id = candidate.id
+            RETURNING
+              j.id,
+              candidate.served,
+              candidate.kind_last_dispatch_at,
+              gen_random_uuid()::text AS attempt_id,
+              j.job_kind,
+              j.project_id,
+              j.target,
+              candidate.next_run_at AS previous_next_run_at,
+              j.next_run_at,
+              j.cadence_interval_seconds,
+              j.cron_expr,
+              j.timezone,
+              j.lease_expires_at
+          ),
+          inserted AS (
+            INSERT INTO scheduler_job_runs (
+              id,
+              job_id,
+              job_kind,
+              status,
+              claimed_at,
+              lease_expires_at,
+              created_at,
+              updated_at
+            )
+            SELECT
+              updated.attempt_id,
+              updated.id,
+              updated.job_kind,
+              'Claimed',
+              ${now},
+              ${leaseExpiresAt},
+              ${now},
+              ${now}
+            FROM updated
+            RETURNING id
           )
-          SELECT
-            updated.attempt_id,
-            updated.id,
-            updated.job_kind,
-            'Claimed',
-            ${now},
-            ${leaseExpiresAt},
-            ${now},
-            ${now}
+          SELECT updated.*
           FROM updated
-          RETURNING id
-        )
-        SELECT updated.*
-        FROM updated
-        ORDER BY updated.served, updated.kind_last_dispatch_at NULLS FIRST,
-                 updated.previous_next_run_at, updated.id
-      `);
+          ORDER BY updated.served, updated.kind_last_dispatch_at NULLS FIRST,
+                   updated.previous_next_run_at, updated.id
+        `);
 
-      return rowsOf<SchedulerRow>(result).map(toClaimedSchedulerJob);
-    },
-    { isolationLevel: "read committed" },
-  );
+        const rawRows = rowsOf<SchedulerRow>(result);
+        const ready: ClaimedSchedulerJob[] = [];
+        const corruptFailures: ClaimedCronFailure[] = [];
+
+        // ADR-241: advance claimed cron-mode rows inside the same transaction
+        // via the single-import croner helper (`nextFireAt`). If a stored cron
+        // expression or timezone is corrupted, poison-disable the job safely
+        // and mark the attempt Failed without starving healthy due jobs.
+        for (const row of rawRows) {
+          if (row.cron_expr !== null) {
+            try {
+              const prevNext = coerceDate(row.previous_next_run_at);
+              const anchor =
+                now.getTime() >= prevNext.getTime() ? now : prevNext;
+              const computedNext = nextFireAt(
+                row.cron_expr,
+                row.timezone ?? "",
+                anchor,
+              );
+
+              await tx.execute(sql`
+                UPDATE scheduler_jobs
+                SET next_run_at = ${computedNext}
+                WHERE id = ${row.id}
+              `);
+              row.next_run_at = computedNext;
+              ready.push(toClaimedSchedulerJob(row));
+            } catch (err) {
+              const message = (
+                err instanceof Error ? err.message : "invalid cron schedule"
+              ).slice(0, 500);
+
+              log.warn(
+                {
+                  jobId: row.id,
+                  cronExpr: row.cron_expr,
+                  timezone: row.timezone,
+                  err: message,
+                },
+                "disabling scheduler job with invalid stored cron expression",
+              );
+              await tx.execute(sql`
+                UPDATE scheduler_job_runs
+                SET
+                  status = 'Failed',
+                  finished_at = ${now},
+                  error_code = 'CONFIG',
+                  error_message = ${message},
+                  updated_at = ${now}
+                WHERE id = ${row.attempt_id}
+              `);
+              await tx.execute(sql`
+                UPDATE scheduler_jobs
+                SET
+                  disabled_at = ${now},
+                  lease_expires_at = NULL,
+                  consecutive_failures = greatest(consecutive_failures + 1, max_failures),
+                  updated_at = ${now}
+                WHERE id = ${row.id}
+              `);
+              corruptFailures.push({
+                attemptId: row.attempt_id,
+                jobId: row.id,
+                jobKind: row.job_kind,
+                errorCode: "CONFIG",
+                errorMessage: message,
+              });
+            }
+          } else {
+            ready.push(toClaimedSchedulerJob(row));
+          }
+        }
+
+        return { ready, corruptFailures };
+      },
+      { isolationLevel: "read committed" },
+    );
+
+    for (const failure of passResult.corruptFailures) {
+      input.onClaimedCronFailure?.(failure);
+    }
+
+    if (
+      passResult.ready.length > 0 ||
+      passResult.corruptFailures.length === 0
+    ) {
+      claimed = passResult.ready;
+      break;
+    }
+  }
 
   log.debug(
     { claimedCount: claimed.length, jobKind: input.jobKind },
@@ -1055,6 +1302,8 @@ function toClaimedSchedulerJob(row: SchedulerRow): ClaimedSchedulerJob {
     previousNextRunAt: coerceDate(row.previous_next_run_at),
     nextRunAt: coerceDate(row.next_run_at),
     cadenceIntervalSeconds: row.cadence_interval_seconds,
+    cronExpr: row.cron_expr,
+    timezone: row.timezone,
     leaseExpiresAt: coerceDate(row.lease_expires_at),
   };
 }

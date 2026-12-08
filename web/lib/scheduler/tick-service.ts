@@ -12,6 +12,7 @@ import {
   type SchedulerTickSource,
 } from "@/lib/scheduler/clock-health";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
+import { nextFireAt } from "@/lib/run-schedules/cron";
 import {
   claimDueJobs,
   DEFAULT_SYSTEM_SWEEP_JOB_ID,
@@ -180,6 +181,16 @@ async function runSchedulerTickInternal(
           : undefined,
       jobKind: input.jobKind,
       limit: 1,
+      onClaimedCronFailure: (failure) => {
+        attempts.push({
+          attemptId: failure.attemptId,
+          errorCode: failure.errorCode,
+          errorMessage: failure.errorMessage,
+          jobId: failure.jobId,
+          jobKind: failure.jobKind,
+          status: "Failed",
+        });
+      },
       servedByKind,
     });
 
@@ -486,16 +497,30 @@ async function runSystemSweepWithLease(
 
   timer.unref();
 
+  let effectiveCadenceMs = 60_000;
+
+  if (job.cadenceIntervalSeconds !== null) {
+    effectiveCadenceMs = job.cadenceIntervalSeconds * 1_000;
+  } else if (job.cronExpr !== null && job.timezone !== null) {
+    try {
+      const following = nextFireAt(job.cronExpr, job.timezone, job.nextRunAt);
+
+      effectiveCadenceMs = Math.max(
+        60_000,
+        following.getTime() - job.nextRunAt.getTime(),
+      );
+    } catch {
+      effectiveCadenceMs = 60_000;
+    }
+  }
+
   try {
     const summary = await runSystemSweep({
       executionObservation: {
         attemptId: job.attemptId,
         observerId: SCHEDULER_OBSERVER_ID,
         previous,
-        maxSampleGapMs: Math.max(
-          120_000,
-          2 * job.cadenceIntervalSeconds * 1_000,
-        ),
+        maxSampleGapMs: Math.max(120_000, 2 * effectiveCadenceMs),
       },
     });
 

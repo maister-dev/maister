@@ -10,12 +10,13 @@ import type { ReactElement } from "react";
 
 import { Temporal } from "@js-temporal/polyfill";
 import { ChevronDownIcon, ChevronRightIcon } from "@heroicons/react/24/outline";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Tabs } from "@/components/navigation/tabs";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import {
+  KNOWN_ONE_TIME_STATE_KEYS,
   KNOWN_TASK_STATUS_KEYS,
   pad2,
 } from "@/components/schedules/cron-summary-text";
@@ -197,20 +198,7 @@ const KNOWN_LAUNCH_REASON_KEYS = new Set([
   "unknown",
 ]);
 
-const KNOWN_ONE_TIME_STATE_KEYS = new Set([
-  "Scheduled",
-  "Dispatching",
-  "RetryWaiting",
-  "Launched",
-  "Cancelled",
-  "Failed",
-]);
-
-const TERMINAL_ONE_TIME_STATES = new Set([
-  "Launched",
-  "Cancelled",
-  "Failed",
-]);
+const TERMINAL_ONE_TIME_STATES = new Set(["Launched", "Cancelled", "Failed"]);
 
 function defaultOneTimeLocalTime(timezone: string): string {
   try {
@@ -236,6 +224,11 @@ function formatQuotedEtag(etag: string | undefined, revision: number): string {
   return `"${revision}"`;
 }
 
+export interface AdminRecurringScheduleTarget {
+  projectId: string;
+  runners: Array<{ id: string; label: string }>;
+}
+
 export interface AutomationScheduleModalProps {
   slug: string;
   tasks: ScheduleTaskOption[];
@@ -244,6 +237,15 @@ export interface AutomationScheduleModalProps {
   editingRecurring?: ScheduleDTO | null;
   editingOneTime?: OneTimeLaunchEditSeed | null;
   lockRecurringMode?: boolean;
+  /** When set, recurring create/edit/delete use global-admin `/api/admin/run-schedules` endpoints (ADR-241). */
+  adminRecurringTarget?: AdminRecurringScheduleTarget;
+  /** Suppress empty-task notice while parent is fetching tasks or showing an error alert. */
+  loadingTasks?: boolean;
+  /** Show loading indicator under the runner select while parent is fetching runners. */
+  loadingRunners?: boolean;
+  tasksLoadFailed?: boolean;
+  /** Optional slot rendered above the Task selector (e.g. Project picker in Admin Scheduler). */
+  renderHeaderSlot?: (ctx: { busy: boolean }) => ReactElement | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -256,12 +258,18 @@ export function AutomationScheduleModal({
   editingRecurring = null,
   editingOneTime = null,
   lockRecurringMode = false,
+  adminRecurringTarget,
+  loadingTasks = false,
+  loadingRunners = false,
+  tasksLoadFailed = false,
+  renderHeaderSlot,
   onClose,
   onSaved,
 }: AutomationScheduleModalProps): ReactElement {
   const t = useTranslations("scheduleBuilder");
   const tSchedules = useTranslations("projectSchedules");
   const tApiErrors = useTranslations("apiErrors");
+  const formId = useId();
 
   const isEditRecurring = editingRecurring !== null;
   const isEditOneTime = editingOneTime !== null;
@@ -346,7 +354,9 @@ export function AutomationScheduleModal({
   } | null>(null);
   const [launchOptionsRetryNonce, setLaunchOptionsRetryNonce] = useState(0);
   const launchOptionsRequestKey =
-    !taskId || isEditOneTime ? null : `${taskId}:${launchOptionsRetryNonce}`;
+    adminRecurringTarget || !taskId || isEditOneTime
+      ? null
+      : `${taskId}:${launchOptionsRetryNonce}`;
 
   // Lifecycle state
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -377,6 +387,7 @@ export function AutomationScheduleModal({
     }
 
     let cancelled = false;
+    const controller = new AbortController();
 
     scheduleUiDebug("automation-modal", "launchOptionsFetch", {
       isCreate,
@@ -384,7 +395,9 @@ export function AutomationScheduleModal({
       taskId,
     });
 
-    fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`)
+    fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`, {
+      signal: controller.signal,
+    })
       .then(async (res) => {
         if (!res.ok) {
           return { payload: null, fetchFailed: true };
@@ -404,7 +417,7 @@ export function AutomationScheduleModal({
         });
       })
       .catch(() => {
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         setLaunchOptionsState({
           requestKey: launchOptionsRequestKey,
           payload: null,
@@ -414,6 +427,7 @@ export function AutomationScheduleModal({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [isCreate, launchOptionsRequestKey, slug, taskId]);
 
@@ -430,19 +444,27 @@ export function AutomationScheduleModal({
   const launchOptionsReadyForTask = launchOptionsResolved;
 
   const runners = useMemo(() => {
-    const enabledRunners = (launchOptions?.runners ?? [])
-      .filter((r) => r.enabled)
-      .map((r) => ({ id: r.id, model: r.model }));
+    const enabledRunners = adminRecurringTarget
+      ? adminRecurringTarget.runners.map((r) => ({
+          id: r.id,
+          label: r.label,
+        }))
+      : (launchOptions?.runners ?? [])
+          .filter((r) => r.enabled)
+          .map((r) => ({
+            id: r.id,
+            label: r.model ? `${r.id} · ${r.model}` : r.id,
+          }));
 
     if (
       runnerId !== null &&
       !enabledRunners.some((runner) => runner.id === runnerId)
     ) {
-      return [{ id: runnerId, model: "" }, ...enabledRunners];
+      return [{ id: runnerId, label: runnerId }, ...enabledRunners];
     }
 
     return enabledRunners;
-  }, [launchOptions, runnerId]);
+  }, [adminRecurringTarget, launchOptions, runnerId]);
 
   const recurringPreview = useMemo(
     () =>
@@ -496,10 +518,31 @@ export function AutomationScheduleModal({
 
   const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
 
+  const adminProjectId = adminRecurringTarget?.projectId;
+
+  useEffect(() => {
+    if (isCreate && adminProjectId !== undefined) {
+      setError(null);
+    }
+  }, [adminProjectId, isCreate]);
+
+  useEffect(() => {
+    if (
+      isCreate &&
+      taskId.length > 0 &&
+      !schedulableTasks.some((t) => t.id === taskId)
+    ) {
+      setTaskId("");
+    }
+  }, [isCreate, schedulableTasks, taskId]);
+
   const submitBlockedByValidation =
     busy ||
     oneTimeTerminal ||
-    (isCreate && taskId.length === 0) ||
+    (isCreate &&
+      (taskId.length === 0 ||
+        (adminRecurringTarget !== undefined &&
+          adminRecurringTarget.projectId.length === 0))) ||
     (mode === "recurring" &&
       (cronDraftInvalid ||
         cronExpr.trim().length === 0 ||
@@ -554,8 +597,12 @@ export function AutomationScheduleModal({
         return;
       }
 
+      const patchUrl = adminRecurringTarget
+        ? `/api/admin/run-schedules/${encodeURIComponent(editingRecurring.id)}`
+        : `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`;
+
       await submitJson(
-        `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`,
+        patchUrl,
         "PATCH",
         patch,
         { "content-type": "application/json" },
@@ -566,6 +613,9 @@ export function AutomationScheduleModal({
     }
 
     const payload: Record<string, unknown> = {
+      ...(adminRecurringTarget
+        ? { projectId: adminRecurringTarget.projectId }
+        : {}),
       taskId,
       cronExpr: draft.cronExpr,
       timezone: draft.timezone,
@@ -575,12 +625,13 @@ export function AutomationScheduleModal({
       ...(draft.name.length > 0 ? { name: draft.name } : {}),
     };
 
-    await submitJson(
-      `/api/projects/${encodeURIComponent(slug)}/schedules`,
-      "POST",
-      payload,
-      { "content-type": "application/json" },
-    );
+    const createUrl = adminRecurringTarget
+      ? "/api/admin/run-schedules"
+      : `/api/projects/${encodeURIComponent(slug)}/schedules`;
+
+    await submitJson(createUrl, "POST", payload, {
+      "content-type": "application/json",
+    });
   }
 
   async function refreshStaleOneTime(
@@ -844,10 +895,10 @@ export function AutomationScheduleModal({
     });
 
     try {
-      const res = await fetch(
-        `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`,
-        { method: "DELETE" },
-      );
+      const deleteUrl = adminRecurringTarget
+        ? `/api/admin/run-schedules/${encodeURIComponent(editingRecurring.id)}`
+        : `/api/projects/${encodeURIComponent(slug)}/schedules/${encodeURIComponent(editingRecurring.id)}`;
+      const res = await fetch(deleteUrl, { method: "DELETE" });
 
       if (!res.ok) {
         setDeleteError(await readApiError(res, tApiErrors));
@@ -922,9 +973,9 @@ export function AutomationScheduleModal({
               <Button
                 data-testid="automation-submit"
                 disabled={submitBlockedByValidation}
-                type="button"
+                form={formId}
+                type="submit"
                 variant="primary"
-                onClick={() => void handleSave()}
               >
                 {submitLabel}
               </Button>
@@ -940,7 +991,9 @@ export function AutomationScheduleModal({
         }}
       >
         <form
+          noValidate
           className="flex flex-col gap-4"
+          id={formId}
           onSubmit={(e) => {
             e.preventDefault();
             if (!submitBlockedByValidation) void handleSave();
@@ -969,7 +1022,7 @@ export function AutomationScheduleModal({
                   },
                 ]}
                 layout="fill"
-                mode="group"
+                mode="radio"
                 size="sm"
                 tone="sans"
                 onSelect={(nextKey) =>
@@ -987,61 +1040,68 @@ export function AutomationScheduleModal({
             </div>
           ) : null}
 
-          <div className="flex flex-col gap-1.5">
-            {isCreate ? (
-              schedulableTasks.length > 0 ? (
+          {renderHeaderSlot ? renderHeaderSlot({ busy }) : null}
+
+          {isCreate &&
+          schedulableTasks.length === 0 &&
+          (loadingTasks || tasksLoadFailed) ? null : (
+            <div className="flex flex-col gap-1.5">
+              {isCreate ? (
+                schedulableTasks.length > 0 ? (
+                  <SelectField
+                    disabled={busy}
+                    label={t("modal.taskLabel")}
+                    options={[
+                      { label: t("modal.taskPlaceholder"), value: "" },
+                      ...schedulableTasks.map((task) => {
+                        const statusLabel = KNOWN_TASK_STATUS_KEYS.has(
+                          task.status,
+                        )
+                          ? t(`events.taskStatuses.${task.status}`)
+                          : task.status;
+
+                        return {
+                          label: `${task.title} (${statusLabel})`,
+                          value: task.id,
+                        };
+                      }),
+                    ]}
+                    value={taskId}
+                    onChange={(nextTaskId) => {
+                      setTaskId(nextTaskId);
+                      setRunnerId(null);
+                      setError(null);
+                    }}
+                  />
+                ) : (
+                  <p className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
+                    {t("modal.noTasksAvailable")}
+                  </p>
+                )
+              ) : (
                 <SelectField
-                  disabled={busy}
+                  disabled
                   label={t("modal.taskLabel")}
                   options={[
-                    { label: t("modal.taskPlaceholder"), value: "" },
-                    ...schedulableTasks.map((task) => {
-                      const statusLabel = KNOWN_TASK_STATUS_KEYS.has(
-                        task.status,
-                      )
-                        ? t(`events.taskStatuses.${task.status}`)
-                        : task.status;
-
-                      return {
-                        label: `${task.title} (${statusLabel})`,
-                        value: task.id,
-                      };
-                    }),
+                    {
+                      label: isEditRecurring
+                        ? (editingRecurring.taskTitle ??
+                          editingRecurring.taskId)
+                        : editingOneTime!.taskLabel,
+                      value: isEditRecurring
+                        ? editingRecurring.taskId
+                        : (editingOneTime!.taskId ?? editingOneTime!.id),
+                    },
                   ]}
-                  value={taskId}
-                  onChange={(nextTaskId) => {
-                    setTaskId(nextTaskId);
-                    setRunnerId(null);
-                    setError(null);
-                  }}
-                />
-              ) : (
-                <p className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
-                  {t("modal.noTasksAvailable")}
-                </p>
-              )
-            ) : (
-              <SelectField
-                disabled
-                label={t("modal.taskLabel")}
-                options={[
-                  {
-                    label: isEditRecurring
-                      ? (editingRecurring.taskTitle ?? editingRecurring.taskId)
-                      : editingOneTime!.taskLabel,
-                    value: isEditRecurring
+                  value={
+                    isEditRecurring
                       ? editingRecurring.taskId
-                      : (editingOneTime!.taskId ?? editingOneTime!.id),
-                  },
-                ]}
-                value={
-                  isEditRecurring
-                    ? editingRecurring.taskId
-                    : (editingOneTime!.taskId ?? editingOneTime!.id)
-                }
-              />
-            )}
-          </div>
+                      : (editingOneTime!.taskId ?? editingOneTime!.id)
+                  }
+                />
+              )}
+            </div>
+          )}
 
           {mode === "recurring" ? (
             <>
@@ -1126,9 +1186,7 @@ export function AutomationScheduleModal({
                           options={[
                             { label: t("modal.runnerDefault"), value: "" },
                             ...runners.map((runner) => ({
-                              label: runner.model
-                                ? `${runner.id} · ${runner.model}`
-                                : runner.id,
+                              label: runner.label,
                               value: runner.id,
                             })),
                           ]}
@@ -1137,7 +1195,7 @@ export function AutomationScheduleModal({
                             setRunnerId(nextValue || null)
                           }
                         />
-                        {taskId && loadingLaunchOptions ? (
+                        {(taskId && loadingLaunchOptions) || loadingRunners ? (
                           <span
                             className="font-mono text-[10px] text-mute"
                             role="status"

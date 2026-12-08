@@ -86,6 +86,9 @@ export async function loadScheduledJobLaunchScope(
       taskId,
       target: row.job.target,
       cadenceIntervalSeconds: row.job.cadenceIntervalSeconds,
+      ...(row.job.cronExpr !== null
+        ? { cronExpr: row.job.cronExpr, timezone: row.job.timezone }
+        : {}),
     }),
   };
 

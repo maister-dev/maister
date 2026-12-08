@@ -207,7 +207,7 @@ Migration `web/lib/db/migrations/0004_petite_gamora.sql` added `users`,
 | `project_package_attachments`          | **(Implemented — ADR-088, migration `0048`)** Per-project package enablement. UNIQUE `(project_id, package_name)`. FK to `package_installs` (restrict) + `projects` (cascade).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `projects.id`, `package_installs.id`                                                                                                              |
 | `local_packages`                       | **(Implemented — ADR-096, migration `0057`)** Flow Studio Phase C editable local packages (Variant B): git-backed `working_dir` (server-only), `slug` UNIQUE, `status`, fork lineage (`source_install_id`/`source_repo_url`/`source_ref`/`branch_name`), `last_cut_install_id`, session lock (`locked_by_*`/`lock_expires_at`). **(Migration `0058`)** `project_id` (FK `projects`, CASCADE, nullable) + `is_default` for the per-project default virtual package (partial-unique `(project_id) WHERE is_default`). **(ADR-132, `0097`)** `sync_state` jsonb (nullable durable upstream-sync intent). **(Canonical Create Flow, `0115`)** `creation_state` jsonb (nullable private DB/filesystem/git operation journal; non-null blocks mutable package operations until recovery). | `package_installs.id`, `users.id`, `projects.id`                                                                                                  |
 | `flow_graph_layouts`                   | **(Removed — migration `0030`, ADR-064.)** Was a per-project graph-view position store (migration `0024`); superseded by the authored `flow.yaml` `presentation` section. No table.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | —                                                                                                                                                 |
-| `scheduler_jobs`                       | **(Implemented, migration `0027`)** Durable fixed-interval scheduler job definitions. **(ADR-134 — Implemented, migration `0098`)** adds the system-managed per-project `repo_delivery_scan` kind. Atomic due-job claim advances `next_run_at` and creates one attempt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | optional `projects.id`                                                                                                                            |
+| `scheduler_jobs`                       | **(Implemented, migration `0027`, amended by ADR-241 migration `0488`)** Durable scheduler job definitions supporting fixed-interval (`cadence_interval_seconds`) or 5-field cron + IANA timezone (`cron_expr`, `timezone`). **(ADR-134 — Implemented, migration `0098`)** adds the system-managed per-project `repo_delivery_scan` kind. Atomic due-job claim advances `next_run_at` and creates one attempt. | optional `projects.id` |
 | `scheduler_job_runs`                   | **(Implemented, migrations `0027`, `0173`)** Scheduler attempt ledger with status, lease expiry, summary, and error fields. Expired `Claimed`/`Running` attempts are reaped before new claims. Index `(job_id, claimed_at, id)` supports the latest-attempt lookup by backward scan.                                                                                                                                                                                                                                                                                                                                                                                                                              | `scheduler_jobs.id`                                                                                                                               |
 | `agent_schedules` | **Implemented: existing cron/event/mention source and fenced telemetry; owner scope in `0238_company_trigger_scope`.** Project sources preserve their current behavior. Company sources retain an exact specialist/coordinator binding, independent configuration revision and server creation receipt on this existing table. Requests remain separate from role configuration and invocation authority. Company dispatch is not activated by storage. | Optional exclusive `projects.id` or `companies.id`; generated project-only `project_agent_id → agents.id`; company binding heads (RESTRICT) |
 | `run_schedules`                        | **(Implemented, migration `0038`)** User-facing cron schedules: 5-field `cron_expr` + IANA `timezone`, overlap policy (`skip\|queue_one\|start_anyway`), precomputed `next_fire_at`, non-stacking `queue_one_pending` catch-up flag, last-fire feedback. Fired by the seeded `run_schedule.dispatcher` job (ADR-071).                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `projects.id`, `tasks.id`, optional `platform_acp_runners.id`, `runs.id`, `users.id`                                                              |
@@ -1010,18 +1010,21 @@ state machine.
 scheduler_jobs {
   id, projectId?,
   jobKind: 'system_sweep' | 'command' | 'agent_tick' | 'flow_run'
-         | 'run_schedule'           // singleton dispatcher
-         | 'webhook_delivery'       // ADR-077 — singleton drainer
-         | 'domain_event_dispatch', // ADR-086 — singleton dispatcher
-         | 'auto_launch_triaged'    // ADR-112 — singleton dispatcher
-         | 'auto_promote'           // ADR-126 — singleton dispatcher
-         | 'repo_delivery_scan',    // ADR-134 — per-project scanner
-         | 'pr_state_scan',         // ADR-140 — per-project scanner
+         | 'run_schedule'            // singleton dispatcher
+         | 'webhook_delivery'        // ADR-077/ADR-241 — seeded singleton drainer + custom jobs (shared budget 1)
+         | 'domain_event_dispatch'   // ADR-086 — singleton dispatcher
+         | 'auto_launch_triaged'     // ADR-112 — singleton dispatcher
+         | 'auto_promote'            // ADR-126 — singleton dispatcher
+         | 'repo_delivery_scan'      // ADR-134 — per-project scanner
+         | 'pr_state_scan'           // ADR-140 — per-project scanner
+         | 'evaluation_dispatch'     // ADR-142 — singleton dispatcher
+         | 'evaluation_suite_scan',  // ADR-147 — singleton dispatcher
   target,                         // jsonb; validated per jobKind
-  cadenceIntervalSeconds,          // fixed-interval only at introduction
+  cadenceIntervalSeconds?,        // interval mode: positive integer seconds (NULL in cron mode; ADR-241 migration 0488)
+  cronExpr?, timezone?,           // cron mode: 5-field croner + IANA timezone (NULL in interval mode; ADR-241 migration 0488)
   nextRunAt, lastFiredAt?,
+  leaseExpiresAt?,
   disabledAt?,
-  budgetKey?,
   consecutiveFailures,
   maxFailures,
   createdAt, updatedAt
@@ -1063,8 +1066,10 @@ Dropped by the rework: `agentRef`, `schedulerJobId` (per-schedule job bridge —
 replaced by the seeded singleton `agent_tick.dispatcher`), `desiredState`.
 See [`db/agents-domain.md`](db/agents-domain.md).
 
-`scheduler_jobs` is indexed on `(disabled_at, next_run_at)` and
-`(job_kind, next_run_at)`. `scheduler_job_runs` is indexed on
+`scheduler_jobs` is indexed on `(disabled_at, next_run_at)`,
+`(job_kind, next_run_at)`, and `(project_id, job_kind)`, and enforces
+`scheduler_jobs_schedule_shape_check` (ADR-241 migration `0488`) so every row
+is strictly either interval mode or cron + timezone mode. `scheduler_job_runs` is indexed on
 `(status, lease_expires_at)` so the tick can reap expired attempts before
 claiming new work. Migration `0173` adds the ascending physical index
 `(job_id, claimed_at, id)`; PostgreSQL scans it backward for the production
@@ -1079,7 +1084,7 @@ See [`db/scheduler-domain.md`](db/scheduler-domain.md) for the ERD,
 [`system-analytics/run-schedules.md`](system-analytics/run-schedules.md) for
 the fire pipeline, and
 [ADR-071](decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock).
-Cron expressions live ONLY here — `scheduler_jobs` stays fixed-interval.
+(ADR-071 introduced `run_schedules` for user-facing task schedules; ADR-241 migration `0488` also adds optional `cron_expr` + `timezone` mode to non-singleton `scheduler_jobs`.)
 
 ```ts
 run_schedules {
@@ -1096,7 +1101,8 @@ run_schedules {
   lastFiredAt?,
   lastFireOutcome?: 'launched' | 'queued_pending' | 'catchup_queued'
     | 'skipped_task_busy' | 'skipped_cap' | 'skipped_target_terminal'
-    | 'skipped_crashed' | 'skipped_blocked' | 'skipped_unconfigured'
+    | 'skipped_crashed' | 'skipped_flagged' | 'skipped_clarification_pending'
+    | 'skipped_blocked' | 'skipped_unconfigured'
     | 'launch_failed' | 'incompatible_disabled' | 'dispatching',
   lastFireError?,                   // "CODE: message", bounded ≤500 chars
   lastRunId?,                       // runs FK, SET NULL
