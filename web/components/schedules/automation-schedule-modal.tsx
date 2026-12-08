@@ -519,22 +519,22 @@ export function AutomationScheduleModal({
   const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
 
   const adminProjectId = adminRecurringTarget?.projectId;
+  const [prevAdminProjectId, setPrevAdminProjectId] = useState(adminProjectId);
 
-  useEffect(() => {
-    if (isCreate && adminProjectId !== undefined) {
+  if (isCreate && adminProjectId !== prevAdminProjectId) {
+    setPrevAdminProjectId(adminProjectId);
+    if (adminProjectId !== undefined) {
       setError(null);
     }
-  }, [adminProjectId, isCreate]);
+  }
 
-  useEffect(() => {
-    if (
-      isCreate &&
-      taskId.length > 0 &&
-      !schedulableTasks.some((t) => t.id === taskId)
-    ) {
-      setTaskId("");
-    }
-  }, [isCreate, schedulableTasks, taskId]);
+  if (
+    isCreate &&
+    taskId.length > 0 &&
+    !schedulableTasks.some((t) => t.id === taskId)
+  ) {
+    setTaskId("");
+  }
 
   const submitBlockedByValidation =
     busy ||

@@ -230,7 +230,7 @@ describe("AutomationScheduleModal", () => {
     )!;
 
     expect(oneTimeBtn.disabled).toBe(true);
-    expect(recurringBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(recurringBtn.getAttribute("aria-checked")).toBe("true");
     expect(
       document.querySelector('[data-testid="one-time-disabled-reason"]')
         ?.textContent,

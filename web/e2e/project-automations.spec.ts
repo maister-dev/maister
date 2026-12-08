@@ -209,7 +209,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
 
   await expect(modal).toBeVisible();
   await expect(modal.getByTestId("automation-mode-one-time")).toHaveAttribute(
-    "aria-pressed",
+    "aria-checked",
     "true",
   );
   const modalFutureDate = `${new Date().getUTCFullYear() + 2}-01-03`;

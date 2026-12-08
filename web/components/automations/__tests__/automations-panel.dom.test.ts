@@ -354,7 +354,7 @@ describe("AutomationsPanel interactions", () => {
     expect(
       document.body
         .querySelector('[data-testid="automation-mode-one-time"]')
-        ?.getAttribute("aria-pressed"),
+        ?.getAttribute("aria-checked"),
     ).toBe("true");
   });
 
