@@ -63,7 +63,11 @@ const aliasedQuestion = {
 };
 const awaitingDelivery = sql`q.flow_answer_accepted_at IS NOT NULL AND q.responded_at IS NULL AND q.superseded_at IS NULL`;
 
-async function projectDeliveries(db: Db, scope: SQL): Promise<number> {
+async function projectDeliveries(
+  db: Db,
+  scope: SQL,
+  options?: Readonly<{ waitForRunLock?: boolean }>,
+): Promise<number> {
   const { rows } = await db.execute<DeliveryTarget>(sql`
     SELECT q.id AS "questionId", q.run_id AS "runId", match.*
     FROM hitl_requests q
@@ -78,8 +82,12 @@ async function projectDeliveries(db: Db, scope: SQL): Promise<number> {
   for (const target of rows) {
     try {
       const applied = await db.transaction(async (tx) => {
+        if (options?.waitForRunLock)
+          await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
         const owner = await tx.execute(
-          sql`SELECT id FROM runs WHERE id=${target.runId} FOR NO KEY UPDATE SKIP LOCKED`,
+          options?.waitForRunLock
+            ? sql`SELECT id FROM runs WHERE id=${target.runId} FOR NO KEY UPDATE`
+            : sql`SELECT id FROM runs WHERE id=${target.runId} FOR NO KEY UPDATE SKIP LOCKED`,
         );
 
         if (!owner.rows.length) return false;
@@ -136,6 +144,7 @@ export async function projectCommittedFlowNodeAnswers(
         commandIds.map((id) => sql`${id}`),
         sql`, `,
       )})`,
+      { waitForRunLock: true },
     );
   } catch (error) {
     log.warn(

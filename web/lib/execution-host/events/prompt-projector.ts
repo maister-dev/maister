@@ -131,6 +131,7 @@ export const canonicalPromptProjector: ExecutionEventProjector = {
   consumerName: CANONICAL_PROJECTION_CONSUMERS.prompt,
   project: projectPromptCommand,
   afterCommit: async (events, db) => {
+    const commandIds = new Set<string>();
     const promptCommands = new Set<string>();
 
     for (const event of events) {
@@ -138,7 +139,7 @@ export const canonicalPromptProjector: ExecutionEventProjector = {
       const commandId = event.payload?.commandId;
 
       if (typeof commandId !== "string") continue;
-      commandSignals.wake(commandId);
+      commandIds.add(commandId);
       if (event.payload?.kind === "session.prompt")
         promptCommands.add(commandId);
     }
@@ -146,6 +147,7 @@ export const canonicalPromptProjector: ExecutionEventProjector = {
       await projectCommittedFlowNodeAnswers(db, events[0].runId, [
         ...promptCommands,
       ]);
+    for (const commandId of commandIds) commandSignals.wake(commandId);
   },
 };
 

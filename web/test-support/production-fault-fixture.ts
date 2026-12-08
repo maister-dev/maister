@@ -345,11 +345,14 @@ async function startProductionFaultFixture(
       },
     });
     const cookie = await signInWithCredentials(web.url, WORKER_ADMIN);
-    const api = (route: string, init: RequestInit = {}): Promise<Response> =>
-      fetch(`${web!.url}${route}`, {
-        ...init,
-        headers: { origin: new URL(web!.url).origin, ...init.headers, cookie },
-      });
+    const api = (route: string, init: RequestInit = {}): Promise<Response> => {
+      const headers = new Headers(init.headers);
+
+      if (!headers.has("origin")) headers.set("origin", new URL(web!.url).origin);
+      headers.set("cookie", cookie);
+
+      return fetch(`${web!.url}${route}`, { ...init, headers });
+    };
 
     return {
       database,

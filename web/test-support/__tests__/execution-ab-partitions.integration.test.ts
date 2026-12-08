@@ -78,11 +78,12 @@ function hostHighWater(): bigint {
 
 async function api(route: string, init: RequestInit = {}): Promise<Response> {
   if (!web) throw new Error("production web has not started");
+  const headers = new Headers(init.headers);
 
-  return fetch(`${web.url}${route}`, {
-    ...init,
-    headers: { origin: new URL(web.url).origin, ...init.headers, cookie },
-  });
+  if (!headers.has("origin")) headers.set("origin", new URL(web.url).origin);
+  headers.set("cookie", cookie);
+
+  return fetch(`${web.url}${route}`, { ...init, headers });
 }
 
 async function launch(upload?: string, signal?: AbortSignal): Promise<string> {

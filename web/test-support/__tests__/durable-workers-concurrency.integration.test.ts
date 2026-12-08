@@ -86,11 +86,14 @@ let logs = "";
 let adapterLog = "";
 
 function apiFor(target: RealWeb) {
-  return async (pathname: string, init: RequestInit = {}): Promise<Response> =>
-    fetch(`${target.url}${pathname}`, {
-      ...init,
-      headers: { origin: new URL(target.url).origin, ...(init.headers ?? {}), cookie },
-    });
+  return async (pathname: string, init: RequestInit = {}): Promise<Response> => {
+    const headers = new Headers(init.headers);
+
+    if (!headers.has("origin")) headers.set("origin", new URL(target.url).origin);
+    headers.set("cookie", cookie);
+
+    return fetch(`${target.url}${pathname}`, { ...init, headers });
+  };
 }
 
 /**

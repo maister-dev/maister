@@ -1365,11 +1365,12 @@ async function qualifyBetweenReplicas(): Promise<string> {
       { host: lease.host_id, epoch: 1, released_reason: "checkpointed" },
       expect.objectContaining({ host: lease.host_id, epoch: 2 }),
     ]);
-    const { rows: answered } = await database.pool.query<{ delivered: boolean }>(
+    const readAnswered = async () => (await database.pool.query<{ delivered: boolean }>(
       `SELECT responded_at IS NOT NULL AND flow_answer_accepted_at IS NOT NULL AS delivered FROM hitl_requests WHERE run_id=$1`,
       [questionRunId],
-    );
-    assert.deepEqual(answered, [{ delivered: true }]);
+    )).rows;
+    await expect.poll(readAnswered, { timeout: 10_000 }).toEqual([{ delivered: true }]);
+    const answered = await readAnswered();
     if (recovery && questionRecovery) {
       const recovered = await observeInstalledRun(database, installed, questionRunId, "workspace.prepare");
       assert.equal(recovery.commandId, recovered.commandId);

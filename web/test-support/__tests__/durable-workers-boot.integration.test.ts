@@ -101,10 +101,12 @@ async function api(
   pathname: string,
   init: RequestInit = {},
 ): Promise<Response> {
-  return fetch(`${web.url}${pathname}`, {
-    ...init,
-    headers: { origin: new URL(web.url).origin, ...(init.headers ?? {}), cookie },
-  });
+  const headers = new Headers(init.headers);
+
+  if (!headers.has("origin")) headers.set("origin", new URL(web.url).origin);
+  headers.set("cookie", cookie);
+
+  return fetch(`${web.url}${pathname}`, { ...init, headers });
 }
 
 async function countStartedLines(): Promise<number> {
