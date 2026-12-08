@@ -1,6 +1,9 @@
 import { z } from "zod";
 
 import { CREATABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
+import { postgresTextSchema } from "@/lib/text-schema";
+
+const MAX_PG_INT4 = 2_147_483_647;
 
 const jobKindSchema = z.enum(CREATABLE_SCHEDULER_JOB_KINDS);
 
@@ -8,19 +11,24 @@ const targetSchema = z.record(z.string(), z.unknown());
 
 export const createSchedulerJobSchema = z
   .object({
-    id: z
-      .string()
+    id: postgresTextSchema
       .min(1)
+      .max(128)
       .regex(/^[A-Za-z0-9._-]+$/)
       .optional(),
     jobKind: jobKindSchema,
     target: targetSchema.optional(),
-    cadenceIntervalSeconds: z.number().int().positive().optional(),
-    cronExpr: z.string().trim().min(1).max(100).optional(),
-    timezone: z.string().trim().min(1).max(64).optional(),
-    maxFailures: z.number().int().positive().optional(),
+    cadenceIntervalSeconds: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_PG_INT4)
+      .optional(),
+    cronExpr: postgresTextSchema.trim().min(1).max(100).optional(),
+    timezone: postgresTextSchema.trim().min(1).max(64).optional(),
+    maxFailures: z.number().int().positive().max(MAX_PG_INT4).optional(),
     nextRunAt: z.string().datetime().optional(),
-    projectId: z.string().min(1).nullable().optional(),
+    projectId: postgresTextSchema.trim().min(1).max(128).nullable().optional(),
   })
   .strict()
   .superRefine((body, ctx) => {
@@ -33,6 +41,7 @@ export const createSchedulerJobSchema = z
         code: "custom",
         message: "cannot combine cadenceIntervalSeconds with cronExpr/timezone",
       });
+
       return;
     }
 
@@ -48,10 +57,15 @@ export const createSchedulerJobSchema = z
 export const updateSchedulerJobSchema = z
   .object({
     target: targetSchema.optional(),
-    cadenceIntervalSeconds: z.number().int().positive().optional(),
-    cronExpr: z.string().trim().min(1).max(100).optional(),
-    timezone: z.string().trim().min(1).max(64).optional(),
-    maxFailures: z.number().int().positive().optional(),
+    cadenceIntervalSeconds: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_PG_INT4)
+      .optional(),
+    cronExpr: postgresTextSchema.trim().min(1).max(100).optional(),
+    timezone: postgresTextSchema.trim().min(1).max(64).optional(),
+    maxFailures: z.number().int().positive().max(MAX_PG_INT4).optional(),
     nextRunAt: z.string().datetime().optional(),
     enabled: z.boolean().optional(),
   })
@@ -62,6 +76,7 @@ export const updateSchedulerJobSchema = z
         code: "custom",
         message: "no fields to update",
       });
+
       return;
     }
 

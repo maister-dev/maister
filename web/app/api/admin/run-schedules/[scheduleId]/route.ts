@@ -22,10 +22,10 @@ const log = pino({
 const patchBodySchema = z
   .object({
     name: postgresTextSchema.max(120).nullable().optional(),
-    cronExpr: z.string().min(1).max(100).optional(),
-    timezone: z.string().min(1).max(64).optional(),
+    cronExpr: postgresTextSchema.trim().min(1).max(100).optional(),
+    timezone: postgresTextSchema.trim().min(1).max(64).optional(),
     overlapPolicy: z.enum(["skip", "queue_one", "start_anyway"]).optional(),
-    runnerId: postgresTextSchema.min(1).max(128).nullable().optional(),
+    runnerId: postgresTextSchema.trim().min(1).max(128).nullable().optional(),
     enabled: z.boolean().optional(),
   })
   .strict()
@@ -37,7 +37,10 @@ type RouteParams = { params: Promise<{ scheduleId: string }> };
 
 function errorResponse(err: unknown, scheduleId: string): NextResponse {
   if (isMaisterError(err)) {
-    return adminErrorResponse(err, (_code, _reason): _reason is string => false);
+    return adminErrorResponse(
+      err,
+      (_code, _reason): _reason is string => false,
+    );
   }
 
   log.error(
@@ -52,10 +55,17 @@ function errorResponse(err: unknown, scheduleId: string): NextResponse {
 }
 
 function notFound(): NextResponse {
-  return NextResponse.json(
-    { code: "PRECONDITION", message: "schedule not found" },
-    { status: 404 },
-  );
+  return NextResponse.json({ message: "schedule not found" }, { status: 404 });
+}
+
+function assertValidScheduleId(scheduleId: string): void {
+  if (
+    scheduleId.includes("\0") ||
+    scheduleId.length === 0 ||
+    scheduleId.length > 128
+  ) {
+    throw new MaisterError("CONFIG", "invalid scheduleId");
+  }
 }
 
 export async function GET(
@@ -66,6 +76,7 @@ export async function GET(
 
   try {
     await requireGlobalRole("admin");
+    assertValidScheduleId(scheduleId);
 
     const found = await getScheduleById(scheduleId);
 
@@ -86,6 +97,8 @@ export async function PATCH(
   try {
     // Auth-first before JSON body parsing.
     const admin = await requireGlobalRole("admin");
+
+    assertValidScheduleId(scheduleId);
 
     let body: z.infer<typeof patchBodySchema>;
 
@@ -110,10 +123,7 @@ export async function PATCH(
 
     const schedule = await getProjectScheduleDTO(found.projectId, scheduleId);
 
-    log.info(
-      { adminId: admin.id, projectId: found.projectId, scheduleId },
-      "admin run schedule updated",
-    );
+    if (!schedule) return notFound();
 
     return NextResponse.json({ schedule });
   } catch (err) {
@@ -129,6 +139,9 @@ export async function DELETE(
 
   try {
     const admin = await requireGlobalRole("admin");
+
+    assertValidScheduleId(scheduleId);
+
     const found = await getScheduleById(scheduleId);
 
     if (!found) return notFound();
@@ -138,11 +151,6 @@ export async function DELETE(
     });
 
     if (!deleted) return notFound();
-
-    log.info(
-      { adminId: admin.id, projectId: found.projectId, scheduleId },
-      "admin run schedule deleted",
-    );
 
     return NextResponse.json({ ok: true });
   } catch (err) {

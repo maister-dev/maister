@@ -6,20 +6,18 @@ import type {
 import type { ReactElement } from "react";
 
 import { getLocale, getTranslations } from "next-intl/server";
-import clsx from "clsx";
 
 import {
   formatDuration,
   formatInstant,
 } from "@/components/admin/observability-format";
 import { SchedulerSingletonEditButton } from "@/components/admin/scheduler-singleton-edit-button";
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 
-const DRIVER_TONE: Record<SchedulerClockDriver, string> = {
-  external_tick: "border-amber-line bg-amber-soft text-amber",
-  fallback_timer:
-    "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-[color-mix(in_oklab,var(--good)_12%,transparent)] text-good",
-  missing_tick:
-    "border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] text-danger",
+const DRIVER_TONE: Record<SchedulerClockDriver, StatusChipTone> = {
+  external_tick: "attention",
+  fallback_timer: "good",
+  missing_tick: "danger",
 };
 
 export async function SchedulerClockCard({
@@ -48,17 +46,12 @@ export async function SchedulerClockCard({
             {t("subtitle")}
           </p>
         </div>
-        <span
-          className={clsx(
-            "rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold uppercase",
-            DRIVER_TONE[clock.driver],
-          )}
-        >
+        <StatusChip tone={DRIVER_TONE[clock.driver]}>
           <span aria-hidden>
             {clock.driver === "missing_tick" ? "✗ " : "✓ "}
           </span>
           {t(`driver.${clock.driver}`)}
-        </span>
+        </StatusChip>
       </div>
 
       <dl className="grid gap-4 px-5 py-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -67,7 +60,8 @@ export async function SchedulerClockCard({
             {t("interval")}
           </dt>
           <dd className="mt-1 text-sm text-ink">
-            {clock.tickIntervalSeconds}s
+            {clock.tickIntervalSeconds}
+            {t("secondsSuffix")}
           </dd>
         </div>
         <div>
@@ -181,15 +175,17 @@ export async function SchedulerClockCard({
                   <td className="px-5 py-3 font-mono text-xs">{id}</td>
                   <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
                     {typeof job?.cadenceIntervalSeconds === "number"
-                      ? `${job.cadenceIntervalSeconds}s`
+                      ? `${job.cadenceIntervalSeconds}${t("secondsSuffix")}`
                       : "—"}
                   </td>
                   <td className="px-3 py-3">
-                    {job?.disabledAt
-                      ? t("disabled")
-                      : job?.lastStatus
-                        ? t(`jobStatus.${job.lastStatus}`)
-                        : t("missingJob")}
+                    {!job
+                      ? t("missingJob")
+                      : job.disabledAt
+                        ? t("disabled")
+                        : job.lastStatus
+                          ? t(`jobStatus.${job.lastStatus}`)
+                          : t("never")}
                   </td>
                   <td className="px-3 py-3">
                     {formatInstant(
@@ -213,9 +209,9 @@ export async function SchedulerClockCard({
                       )}
                     </span>
                     {overdue ? (
-                      <span className="ml-2 rounded-full border border-danger/30 bg-danger/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-danger">
+                      <StatusChip className="ml-2" tone="danger">
                         {t("overdue")}
-                      </span>
+                      </StatusChip>
                     ) : null}
                   </td>
                   <td className="px-5 py-3 text-right">

@@ -358,6 +358,7 @@ export async function listSchedulerRunScheduleOverviewRows(
 ): Promise<SchedulerRunScheduleOverviewRow[]> {
   const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
   const limit = args.limit ?? 100;
+
   if (args.projectId === "__global__") return [];
   const result = await db.execute(sql`
     SELECT
@@ -404,11 +405,13 @@ export async function listSchedulerScheduledLaunchOverviewRows(
   args: {
     limit?: number;
     projectId?: string;
+    state?: "active" | "disabled";
     db?: SchedulerQueryDb;
   } = {},
 ): Promise<SchedulerScheduledLaunchOverviewRow[]> {
   const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
   const limit = args.limit ?? 100;
+
   if (args.projectId === "__global__") return [];
   const result = await db.execute(sql`
     SELECT
@@ -428,6 +431,13 @@ export async function listSchedulerScheduledLaunchOverviewRows(
     INNER JOIN projects p ON p.id = l.project_id
     WHERE p.archived_at IS NULL
       ${args.projectId ? sql`AND l.project_id = ${args.projectId}` : sql``}
+      ${
+        args.state === "active"
+          ? sql`AND l.state IN ('Scheduled', 'Dispatching', 'RetryWaiting')`
+          : args.state === "disabled"
+            ? sql`AND l.state NOT IN ('Scheduled', 'Dispatching', 'RetryWaiting')`
+            : sql``
+      }
     ORDER BY
       (l.next_attempt_at IS NULL) ASC,
       l.next_attempt_at ASC NULLS LAST,

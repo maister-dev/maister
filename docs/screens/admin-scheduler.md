@@ -12,12 +12,16 @@
   `web/components/admin/scheduler-job-edit-modal.tsx`,
   `web/components/admin/admin-run-schedule-modal.tsx`.
 
-## Engine jobs paging
+## Engine jobs paging and unified filtering
 
-The Engine Jobs table applies kind and disabled-state filters before
-counting and reading. It displays 50 jobs per page. A stale page after a
-mutation loads the last valid page of the current selection. Clear restores
-all job kinds and states and returns to page one.
+The Unified Schedules & Jobs table synchronizes `type`, `projectId` (active
+project or `__global__`), `jobKind` (non-singleton kinds), and `state` filters
+in the URL. Engine jobs apply `projectId`, `jobKind`, and `state` filters
+before counting and reading a 50-row repeatable-read snapshot (`excludeSeededSingletons: true`).
+Project task schedules and one-time launches are bounded to 200 rows each and
+render on page 1 when matching the active filters. A stale page after a
+mutation loads the last valid page of the current selection. Clear restores all
+filters and returns to page one.
 
 ## JTBD
 
@@ -33,8 +37,8 @@ guessing what raw JSON means.
 | Global admin | Full scheduler page access; configure the 9 seeded system singletons in the Clock Card; filter by project/type/kind/state; create, edit, enable/disable, and delete custom engine jobs (interval or cron + timezone) and project task schedules (`run_schedules`) across any active project. |
 | Everyone else | No nav item; the route and API return `UNAUTHORIZED` through `requireGlobalRole("admin")`. |
 
-The hidden nav item is convenience only. The route and
-`/api/admin/scheduler-jobs` family are the authorization boundaries.
+The hidden nav item is convenience only. The route, `/api/admin/scheduler-jobs`,
+and `/api/admin/run-schedules` families are the authorization boundaries.
 
 ## Navigation
 
@@ -42,10 +46,14 @@ The hidden nav item is convenience only. The route and
   Users, MCPs, and Settings.
 - **Related diagnostics:** the execution-host page links back here from its
   clock summary; see [`admin/execution-host.md`](admin/execution-host.md).
-- **Within:** Engine job filters stay URL-synchronized; "New job" and per-row
-  edit open the scheduler job modal.
-- **Exit:** Task schedule rows link to the owning project schedule tab
-  (`/projects/{slug}?tab=automations`) for project-scoped edits.
+- **Within:** Unified table filters (`type`, `projectId`, `jobKind`, `state`)
+  and engine-job pagination stay URL-synchronized; Clock Card singleton Edit
+  buttons open the interval-only modal; "New task schedule" / schedule row Edit
+  open `AdminRunScheduleModal`; "New engine job" / engine job row Edit open
+  `SchedulerJobEditModal`.
+- **Exit:** Project links and "Open schedules" buttons navigate to the owning
+  project's Automations tab (`/projects/{slug}?tab=automations`); schedule last
+  run chips navigate to `/runs/{lastRunId}`.
 
 ```mermaid
 flowchart TD
@@ -113,11 +121,15 @@ Deleting a job or a schedule opens a shared confirmation. Cancel returns focus t
 ```mermaid
 stateDiagram-v2
     [*] --> Loading: server render
-    Loading --> Live: jobs or schedules present
-    Loading --> Empty: no jobs and no schedules
-    Live --> FilteredEmpty: filters hide all engine jobs
+    Loading --> Live: jobs, schedules, or launches present
+    Loading --> Empty: no items present
+    Live --> FilteredEmpty: filters hide all matching rows
+    Live --> EditingSingleton: open Clock Card singleton modal
+    EditingSingleton --> Live: save or cancel
     Live --> EditingJob: open scheduler job modal
     EditingJob --> Live: save, delete, or cancel
+    Live --> EditingSchedule: open admin run schedule modal
+    EditingSchedule --> Live: save, delete, or cancel
     Live --> ProjectSchedules: open project link
     ProjectSchedules --> Live: browser back
 ```
@@ -135,8 +147,13 @@ stateDiagram-v2
 
 ## Data & APIs
 
-- Engine jobs: `listSchedulerStatusRows()` selects `scheduler_jobs` and the
-  latest attempt from `scheduler_job_runs`.
+- System singletons (Layer 1): `listSystemSingletonSchedulerStatusRows()` reads
+  the 9 seeded global dispatchers with latest attempt status from
+  `scheduler_job_runs`.
+- Unified table reads (Layer 2): `listActiveSchedulerProjects()`,
+  `listSchedulerStatusPage({ excludeSeededSingletons: true })`,
+  `listSchedulerRunScheduleOverviewRows({ limit: 200 })`, and
+  `listSchedulerScheduledLaunchOverviewRows({ limit: 200 })`.
 - Engine job mutations: `GET`, `POST`, `PATCH`, and `DELETE`
   `/api/admin/scheduler-jobs[/{jobId}]` (interval or cron + timezone per
   [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management));
@@ -153,9 +170,11 @@ stateDiagram-v2
 
 ## i18n
 
-`adminScheduler` (page, table, filters, typed target editor),
-`projectSchedules` (schedule labels/outcomes reused in the overview),
-`apiErrors` (mutation failures), and `common` where shared buttons are reused.
+`adminScheduler` (page, Clock Card, unified table, filters, typed target editor,
+project picker), `scheduleBuilder` (shared cron summary, timezone combobox,
+overlap/task/one-time state labels), `projectSchedules` (overlap/modal error
+labels), `apiErrors` (mutation failures), and `common` (pagination and shared
+buttons).
 
 ## Linked artifacts
 
@@ -169,11 +188,15 @@ stateDiagram-v2
 - ADR: [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
   [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock),
   [ADR-086](../decisions.md#adr-086-domain-event-outbox-as-the-shared-trigger-bus),
-  [ADR-089](../decisions.md#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model).
+  [ADR-089](../decisions.md#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model),
+  [ADR-240](../decisions.md#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux),
+  [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management).
 - Source: `web/app/(app)/admin/scheduler/page.tsx`,
   `web/lib/queries/scheduler.ts`, `web/lib/scheduler/job-admin.ts`,
   `web/lib/scheduler/job-admin-schema.ts`,
+  `web/lib/run-schedules/{queries,service}.ts`,
   `web/components/admin/scheduler-clock-card.tsx`,
-  `web/components/admin/scheduler-jobs-table.tsx`,
+  `web/components/admin/scheduler-singleton-edit-button.tsx`,
+  `web/components/admin/scheduler-unified-table.tsx`,
   `web/components/admin/scheduler-job-edit-modal.tsx`,
-  `web/components/admin/scheduler-run-schedules-overview.tsx`.
+  `web/components/admin/admin-run-schedule-modal.tsx`.

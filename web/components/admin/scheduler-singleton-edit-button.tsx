@@ -1,7 +1,9 @@
 "use client";
 
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
-import type { SchedulerCoreJobClockRow } from "@/types/scheduler";
+import type {
+  SchedulerCoreJobClockRow,
+  SchedulerJobRow,
+} from "@/types/scheduler";
 import type { ReactElement } from "react";
 
 import { useState, useTransition } from "react";

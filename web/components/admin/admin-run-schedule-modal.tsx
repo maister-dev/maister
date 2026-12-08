@@ -12,6 +12,8 @@ import {
   AutomationScheduleModal,
   type ScheduleTaskOption,
 } from "@/components/schedules/automation-schedule-modal";
+import { Button } from "@/components/ui/button";
+import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { SelectField } from "@/components/ui/select-field";
 
 export interface AdminRunScheduleModalProps {
@@ -23,7 +25,7 @@ export interface AdminRunScheduleModalProps {
 }
 
 type ProjectOptionsState = {
-  projectId: string;
+  requestKey: string;
   slug: string;
   tasks: ScheduleTaskOption[];
   runners: Array<{ id: string; label: string }>;
@@ -35,7 +37,7 @@ function toScheduleDTO(row: SchedulerRunScheduleOverviewViewRow): ScheduleDTO {
     id: row.scheduleId,
     name: row.scheduleName,
     taskId: row.taskId,
-    taskTitle: row.taskTitle,
+    taskTitle: `#${row.taskNumber} ${row.taskTitle}`,
     cronExpr: row.cronExpr,
     timezone: row.timezone,
     overlapPolicy: row.overlapPolicy,
@@ -49,8 +51,8 @@ function toScheduleDTO(row: SchedulerRunScheduleOverviewViewRow): ScheduleDTO {
     lastFireError: row.lastFireError,
     lastRunId: row.lastRunId,
     lastRunStatus: row.lastRunStatus,
-    createdAt: row.nextFireAt,
-    updatedAt: row.nextFireAt,
+    createdAt: "",
+    updatedAt: "",
   };
 }
 
@@ -76,12 +78,16 @@ export function AdminRunScheduleModal({
     return projects[0]?.id ?? "";
   });
 
+  const [retryNonce, setRetryNonce] = useState(0);
   const [optionsState, setOptionsState] = useState<ProjectOptionsState | null>(
     null,
   );
+  const requestKey = selectedProjectId
+    ? `${selectedProjectId}:${retryNonce}`
+    : "";
 
   useEffect(() => {
-    if (!selectedProjectId) return;
+    if (!selectedProjectId || !requestKey) return;
 
     let cancelled = false;
 
@@ -91,7 +97,7 @@ export function AdminRunScheduleModal({
       .then(async (res) => {
         if (!res.ok) {
           return {
-            projectId: selectedProjectId,
+            requestKey,
             slug: "",
             tasks: [] as ScheduleTaskOption[],
             runners: [] as Array<{ id: string; label: string }>,
@@ -110,7 +116,7 @@ export function AdminRunScheduleModal({
         };
 
         return {
-          projectId: selectedProjectId,
+          requestKey,
           slug: data.project?.slug ?? "",
           tasks: (data.tasks ?? []).map((task) => ({
             id: task.id,
@@ -130,7 +136,7 @@ export function AdminRunScheduleModal({
       .catch(() => {
         if (!cancelled) {
           setOptionsState({
-            projectId: selectedProjectId,
+            requestKey,
             slug: "",
             tasks: [],
             runners: [],
@@ -142,10 +148,11 @@ export function AdminRunScheduleModal({
     return () => {
       cancelled = true;
     };
-  }, [selectedProjectId]);
+  }, [requestKey, selectedProjectId]);
 
-  const loadedForSelected = optionsState?.projectId === selectedProjectId;
-  const loadingOptions = selectedProjectId.length > 0 && !loadedForSelected;
+  const loadedForSelected =
+    requestKey.length > 0 && optionsState?.requestKey === requestKey;
+  const loadingOptions = requestKey.length > 0 && !loadedForSelected;
   const optionsFailed = loadedForSelected && Boolean(optionsState?.failed);
 
   const selectedProject = useMemo(
@@ -176,48 +183,36 @@ export function AdminRunScheduleModal({
     selectedProject?.slug ??
     optionsState?.slug ??
     "";
+  const editingTerminalTask =
+    editingSchedule !== null &&
+    (editingSchedule.taskStatus === "Done" ||
+      editingSchedule.taskStatus === "Abandoned");
 
-  const headerSlot = isEdit ? (
-    <div className="flex flex-col gap-1">
-      <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-        {t("projectPickerLabel")}
-      </span>
-      <span className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12.5px] font-medium text-ink">
-        {editingSchedule.projectName}
-      </span>
-    </div>
-  ) : (
-    <div className="flex flex-col gap-1.5">
-      {projects.length > 0 ? (
-        <SelectField
-          label={t("projectPickerLabel")}
-          options={[
-            { label: t("projectPickerPlaceholder"), value: "" },
-            ...projects.map((project) => ({
-              label: project.name,
-              value: project.id,
-            })),
-          ]}
-          testId="admin-schedule-project-select"
-          value={selectedProjectId}
-          onChange={setSelectedProjectId}
-        />
-      ) : (
-        <div className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
-          {t("noProjectsAvailable")}
-        </div>
-      )}
+  const optionsStatusSlot = (
+    <>
       {loadingOptions ? (
-        <span className="text-[11.5px] text-mute">
+        <span className="text-[11.5px] text-mute" role="status">
           {t("loadingProjectOptions")}
         </span>
       ) : null}
       {optionsFailed ? (
-        <span className="text-[11.5px] text-danger" role="alert">
-          {t("projectOptionsFailed")}
-        </span>
+        <div
+          className="flex items-center justify-between gap-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[11.5px] text-danger"
+          role="alert"
+        >
+          <span>{t("projectOptionsFailed")}</span>
+          <Button
+            data-testid="admin-schedule-options-retry"
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() => setRetryNonce((current) => current + 1)}
+          >
+            {t("retry")}
+          </Button>
+        </div>
       ) : null}
-    </div>
+    </>
   );
 
   return (
@@ -229,10 +224,54 @@ export function AdminRunScheduleModal({
       }}
       canLaunchRun={false}
       editingRecurring={editingDto}
-      headerSlot={headerSlot}
       initialMode="recurring"
+      loadingTasks={loadingOptions}
+      renderHeaderSlot={({ busy }) =>
+        isEdit ? (
+          <div className="flex flex-col gap-1.5">
+            <span className={FIELD_LABEL_CLASS}>{t("projectPickerLabel")}</span>
+            <span className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12.5px] font-medium text-ink">
+              {editingSchedule.projectName}
+            </span>
+            {editingTerminalTask ? (
+              <span
+                className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[11.5px] text-amber"
+                role="status"
+              >
+                {t("terminalTaskWarning")}
+              </span>
+            ) : null}
+            {optionsStatusSlot}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {projects.length > 0 ? (
+              <SelectField
+                disabled={busy}
+                label={t("projectPickerLabel")}
+                options={[
+                  { label: t("projectPickerPlaceholder"), value: "" },
+                  ...projects.map((project) => ({
+                    label: project.name,
+                    value: project.id,
+                  })),
+                ]}
+                testId="admin-schedule-project-select"
+                value={selectedProjectId}
+                onChange={setSelectedProjectId}
+              />
+            ) : (
+              <div className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
+                {t("noProjectsAvailable")}
+              </div>
+            )}
+            {optionsStatusSlot}
+          </div>
+        )
+      }
       slug={resolvedSlug}
       tasks={tasks}
+      tasksLoadFailed={optionsFailed}
       onClose={onClose}
       onSaved={onSaved}
     />

@@ -1010,19 +1010,21 @@ state machine.
 scheduler_jobs {
   id, projectId?,
   jobKind: 'system_sweep' | 'command' | 'agent_tick' | 'flow_run'
-         | 'run_schedule'           // singleton dispatcher
-         | 'webhook_delivery'       // ADR-077 — singleton drainer
-         | 'domain_event_dispatch', // ADR-086 — singleton dispatcher
-         | 'auto_launch_triaged'    // ADR-112 — singleton dispatcher
-         | 'auto_promote'           // ADR-126 — singleton dispatcher
-         | 'repo_delivery_scan',    // ADR-134 — per-project scanner
-         | 'pr_state_scan',         // ADR-140 — per-project scanner
+         | 'run_schedule'            // singleton dispatcher
+         | 'webhook_delivery'        // ADR-077 — singleton drainer
+         | 'domain_event_dispatch'   // ADR-086 — singleton dispatcher
+         | 'auto_launch_triaged'     // ADR-112 — singleton dispatcher
+         | 'auto_promote'            // ADR-126 — singleton dispatcher
+         | 'repo_delivery_scan'      // ADR-134 — per-project scanner
+         | 'pr_state_scan'           // ADR-140 — per-project scanner
+         | 'evaluation_dispatch'     // ADR-142 — singleton dispatcher
+         | 'evaluation_suite_scan',  // ADR-147 — singleton dispatcher
   target,                         // jsonb; validated per jobKind
-  cadenceIntervalSeconds?,         // interval mode: positive integer seconds (NULL in cron mode; ADR-241 migration 0488)
-  cronExpr?, timezone?,            // cron mode: 5-field croner + IANA timezone (NULL in interval mode; ADR-241 migration 0488)
+  cadenceIntervalSeconds?,        // interval mode: positive integer seconds (NULL in cron mode; ADR-241 migration 0488)
+  cronExpr?, timezone?,           // cron mode: 5-field croner + IANA timezone (NULL in interval mode; ADR-241 migration 0488)
   nextRunAt, lastFiredAt?,
+  leaseExpiresAt?,
   disabledAt?,
-  budgetKey?,
   consecutiveFailures,
   maxFailures,
   createdAt, updatedAt
@@ -1064,8 +1066,10 @@ Dropped by the rework: `agentRef`, `schedulerJobId` (per-schedule job bridge —
 replaced by the seeded singleton `agent_tick.dispatcher`), `desiredState`.
 See [`db/agents-domain.md`](db/agents-domain.md).
 
-`scheduler_jobs` is indexed on `(disabled_at, next_run_at)` and
-`(job_kind, next_run_at)`. `scheduler_job_runs` is indexed on
+`scheduler_jobs` is indexed on `(disabled_at, next_run_at)`,
+`(job_kind, next_run_at)`, and `(project_id, job_kind)`, and enforces
+`scheduler_jobs_schedule_shape_check` (ADR-241 migration `0488`) so every row
+is strictly either interval mode or cron + timezone mode. `scheduler_job_runs` is indexed on
 `(status, lease_expires_at)` so the tick can reap expired attempts before
 claiming new work. Migration `0173` adds the ascending physical index
 `(job_id, claimed_at, id)`; PostgreSQL scans it backward for the production
@@ -1097,7 +1101,8 @@ run_schedules {
   lastFiredAt?,
   lastFireOutcome?: 'launched' | 'queued_pending' | 'catchup_queued'
     | 'skipped_task_busy' | 'skipped_cap' | 'skipped_target_terminal'
-    | 'skipped_crashed' | 'skipped_blocked' | 'skipped_unconfigured'
+    | 'skipped_crashed' | 'skipped_flagged' | 'skipped_clarification_pending'
+    | 'skipped_blocked' | 'skipped_unconfigured'
     | 'launch_failed' | 'incompatible_disabled' | 'dispatching',
   lastFireError?,                   // "CODE: message", bounded ≤500 chars
   lastRunId?,                       // runs FK, SET NULL

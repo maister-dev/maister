@@ -1,14 +1,12 @@
 import "server-only";
 
-import { and, asc, eq, isNull, notInArray } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { adminErrorResponse } from "@/lib/api/admin-error-response";
 import { requireGlobalRole } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import { platformAcpRunners, projects, tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { getAdminRunScheduleOptions } from "@/lib/run-schedules/queries";
 
 const log = pino({
   name: "api-admin-run-schedule-options",
@@ -21,62 +19,23 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const projectId = req.nextUrl.searchParams.get("projectId")?.trim() ?? "";
 
-    if (!projectId) {
+    if (!projectId || projectId.includes("\0") || projectId.length > 128) {
       return NextResponse.json(
         { code: "CONFIG", message: "projectId query parameter is required" },
         { status: 422 },
       );
     }
 
-    const db = getDb();
-    const projectRows = await db
-      .select({ id: projects.id, slug: projects.slug, name: projects.name })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
-    const project = projectRows[0];
+    const options = await getAdminRunScheduleOptions(projectId);
 
-    if (!project) {
+    if (!options) {
       return NextResponse.json(
-        { code: "PRECONDITION", message: "project not found" },
+        { message: "project not found" },
         { status: 404 },
       );
     }
 
-    const [taskRows, runnerRows] = await Promise.all([
-      db
-        .select({
-          id: tasks.id,
-          number: tasks.number,
-          title: tasks.title,
-          status: tasks.status,
-        })
-        .from(tasks)
-        .where(
-          and(
-            eq(tasks.projectId, project.id),
-            notInArray(tasks.status, ["Done", "Abandoned"]),
-          ),
-        )
-        .orderBy(asc(tasks.number)),
-      db
-        .select({
-          id: platformAcpRunners.id,
-          adapter: platformAcpRunners.adapter,
-          model: platformAcpRunners.model,
-        })
-        .from(platformAcpRunners)
-        .where(eq(platformAcpRunners.enabled, true))
-        .orderBy(asc(platformAcpRunners.id)),
-    ]);
-
-    return NextResponse.json({
-      project,
-      tasks: taskRows,
-      runners: runnerRows.map((runner) => ({
-        id: runner.id,
-        label: `${runner.id} (${runner.adapter} · ${runner.model})`,
-      })),
-    });
+    return NextResponse.json(options);
   } catch (err) {
     if (isMaisterError(err)) {
       return adminErrorResponse(

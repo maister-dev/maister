@@ -6,6 +6,7 @@ import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
+import { MaisterError } from "@/lib/errors";
 import { nextFireAt, validateCronExpression } from "@/lib/run-schedules/cron";
 import { schedulerJobError } from "@/lib/scheduler/job-error";
 import {
@@ -20,7 +21,39 @@ import { normalizeSchedulerTargetDraft } from "@/lib/scheduler/job-targets";
 
 type AdminDb = {
   execute(query: SQL): Promise<{ rows?: unknown[] }>;
+  transaction?<T>(operation: (tx: AdminDb) => Promise<T>): Promise<T>;
 };
+
+const MAX_PG_INT4 = 2_147_483_647;
+
+async function withOptionalTransaction<T>(
+  database: AdminDb,
+  operation: (tx: AdminDb) => Promise<T>,
+): Promise<T> {
+  if (typeof database.transaction === "function") {
+    return database.transaction((tx) => operation(tx));
+  }
+
+  return operation(database);
+}
+
+function assertCleanTextId(value: string, fieldName: string): void {
+  if (value.includes("\0")) {
+    throw new MaisterError("CONFIG", `${fieldName} must not contain NUL bytes`);
+  }
+  if (value.length === 0 || value.length > 128) {
+    throw new MaisterError("CONFIG", `${fieldName} must be 1..128 characters`);
+  }
+}
+
+function assertPositiveInt4(value: number, fieldName: string): void {
+  if (!Number.isInteger(value) || value <= 0 || value > MAX_PG_INT4) {
+    throw schedulerJobError(
+      "scheduler_job_cadence_invalid",
+      `scheduler ${fieldName} must be an integer between 1 and ${MAX_PG_INT4}: ${value}`,
+    );
+  }
+}
 
 export type CreateSchedulerJobInput = {
   id?: string;
@@ -56,6 +89,19 @@ export async function createSchedulerJob(
   db?: AdminDb,
 ): Promise<{ id: string }> {
   const database = db ?? (getDb() as unknown as AdminDb);
+  const id = input.id !== undefined ? input.id.trim() : randomUUID();
+
+  assertCleanTextId(id, "id");
+
+  const projectId =
+    input.projectId === undefined || input.projectId === null
+      ? null
+      : input.projectId.trim();
+
+  if (projectId !== null) {
+    assertCleanTextId(projectId, "projectId");
+  }
+
   const target = normalizeAdminSchedulerTarget(
     input.jobKind,
     input.target ?? {},
@@ -64,11 +110,29 @@ export async function createSchedulerJob(
   const hasInterval = input.cadenceIntervalSeconds !== undefined;
   const hasCron = input.cronExpr !== undefined;
   const hasTz = input.timezone !== undefined;
+  const isSingleton = isSeededSingletonSchedulerJob({
+    id,
+    jobKind: input.jobKind,
+  });
 
   if (hasInterval && (hasCron || hasTz)) {
     throw schedulerJobError(
       "scheduler_job_cadence_invalid",
       "cannot combine cadenceIntervalSeconds with cronExpr/timezone",
+    );
+  }
+
+  if (isSingleton && (hasCron || hasTz)) {
+    throw schedulerJobError(
+      "scheduler_job_cadence_invalid",
+      `seeded singleton scheduler job must use interval cadence: ${id}`,
+    );
+  }
+
+  if (isSingleton && projectId !== null) {
+    throw new MaisterError(
+      "CONFIG",
+      `seeded singleton scheduler job must be global: ${id}`,
     );
   }
 
@@ -78,27 +142,30 @@ export async function createSchedulerJob(
   let defaultNextRunAt: Date = new Date();
 
   if (hasInterval) {
-    if (
-      !Number.isInteger(input.cadenceIntervalSeconds) ||
-      input.cadenceIntervalSeconds! <= 0
-    ) {
-      throw schedulerJobError(
-        "scheduler_job_cadence_invalid",
-        `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
-      );
-    }
+    assertPositiveInt4(
+      input.cadenceIntervalSeconds!,
+      "cadence_interval_seconds",
+    );
     cadenceIntervalSeconds = input.cadenceIntervalSeconds!;
   } else if (hasCron && hasTz) {
     const trimmedCron = input.cronExpr!.trim();
     const trimmedTz = input.timezone!.trim();
 
-    if (trimmedCron.length === 0 || trimmedCron.length > 100) {
+    if (
+      trimmedCron.includes("\0") ||
+      trimmedCron.length === 0 ||
+      trimmedCron.length > 100
+    ) {
       throw schedulerJobError(
         "scheduler_job_cadence_invalid",
         "scheduler cron_expr must be 1..100 characters",
       );
     }
-    if (trimmedTz.length === 0 || trimmedTz.length > 64) {
+    if (
+      trimmedTz.includes("\0") ||
+      trimmedTz.length === 0 ||
+      trimmedTz.length > 64
+    ) {
       throw schedulerJobError(
         "scheduler_job_cadence_invalid",
         "scheduler timezone must be 1..64 characters",
@@ -122,46 +189,68 @@ export async function createSchedulerJob(
     );
   }
 
-  const id = input.id ?? randomUUID();
   const maxFailures = input.maxFailures ?? defaultMaxFailures(input.jobKind);
-  const nextRunAt = input.nextRunAt ?? defaultNextRunAt;
-  const result = await database.execute(sql`
-    INSERT INTO scheduler_jobs (
-      id,
-      project_id,
-      job_kind,
-      target,
-      cadence_interval_seconds,
-      cron_expr,
-      timezone,
-      next_run_at,
-      max_failures,
-      created_at,
-      updated_at
-    )
-    VALUES (
-      ${id},
-      ${input.projectId ?? null},
-      ${input.jobKind},
-      ${JSON.stringify(target)}::jsonb,
-      ${cadenceIntervalSeconds},
-      ${cronExpr},
-      ${timezone},
-      ${nextRunAt},
-      ${maxFailures},
-      now(),
-      now()
-    )
-    ON CONFLICT (id) DO NOTHING
-    RETURNING id
-  `);
 
-  if (rowsOf<{ id: string }>(result).length === 0) {
-    throw schedulerJobError(
-      "scheduler_job_id_in_use",
-      `scheduler job already exists: ${id}`,
-    );
-  }
+  assertPositiveInt4(maxFailures, "max_failures");
+
+  const nextRunAt = input.nextRunAt ?? defaultNextRunAt;
+
+  await withOptionalTransaction(database, async (tx) => {
+    if (projectId !== null) {
+      const projectCheck = await tx.execute(sql`
+        SELECT id
+        FROM projects
+        WHERE id = ${projectId} AND archived_at IS NULL
+        LIMIT 1
+        FOR SHARE
+      `);
+
+      if (rowsOf<{ id: string }>(projectCheck).length === 0) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `active project not found: ${projectId}`,
+        );
+      }
+    }
+
+    const result = await tx.execute(sql`
+      INSERT INTO scheduler_jobs (
+        id,
+        project_id,
+        job_kind,
+        target,
+        cadence_interval_seconds,
+        cron_expr,
+        timezone,
+        next_run_at,
+        max_failures,
+        created_at,
+        updated_at
+      )
+      VALUES (
+        ${id},
+        ${projectId},
+        ${input.jobKind},
+        ${JSON.stringify(target)}::jsonb,
+        ${cadenceIntervalSeconds},
+        ${cronExpr},
+        ${timezone},
+        ${nextRunAt},
+        ${maxFailures},
+        now(),
+        now()
+      )
+      ON CONFLICT (id) DO NOTHING
+      RETURNING id
+    `);
+
+    if (rowsOf<{ id: string }>(result).length === 0) {
+      throw schedulerJobError(
+        "scheduler_job_id_in_use",
+        `scheduler job already exists: ${id}`,
+      );
+    }
+  });
 
   log.info({ id, jobKind: input.jobKind }, "scheduler job created");
 
@@ -173,31 +262,7 @@ export async function updateSchedulerJob(
   input: UpdateSchedulerJobInput,
   db?: AdminDb,
 ): Promise<void> {
-  const database = db ?? (getDb() as unknown as AdminDb);
-  const existing = await database.execute(sql`
-    SELECT id, job_kind, cadence_interval_seconds, cron_expr, timezone
-    FROM scheduler_jobs
-    WHERE id = ${jobId}
-    LIMIT 1
-  `);
-  const row = rowsOf<{
-    id: string;
-    job_kind: SchedulerJobKind;
-    cadence_interval_seconds: number | null;
-    cron_expr: string | null;
-    timezone: string | null;
-  }>(existing)[0];
-
-  if (!row) {
-    throw schedulerJobError(
-      "scheduler_job_missing",
-      `scheduler job not found: ${jobId}`,
-    );
-  }
-  const target =
-    input.target === undefined
-      ? undefined
-      : normalizeAdminSchedulerTarget(row.job_kind, input.target);
+  assertCleanTextId(jobId, "jobId");
 
   const hasInterval = input.cadenceIntervalSeconds !== undefined;
   const hasCronPatch =
@@ -210,109 +275,164 @@ export async function updateSchedulerJob(
     );
   }
 
-  if (hasInterval && input.cadenceIntervalSeconds! <= 0) {
-    throw schedulerJobError(
-      "scheduler_job_cadence_invalid",
-      `scheduler cadence_interval_seconds must be positive: ${input.cadenceIntervalSeconds}`,
-    );
-  }
-
-  const sets: SQL[] = [sql`updated_at = now()`];
-  let computedCronNextRunAt: Date | null = null;
-
-  if (target !== undefined) {
-    sets.push(sql`target = ${JSON.stringify(target)}::jsonb`);
-  }
   if (hasInterval) {
-    sets.push(sql`cadence_interval_seconds = ${input.cadenceIntervalSeconds}`);
-    sets.push(sql`cron_expr = NULL`);
-    sets.push(sql`timezone = NULL`);
-  } else if (hasCronPatch) {
-    if (
-      isSeededSingletonSchedulerJob({
-        id: row.id ?? jobId,
-        jobKind: row.job_kind,
-      })
-    ) {
-      throw schedulerJobError(
-        "scheduler_job_cadence_invalid",
-        `seeded singleton scheduler job must use interval cadence: ${jobId}`,
-      );
-    }
-
-    const nextCron = (input.cronExpr ?? row.cron_expr ?? "").trim();
-    const nextTz = (input.timezone ?? row.timezone ?? "").trim();
-
-    if (
-      nextCron.length === 0 ||
-      nextCron.length > 100 ||
-      nextTz.length === 0 ||
-      nextTz.length > 64
-    ) {
-      throw schedulerJobError(
-        "scheduler_job_cadence_invalid",
-        "cron schedule requires valid cronExpr (1..100) and timezone (1..64)",
-      );
-    }
-
-    try {
-      validateCronExpression(nextCron, nextTz);
-      computedCronNextRunAt = nextFireAt(nextCron, nextTz, new Date());
-    } catch (err) {
-      throw schedulerJobError(
-        "scheduler_job_cadence_invalid",
-        err instanceof Error ? err.message : "invalid cron expression",
-      );
-    }
-
-    sets.push(sql`cadence_interval_seconds = NULL`);
-    sets.push(sql`cron_expr = ${nextCron}`);
-    sets.push(sql`timezone = ${nextTz}`);
-  } else if (
-    input.enabled === true &&
-    input.nextRunAt === undefined &&
-    row.cron_expr !== null &&
-    row.timezone !== null
-  ) {
-    try {
-      computedCronNextRunAt = nextFireAt(
-        row.cron_expr,
-        row.timezone,
-        new Date(),
-      );
-    } catch {
-      // Let existing next_run_at stand; claimDueJobs safely disables invalid cron.
-    }
-  }
-  if (input.maxFailures !== undefined) {
-    sets.push(sql`max_failures = ${input.maxFailures}`);
-  }
-  if (input.nextRunAt !== undefined) {
-    sets.push(sql`next_run_at = ${input.nextRunAt}`);
-  } else if (computedCronNextRunAt !== null) {
-    sets.push(sql`next_run_at = ${computedCronNextRunAt}`);
-  }
-  if (input.enabled === true) {
-    sets.push(sql`disabled_at = NULL`);
-    sets.push(sql`consecutive_failures = 0`);
-  }
-  if (input.enabled === false) {
-    sets.push(sql`disabled_at = now()`);
-  }
-
-  const result = await database.execute(sql`
-    UPDATE scheduler_jobs
-    SET ${sql.join(sets, sql`, `)}
-    WHERE id = ${jobId}
-    RETURNING id
-  `);
-
-  if (rowsOf<{ id: string }>(result).length === 0) {
-    throw schedulerJobError(
-      "scheduler_job_missing",
-      `scheduler job not found: ${jobId}`,
+    assertPositiveInt4(
+      input.cadenceIntervalSeconds!,
+      "cadence_interval_seconds",
     );
   }
+
+  if (input.maxFailures !== undefined) {
+    assertPositiveInt4(input.maxFailures, "max_failures");
+  }
+
+  const database = db ?? (getDb() as unknown as AdminDb);
+
+  await withOptionalTransaction(database, async (tx) => {
+    const existing = await tx.execute(sql`
+      SELECT id, job_kind, cadence_interval_seconds, cron_expr, timezone, disabled_at
+      FROM scheduler_jobs
+      WHERE id = ${jobId}
+      LIMIT 1
+      FOR UPDATE
+    `);
+    const row = rowsOf<{
+      id: string;
+      job_kind: SchedulerJobKind;
+      cadence_interval_seconds: number | null;
+      cron_expr: string | null;
+      timezone: string | null;
+      disabled_at: Date | string | null;
+    }>(existing)[0];
+
+    if (!row) {
+      throw schedulerJobError(
+        "scheduler_job_missing",
+        `scheduler job not found: ${jobId}`,
+      );
+    }
+
+    const target =
+      input.target === undefined
+        ? undefined
+        : normalizeAdminSchedulerTarget(row.job_kind, input.target);
+
+    const sets: SQL[] = [sql`updated_at = now()`];
+    let computedCronNextRunAt: Date | null = null;
+    const isReEnabling =
+      input.enabled === true &&
+      row.disabled_at !== null &&
+      row.disabled_at !== undefined;
+
+    if (target !== undefined) {
+      sets.push(sql`target = ${JSON.stringify(target)}::jsonb`);
+    } else if (input.enabled === true) {
+      sets.push(sql`target = target - 'archivedDisabled'`);
+    }
+
+    if (hasInterval) {
+      sets.push(
+        sql`cadence_interval_seconds = ${input.cadenceIntervalSeconds}`,
+      );
+      sets.push(sql`cron_expr = NULL`);
+      sets.push(sql`timezone = NULL`);
+    } else if (hasCronPatch) {
+      if (
+        isSeededSingletonSchedulerJob({
+          id: row.id ?? jobId,
+          jobKind: row.job_kind,
+        })
+      ) {
+        throw schedulerJobError(
+          "scheduler_job_cadence_invalid",
+          `seeded singleton scheduler job must use interval cadence: ${jobId}`,
+        );
+      }
+
+      const nextCron = (input.cronExpr ?? row.cron_expr ?? "").trim();
+      const nextTz = (input.timezone ?? row.timezone ?? "").trim();
+
+      if (
+        nextCron.includes("\0") ||
+        nextCron.length === 0 ||
+        nextCron.length > 100 ||
+        nextTz.includes("\0") ||
+        nextTz.length === 0 ||
+        nextTz.length > 64
+      ) {
+        throw schedulerJobError(
+          "scheduler_job_cadence_invalid",
+          "cron schedule requires valid cronExpr (1..100) and timezone (1..64)",
+        );
+      }
+
+      const cronChanged =
+        row.cron_expr === null ||
+        nextCron !== row.cron_expr ||
+        nextTz !== row.timezone;
+
+      try {
+        validateCronExpression(nextCron, nextTz);
+        if (input.nextRunAt === undefined && (cronChanged || isReEnabling)) {
+          computedCronNextRunAt = nextFireAt(nextCron, nextTz, new Date());
+        }
+      } catch (err) {
+        throw schedulerJobError(
+          "scheduler_job_cadence_invalid",
+          err instanceof Error ? err.message : "invalid cron expression",
+        );
+      }
+
+      sets.push(sql`cadence_interval_seconds = NULL`);
+      sets.push(sql`cron_expr = ${nextCron}`);
+      sets.push(sql`timezone = ${nextTz}`);
+    } else if (
+      isReEnabling &&
+      input.nextRunAt === undefined &&
+      row.cron_expr !== null &&
+      row.timezone !== null
+    ) {
+      try {
+        computedCronNextRunAt = nextFireAt(
+          row.cron_expr,
+          row.timezone,
+          new Date(),
+        );
+      } catch {
+        // Let existing next_run_at stand; claimDueJobs safely disables invalid cron.
+      }
+    }
+
+    if (input.maxFailures !== undefined) {
+      sets.push(sql`max_failures = ${input.maxFailures}`);
+    }
+    if (input.nextRunAt !== undefined) {
+      sets.push(sql`next_run_at = ${input.nextRunAt}`);
+    } else if (computedCronNextRunAt !== null) {
+      sets.push(sql`next_run_at = ${computedCronNextRunAt}`);
+    }
+    if (input.enabled === true) {
+      sets.push(sql`disabled_at = NULL`);
+      sets.push(sql`consecutive_failures = 0`);
+    }
+    if (input.enabled === false) {
+      sets.push(sql`disabled_at = now()`);
+    }
+
+    const result = await tx.execute(sql`
+      UPDATE scheduler_jobs
+      SET ${sql.join(sets, sql`, `)}
+      WHERE id = ${jobId}
+      RETURNING id
+    `);
+
+    if (rowsOf<{ id: string }>(result).length === 0) {
+      throw schedulerJobError(
+        "scheduler_job_missing",
+        `scheduler job not found: ${jobId}`,
+      );
+    }
+  });
 
   log.info({ jobId }, "scheduler job updated");
 }
@@ -321,35 +441,48 @@ export async function deleteSchedulerJob(
   jobId: string,
   db?: AdminDb,
 ): Promise<void> {
+  assertCleanTextId(jobId, "jobId");
+
   const database = db ?? (getDb() as unknown as AdminDb);
-  const existing = await database.execute(sql`
-    SELECT job_kind FROM scheduler_jobs WHERE id = ${jobId} LIMIT 1
-  `);
-  const row = rowsOf<{ job_kind: SchedulerJobKind }>(existing)[0];
 
-  if (!row) {
-    throw schedulerJobError(
-      "scheduler_job_missing",
-      `scheduler job not found: ${jobId}`,
-    );
-  }
-  if (isSystemManagedSchedulerJobKind(row.job_kind)) {
-    throw schedulerJobError(
-      "scheduler_job_system_managed",
-      `system-managed scheduler job cannot be deleted: ${jobId}`,
-    );
-  }
+  await withOptionalTransaction(database, async (tx) => {
+    const existing = await tx.execute(sql`
+      SELECT id, job_kind FROM scheduler_jobs WHERE id = ${jobId} LIMIT 1 FOR UPDATE
+    `);
+    const row = rowsOf<{ id?: string; job_kind: SchedulerJobKind }>(
+      existing,
+    )[0];
 
-  const result = await database.execute(sql`
-    DELETE FROM scheduler_jobs WHERE id = ${jobId} RETURNING id
-  `);
+    if (!row) {
+      throw schedulerJobError(
+        "scheduler_job_missing",
+        `scheduler job not found: ${jobId}`,
+      );
+    }
+    if (
+      isSystemManagedSchedulerJobKind(row.job_kind) ||
+      isSeededSingletonSchedulerJob({
+        id: row.id ?? jobId,
+        jobKind: row.job_kind,
+      })
+    ) {
+      throw schedulerJobError(
+        "scheduler_job_system_managed",
+        `system-managed scheduler job cannot be deleted: ${jobId}`,
+      );
+    }
 
-  if (rowsOf<{ id: string }>(result).length === 0) {
-    throw schedulerJobError(
-      "scheduler_job_missing",
-      `scheduler job not found: ${jobId}`,
-    );
-  }
+    const result = await tx.execute(sql`
+      DELETE FROM scheduler_jobs WHERE id = ${jobId} RETURNING id
+    `);
+
+    if (rowsOf<{ id: string }>(result).length === 0) {
+      throw schedulerJobError(
+        "scheduler_job_missing",
+        `scheduler job not found: ${jobId}`,
+      );
+    }
+  });
 
   log.info({ jobId }, "scheduler job deleted");
 }

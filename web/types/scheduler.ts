@@ -5,6 +5,40 @@ import type {
   SchedulerJobKind,
 } from "@/lib/db/schema";
 
+export type SchedulerJobRow = {
+  id: string;
+  projectId: string | null;
+  projectName?: string | null;
+  projectSlug?: string | null;
+  jobKind: SchedulerJobKind;
+  target: Record<string, unknown>;
+  cadenceIntervalSeconds: number | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
+  nextRunAt: string;
+  lastFiredAt: string | null;
+  disabledAt: string | null;
+  consecutiveFailures: number;
+  maxFailures: number;
+  lastStatus: string | null;
+  lastFinishedAt: string | null;
+  lastErrorCode: string | null;
+};
+
+export type SchedulerScheduledLaunchOverviewView = {
+  scheduledLaunchId: string;
+  projectSlug: string;
+  projectName: string;
+  taskKey: string;
+  taskNumber: number;
+  taskTitle: string;
+  state: string;
+  nextAttemptAt: string | null;
+  attemptCount: number;
+  latestOutcome: string | null;
+  errorCode: string | null;
+};
+
 export type SchedulerRunScheduleOverviewShape<TDate> = {
   scheduleId: string;
   scheduleName: string;

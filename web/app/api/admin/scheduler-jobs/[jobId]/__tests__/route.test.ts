@@ -86,4 +86,49 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
     expect(response.status).toBe(200);
     expect(deleteSchedulerJobMock).toHaveBeenCalledWith("job-1");
   });
+
+  it("patches cronExpr + timezone and rejects mixing cadenceIntervalSeconds with cronExpr", async () => {
+    updateSchedulerJobMock.mockResolvedValue(undefined);
+    const { PATCH } = await import("../route");
+
+    const ok = await PATCH(
+      patchRequest({ cronExpr: " */15 * * * * ", timezone: " UTC " }),
+      params,
+    );
+
+    expect(ok.status).toBe(200);
+    expect(updateSchedulerJobMock).toHaveBeenCalledWith(
+      "job-1",
+      expect.objectContaining({ cronExpr: "*/15 * * * *", timezone: "UTC" }),
+    );
+
+    const mixed = await PATCH(
+      patchRequest({
+        cadenceIntervalSeconds: 60,
+        cronExpr: "*/15 * * * *",
+        timezone: "UTC",
+      }),
+      params,
+    );
+
+    expect(mixed.status).toBe(422);
+  });
+
+  it("rejects NUL bytes in jobId on PATCH and DELETE with 422", async () => {
+    const { DELETE, PATCH } = await import("../route");
+    const badParams = { params: Promise.resolve({ jobId: "bad\0id" }) };
+
+    const patchRes = await PATCH(patchRequest({ enabled: false }), badParams);
+    const deleteRes = await DELETE(
+      new NextRequest("http://localhost/api/admin/scheduler-jobs/bad", {
+        method: "DELETE",
+      }),
+      badParams,
+    );
+
+    expect(patchRes.status).toBe(422);
+    expect(deleteRes.status).toBe(422);
+    expect(updateSchedulerJobMock).not.toHaveBeenCalled();
+    expect(deleteSchedulerJobMock).not.toHaveBeenCalled();
+  });
 });

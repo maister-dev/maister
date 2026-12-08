@@ -380,26 +380,36 @@ consumer (see [domain-events.md](domain-events.md)) is a separate low-latency
 fast-path over event-emitting terminals; the sweep owns historical backfill and
 every no-event terminal.
 
-### Admin cockpit and typed target editing
+### Admin cockpit, unified schedules view, and typed target editing (amended by ADR-241)
 
-The admin screen is an operator cockpit over two related but distinct stores:
-fixed-interval engine jobs and user-facing cron schedules.
+The admin screen is a three-layer operator cockpit over `scheduler_jobs`,
+`run_schedules`, and read-only one-time `scheduled_task_launches`:
 
-With Project Automations, it also exposes read-only one-time intent diagnostics
-and links to the owning project's Automations tab. It never becomes a member
-automation editor and does not expose reservation paths, branch names, or raw
-launch payloads.
+- **Layer 1 (`SchedulerClockCard`):** clock driver/health telemetry plus all 9
+  global seeded system singletons with interval-only editing (`cadenceIntervalSeconds`,
+  `maxFailures`, `enabled`, no Delete).
+- **Layer 2 (`SchedulerUnifiedTable`):** unified filterable table combining
+  active-project `run_schedules` (editable via `/api/admin/run-schedules*` and
+  `AdminRunScheduleModal`), non-singleton `scheduler_jobs` (per-project scanners
+  and custom engine jobs supporting interval or 5-field cron + IANA timezone per
+  ADR-241 migration `0488`), and read-only one-time `scheduled_task_launches`
+  linking to `/projects/{slug}?tab=automations` without exposing reservation
+  paths, branch names, or raw launch payloads.
+- **Layer 3 (Diagnostic queues):** `Brain index queue` and `Workspace
+  reconciliation findings`.
 
 ```mermaid
 flowchart TD
-    Admin["Global admin opens /admin/scheduler"] --> Jobs["Engine jobs table<br/>scheduler_jobs + last attempt"]
-    Admin --> Schedules["Task schedules overview<br/>run_schedules joined to project/task/run"]
-    Jobs --> Edit["Edit scheduler job modal"]
-    Edit --> TargetKind{"job kind"}
+    Admin["Global admin opens /admin/scheduler"] --> Clock["Layer 1: Clock Card + 9 singletons"]
+    Clock --> SingletonEdit["Interval-only modal (cadence/maxFailures/enabled)"]
+    Admin --> Unified["Layer 2: Unified Schedules & Jobs table<br/>(Type · Project · Kind · State)"]
+    Unified --> ScheduleEdit["AdminRunScheduleModal<br/>/api/admin/run-schedules*"]
+    Unified --> JobEdit["SchedulerJobEditModal<br/>(Cron + TZ or Interval)"]
+    JobEdit --> TargetKind{"job kind"}
     TargetKind -- command --> Cmd["Typed command target<br/>http URL or console host"]
     TargetKind -- flow_run --> Flow["Typed flow_run target<br/>task id + optional runner/branches"]
-    TargetKind -- seeded singleton --> NoTarget["No target editor<br/>pause/resume/cadence only"]
-    Schedules --> Link["Open owning project<br/>/projects/{slug}?tab=schedules"]
+    TargetKind -- system_sweep/webhook/scanner --> NoTarget["No target editor<br/>schedule/maxFailures/enabled"]
+    Unified --> Link["Open owning project<br/>/projects/{slug}?tab=automations"]
 ```
 
 
@@ -441,21 +451,33 @@ The competing-worker and partition scenarios C-14 and C-15 own these proofs.
 
 ## Engine Jobs read
 
-The admin cockpit counts the selection by job kind and disabled state, clamps
-the page, and reads a 50-row window in one read-only snapshot. The last-attempt
-projection runs on the selected window. The scheduler jobs GET retains its
+The admin cockpit counts the non-singleton `scheduler_jobs` selection by project
+(`__global__` or active `projectId`), job kind, and disabled state
+(`excludeSeededSingletons: true`), clamps the page, and reads a 50-row window in
+one read-only snapshot. The last-attempt projection runs on the selected window.
+The 9 seeded system singletons are read separately for `SchedulerClockCard` via
+`listSystemSingletonSchedulerStatusRows()`. The scheduler jobs GET retains its
 bounded `{ jobs }` response. [Scheduler queries](../../web/lib/queries/scheduler.ts)
-own both read shapes. [C17 PostgreSQL coverage](../../web/lib/scheduler/__tests__/job-admin.integration.test.ts)
-exercises the filtered count, ordering, latest attempts, and page clamp.
+own these read shapes. [C17 PostgreSQL coverage](../../web/lib/scheduler/__tests__/job-admin.integration.test.ts)
+and [migration 0488 integration coverage](../../web/lib/db/__tests__/migration-0488-scheduler-jobs-cron.integration.test.ts)
+exercise filtered counts, ordering, latest attempts, cron/tz advancement, and
+page clamping.
 
 ## Expectations
 
 - **C17:** The Engine Jobs page must report the filtered count and render the corresponding slice from the same snapshot, including jobs past the legacy API cap and the effective last page after a mutation.
 - The tick route MUST be stateless; all idempotence comes from DB claims and
   attempt leases.
-- `scheduler_jobs.cadence_interval_seconds` MUST be the only `scheduler_jobs`
-  cadence model — cron expressions live exclusively in `run_schedules`
-  (Implemented; see [`run-schedules.md`](run-schedules.md)).
+- `scheduler_jobs` MUST enforce mutually exclusive schedule modes via
+  `scheduler_jobs_schedule_shape_check` (Implemented — ADR-241, migration `0488`):
+  either fixed-interval (`cadence_interval_seconds > 0`, `cron_expr IS NULL`,
+  `timezone IS NULL`) or 5-field cron + IANA timezone (`cron_expr`, `timezone`,
+  `cadence_interval_seconds IS NULL`). All 9 seeded global system singletons
+  MUST remain fixed-interval-only (`PATCH`/`POST` refuse cron mode with `422`).
+  Claim-time cron advancement MUST run inside the `claimDueJobs` transaction
+  using `web/lib/run-schedules/cron.ts` (`nextFireAt`), poison-disabling any
+  corrupted cron row (`disabled_at`, `consecutive_failures >= max_failures`,
+  attempt `Failed`, tick `partial`) without starving healthy due jobs.
 - A due job MUST produce at most one unexpired `Claimed` or `Running` attempt.
 - Clock outage catch-up MUST run one attempt only and never backfill missed
   fixed-interval periods.
@@ -515,10 +537,12 @@ exercises the filtered count, ordering, latest attempts, and page clamp.
   the ADR-148 evaluation-evidence sweep)
   only; it MUST
   NOT run the keepalive or reconcile sweeps that `system_sweep` performs.
-- `/admin/scheduler` MUST treat `scheduler_jobs` and `run_schedules` as
-  separate concepts: Engine jobs are fixed-interval clock work; Task schedules
-  are cron rows owned by projects and fired through the single
-  `run_schedule.dispatcher` job.
+- `/admin/scheduler` MUST keep `scheduler_jobs` and `run_schedules` distinct in
+  storage and semantics while presenting non-singleton engine jobs, active
+  project task schedules, and read-only one-time launches in a single
+  filterable unified table (ADR-241) with explicit row-type chips and
+  separate mutation APIs (`/api/admin/scheduler-jobs*` vs
+  `/api/admin/run-schedules*`).
 - `/admin/scheduler` MUST begin with a standalone scheduler-clock card. It shows
   resolved driver, configured fallback interval, cron-token presence, local
   process/observation identity, active tick count, last start/finish/duration,
@@ -528,13 +552,19 @@ exercises the filtered count, ordering, latest attempts, and page clamp.
   Full tick telemetry is process-local. Durable per-job activity is cluster
   evidence from `scheduler_job_runs`, never relabeled as an entire tick.
   A returned tick is `partial` when at least one claimed attempt is `Failed` or
-  `Skipped` (including a routine PRECONDITION skip), `completed` when all
-  attempts succeed, `failed` when the tick throws, and `maintenance_noop` when
-  the upgrade fence prevents claims.
-- The card MUST always include `system_sweep.default` and
-  `domain_event_dispatch.default` last/next/status rows independently of the
-  capped general list. Missing, disabled, overdue, never-run and failed states
-  stay visible. The Brain card contains only its queue.
+  `Skipped` (including a routine PRECONDITION skip or a corrupt-cron claim
+  failure), `completed` when all attempts succeed, `failed` when the tick
+  throws, and `maintenance_noop` when the upgrade fence prevents claims.
+- The Clock Card MUST always include all 9 global seeded system singletons
+  (`system_sweep.default`, `domain_event_dispatch.default`,
+  `run_schedule.dispatcher`, `agent_tick.dispatcher`,
+  `webhook_delivery.default`, `auto_launch_triaged.default`,
+  `auto_promote.default`, `evaluation_dispatch.dispatcher`,
+  `evaluation_suite_scan.dispatcher`) with interval cadence, last/next/status
+  telemetry, and an interval-only Edit control independently of the unified
+  table filters and pagination. Missing, disabled, overdue, never-run, and
+  failed states stay visible. Seeded singletons are excluded from the unified
+  table below. The Brain card contains only its queue.
 - `/admin/scheduler` MUST show the Brain index queue from `brain_index_jobs`,
   active rows first, with project, source, reason, status, progress, created
   time, source `last_indexed_at`, and source/job error context. The queue is
@@ -703,7 +733,8 @@ See [the governing contract](waits.md).
 - DB: [`../database-schema.md`](../database-schema.md),
   [`../db/scheduler-domain.md`](../db/scheduler-domain.md), and
   [`../db/erd.md`](../db/erd.md).
-- ADR: [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets).
+- ADR: [ADR-060](../decisions.md#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets),
+  [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management).
 - User-facing run schedules (Implemented): [`run-schedules.md`](run-schedules.md) +
   [ADR-071](../decisions.md#adr-071-user-facing-run-schedules-on-the-m24-clock).
 - Domain-event dispatcher (Implemented, ADR-086): [`domain-events.md`](domain-events.md).
@@ -724,8 +755,10 @@ See [the governing contract](waits.md).
   `web/lib/reconcile.ts`, `web/lib/scheduler/system-sweeps.ts`,
   `web/lib/runs/keepalive-sweeper.ts`,
   `web/lib/capabilities/cleanup.ts`, `web/lib/scheduler/job-admin.ts`,
-  `web/lib/scheduler/job-admin-schema.ts`, and
-  `web/app/(app)/admin/scheduler/page.tsx`.
+  `web/lib/scheduler/job-admin-schema.ts`, `web/lib/scheduler/job-catalog.ts`,
+  `web/app/api/admin/run-schedules/{route.ts,options/route.ts,[scheduleId]/route.ts}`,
+  `web/components/admin/{scheduler-clock-card,scheduler-singleton-edit-button,scheduler-unified-table,scheduler-job-edit-modal,admin-run-schedule-modal}.tsx`,
+  and `web/app/(app)/admin/scheduler/page.tsx`.
 
 ## Permanent execution host loss
 

@@ -2610,7 +2610,7 @@ paths:
                 properties:
                   jobs:
                     type: array
-                    items: { type: object }
+                    items: { $ref: "#/components/schemas/SchedulerStatusRow" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
@@ -2637,7 +2637,7 @@ paths:
               required: [jobKind]
               additionalProperties: false
               properties:
-                id: { type: string }
+                id: { type: string, minLength: 1, maxLength: 128 }
                 jobKind:
                   {
                     type: string,
@@ -2645,12 +2645,12 @@ paths:
                   }
                 target:
                   $ref: "#/components/schemas/SchedulerJobTarget"
-                cadenceIntervalSeconds: { type: integer, minimum: 1 }
+                cadenceIntervalSeconds: { type: integer, minimum: 1, maximum: 2147483647 }
                 cronExpr: { type: string, minLength: 1, maxLength: 100 }
                 timezone: { type: string, minLength: 1, maxLength: 64 }
-                maxFailures: { type: integer, minimum: 1 }
+                maxFailures: { type: integer, minimum: 1, maximum: 2147483647 }
                 nextRunAt: { type: string, format: date-time }
-                projectId: { type: string, nullable: true }
+                projectId: { type: string, minLength: 1, maxLength: 128, nullable: true }
             examples:
               command-http:
                 value:
@@ -2661,6 +2661,17 @@ paths:
                     url: https://example.com/healthz
                     timeoutMs: 5000
                   cadenceIntervalSeconds: 300
+              command-http-cron:
+                value:
+                  id: weekday-healthcheck
+                  jobKind: command
+                  target:
+                    commandKind: http_ping
+                    url: https://example.com/healthz
+                    timeoutMs: 5000
+                  cronExpr: "0 9 * * 1-5"
+                  timezone: "Europe/Berlin"
+                  projectId: "proj-alpha"
               command-console:
                 value:
                   jobKind: command
@@ -2735,10 +2746,10 @@ paths:
               properties:
                 target:
                   $ref: "#/components/schemas/SchedulerJobTarget"
-                cadenceIntervalSeconds: { type: integer, minimum: 1 }
+                cadenceIntervalSeconds: { type: integer, minimum: 1, maximum: 2147483647 }
                 cronExpr: { type: string, minLength: 1, maxLength: 100 }
                 timezone: { type: string, minLength: 1, maxLength: 64 }
-                maxFailures: { type: integer, minimum: 1 }
+                maxFailures: { type: integer, minimum: 1, maximum: 2147483647 }
                 nextRunAt: { type: string, format: date-time }
                 enabled: { type: boolean }
       responses:
@@ -2819,7 +2830,7 @@ paths:
           schema: { type: string, enum: [active, disabled] }
       responses:
         "200":
-          description: Project run schedules overview list.
+          description: Project run schedules overview list (bounded to 200 active-project rows).
           content:
             application/json:
               schema:
@@ -2828,9 +2839,14 @@ paths:
                 properties:
                   schedules:
                     type: array
-                    items: { $ref: "#/components/schemas/ScheduleDTO" }
+                    items: { $ref: "#/components/schemas/AdminScheduleDTO" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "422":
+          description: Invalid `projectId` query parameter.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     post:
       tags: [admin]
       summary: (ADR-241) Create a project run schedule as global admin
@@ -2849,14 +2865,24 @@ paths:
               required: [projectId, taskId, cronExpr, timezone]
               additionalProperties: false
               properties:
-                projectId: { type: string, minLength: 1 }
-                taskId: { type: string, minLength: 1 }
+                projectId: { type: string, minLength: 1, maxLength: 128 }
+                taskId: { type: string, minLength: 1, maxLength: 128 }
                 name: { type: string, maxLength: 120, nullable: true }
                 cronExpr: { type: string, minLength: 1, maxLength: 100 }
                 timezone: { type: string, minLength: 1, maxLength: 64 }
-                overlapPolicy: { type: string, enum: [skip, queue_one, start_anyway] }
+                overlapPolicy: { $ref: "#/components/schemas/ScheduleOverlapPolicy" }
                 runnerId: { type: string, minLength: 1, maxLength: 128, nullable: true }
                 enabled: { type: boolean }
+            examples:
+              weekday-task:
+                value:
+                  projectId: "proj-alpha"
+                  taskId: "task-1"
+                  name: "Weekday morning run"
+                  cronExpr: "0 9 * * 1-5"
+                  timezone: "UTC"
+                  overlapPolicy: "skip"
+                  enabled: true
       responses:
         "201":
           description: Created schedule.
@@ -2919,7 +2945,7 @@ paths:
                         id: { type: string }
                         number: { type: integer }
                         title: { type: string }
-                        status: { type: string }
+                        status: { type: string, enum: [Backlog, InFlight] }
                   runners:
                     type: array
                     items:
@@ -2931,6 +2957,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: Missing or invalid `projectId` query parameter.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/admin/run-schedules/{scheduleId}:
     get:
       tags: [admin]
@@ -2981,7 +3012,7 @@ paths:
                 name: { type: string, maxLength: 120, nullable: true }
                 cronExpr: { type: string, minLength: 1, maxLength: 100 }
                 timezone: { type: string, minLength: 1, maxLength: 64 }
-                overlapPolicy: { type: string, enum: [skip, queue_one, start_anyway] }
+                overlapPolicy: { $ref: "#/components/schemas/ScheduleOverlapPolicy" }
                 runnerId: { type: string, minLength: 1, maxLength: 128, nullable: true }
                 enabled: { type: boolean }
       responses:
@@ -42392,6 +42423,73 @@ components:
         `incompatible_disabled` records a structured graph-only manifest
         refusal, clears a queued catch-up, and sets `enabled=false` so cron
         does not retry until an operator repairs and re-enables the schedule.
+    SchedulerStatusRow:
+      type: object
+      required:
+        - id
+        - projectId
+        - projectSlug
+        - projectName
+        - jobKind
+        - target
+        - cadenceIntervalSeconds
+        - cronExpr
+        - timezone
+        - nextRunAt
+        - lastFiredAt
+        - disabledAt
+        - consecutiveFailures
+        - maxFailures
+        - lastStatus
+        - lastStartedAt
+        - lastFinishedAt
+        - lastErrorCode
+      properties:
+        id: { type: string }
+        projectId: { type: string, nullable: true }
+        projectSlug: { type: string, nullable: true }
+        projectName: { type: string, nullable: true }
+        jobKind:
+          type: string
+          enum:
+            - system_sweep
+            - command
+            - agent_tick
+            - flow_run
+            - run_schedule
+            - webhook_delivery
+            - domain_event_dispatch
+            - auto_launch_triaged
+            - auto_promote
+            - repo_delivery_scan
+            - pr_state_scan
+            - evaluation_dispatch
+            - evaluation_suite_scan
+        target: { type: object, additionalProperties: true }
+        cadenceIntervalSeconds: { type: integer, nullable: true }
+        cronExpr: { type: string, nullable: true }
+        timezone: { type: string, nullable: true }
+        nextRunAt: { type: string, format: date-time }
+        lastFiredAt: { type: string, format: date-time, nullable: true }
+        disabledAt: { type: string, format: date-time, nullable: true }
+        consecutiveFailures: { type: integer }
+        maxFailures: { type: integer }
+        lastStatus:
+          type: string
+          nullable: true
+          enum: [Claimed, Running, Succeeded, Failed, Skipped, null]
+        lastStartedAt: { type: string, format: date-time, nullable: true }
+        lastFinishedAt: { type: string, format: date-time, nullable: true }
+        lastErrorCode: { type: string, nullable: true }
+    AdminScheduleDTO:
+      allOf:
+        - $ref: "#/components/schemas/ScheduleDTO"
+        - type: object
+          required: [projectId, projectSlug, projectName]
+          properties:
+            projectId: { type: string }
+            projectSlug: { type: string }
+            projectName: { type: string }
     ScheduleDTO:
       type: object
       required:

@@ -1,8 +1,8 @@
 "use client";
 
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
 import type { SchedulerJobKind } from "@/lib/db/schema";
 import type { SchedulerProjectOption } from "@/lib/queries/scheduler";
+import type { SchedulerJobRow } from "@/types/scheduler";
 import type { ReactElement } from "react";
 
 import { useMemo, useState } from "react";
@@ -203,7 +203,11 @@ export function SchedulerJobEditModal({
       }
       cadenceNum = parsedCadence;
     } else {
-      if (!cronValid || cronExpr.trim().length === 0 || timezone.trim().length === 0) {
+      if (
+        !cronValid ||
+        cronExpr.trim().length === 0 ||
+        timezone.trim().length === 0
+      ) {
         setError(t("cronInvalid"));
 
         return;
@@ -232,20 +236,23 @@ export function SchedulerJobEditModal({
             headers: { "content-type": "application/json" },
             method: "POST",
           })
-        : await fetch(`/api/admin/scheduler-jobs/${job.id}`, {
-            body: JSON.stringify(
-              buildUpdateSchedulerJobMutationBody({
-                cadenceIntervalSeconds: cadenceNum,
-                cronExpr: resolvedCron,
-                timezone: resolvedTz,
-                enabled,
-                maxFailures: maxFailuresNum,
-                target,
-              }),
-            ),
-            headers: { "content-type": "application/json" },
-            method: "PATCH",
-          });
+        : await fetch(
+            `/api/admin/scheduler-jobs/${encodeURIComponent(job.id)}`,
+            {
+              body: JSON.stringify(
+                buildUpdateSchedulerJobMutationBody({
+                  cadenceIntervalSeconds: cadenceNum,
+                  cronExpr: resolvedCron,
+                  timezone: resolvedTz,
+                  enabled,
+                  maxFailures: maxFailuresNum,
+                  target,
+                }),
+              ),
+              headers: { "content-type": "application/json" },
+              method: "PATCH",
+            },
+          );
 
       if (!res.ok) {
         setError(await readApiError(res, tApiErrors));
@@ -269,9 +276,12 @@ export function SchedulerJobEditModal({
     setDeleteError(null);
 
     try {
-      const res = await fetch(`/api/admin/scheduler-jobs/${job.id}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/admin/scheduler-jobs/${encodeURIComponent(job.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
 
       if (!res.ok) {
         setDeleteError(await readApiError(res, tApiErrors));
@@ -290,6 +300,7 @@ export function SchedulerJobEditModal({
 
   const canDelete =
     job !== null &&
+    !forceIntervalMode &&
     !isSystemManagedSchedulerJobKind(job.jobKind) &&
     !isSeededSingletonSchedulerJob(job);
 
@@ -336,9 +347,17 @@ export function SchedulerJobEditModal({
         title={isCreate ? t("createTitle") : t("editTitle")}
         onClose={onClose}
       >
-        <div className="flex flex-col gap-4">
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy && (scheduleMode !== "cron" || cronValid)) {
+              void save();
+            }
+          }}
+        >
           {isCreate ? (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <TextField
                 disabled={busy}
                 label={t("idLabel")}
@@ -361,7 +380,24 @@ export function SchedulerJobEditModal({
                 }
               />
             </div>
-          ) : null}
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <span className={FIELD_LABEL_CLASS}>{t("kindLabel")}</span>
+                <span className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[12px] text-ink">
+                  {t(`kind.${job.jobKind}`)}
+                </span>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className={FIELD_LABEL_CLASS}>{t("projectLabel")}</span>
+                <span className="truncate rounded-lg border border-line bg-ivory px-3 py-2 text-[12.5px] font-medium text-ink">
+                  {job.projectName ??
+                    job.projectSlug ??
+                    t("globalProjectLabel")}
+                </span>
+              </div>
+            </div>
+          )}
 
           {isCreate && projects.length > 0 ? (
             <SelectField
@@ -416,6 +452,7 @@ export function SchedulerJobEditModal({
           {scheduleMode === "cron" && !intervalOnly ? (
             <div className="flex flex-col gap-3">
               <CronScheduleBuilder
+                showTimezone
                 cronExpr={cronExpr}
                 disabled={busy}
                 timezone={timezone}
@@ -437,7 +474,7 @@ export function SchedulerJobEditModal({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <TextField
                 disabled={busy}
                 label={t("cadence")}
@@ -463,7 +500,7 @@ export function SchedulerJobEditModal({
           <div className="flex flex-col gap-3">
             <span className={FIELD_LABEL_CLASS}>{t("targetLabel")}</span>
             {jobKind === "command" ? (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <SelectField
                   disabled={busy}
                   label={t("target.commandKindLabel")}
@@ -512,7 +549,7 @@ export function SchedulerJobEditModal({
               </div>
             ) : null}
             {jobKind === "flow_run" ? (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <TextField
                   className="col-span-2"
                   disabled={busy}
@@ -572,13 +609,13 @@ export function SchedulerJobEditModal({
           {error ? (
             <div
               aria-live="assertive"
-              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+              className="rounded-lg border border-danger bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
               role="alert"
             >
               {error}
             </div>
           ) : null}
-        </div>
+        </form>
       </ModalSurface>
       {confirmingDelete ? (
         <ConfirmDeleteDialog

@@ -6,7 +6,7 @@ import ru from "@/messages/ru.json";
 
 // ---------------------------------------------------------------------------
 // CONTRACT under test — `adminScheduler.kind` label-map closure:
-//   components/admin/scheduler-jobs-table.tsx renders t(`kind.${kind}`) for
+//   components/admin/scheduler-unified-table.tsx renders t(`kind.${kind}`) for
 //   EVERY kind in FILTERABLE_SCHEDULER_JOB_KINDS (= ALL_SCHEDULER_JOB_KINDS)
 //   — in the kind filter select and on every job-row badge — and
 //   scheduler-job-edit-modal.tsx does the same for creatable kinds. A kind

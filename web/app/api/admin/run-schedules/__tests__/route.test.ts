@@ -1,8 +1,6 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MaisterError } from "@/lib/errors";
-
 const requireGlobalRole = vi.fn();
 const listAdminSchedules = vi.fn();
 const getProjectScheduleDTO = vi.fn();
@@ -10,7 +8,6 @@ const getScheduleById = vi.fn();
 const createSchedule = vi.fn();
 const updateSchedule = vi.fn();
 const deleteSchedule = vi.fn();
-const selectWhere = vi.fn();
 
 vi.mock("@/lib/authz", () => ({
   requireGlobalRole: (...args: unknown[]) => requireGlobalRole(...args),
@@ -28,22 +25,14 @@ vi.mock("@/lib/run-schedules/service", () => ({
   deleteSchedule: (...args: unknown[]) => deleteSchedule(...args),
 }));
 
-vi.mock("@/lib/db/client", () => ({
-  getDb: () => ({
-    select: () => ({
-      from: () => ({
-        where: (...args: unknown[]) => selectWhere(...args),
-      }),
-    }),
-  }),
-}));
-
-import { GET as listGet, POST as createPost } from "../route";
 import {
   DELETE as itemDelete,
   GET as itemGet,
   PATCH as itemPatch,
 } from "../[scheduleId]/route";
+import { GET as listGet, POST as createPost } from "../route";
+
+import { MaisterError } from "@/lib/errors";
 
 const sampleDto = {
   id: "sched-1",
@@ -67,40 +56,67 @@ const sampleDto = {
   updatedAt: "2026-12-07T00:00:00.000Z",
 };
 
+const sampleAdminDto = {
+  ...sampleDto,
+  projectId: "proj-1",
+  projectSlug: "alpha",
+  projectName: "Alpha",
+};
+
 describe("/api/admin/run-schedules routes (ADR-241)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     requireGlobalRole.mockResolvedValue({ id: "admin-1", role: "admin" });
-    selectWhere.mockResolvedValue([{ id: "proj-1" }]);
   });
 
-  it("enforces auth-first before JSON parsing on POST and PATCH", async () => {
-    requireGlobalRole.mockRejectedValue(
-      new MaisterError("UNAUTHORIZED", "admin required"),
-    );
+  it("enforces 401 and 403 auth-first across all methods before JSON parsing", async () => {
+    for (const [code, status] of [
+      ["UNAUTHENTICATED", 401],
+      ["UNAUTHORIZED", 403],
+    ] as const) {
+      requireGlobalRole.mockRejectedValue(new MaisterError(code, "denied"));
 
-    const postRes = await createPost(
-      new NextRequest("http://localhost/api/admin/run-schedules", {
-        method: "POST",
-        body: "{broken-json",
-      }),
-    );
+      const getList = await listGet(
+        new NextRequest("http://localhost/api/admin/run-schedules"),
+      );
+      const postRes = await createPost(
+        new NextRequest("http://localhost/api/admin/run-schedules", {
+          method: "POST",
+          body: "{broken-json",
+        }),
+      );
+      const getItem = await itemGet(
+        new NextRequest("http://localhost/api/admin/run-schedules/sched-1"),
+        { params: Promise.resolve({ scheduleId: "sched-1" }) },
+      );
+      const patchRes = await itemPatch(
+        new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+          method: "PATCH",
+          body: "{broken-json",
+        }),
+        { params: Promise.resolve({ scheduleId: "sched-1" }) },
+      );
+      const delRes = await itemDelete(
+        new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ scheduleId: "sched-1" }) },
+      );
 
-    expect(postRes.status).toBe(403);
+      expect(getList.status).toBe(status);
+      expect(postRes.status).toBe(status);
+      expect(getItem.status).toBe(status);
+      expect(patchRes.status).toBe(status);
+      expect(delRes.status).toBe(status);
+    }
 
-    const patchRes = await itemPatch(
-      new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
-        method: "PATCH",
-        body: "{broken-json",
-      }),
-      { params: Promise.resolve({ scheduleId: "sched-1" }) },
-    );
-
-    expect(patchRes.status).toBe(403);
+    expect(createSchedule).not.toHaveBeenCalled();
+    expect(updateSchedule).not.toHaveBeenCalled();
+    expect(deleteSchedule).not.toHaveBeenCalled();
   });
 
-  it("lists schedules with projectId and state filters on GET", async () => {
-    listAdminSchedules.mockResolvedValue([sampleDto]);
+  it("lists schedules with projectId and state filters and rejects NUL projectId on GET", async () => {
+    listAdminSchedules.mockResolvedValue([sampleAdminDto]);
 
     const res = await listGet(
       new NextRequest(
@@ -113,10 +129,19 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
       projectId: "proj-1",
       state: "active",
     });
-    expect(await res.json()).toEqual({ schedules: [sampleDto] });
+    expect(await res.json()).toEqual({ schedules: [sampleAdminDto] });
+
+    const nulRes = await listGet(
+      new NextRequest(
+        "http://localhost/api/admin/run-schedules?projectId=bad%00id",
+      ),
+    );
+
+    expect(nulRes.status).toBe(422);
+    expect(await nulRes.json()).toMatchObject({ code: "CONFIG" });
   });
 
-  it("creates a project schedule via service on POST", async () => {
+  it("creates a project schedule via service on POST and trims cronExpr/timezone", async () => {
     createSchedule.mockResolvedValue({ id: "sched-1" });
     getProjectScheduleDTO.mockResolvedValue(sampleDto);
 
@@ -127,13 +152,14 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
         body: JSON.stringify({
           projectId: "proj-1",
           taskId: "task-1",
-          cronExpr: "0 3 * * *",
-          timezone: "UTC",
+          cronExpr: "  0 3 * * *  ",
+          timezone: " UTC ",
         }),
       }),
     );
 
     expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ schedule: sampleDto });
     expect(createSchedule).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: "proj-1",
@@ -145,7 +171,60 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
   });
 
-  it("returns 404 on missing schedule for GET, PATCH, DELETE", async () => {
+  it("maps POST validation failures to 422 and archived/terminal preconditions to 409", async () => {
+    const unknownKey = await createPost(
+      new NextRequest("http://localhost/api/admin/run-schedules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          projectId: "proj-1",
+          taskId: "task-1",
+          cronExpr: "0 3 * * *",
+          timezone: "UTC",
+          extra: true,
+        }),
+      }),
+    );
+
+    expect(unknownKey.status).toBe(422);
+
+    const nulCron = await createPost(
+      new NextRequest("http://localhost/api/admin/run-schedules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          projectId: "proj-1",
+          taskId: "task-1",
+          cronExpr: "0 3 * * *\u0000",
+          timezone: "UTC",
+        }),
+      }),
+    );
+
+    expect(nulCron.status).toBe(422);
+
+    createSchedule.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Active project not found: archived"),
+    );
+
+    const archived = await createPost(
+      new NextRequest("http://localhost/api/admin/run-schedules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          projectId: "archived",
+          taskId: "task-1",
+          cronExpr: "0 3 * * *",
+          timezone: "UTC",
+        }),
+      }),
+    );
+
+    expect(archived.status).toBe(409);
+    expect(await archived.json()).toMatchObject({ code: "PRECONDITION" });
+  });
+
+  it("returns bare 404 { message } matching OpenAPI NotFoundBody on missing/archived schedule", async () => {
     getScheduleById.mockResolvedValue(null);
 
     const getRes = await itemGet(
@@ -168,17 +247,43 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(getRes.status).toBe(404);
+    expect(await getRes.json()).toEqual({ message: "schedule not found" });
     expect(patchRes.status).toBe(404);
+    expect(await patchRes.json()).toEqual({ message: "schedule not found" });
     expect(delRes.status).toBe(404);
+    expect(await delRes.json()).toEqual({ message: "schedule not found" });
   });
 
-  it("updates and deletes an existing schedule via service", async () => {
+  it("rejects empty PATCH bodies and NUL scheduleId with 422", async () => {
+    const emptyPatch = await itemPatch(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
+    );
+
+    expect(emptyPatch.status).toBe(422);
+
+    const nulId = await itemGet(
+      new NextRequest("http://localhost/api/admin/run-schedules/bad"),
+      { params: Promise.resolve({ scheduleId: "bad\0id" }) },
+    );
+
+    expect(nulId.status).toBe(422);
+  });
+
+  it("updates and deletes an existing schedule via service and returns 404 if post-update DTO disappears", async () => {
     getScheduleById.mockResolvedValue({
       projectId: "proj-1",
       schedule: sampleDto,
     });
     updateSchedule.mockResolvedValue({ id: "sched-1" });
-    getProjectScheduleDTO.mockResolvedValue({ ...sampleDto, enabled: false });
+    getProjectScheduleDTO.mockResolvedValueOnce({
+      ...sampleDto,
+      enabled: false,
+    });
     deleteSchedule.mockResolvedValue(true);
 
     const patchRes = await itemPatch(
@@ -191,12 +296,27 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(patchRes.status).toBe(200);
+    expect(await patchRes.json()).toEqual({
+      schedule: { ...sampleDto, enabled: false },
+    });
     expect(updateSchedule).toHaveBeenCalledWith(
       "proj-1",
       "sched-1",
       { enabled: false },
       { actorUserId: "admin-1" },
     );
+
+    getProjectScheduleDTO.mockResolvedValueOnce(null);
+    const vanishedRes = await itemPatch(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
+    );
+
+    expect(vanishedRes.status).toBe(404);
 
     const delRes = await itemDelete(
       new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
@@ -206,6 +326,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ ok: true });
     expect(deleteSchedule).toHaveBeenCalledWith("proj-1", "sched-1", {
       actorUserId: "admin-1",
     });

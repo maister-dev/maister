@@ -1,11 +1,13 @@
 "use client";
 
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
-import type { SchedulerScheduledLaunchOverviewView } from "@/components/admin/scheduler-scheduled-launches-overview";
 import type { StatusChipTone } from "@/components/ui/status-chip";
 import type { SchedulerJobKind } from "@/lib/db/schema";
 import type { SchedulerProjectOption } from "@/lib/queries/scheduler";
-import type { SchedulerRunScheduleOverviewViewRow } from "@/types/scheduler";
+import type {
+  SchedulerJobRow,
+  SchedulerRunScheduleOverviewViewRow,
+  SchedulerScheduledLaunchOverviewView,
+} from "@/types/scheduler";
 import type { ReactElement } from "react";
 
 import { PlusIcon } from "@heroicons/react/24/outline";
@@ -27,15 +29,13 @@ import {
 } from "@/components/schedules/cron-summary-text";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { StatusChip } from "@/components/ui/status-chip";
-import { FILTERABLE_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
+import { NON_SINGLETON_SCHEDULER_JOB_KINDS } from "@/lib/scheduler/job-catalog";
 import { summarizeSchedulerTargetForDisplay } from "@/lib/scheduler/job-targets";
 
 export type SchedulerUnifiedRowType =
-  | "all"
-  | "run_schedule"
-  | "engine_job"
-  | "one_time";
+  "all" | "run_schedule" | "engine_job" | "one_time";
 
 export interface SchedulerUnifiedFilters {
   type: SchedulerUnifiedRowType;
@@ -79,6 +79,31 @@ const ACTIVE_ONE_TIME_STATES = new Set([
   "Dispatching",
   "RetryWaiting",
 ]);
+
+const KNOWN_ONE_TIME_STATES = new Set([
+  "Scheduled",
+  "Dispatching",
+  "RetryWaiting",
+  "Launched",
+  "Cancelled",
+  "Failed",
+]);
+
+const KNOWN_JOB_STATUSES = new Set([
+  "Claimed",
+  "Running",
+  "Succeeded",
+  "Failed",
+  "Skipped",
+]);
+
+function oneTimeStateTone(state: string): StatusChipTone {
+  if (state === "Failed") return "danger";
+  if (state === "Launched") return "good";
+  if (ACTIVE_ONE_TIME_STATES.has(state)) return "attention";
+
+  return "muted";
+}
 
 function isProjectScannerKind(kind: SchedulerJobKind): boolean {
   return kind === "repo_delivery_scan" || kind === "pr_state_scan";
@@ -126,12 +151,16 @@ export function SchedulerUnifiedTable({
   };
 
   const showSchedules =
+    page === 1 &&
     (filters.type === "all" || filters.type === "run_schedule") &&
     filters.jobKind === "all";
   const showJobs = filters.type === "all" || filters.type === "engine_job";
   const showLaunches =
+    page === 1 &&
     (filters.type === "all" || filters.type === "one_time") &&
     filters.jobKind === "all";
+  const showJobKindFilter =
+    filters.type === "all" || filters.type === "engine_job";
 
   const visibleSchedules = showSchedules ? schedules : [];
   const visibleJobs = showJobs ? jobs : [];
@@ -157,6 +186,7 @@ export function SchedulerUnifiedTable({
 
   return (
     <section
+      aria-busy={pending}
       className="rounded-[14px] border border-line bg-paper shadow-[var(--shadow-sm)]"
       data-testid="scheduler-unified-section"
     >
@@ -221,17 +251,21 @@ export function SchedulerUnifiedTable({
                 })),
               ],
             },
-            {
-              key: "jobKind",
-              label: t("filterKindAll"),
-              options: [
-                { value: "", label: t("filterKindAll") },
-                ...FILTERABLE_SCHEDULER_JOB_KINDS.map((value) => ({
-                  value,
-                  label: t(`kind.${value}`),
-                })),
-              ],
-            },
+            ...(showJobKindFilter
+              ? [
+                  {
+                    key: "jobKind",
+                    label: t("filterKindAll"),
+                    options: [
+                      { value: "", label: t("filterKindAll") },
+                      ...NON_SINGLETON_SCHEDULER_JOB_KINDS.map((value) => ({
+                        value,
+                        label: t(`kind.${value}`),
+                      })),
+                    ],
+                  },
+                ]
+              : []),
             {
               key: "state",
               label: t("filterStateAll"),
@@ -285,6 +319,7 @@ export function SchedulerUnifiedTable({
                   <EngineJobUnifiedRow
                     key={`job:${job.id}`}
                     job={job}
+                    locale={locale}
                     pending={pending}
                     t={t}
                     tBuilder={tBuilder}
@@ -296,6 +331,7 @@ export function SchedulerUnifiedTable({
                     key={`launch:${launch.scheduledLaunchId}`}
                     launch={launch}
                     t={t}
+                    tBuilder={tBuilder}
                   />
                 ))}
               </>
@@ -401,11 +437,17 @@ function ScheduleUnifiedRow({
       <td className="px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusChip tone="neutral">{t("rowType.run_schedule")}</StatusChip>
-          <span className="max-w-[240px] truncate text-[12.5px] font-semibold text-ink">
+          <span
+            className="max-w-[240px] truncate text-[12.5px] font-semibold text-ink"
+            title={schedule.scheduleName}
+          >
             {schedule.scheduleName}
           </span>
         </div>
-        <div className="mt-1 max-w-[300px] truncate text-[11.5px] text-ink-2">
+        <div
+          className="mt-1 max-w-[300px] truncate text-[11.5px] text-ink-2"
+          title={`#${schedule.taskNumber} ${schedule.taskTitle}`}
+        >
           #{schedule.taskNumber} {schedule.taskTitle} ·{" "}
           <span className="font-mono text-[10px] text-mute">
             {localizedTaskStatus}
@@ -416,6 +458,7 @@ function ScheduleUnifiedRow({
         <Link
           className="block max-w-[180px] truncate text-[12px] font-semibold text-ink-2 underline-offset-2 hover:underline"
           href={automationsHref}
+          title={schedule.projectName}
         >
           {schedule.projectName}
         </Link>
@@ -430,7 +473,10 @@ function ScheduleUnifiedRow({
           {t(`schedules.overlap.${schedule.overlapPolicy}`)}
         </div>
         {schedule.runnerId ? (
-          <div className="mt-1 max-w-[220px] truncate font-mono text-[10px] text-mute">
+          <div
+            className="mt-1 max-w-[220px] truncate font-mono text-[10px] text-mute"
+            title={schedule.runnerId}
+          >
             {schedule.runnerId}
           </div>
         ) : null}
@@ -525,7 +571,7 @@ function ScheduleUnifiedRow({
           </Button>
           <Link
             aria-label={`${t("schedules.openProjectSchedules")} · ${schedule.scheduleName}`}
-            className="touch-manipulation rounded-md border border-line bg-paper px-2.5 py-1 font-mono text-[10.5px] font-semibold tracking-[0.03em] text-ink-2 transition-colors hover:border-mute hover:text-ink"
+            className={buttonRecipe({ size: "sm", variant: "secondary" })}
             href={automationsHref}
           >
             {t("schedules.openProjectSchedules")}
@@ -538,12 +584,14 @@ function ScheduleUnifiedRow({
 
 function EngineJobUnifiedRow({
   job,
+  locale,
   pending,
   t,
   tBuilder,
   onEdit,
 }: {
   job: SchedulerJobRow;
+  locale: string;
   pending: boolean;
   t: ReturnType<typeof useTranslations<"adminScheduler">>;
   tBuilder: ReturnType<typeof useTranslations<"scheduleBuilder">>;
@@ -558,6 +606,14 @@ function EngineJobUnifiedRow({
   const cronSummary = job.cronExpr
     ? formatCronSummary(job.cronExpr, (k, v) => tBuilder(k, v))
     : null;
+  const localizedJobStatus =
+    job.lastStatus && KNOWN_JOB_STATUSES.has(job.lastStatus)
+      ? t(`clockCard.jobStatus.${job.lastStatus}`)
+      : job.lastStatus;
+  const nextRunInJobTz =
+    job.cronExpr && job.timezone
+      ? formatDateTimeInTimezone(job.nextRunAt, job.timezone, locale)
+      : null;
 
   return (
     <tr
@@ -567,11 +623,12 @@ function EngineJobUnifiedRow({
       <td className="px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusChip tone={isScanner ? "muted" : "neutral"}>
-            {isScanner
-              ? t("rowType.project_scanner")
-              : t("rowType.engine_job")}
+            {isScanner ? t("rowType.project_scanner") : t("rowType.engine_job")}
           </StatusChip>
-          <span className="max-w-[260px] truncate font-mono text-[11.5px] font-semibold text-ink">
+          <span
+            className="max-w-[260px] truncate font-mono text-[11.5px] font-semibold text-ink"
+            title={job.id}
+          >
             {job.id}
           </span>
         </div>
@@ -599,6 +656,7 @@ function EngineJobUnifiedRow({
           <Link
             className="block max-w-[180px] truncate text-[12px] font-semibold text-ink-2 underline-offset-2 hover:underline"
             href={`/projects/${encodeURIComponent(job.projectSlug)}?tab=automations`}
+            title={job.projectName ?? job.projectSlug}
           >
             {job.projectName ?? job.projectSlug}
           </Link>
@@ -636,19 +694,38 @@ function EngineJobUnifiedRow({
         </StatusChip>
       </td>
       <td
-        suppressHydrationWarning
         className="px-4 py-3.5 font-mono text-[10.5px] tabular-nums text-mute"
+        suppressHydrationWarning={nextRunInJobTz !== null}
       >
-        <LocalTime iso={job.nextRunAt} />
+        {nextRunInJobTz ?? <LocalTime iso={job.nextRunAt} />}
       </td>
       <td className="px-4 py-3.5">
-        <div className="font-mono text-[11px] tabular-nums text-ink-2">
-          {job.consecutiveFailures}/{job.maxFailures}
-          {job.lastStatus ? ` · ${job.lastStatus}` : ""}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {job.lastStatus === "Failed" || job.consecutiveFailures > 0 ? (
+            <StatusChip
+              tone={job.lastStatus === "Failed" ? "danger" : "attention"}
+            >
+              {job.consecutiveFailures}/{job.maxFailures}
+              {localizedJobStatus ? ` · ${localizedJobStatus}` : ""}
+            </StatusChip>
+          ) : (
+            <span className="font-mono text-[11px] tabular-nums text-ink-2">
+              {job.consecutiveFailures}/{job.maxFailures}
+              {localizedJobStatus ? ` · ${localizedJobStatus}` : ""}
+            </span>
+          )}
         </div>
         {job.lastErrorCode ? (
-          <div className="mt-1 max-w-[220px] truncate font-mono text-[10px] text-danger">
+          <div
+            className="mt-1 max-w-[220px] truncate font-mono text-[10px] text-danger"
+            title={job.lastErrorCode}
+          >
             {job.lastErrorCode}
+          </div>
+        ) : null}
+        {job.lastFinishedAt ? (
+          <div className="mt-1 font-mono text-[10px] tabular-nums text-mute">
+            <LocalTime iso={job.lastFinishedAt} />
           </div>
         ) : null}
       </td>
@@ -671,12 +748,17 @@ function EngineJobUnifiedRow({
 function OneTimeLaunchUnifiedRow({
   launch,
   t,
+  tBuilder,
 }: {
   launch: SchedulerScheduledLaunchOverviewView;
   t: ReturnType<typeof useTranslations<"adminScheduler">>;
+  tBuilder: ReturnType<typeof useTranslations<"scheduleBuilder">>;
 }): ReactElement {
-  const isActive = ACTIVE_ONE_TIME_STATES.has(launch.state);
   const automationsHref = `/projects/${encodeURIComponent(launch.projectSlug)}?tab=automations`;
+  const taskRef = `${launch.taskKey}-${launch.taskNumber}`;
+  const localizedState = KNOWN_ONE_TIME_STATES.has(launch.state)
+    ? tBuilder(`modal.oneTimeStates.${launch.state}`)
+    : launch.state;
 
   return (
     <tr
@@ -686,8 +768,11 @@ function OneTimeLaunchUnifiedRow({
       <td className="px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusChip tone="attention">{t("rowType.one_time")}</StatusChip>
-          <span className="max-w-[260px] truncate text-[12.5px] font-semibold text-ink">
-            {launch.taskKey} · #{launch.taskNumber} {launch.taskTitle}
+          <span
+            className="max-w-[260px] truncate text-[12.5px] font-semibold text-ink"
+            title={`${taskRef} ${launch.taskTitle}`}
+          >
+            {taskRef} {launch.taskTitle}
           </span>
         </div>
       </td>
@@ -695,6 +780,7 @@ function OneTimeLaunchUnifiedRow({
         <Link
           className="block max-w-[180px] truncate text-[12px] font-semibold text-ink-2 underline-offset-2 hover:underline"
           href={automationsHref}
+          title={launch.projectName}
         >
           {launch.projectName}
         </Link>
@@ -703,28 +789,29 @@ function OneTimeLaunchUnifiedRow({
         {t("rowType.one_time")}
       </td>
       <td className="px-4 py-3.5">
-        <StatusChip tone={isActive ? "attention" : "muted"}>
-          {launch.state}
+        <StatusChip tone={oneTimeStateTone(launch.state)}>
+          {localizedState}
         </StatusChip>
       </td>
-      <td
-        suppressHydrationWarning
-        className="px-4 py-3.5 font-mono text-[10.5px] tabular-nums text-mute"
-      >
+      <td className="px-4 py-3.5 font-mono text-[10.5px] tabular-nums text-mute">
         {launch.nextAttemptAt ? <LocalTime iso={launch.nextAttemptAt} /> : "—"}
       </td>
       <td className="px-4 py-3.5 font-mono text-[10.5px] text-mute">
         {t("scheduledLaunches.attempt")} {launch.attemptCount}
         {launch.latestOutcome ? ` · ${launch.latestOutcome}` : ""}
         {launch.errorCode ? (
-          <div className="mt-1 max-w-[220px] truncate text-danger">
+          <div
+            className="mt-1 max-w-[220px] truncate text-danger"
+            title={launch.errorCode}
+          >
             {launch.errorCode}
           </div>
         ) : null}
       </td>
       <td className="px-5 py-3.5 text-right">
         <Link
-          className="touch-manipulation rounded-md border border-line bg-paper px-2.5 py-1 font-mono text-[10.5px] font-semibold tracking-[0.03em] text-ink-2 transition-colors hover:border-mute hover:text-ink"
+          aria-label={`${t("schedules.openProjectSchedules")} · ${taskRef}`}
+          className={buttonRecipe({ size: "sm", variant: "secondary" })}
           href={automationsHref}
         >
           {t("schedules.openProjectSchedules")}

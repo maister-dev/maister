@@ -3,15 +3,15 @@ import type { ReactElement } from "react";
 import type {
   BrainIndexQueueViewData,
   SchedulerCoreJobClockRow,
+  SchedulerJobRow,
   SchedulerRunScheduleOverviewViewRow,
+  SchedulerScheduledLaunchOverviewView,
 } from "@/types/scheduler";
 
 import { getTranslations } from "next-intl/server";
 
 import { SchedulerBrainIndexQueue } from "@/components/admin/scheduler-brain-index-queue";
 import { SchedulerClockCard } from "@/components/admin/scheduler-clock-card";
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
-import type { SchedulerScheduledLaunchOverviewView } from "@/components/admin/scheduler-scheduled-launches-overview";
 import {
   SchedulerUnifiedTable,
   type SchedulerUnifiedRowType,
@@ -30,7 +30,7 @@ import {
 } from "@/lib/queries/scheduler";
 import { listWorkspaceReconciliationFindings } from "@/lib/queries/workspace-reconciliation-findings";
 import {
-  FILTERABLE_SCHEDULER_JOB_KINDS,
+  NON_SINGLETON_SCHEDULER_JOB_KINDS,
   SEEDED_SINGLETON_JOB_IDS,
 } from "@/lib/scheduler/job-catalog";
 
@@ -55,20 +55,26 @@ export default async function AdminSchedulerPage({
   const t = await getTranslations("adminScheduler");
   const sp = await searchParams;
 
-  const jobKind = FILTERABLE_SCHEDULER_JOB_KINDS.find(
+  const jobKind = NON_SINGLETON_SCHEDULER_JOB_KINDS.find(
     (kind) => kind === sp.jobKind,
   );
   const state = STATES.find((value) => value === sp.state);
   const rowType: SchedulerUnifiedRowType =
     ROW_TYPES.find((value) => value === sp.type) ?? "all";
-  const projectId =
+  const rawProjectId =
     typeof sp.projectId === "string" && sp.projectId.trim().length > 0
       ? sp.projectId.trim()
       : "";
 
+  const projects = await listActiveSchedulerProjects();
+  const projectId =
+    rawProjectId === "__global__" ||
+    projects.some((project) => project.id === rawProjectId)
+      ? rawProjectId
+      : "";
+
   const clock = getSchedulerClockStatus();
   const [
-    projects,
     jobs,
     singletonJobs,
     schedules,
@@ -76,7 +82,6 @@ export default async function AdminSchedulerPage({
     brainQueue,
     reconciliation,
   ] = await Promise.all([
-    listActiveSchedulerProjects(),
     listSchedulerStatusPage({
       jobKind,
       state,
@@ -93,6 +98,7 @@ export default async function AdminSchedulerPage({
     listSchedulerScheduledLaunchOverviewRows({
       limit: 200,
       projectId: projectId || undefined,
+      state,
     }),
     listBrainIndexQueueRows({ limit: 50 }),
     listWorkspaceReconciliationFindings({ limit: 50 }),

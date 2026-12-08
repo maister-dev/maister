@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { SchedulerJobRow } from "@/components/admin/scheduler-jobs-table";
+import type { SchedulerJobRow } from "@/types/scheduler";
 import type { SchedulerRunScheduleOverviewViewRow } from "@/types/scheduler";
 import type { Root } from "react-dom/client";
 
@@ -10,7 +10,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
   useLocale: () => "en-US",
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => {
+    const fn = (key: string): string => key;
+
+    (fn as { raw?: (key: string) => string }).raw = (key: string) => key;
+
+    return fn;
+  },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -99,7 +105,7 @@ describe("SchedulerUnifiedTable (ADR-241)", () => {
             scheduledLaunchId: "launch-1",
             projectSlug: "alpha",
             projectName: "Alpha",
-            taskKey: "ALP-12",
+            taskKey: "ALP",
             taskNumber: 12,
             taskTitle: "Run smoke suite",
             state: "Scheduled",
@@ -128,6 +134,94 @@ describe("SchedulerUnifiedTable (ADR-241)", () => {
     expect(document.body.textContent).toContain("Nightly QA");
     expect(document.body.textContent).toContain("*/15 * * * *");
     expect(document.body.textContent).toContain("Europe/Berlin");
+    expect(document.body.textContent).toContain("ALP-12 Run smoke suite");
+    expect(document.body.textContent).toContain(
+      "clockCard.jobStatus.Succeeded",
+    );
+    expect(document.body.textContent).toContain(
+      "modal.oneTimeStates.Scheduled",
+    );
+  });
+
+  it("hides schedules and one-time launches on engine-job pages > 1 and renders project scanner badges", () => {
+    const scannerJob: SchedulerJobRow = {
+      ...sampleJob,
+      id: "repo_delivery_scan.proj-1",
+      jobKind: "repo_delivery_scan",
+      cronExpr: null,
+      timezone: null,
+      cadenceIntervalSeconds: 3600,
+      lastStatus: "Failed",
+      consecutiveFailures: 2,
+      lastErrorCode: "GIT_FETCH_FAILED",
+    };
+
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: { type: "all", projectId: "", jobKind: "all", state: "all" },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [sampleSchedule],
+        jobs: [scannerJob],
+        launches: [
+          {
+            scheduledLaunchId: "launch-1",
+            projectSlug: "alpha",
+            projectName: "Alpha",
+            taskKey: "ALP",
+            taskNumber: 12,
+            taskTitle: "Run smoke suite",
+            state: "Failed",
+            nextAttemptAt: null,
+            attemptCount: 3,
+            latestOutcome: "failed",
+            errorCode: "PRECONDITION",
+          },
+        ],
+        page: 2,
+        pageCount: 3,
+      }),
+    );
+
+    expect(
+      document.querySelector('[data-testid="unified-schedule-row-sched-1"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="unified-launch-row-launch-1"]'),
+    ).toBeNull();
+    const scannerRow = document.querySelector(
+      '[data-testid="unified-job-row-repo_delivery_scan.proj-1"]',
+    )!;
+
+    expect(scannerRow).not.toBeNull();
+    expect(scannerRow.textContent).toContain("rowType.project_scanner");
+    expect(scannerRow.textContent).toContain("clockCard.jobStatus.Failed");
+    expect(scannerRow.textContent).toContain("GIT_FETCH_FAILED");
+  });
+
+  it("omits the Kind filter when filtered to run_schedule or one_time and excludes singleton kinds", async () => {
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: {
+          type: "run_schedule",
+          projectId: "",
+          jobKind: "all",
+          state: "all",
+        },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [sampleSchedule],
+        jobs: [sampleJob],
+        launches: [],
+        page: 1,
+        pageCount: 1,
+      }),
+    );
+
+    expect(document.body.textContent).not.toContain("filterKindAll");
+    expect(
+      document.querySelector(
+        '[data-testid="unified-job-row-healthcheck-cron"]',
+      ),
+    ).toBeNull();
   });
 
   it("opens AdminRunScheduleModal when clicking Edit on a project task schedule row", async () => {
@@ -135,7 +229,9 @@ describe("SchedulerUnifiedTable (ADR-241)", () => {
       Response.json({
         project: { id: "proj-1", slug: "alpha", name: "Alpha" },
         tasks: [],
-        runners: [{ id: "codex-default", label: "codex-default (codex · gpt-5)" }],
+        runners: [
+          { id: "codex-default", label: "codex-default (codex · gpt-5)" },
+        ],
       }),
     );
 

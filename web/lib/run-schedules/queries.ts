@@ -7,12 +7,12 @@ import type {
 } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, notInArray } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 
-const { projects, runSchedules, runs, tasks } = schema;
+const { platformAcpRunners, projects, runSchedules, runs, tasks } = schema;
 
 function db(): NodePgDatabase<typeof schema> {
   return getDb();
@@ -142,6 +142,23 @@ export async function getProjectScheduleDTO(
   return row ? toScheduleDTO(row) : null;
 }
 
+export type AdminScheduleDTO = ScheduleDTO & {
+  projectId: string;
+  projectSlug: string;
+  projectName: string;
+};
+
+export type AdminRunScheduleOptions = {
+  project: { id: string; slug: string; name: string };
+  tasks: Array<{
+    id: string;
+    number: number;
+    title: string;
+    status: "Backlog" | "InFlight";
+  }>;
+  runners: Array<{ id: string; label: string }>;
+};
+
 export async function getScheduleById(
   scheduleId: string,
 ): Promise<{ projectId: string; schedule: ScheduleDTO } | null> {
@@ -151,9 +168,10 @@ export async function getScheduleById(
       ...dtoSelection,
     })
     .from(runSchedules)
+    .innerJoin(projects, eq(projects.id, runSchedules.projectId))
     .leftJoin(tasks, eq(tasks.id, runSchedules.taskId))
     .leftJoin(runs, eq(runs.id, runSchedules.lastRunId))
-    .where(eq(runSchedules.id, scheduleId));
+    .where(and(eq(runSchedules.id, scheduleId), isNull(projects.archivedAt)));
   const row = rows[0];
 
   if (!row) return null;
@@ -164,10 +182,14 @@ export async function getScheduleById(
   };
 }
 
-export async function listAdminSchedules(filters: {
-  projectId?: string;
-  state?: "active" | "disabled";
-} = {}): Promise<ScheduleDTO[]> {
+export async function listAdminSchedules(
+  filters: {
+    projectId?: string;
+    state?: "active" | "disabled";
+  } = {},
+): Promise<AdminScheduleDTO[]> {
+  if (filters.projectId === "__global__") return [];
+
   const conditions = [isNull(projects.archivedAt)];
 
   if (filters.projectId) {
@@ -181,13 +203,79 @@ export async function listAdminSchedules(filters: {
   }
 
   const rows = await db()
-    .select(dtoSelection)
+    .select({
+      projectId: projects.id,
+      projectSlug: projects.slug,
+      projectName: projects.name,
+      ...dtoSelection,
+    })
     .from(runSchedules)
     .innerJoin(projects, eq(projects.id, runSchedules.projectId))
     .leftJoin(tasks, eq(tasks.id, runSchedules.taskId))
     .leftJoin(runs, eq(runs.id, runSchedules.lastRunId))
     .where(and(...conditions))
-    .orderBy(asc(runSchedules.nextFireAt), asc(runSchedules.createdAt));
+    .orderBy(asc(runSchedules.nextFireAt), asc(runSchedules.createdAt))
+    .limit(200);
 
-  return rows.map(toScheduleDTO);
+  return rows.map((row) => ({
+    ...toScheduleDTO(row),
+    projectId: row.projectId,
+    projectSlug: row.projectSlug,
+    projectName: row.projectName,
+  }));
+}
+
+export async function getAdminRunScheduleOptions(
+  projectId: string,
+): Promise<AdminRunScheduleOptions | null> {
+  const database = db();
+  const projectRows = await database
+    .select({ id: projects.id, slug: projects.slug, name: projects.name })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
+  const project = projectRows[0];
+
+  if (!project) return null;
+
+  const [taskRows, runnerRows] = await Promise.all([
+    database
+      .select({
+        id: tasks.id,
+        number: tasks.number,
+        title: tasks.title,
+        status: tasks.status,
+      })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.projectId, project.id),
+          notInArray(tasks.status, ["Done", "Abandoned"]),
+        ),
+      )
+      .orderBy(asc(tasks.number))
+      .limit(500),
+    database
+      .select({
+        id: platformAcpRunners.id,
+        adapter: platformAcpRunners.adapter,
+        model: platformAcpRunners.model,
+      })
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.enabled, true))
+      .orderBy(asc(platformAcpRunners.id)),
+  ]);
+
+  return {
+    project,
+    tasks: taskRows.map((task) => ({
+      id: task.id,
+      number: task.number,
+      title: task.title,
+      status: task.status as "Backlog" | "InFlight",
+    })),
+    runners: runnerRows.map((runner) => ({
+      id: runner.id,
+      label: `${runner.id} (${runner.adapter} · ${runner.model})`,
+    })),
+  };
 }

@@ -206,11 +206,7 @@ const KNOWN_ONE_TIME_STATE_KEYS = new Set([
   "Failed",
 ]);
 
-const TERMINAL_ONE_TIME_STATES = new Set([
-  "Launched",
-  "Cancelled",
-  "Failed",
-]);
+const TERMINAL_ONE_TIME_STATES = new Set(["Launched", "Cancelled", "Failed"]);
 
 function defaultOneTimeLocalTime(timezone: string): string {
   try {
@@ -251,8 +247,13 @@ export interface AutomationScheduleModalProps {
   lockRecurringMode?: boolean;
   /** When set, recurring create/edit/delete use global-admin `/api/admin/run-schedules` endpoints (ADR-241). */
   adminRecurringTarget?: AdminRecurringScheduleTarget;
+  /** Suppress empty-task notice while parent is fetching tasks or showing an error alert. */
+  loadingTasks?: boolean;
+  tasksLoadFailed?: boolean;
   /** Optional slot rendered above the Task selector (e.g. Project picker in Admin Scheduler). */
   headerSlot?: ReactElement | null;
+  /** Render-prop variant of headerSlot that receives modal busy state so caller controls disable during submit. */
+  renderHeaderSlot?: (ctx: { busy: boolean }) => ReactElement | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -266,7 +267,10 @@ export function AutomationScheduleModal({
   editingOneTime = null,
   lockRecurringMode = false,
   adminRecurringTarget,
+  loadingTasks = false,
+  tasksLoadFailed = false,
   headerSlot = null,
+  renderHeaderSlot,
   onClose,
   onSaved,
 }: AutomationScheduleModalProps): ReactElement {
@@ -446,17 +450,20 @@ export function AutomationScheduleModal({
     const enabledRunners = adminRecurringTarget
       ? adminRecurringTarget.runners.map((r) => ({
           id: r.id,
-          model: r.label,
+          label: r.label,
         }))
       : (launchOptions?.runners ?? [])
           .filter((r) => r.enabled)
-          .map((r) => ({ id: r.id, model: r.model }));
+          .map((r) => ({
+            id: r.id,
+            label: r.model ? `${r.id} · ${r.model}` : r.id,
+          }));
 
     if (
       runnerId !== null &&
       !enabledRunners.some((runner) => runner.id === runnerId)
     ) {
-      return [{ id: runnerId, model: "" }, ...enabledRunners];
+      return [{ id: runnerId, label: runnerId }, ...enabledRunners];
     }
 
     return enabledRunners;
@@ -1026,7 +1033,7 @@ export function AutomationScheduleModal({
             </div>
           ) : null}
 
-          {headerSlot}
+          {renderHeaderSlot ? renderHeaderSlot({ busy }) : headerSlot}
 
           <div className="flex flex-col gap-1.5">
             {isCreate ? (
@@ -1056,7 +1063,7 @@ export function AutomationScheduleModal({
                     setError(null);
                   }}
                 />
-              ) : (
+              ) : loadingTasks || tasksLoadFailed ? null : (
                 <p className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
                   {t("modal.noTasksAvailable")}
                 </p>
@@ -1167,9 +1174,7 @@ export function AutomationScheduleModal({
                           options={[
                             { label: t("modal.runnerDefault"), value: "" },
                             ...runners.map((runner) => ({
-                              label: runner.model
-                                ? `${runner.id} · ${runner.model}`
-                                : runner.id,
+                              label: runner.label,
                               value: runner.id,
                             })),
                           ]}

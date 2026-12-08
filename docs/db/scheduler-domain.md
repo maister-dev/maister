@@ -41,7 +41,7 @@ erDiagram
     SCHEDULER_JOBS {
         text id PK
         text project_id FK "nullable projects(id) ON DELETE CASCADE"
-        text job_kind "system_sweep|command|agent_tick|flow_run|run_schedule|webhook_delivery|domain_event_dispatch|auto_launch_triaged|auto_promote|repo_delivery_scan|pr_state_scan"
+        text job_kind "system_sweep|command|agent_tick|flow_run|run_schedule|webhook_delivery|domain_event_dispatch|auto_launch_triaged|auto_promote|repo_delivery_scan|pr_state_scan|evaluation_dispatch|evaluation_suite_scan"
         jsonb target "validated per job_kind"
         integer cadence_interval_seconds "nullable; positive in interval mode, NULL in cron mode (ADR-241, migration 0488)"
         text cron_expr "nullable; 5-field croner expression in cron mode (ADR-241, migration 0488)"
@@ -167,6 +167,7 @@ erDiagram
 
 | Constraint / Index                                          | Columns                                                                           | Purpose                                                |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `scheduler_jobs_schedule_shape_check` (ADR-241, 0488)       | CHECK `(cadence_interval_seconds, cron_expr, timezone)`                           | Mutually exclusive interval vs cron+tz shape           |
 | `scheduler_jobs_due_idx`                                    | `(disabled_at, next_run_at)`                                                      | Due-job scan                                           |
 | `scheduler_jobs_kind_due_idx`                               | `(job_kind, next_run_at)`                                                         | `jobKind` filtered ticks                               |
 | `scheduler_jobs_project_kind_idx`                           | `(project_id, job_kind)`                                                          | Project-scoped job read model                          |

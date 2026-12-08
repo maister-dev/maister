@@ -25,6 +25,20 @@ export const CREATABLE_SCHEDULER_JOB_KINDS = [
 
 export const FILTERABLE_SCHEDULER_JOB_KINDS = ALL_SCHEDULER_JOB_KINDS;
 
+/**
+ * Job kinds that can appear in the Layer 2 Unified Schedules & Jobs table
+ * (`excludeSeededSingletons: true`). Excludes the 7 singleton-only system
+ * dispatcher kinds that live exclusively in `SchedulerClockCard` (ADR-241).
+ */
+export const NON_SINGLETON_SCHEDULER_JOB_KINDS = [
+  "command",
+  "flow_run",
+  "system_sweep",
+  "webhook_delivery",
+  "repo_delivery_scan",
+  "pr_state_scan",
+] as const satisfies readonly SchedulerJobKind[];
+
 export type SchedulerJobKindCatalogEntry = {
   creatable: boolean;
   filterable: boolean;
@@ -153,5 +167,8 @@ export function isSeededSingletonSchedulerJob(job: {
   id: string;
   jobKind: SchedulerJobKind;
 }): boolean {
-  return SEEDED_SINGLETON_IDS[job.jobKind] === job.id;
+  return (
+    SEEDED_SINGLETON_IDS[job.jobKind] === job.id ||
+    SEEDED_SINGLETON_JOB_ID_SET.has(job.id)
+  );
 }

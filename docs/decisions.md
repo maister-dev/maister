@@ -101,7 +101,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-056](#adr-056-flat-runner-onrejectgotostep-atomic-execution--single-tx-repark-dedicated-comments-channel-window-sentinel-invalidation)                  | Flat-runner `on_reject.goto_step` atomic execution — single-tx repark, dedicated comments channel, window-sentinel invalidation                | Superseded by ADR-131                                                | 2026-06-05 |
 | [ADR-057](#adr-057-hitl-hybrid-surface-composition--cross-project-inbox-block-inline-response-component-numeric-needs-you-n-badge)                           | HITL hybrid-surface composition — cross-project Inbox block, inline response component, numeric "Needs you (N)" badge                          | Implemented                                                          | 2026-06-05 |
 | [ADR-059](#adr-059-read-only-observatory-formulas-and-harvest-priority)                                                                                      | Read-only Observatory formulas and harvest priority                                                                                            | Accepted                                                             | 2026-06-05 |
-| [ADR-060](#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets)                                                                                      | Unified scheduler clock and polymorphic job budgets                                                                                            | Accepted                                                             | 2026-06-05 |
+| [ADR-060](#adr-060-unified-scheduler-clock-and-polymorphic-job-budgets)                                                                                      | Unified scheduler clock and polymorphic job budgets                                                                                            | Accepted; amended by ADR-241                                         | 2026-06-05 |
 | [ADR-061](#adr-061-local-authored-capability-catalog-lifecycle)                                                                                              | Local authored capability catalog lifecycle                                                                                                    | Implemented                                                          | 2026-06-05 |
 | [ADR-062](#adr-062-platform-user-administration--project-member-management-admin-surface-carve)                                                              | Platform user administration + project member management (admin-surface carve)                                                                 | Implemented                                                          | 2026-06-07 |
 | [ADR-063](#adr-063-structured-node-output-channel-p1--run-context-file-p7)                                                                                   | Structured node output channel (P1) + run-context file (P7)                                                                                    | Accepted                                                             | 2026-06-07 |
@@ -111,7 +111,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-068](#adr-068-authoredexecutable-flow-bridge--two-axis-trust-gate-supersedes-adr-061-publish-boundary)                                                  | Authored→executable flow bridge + two-axis trust gate (supersedes ADR-061 publish boundary)                                                    | Accepted                                                             | 2026-06-08 |
 | [ADR-069](#adr-069-versionbinding-pinnedlatest--resolve-at-launch--unified-resolved-set-snapshot)                                                            | `version_binding` (pinned\|latest) + resolve-at-launch + unified resolved-set snapshot                                                         | Implemented                                                          | 2026-06-08 |
 | [ADR-070](#adr-070-mcp--capability-management-model--3-scope-identity-local-first-precedence-platform-storage-setup-time-resolve)                            | MCP + capability management model — 3-scope identity, local-first precedence, platform storage, setup-time resolve                             | Implemented; amended by ADR-179 | 2026-06-08 |
-| [ADR-071](#adr-071-user-facing-run-schedules-on-the-m24-clock)                                                                                               | User-facing run schedules on the M24 clock                                                                                                     | Accepted                                                             | 2026-06-10 |
+| [ADR-071](#adr-071-user-facing-run-schedules-on-the-m24-clock)                                                                                               | User-facing run schedules on the M24 clock                                                                                                     | Accepted; amended by ADR-240, ADR-241                                | 2026-06-10 |
 | [ADR-072](#adr-072-pr-grade-review-comments--reviewcomments-table-snapshot-anchoring-runner-side-rework-compose-open-gate-guard)                             | PR-grade review comments — `review_comments` table, snapshot anchoring, runner-side rework compose, open-gate guard                            | Implemented                                                          | 2026-06-10 |
 | [ADR-066](#adr-066-editor-and-diff-rendering-stack-shiki-git-diff-view-codemirror)                                                                           | Editor and diff rendering stack (Shiki, git-diff-view, CodeMirror)                                                                             | Implemented                                                          | 2026-06-08 |
 | [ADR-073](#adr-073-harness-adequacy--coherence-metrics-read-only-observatory-extension)                                                                      | Harness adequacy & coherence metrics (read-only Observatory extension)                                                                         | Accepted                                                             | 2026-06-10 |
@@ -819,7 +819,7 @@ Full record: [`decisions/adr-059.md`](decisions/adr-059.md)
 
 ### ADR-060: Unified scheduler clock and polymorphic job budgets
 
-**Status:** Accepted
+**Status:** Accepted; amended by ADR-241
 **Date:** 2026-06-05
 
 Full record: [`decisions/adr-060.md`](decisions/adr-060.md)
@@ -909,7 +909,7 @@ Full record: [`decisions/adr-070.md`](decisions/adr-070.md)
 
 ### ADR-071: User-facing run schedules on the M24 clock
 
-**Status:** Accepted
+**Status:** Accepted; amended by ADR-240, ADR-241
 **Date:** 2026-06-10
 
 Full record: [`decisions/adr-071.md`](decisions/adr-071.md)

@@ -265,4 +265,60 @@ describe("/api/admin/scheduler-jobs", () => {
     expect(response.status).toBe(422);
     expect(createSchedulerJobMock).toHaveBeenCalledOnce();
   });
+
+  it("creates a cron+timezone engine job and forwards projectId", async () => {
+    createSchedulerJobMock.mockResolvedValue({ id: "weekday-check" });
+    const { POST } = await import("../route");
+
+    const response = await POST(
+      postRequest({
+        id: "weekday-check",
+        jobKind: "command",
+        projectId: "proj-1",
+        target: {
+          commandKind: "http_ping",
+          url: "https://example.com/healthz",
+        },
+        cronExpr: " 0 9 * * 1-5 ",
+        timezone: " Europe/Berlin ",
+      }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(createSchedulerJobMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "weekday-check",
+        jobKind: "command",
+        projectId: "proj-1",
+        cronExpr: "0 9 * * 1-5",
+        timezone: "Europe/Berlin",
+        cadenceIntervalSeconds: undefined,
+      }),
+    );
+  });
+
+  it("rejects mixing interval + cron, missing timezone, int32 overflow, and NUL bytes with 422", async () => {
+    const { POST } = await import("../route");
+
+    for (const body of [
+      {
+        jobKind: "system_sweep",
+        cadenceIntervalSeconds: 60,
+        cronExpr: "0 9 * * *",
+        timezone: "UTC",
+      },
+      { jobKind: "system_sweep", cronExpr: "0 9 * * *" },
+      { jobKind: "system_sweep", cadenceIntervalSeconds: 2_147_483_648 },
+      {
+        id: "bad\0id",
+        jobKind: "system_sweep",
+        cadenceIntervalSeconds: 60,
+      },
+    ]) {
+      const response = await POST(postRequest(body));
+
+      expect(response.status).toBe(422);
+    }
+    expect(createSchedulerJobMock).not.toHaveBeenCalled();
+  });
 });

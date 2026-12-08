@@ -44,11 +44,15 @@ incompatible_disabled | dispatching`,
   the aggregate view for `readBoard`, including the existing recurring
   `manageSchedules` affordances (member). `?tab=schedules` remains a
   compatibility alias.
-- **Task schedules overview** (`/admin/scheduler`, Implemented) — read-only
-  global-admin overview of `run_schedules` joined to owning project, target
-  task, and last run. It links to `/runs/{lastRunId}` when a last run exists,
-  and to `/projects/{slug}?tab=automations` for edits instead of creating global
-  schedule CRUD.
+- **Admin Scheduler unified view & global-admin CRUD** (`/admin/scheduler`,
+  Implemented — ADR-241) — global-admin management of active-project
+  `run_schedules` alongside non-singleton engine jobs and read-only one-time
+  launches. Global admins filter by type, project, kind, and state; create,
+  edit, enable/disable, or delete project task schedules via dedicated
+  `/api/admin/run-schedules*` endpoints (`requireGlobalRole("admin")`,
+  delegating to the canonical `run-schedules` service without relaxing
+  project-member RBAC on `/api/projects/{slug}/schedules*`); and follow links
+  to `/runs/{lastRunId}` or `/projects/{slug}?tab=automations`.
 - **Schedule builder & presets** (project Automations tab, Implemented — ADR-240) —
   guided Variant A visual builder (`Interval · Daily · Weekly · Monthly · Cron`)
   backed by a pure client-safe preview helper (`web/lib/run-schedules/cron-builder.ts`)
@@ -193,15 +197,17 @@ fires were missed. `Pending` runs from `start_anyway` keep strict priority —
 the existing engine promotes them on slot release, before any tick-driven
 catch-up.
 
-### Admin overview to project schedule editor
+### Admin Scheduler and project schedule editors (ADR-240, ADR-241)
 
 ```mermaid
 flowchart TD
-    Admin["Global admin opens /admin/scheduler"] --> Overview["Task schedules overview<br/>project + task + cron + next fire + last outcome"]
-    Overview --> ProjectLink["Open project Automations tab"]
+    Admin["Global admin opens /admin/scheduler"] --> Unified["Unified Schedules & Jobs table<br/>project + task + cron + next fire + last outcome"]
+    Unified --> AdminEdit["Create/edit via AdminRunScheduleModal<br/>/api/admin/run-schedules*"]
+    Unified --> ProjectLink["Open project Automations tab"]
     ProjectLink --> ProjectSchedules["/projects/{slug}?tab=automations"]
-    ProjectSchedules --> Edit["Create/edit schedule modal"]
-    Edit --> Mode{"Builder mode"}
+    ProjectSchedules --> ProjectEdit["Create/edit via AutomationScheduleModal<br/>/api/projects/{slug}/schedules*"]
+    AdminEdit --> Mode{"Builder mode"}
+    ProjectEdit --> Mode
     Mode -- Interval/Daily/Weekly/Monthly --> Cron["Build 5-field cronExpr"]
     Mode -- Cron tab --> Manual["Preserve manual cronExpr"]
 ```
@@ -230,10 +236,11 @@ flowchart TD
   schedule launchability MUST be tested separately from manual launchability so
   `Done`, `Review`, and `Crashed` manual relaunch support never starts due
   schedules unless this contract is updated first.
-- The polymorphic scheduler tick (`run_schedule.dispatcher`, 60s cadence,
-  budget 1) MUST remain the only clock (`scheduler_jobs.cadence_interval_seconds`
-  owns engine cadence; cron expressions live exclusively in `run_schedules`; no
-  new timer, `fs.watch`, or run-state polling).
+- The polymorphic scheduler tick (`run_schedule.dispatcher`, 60s fixed-interval
+  cadence, budget 1) MUST remain the only clock for `run_schedules` (no new
+  timer, `fs.watch`, or run-state polling; non-singleton `scheduler_jobs` may
+  also use cron + timezone mode per ADR-241 migration `0488`, while all 9
+  seeded system singletons remain interval-only).
 - A due schedule MUST fire at most once per slot (`FOR UPDATE SKIP LOCKED` +
   `dispatching` guard), advancing `next_fire_at` from NOW at claim time so
   missed slots collapse into one fire with no backfill.
@@ -252,19 +259,25 @@ flowchart TD
   schedule row while the dispatcher attempt records `Succeeded`; graph-only
   manifest incompatibility records `incompatible_disabled`, clears
   `queue_one_pending`, and sets only that schedule's `enabled=false`.
-- Mutating routes MUST require `manageSchedules` (member), listing and
-  single-item `GET /api/projects/{slug}/schedules/{scheduleId}` require
-  `readBoard` (bare `404` for foreign/missing), all schedule routes MUST
-  authenticate and authorize before JSON parsing, and cron fires pass
-  `actorUserId: null` while trigger-now passes the clicking user's id.
+- Project-scoped mutating routes (`/api/projects/{slug}/schedules*`) MUST
+  require `manageSchedules` (member), while listing and single-item `GET`
+  require `readBoard` (bare `404` for foreign/missing). Dedicated global-admin
+  routes (`/api/admin/run-schedules*`, Implemented — ADR-241) MUST require
+  `requireGlobalRole("admin")` before JSON parsing, restrict reads and writes
+  to non-archived projects (bare `404` for missing/archived schedules or
+  options; `409 PRECONDITION` on create against an archived/missing project),
+  and delegate to the same `run-schedules` service without relaxing project
+  RBAC. Cron fires pass `actorUserId: null` while trigger-now and admin edits
+  pass the acting user's id.
 - Optional or blank `name` on create/patch MUST derive deterministically from
   authoritative `tasks.title` (≤ 120 chars; fallback `"Scheduled run"`) without
   embedding `cron_expr`, keeping `run_schedules.name` `NOT NULL` with no table
   migration.
-- The admin Task schedules overview MUST stay read-only (no global mutation
-  route bypassing project `manageSchedules`), displaying schedule name, project
-  link, task number/title, enabled state, cron/timezone, next fire, queued
-  catch-up state, last outcome/error, and last run link/status while linking to
+- `/admin/scheduler` displays active-project `run_schedules` inside the unified
+  Schedules & Jobs table (schedule name, project link, task number/title,
+  enabled state, localized cron summary + raw cron/timezone, next fire, queued
+  catch-up state, last outcome/error, last run link/status) with global-admin
+  create/edit/disable/delete controls and a direct link to
   `/projects/{slug}?tab=automations`.
 - `cron_expr` MUST be 5-field and `timezone` a valid IANA name validated by the
   single-import `croner` wrapper (`web/lib/run-schedules/cron.ts`, `MaisterError("CONFIG")`,
@@ -315,7 +328,8 @@ flowchart TD
 - **Archived project**: the claim query JOINs `projects` and excludes
   `archived_at IS NOT NULL` rows — archived projects never fire.
 - **Invalid `cron_expr` / `timezone` / never-matching expression** on
-  create/edit: `MaisterError("CONFIG")` → 400.
+  create/edit: `MaisterError("CONFIG")` → `400` on project-scoped routes and
+  `422` on `/api/admin/run-schedules*` (via `adminErrorResponse`).
 - **Cross-project `taskId`** on create: `MaisterError("PRECONDITION")` → 409;
   schedule lookups from another project's slug → 404.
 - **Terminal task (`Done` / `Abandoned`)** on create:
@@ -358,6 +372,8 @@ flowchart TD
 - Source seams: `web/lib/run-schedules/{cron,cron-builder,timezones,service,queries,dispatch}.ts`,
   `web/lib/runs/launchability.ts`, `web/lib/scheduler/{jobs,tick-service,budgets}.ts`,
   `web/lib/services/runs.ts`, `web/lib/scheduler.ts`,
-  `web/components/schedules/{automation-schedule-modal,cron-schedule-builder,schedule-edit-modal}.tsx`,
+  `web/app/api/admin/run-schedules/{route.ts,options/route.ts,[scheduleId]/route.ts}`,
+  `web/components/schedules/{automation-schedule-modal,cron-schedule-builder}.tsx`,
+  `web/components/admin/{admin-run-schedule-modal,scheduler-unified-table}.tsx`,
   `web/components/automations/automations-panel.tsx`, and
   `web/app/(app)/admin/scheduler/page.tsx`.
