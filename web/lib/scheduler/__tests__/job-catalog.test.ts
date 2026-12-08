@@ -5,9 +5,13 @@ import {
   CREATABLE_SCHEDULER_JOB_KINDS,
   FILTERABLE_SCHEDULER_JOB_KINDS,
   isCreatableSchedulerJobKind,
+  isReservedSingletonIdMismatch,
   isSeededSingletonSchedulerJob,
   isSystemManagedSchedulerJobKind,
+  NON_SINGLETON_SCHEDULER_JOB_KINDS,
   SCHEDULER_JOB_KIND_CATALOG,
+  SEEDED_SINGLETON_JOB_IDS,
+  SEEDED_SINGLETON_JOB_ID_SET,
 } from "@/lib/scheduler/job-catalog";
 
 const ALL_JOB_KINDS = [
@@ -98,6 +102,56 @@ describe("scheduler job catalog", () => {
     ).toBe(true);
     expect(
       isSeededSingletonSchedulerJob({
+        id: "auto_promote.default",
+        jobKind: "auto_promote",
+      }),
+    ).toBe(true);
+    expect(
+      isSeededSingletonSchedulerJob({
+        id: "evaluation_dispatch.dispatcher",
+        jobKind: "evaluation_dispatch",
+      }),
+    ).toBe(true);
+    expect(
+      isSeededSingletonSchedulerJob({
+        id: "evaluation_suite_scan.dispatcher",
+        jobKind: "evaluation_suite_scan",
+      }),
+    ).toBe(true);
+    expect(
+      isSeededSingletonSchedulerJob({
+        id: "custom-healthcheck",
+        jobKind: "command",
+      }),
+    ).toBe(false);
+  });
+
+  it("exports all 9 seeded singletons, non-singleton kinds, and detects reserved singleton ID mismatches", () => {
+    expect(SEEDED_SINGLETON_JOB_IDS).toHaveLength(9);
+    expect(SEEDED_SINGLETON_JOB_ID_SET.size).toBe(9);
+    expect(NON_SINGLETON_SCHEDULER_JOB_KINDS).toEqual([
+      "command",
+      "flow_run",
+      "system_sweep",
+      "webhook_delivery",
+      "repo_delivery_scan",
+      "pr_state_scan",
+    ]);
+
+    expect(
+      isReservedSingletonIdMismatch({
+        id: "agent_tick.dispatcher",
+        jobKind: "command",
+      }),
+    ).toBe(true);
+    expect(
+      isReservedSingletonIdMismatch({
+        id: "system_sweep.default",
+        jobKind: "system_sweep",
+      }),
+    ).toBe(false);
+    expect(
+      isReservedSingletonIdMismatch({
         id: "custom-healthcheck",
         jobKind: "command",
       }),

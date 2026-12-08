@@ -10,7 +10,7 @@ import type { ReactElement } from "react";
 
 import { Temporal } from "@js-temporal/polyfill";
 import { ChevronDownIcon, ChevronRightIcon } from "@heroicons/react/24/outline";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Tabs } from "@/components/navigation/tabs";
@@ -249,10 +249,10 @@ export interface AutomationScheduleModalProps {
   adminRecurringTarget?: AdminRecurringScheduleTarget;
   /** Suppress empty-task notice while parent is fetching tasks or showing an error alert. */
   loadingTasks?: boolean;
+  /** Show loading indicator under the runner select while parent is fetching runners. */
+  loadingRunners?: boolean;
   tasksLoadFailed?: boolean;
   /** Optional slot rendered above the Task selector (e.g. Project picker in Admin Scheduler). */
-  headerSlot?: ReactElement | null;
-  /** Render-prop variant of headerSlot that receives modal busy state so caller controls disable during submit. */
   renderHeaderSlot?: (ctx: { busy: boolean }) => ReactElement | null;
   onClose: () => void;
   onSaved: () => void;
@@ -268,8 +268,8 @@ export function AutomationScheduleModal({
   lockRecurringMode = false,
   adminRecurringTarget,
   loadingTasks = false,
+  loadingRunners = false,
   tasksLoadFailed = false,
-  headerSlot = null,
   renderHeaderSlot,
   onClose,
   onSaved,
@@ -277,6 +277,7 @@ export function AutomationScheduleModal({
   const t = useTranslations("scheduleBuilder");
   const tSchedules = useTranslations("projectSchedules");
   const tApiErrors = useTranslations("apiErrors");
+  const formId = useId();
 
   const isEditRecurring = editingRecurring !== null;
   const isEditOneTime = editingOneTime !== null;
@@ -968,9 +969,9 @@ export function AutomationScheduleModal({
               <Button
                 data-testid="automation-submit"
                 disabled={submitBlockedByValidation}
-                type="button"
+                form={formId}
+                type="submit"
                 variant="primary"
-                onClick={() => void handleSave()}
               >
                 {submitLabel}
               </Button>
@@ -986,7 +987,9 @@ export function AutomationScheduleModal({
         }}
       >
         <form
+          noValidate
           className="flex flex-col gap-4"
+          id={formId}
           onSubmit={(e) => {
             e.preventDefault();
             if (!submitBlockedByValidation) void handleSave();
@@ -1033,7 +1036,7 @@ export function AutomationScheduleModal({
             </div>
           ) : null}
 
-          {renderHeaderSlot ? renderHeaderSlot({ busy }) : headerSlot}
+          {renderHeaderSlot ? renderHeaderSlot({ busy }) : null}
 
           <div className="flex flex-col gap-1.5">
             {isCreate ? (
@@ -1183,7 +1186,7 @@ export function AutomationScheduleModal({
                             setRunnerId(nextValue || null)
                           }
                         />
-                        {taskId && loadingLaunchOptions ? (
+                        {(taskId && loadingLaunchOptions) || loadingRunners ? (
                           <span
                             className="font-mono text-[10px] text-mute"
                             role="status"

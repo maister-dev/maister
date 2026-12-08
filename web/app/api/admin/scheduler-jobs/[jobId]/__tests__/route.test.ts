@@ -131,4 +131,71 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
     expect(updateSchedulerJobMock).not.toHaveBeenCalled();
     expect(deleteSchedulerJobMock).not.toHaveBeenCalled();
   });
+
+  it("enforces auth-first (401/403) before JSON parsing and maps malformed JSON, 409 DELETE, and 500 CRASH", async () => {
+    const { DELETE, PATCH } = await import("../route");
+
+    requireGlobalRoleMock.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "login required"),
+    );
+    const unauthPatch = await PATCH(
+      new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
+        method: "PATCH",
+        body: "{broken-json",
+      }),
+      params,
+    );
+
+    expect(unauthPatch.status).toBe(401);
+
+    requireGlobalRoleMock.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "admin required"),
+    );
+    const forbidDel = await DELETE(
+      new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
+        method: "DELETE",
+      }),
+      params,
+    );
+
+    expect(forbidDel.status).toBe(403);
+
+    const malformed = await PATCH(
+      new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
+        method: "PATCH",
+        body: "{broken-json",
+      }),
+      params,
+    );
+
+    expect(malformed.status).toBe(422);
+
+    deleteSchedulerJobMock.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "system-managed job cannot be deleted", {
+        details: { reason: "scheduler_job_system_managed" },
+      }),
+    );
+    const forbiddenDelete = await DELETE(
+      new NextRequest(
+        "http://localhost/api/admin/scheduler-jobs/system_sweep.default",
+        { method: "DELETE" },
+      ),
+      { params: Promise.resolve({ jobId: "system_sweep.default" }) },
+    );
+
+    expect(forbiddenDelete.status).toBe(409);
+    expect(await forbiddenDelete.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "scheduler_job_system_managed" },
+    });
+
+    updateSchedulerJobMock.mockRejectedValueOnce(new Error("boom"));
+    const crash = await PATCH(patchRequest({ enabled: true }), params);
+
+    expect(crash.status).toBe(500);
+    expect(await crash.json()).toEqual({
+      code: "CRASH",
+      message: "internal error",
+    });
+  });
 });

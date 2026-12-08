@@ -13,6 +13,7 @@ import type {
   BrainIndexQueueData,
   BrainIndexQueueDataRow,
   SchedulerClockStatus,
+  SchedulerProjectOption,
   SchedulerRunScheduleOverviewDataRow,
 } from "@/types/scheduler";
 
@@ -28,11 +29,7 @@ import {
 import { SEEDED_SINGLETON_JOB_IDS } from "@/lib/scheduler/job-catalog";
 import { readSchedulerClockStatus } from "@/lib/scheduler/timer-config";
 
-export type SchedulerProjectOption = {
-  id: string;
-  slug: string;
-  name: string;
-};
+export type { SchedulerProjectOption };
 
 export type SchedulerStatusRow = {
   id: string;
@@ -265,6 +262,11 @@ export async function listSchedulerStatusPage(input: {
   );
   const predicate = sql`true
     ${input.excludeSeededSingletons ? sql`AND j.id NOT IN (${singletonIds})` : sql``}
+    ${
+      input.excludeSeededSingletons
+        ? sql`AND (j.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = j.project_id AND p.archived_at IS NULL))`
+        : sql``
+    }
     ${input.jobKind ? sql`AND j.job_kind = ${input.jobKind}` : sql``}
     ${input.state === "active" ? sql`AND j.disabled_at IS NULL` : sql``}
     ${input.state === "disabled" ? sql`AND j.disabled_at IS NOT NULL` : sql``}

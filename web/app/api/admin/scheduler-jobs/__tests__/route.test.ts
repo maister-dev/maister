@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MaisterError } from "@/lib/errors";
+
 const requireGlobalRoleMock = vi.hoisted(() => vi.fn());
 const listSchedulerStatusRowsMock = vi.hoisted(() => vi.fn());
 const createSchedulerJobMock = vi.hoisted(() => vi.fn());
@@ -122,15 +124,102 @@ describe("/api/admin/scheduler-jobs", () => {
     expect(createSchedulerJobMock).not.toHaveBeenCalled();
   });
 
-  it("rejects creating a run_schedule job — the dispatcher is system-seeded", async () => {
-    const { POST } = await import("../route");
+  it("enforces auth-first (401/403) before JSON parsing on GET and POST", async () => {
+    const { GET, POST } = await import("../route");
 
-    const response = await POST(
-      postRequest({ jobKind: "run_schedule", cadenceIntervalSeconds: 60 }),
+    requireGlobalRoleMock.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "login required"),
+    );
+    const unauthGet = await GET();
+
+    expect(unauthGet.status).toBe(401);
+
+    requireGlobalRoleMock.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "admin required"),
+    );
+    const forbidPost = await POST(
+      new NextRequest("http://localhost/api/admin/scheduler-jobs", {
+        method: "POST",
+        body: "{broken-json",
+      }),
     );
 
-    expect(response.status).toBe(422);
+    expect(forbidPost.status).toBe(403);
     expect(createSchedulerJobMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed JSON with 422 and maps 409 CONFLICT/PRECONDITION and 500 CRASH", async () => {
+    const { POST } = await import("../route");
+
+    const badJson = await POST(
+      new NextRequest("http://localhost/api/admin/scheduler-jobs", {
+        method: "POST",
+        body: "{broken-json",
+      }),
+    );
+
+    expect(badJson.status).toBe(422);
+
+    createSchedulerJobMock.mockRejectedValueOnce(
+      await configError("command http_ping target has unknown field: typo"),
+    );
+    const configRes = await POST(
+      postRequest({
+        jobKind: "command",
+        target: { commandKind: "http_ping", url: "https://example.com" },
+        cadenceIntervalSeconds: 60,
+      }),
+    );
+
+    expect(configRes.status).toBe(422);
+    expect(await configRes.json()).toMatchObject({ code: "CONFIG" });
+
+    createSchedulerJobMock.mockRejectedValueOnce(
+      new MaisterError("CONFLICT", "scheduler job already exists: dup", {
+        details: { reason: "scheduler_job_id_in_use" },
+      }),
+    );
+    const conflictRes = await POST(
+      postRequest({
+        id: "dup",
+        jobKind: "system_sweep",
+        cadenceIntervalSeconds: 60,
+      }),
+    );
+
+    expect(conflictRes.status).toBe(409);
+    expect(await conflictRes.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scheduler_job_id_in_use" },
+    });
+
+    createSchedulerJobMock.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "active project not found: archived"),
+    );
+    const precondRes = await POST(
+      postRequest({
+        jobKind: "system_sweep",
+        projectId: "archived",
+        cadenceIntervalSeconds: 60,
+      }),
+    );
+
+    expect(precondRes.status).toBe(409);
+    expect(await precondRes.json()).toMatchObject({ code: "PRECONDITION" });
+
+    createSchedulerJobMock.mockRejectedValueOnce(new Error("db exploded"));
+    const crashRes = await POST(
+      postRequest({
+        jobKind: "system_sweep",
+        cadenceIntervalSeconds: 60,
+      }),
+    );
+
+    expect(crashRes.status).toBe(500);
+    expect(await crashRes.json()).toEqual({
+      code: "CRASH",
+      message: "internal error",
+    });
   });
 
   it("rejects system-managed singleton kinds at create time", async () => {
@@ -140,6 +229,12 @@ describe("/api/admin/scheduler-jobs", () => {
       "agent_tick",
       "run_schedule",
       "domain_event_dispatch",
+      "auto_launch_triaged",
+      "auto_promote",
+      "repo_delivery_scan",
+      "pr_state_scan",
+      "evaluation_dispatch",
+      "evaluation_suite_scan",
     ]) {
       const response = await POST(
         postRequest({ jobKind, cadenceIntervalSeconds: 60 }),
@@ -149,121 +244,6 @@ describe("/api/admin/scheduler-jobs", () => {
     }
 
     expect(createSchedulerJobMock).not.toHaveBeenCalled();
-  });
-
-  it("maps command HTTP target URL validation failures to 422", async () => {
-    const { POST } = await import("../route");
-
-    createSchedulerJobMock.mockRejectedValueOnce(
-      await configError(
-        "command http_ping url must use the http or https scheme",
-      ),
-    );
-
-    const response = await POST(
-      postRequest({
-        jobKind: "command",
-        target: {
-          commandKind: "http_ping",
-          timeoutMs: 5000,
-          url: "ftp://example.com",
-        },
-        cadenceIntervalSeconds: 60,
-      }),
-    );
-
-    expect(response.status).toBe(422);
-    expect(createSchedulerJobMock).toHaveBeenCalledOnce();
-  });
-
-  it("maps command HTTP target timeout validation failures to 422", async () => {
-    const { POST } = await import("../route");
-
-    createSchedulerJobMock.mockRejectedValueOnce(
-      await configError("command timeoutMs must be a positive finite number"),
-    );
-
-    const response = await POST(
-      postRequest({
-        jobKind: "command",
-        target: {
-          commandKind: "http_ping",
-          timeoutMs: 0,
-          url: "https://example.com",
-        },
-        cadenceIntervalSeconds: 60,
-      }),
-    );
-
-    expect(response.status).toBe(422);
-    expect(createSchedulerJobMock).toHaveBeenCalledOnce();
-  });
-
-  it("maps command target typos and partial numeric timeout strings to 422", async () => {
-    const { POST } = await import("../route");
-
-    createSchedulerJobMock
-      .mockRejectedValueOnce(
-        await configError("command http_ping target has unknown field: typo"),
-      )
-      .mockRejectedValueOnce(
-        await configError("command timeoutMs must be a positive finite number"),
-      );
-
-    const typoResponse = await POST(
-      postRequest({
-        jobKind: "command",
-        target: {
-          commandKind: "http_ping",
-          url: "https://example.com",
-          typo: true,
-        },
-        cadenceIntervalSeconds: 60,
-      }),
-    );
-    const timeoutResponse = await POST(
-      postRequest({
-        jobKind: "command",
-        target: {
-          commandKind: "http_ping",
-          timeoutMs: "5s",
-          url: "https://example.com",
-        },
-        cadenceIntervalSeconds: 60,
-      }),
-    );
-
-    expect(typoResponse.status).toBe(422);
-    expect(await typoResponse.json()).toMatchObject({
-      code: "CONFIG",
-    });
-    expect(timeoutResponse.status).toBe(422);
-    expect(await timeoutResponse.json()).toMatchObject({
-      code: "CONFIG",
-    });
-    expect(createSchedulerJobMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("maps flow-run target task validation failures to 422", async () => {
-    const { POST } = await import("../route");
-
-    createSchedulerJobMock.mockRejectedValueOnce(
-      await configError("flow_run task id is required"),
-    );
-
-    const response = await POST(
-      postRequest({
-        jobKind: "flow_run",
-        target: {
-          runnerId: "codex-default",
-          taskId: "",
-        },
-        cadenceIntervalSeconds: 60,
-      }),
-    );
-
-    expect(response.status).toBe(422);
-    expect(createSchedulerJobMock).toHaveBeenCalledOnce();
   });
 
   it("creates a cron+timezone engine job and forwards projectId", async () => {

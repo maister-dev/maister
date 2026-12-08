@@ -1,11 +1,13 @@
 "use client";
 
 import type { SchedulerJobKind } from "@/lib/db/schema";
-import type { SchedulerProjectOption } from "@/lib/queries/scheduler";
-import type { SchedulerJobRow } from "@/types/scheduler";
+import type {
+  SchedulerJobRow,
+  SchedulerProjectOption,
+} from "@/types/scheduler";
 import type { ReactElement } from "react";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
@@ -31,6 +33,20 @@ import {
 } from "@/lib/scheduler/job-targets";
 
 const DEFAULT_JOB_CRON = "0 9 * * 1-5";
+const MAX_PG_INT4 = 2_147_483_647;
+
+function parsePositiveInt4(raw: string): number | null {
+  const trimmed = raw.trim();
+
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_PG_INT4) {
+    return null;
+  }
+
+  return parsed;
+}
 
 export type SchedulerJobScheduleMode = "cron" | "interval";
 
@@ -76,6 +92,7 @@ export function SchedulerJobEditModal({
 }: SchedulerJobEditModalProps): ReactElement {
   const tApiErrors = useTranslations("apiErrors");
   const t = useTranslations("adminScheduler");
+  const formId = useId();
   const isCreate = job === null;
   const isSingleton = job !== null && isSeededSingletonSchedulerJob(job);
   const intervalOnly = forceIntervalMode || isSingleton;
@@ -181,9 +198,9 @@ export function SchedulerJobEditModal({
 
     if (target === null) return;
 
-    const maxFailuresNum = Number.parseInt(maxFailures, 10);
+    const maxFailuresNum = parsePositiveInt4(maxFailures);
 
-    if (!Number.isInteger(maxFailuresNum) || maxFailuresNum < 1) {
+    if (maxFailuresNum === null) {
       setError(t("maxFailuresInvalid"));
 
       return;
@@ -194,9 +211,9 @@ export function SchedulerJobEditModal({
     let resolvedTz: string | undefined;
 
     if (scheduleMode === "interval") {
-      const parsedCadence = Number.parseInt(cadence, 10);
+      const parsedCadence = parsePositiveInt4(cadence);
 
-      if (!Number.isInteger(parsedCadence) || parsedCadence < 1) {
+      if (parsedCadence === null) {
         setError(t("cadenceInvalid"));
 
         return;
@@ -333,9 +350,9 @@ export function SchedulerJobEditModal({
               </Button>
               <Button
                 disabled={busy || (scheduleMode === "cron" && !cronValid)}
-                type="button"
+                form={formId}
+                type="submit"
                 variant="primary"
-                onClick={() => void save()}
               >
                 {busy ? t("saving") : t("save")}
               </Button>
@@ -348,7 +365,9 @@ export function SchedulerJobEditModal({
         onClose={onClose}
       >
         <form
+          noValidate
           className="flex flex-col gap-4"
+          id={formId}
           onSubmit={(e) => {
             e.preventDefault();
             if (!busy && (scheduleMode !== "cron" || cronValid)) {
@@ -361,6 +380,7 @@ export function SchedulerJobEditModal({
               <TextField
                 disabled={busy}
                 label={t("idLabel")}
+                maxLength={128}
                 placeholder={t("idPlaceholder")}
                 spellCheck={false}
                 value={id}
@@ -497,104 +517,106 @@ export function SchedulerJobEditModal({
             </div>
           )}
 
-          <div className="flex flex-col gap-3">
-            <span className={FIELD_LABEL_CLASS}>{t("targetLabel")}</span>
-            {jobKind === "command" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <SelectField
-                  disabled={busy}
-                  label={t("target.commandKindLabel")}
-                  options={[
-                    { label: t("target.httpPing"), value: "http_ping" },
-                    { label: t("target.consolePing"), value: "console_ping" },
-                  ]}
-                  value={commandKind}
-                  onChange={(nextValue) =>
-                    setCommandKind(nextValue as SchedulerCommandKind)
-                  }
-                />
-
-                <TextField
-                  disabled={busy}
-                  label={t("target.timeoutMsLabel")}
-                  min={1}
-                  placeholder="5000"
-                  step={1}
-                  type="number"
-                  value={commandTimeoutMs}
-                  onChange={setCommandTimeoutMs}
-                />
-
-                {commandKind === "http_ping" ? (
-                  <TextField
-                    className="col-span-2"
+          {!intervalOnly ? (
+            <div className="flex flex-col gap-3">
+              <span className={FIELD_LABEL_CLASS}>{t("targetLabel")}</span>
+              {jobKind === "command" ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <SelectField
                     disabled={busy}
-                    label={t("target.urlLabel")}
-                    placeholder="https://example.com/healthz"
-                    spellCheck={false}
-                    value={commandUrl}
-                    onChange={setCommandUrl}
+                    label={t("target.commandKindLabel")}
+                    options={[
+                      { label: t("target.httpPing"), value: "http_ping" },
+                      { label: t("target.consolePing"), value: "console_ping" },
+                    ]}
+                    value={commandKind}
+                    onChange={(nextValue) =>
+                      setCommandKind(nextValue as SchedulerCommandKind)
+                    }
                   />
-                ) : (
+
                   <TextField
-                    className="col-span-2"
                     disabled={busy}
-                    label={t("target.hostLabel")}
-                    placeholder="example.com"
-                    spellCheck={false}
-                    value={commandHost}
-                    onChange={setCommandHost}
+                    label={t("target.timeoutMsLabel")}
+                    min={1}
+                    placeholder="5000"
+                    step={1}
+                    type="number"
+                    value={commandTimeoutMs}
+                    onChange={setCommandTimeoutMs}
                   />
-                )}
-              </div>
-            ) : null}
-            {jobKind === "flow_run" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <TextField
-                  className="col-span-2"
-                  disabled={busy}
-                  label={t("target.taskIdLabel")}
-                  placeholder="task-id"
-                  spellCheck={false}
-                  value={flowTaskId}
-                  onChange={setFlowTaskId}
-                />
 
-                <TextField
-                  disabled={busy}
-                  label={t("target.runnerIdLabel")}
-                  placeholder="codex-default"
-                  spellCheck={false}
-                  value={flowRunnerId}
-                  onChange={setFlowRunnerId}
-                />
+                  {commandKind === "http_ping" ? (
+                    <TextField
+                      className="sm:col-span-2"
+                      disabled={busy}
+                      label={t("target.urlLabel")}
+                      placeholder="https://example.com/healthz"
+                      spellCheck={false}
+                      value={commandUrl}
+                      onChange={setCommandUrl}
+                    />
+                  ) : (
+                    <TextField
+                      className="sm:col-span-2"
+                      disabled={busy}
+                      label={t("target.hostLabel")}
+                      placeholder="example.com"
+                      spellCheck={false}
+                      value={commandHost}
+                      onChange={setCommandHost}
+                    />
+                  )}
+                </div>
+              ) : null}
+              {jobKind === "flow_run" ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <TextField
+                    className="sm:col-span-2"
+                    disabled={busy}
+                    label={t("target.taskIdLabel")}
+                    placeholder="task-id"
+                    spellCheck={false}
+                    value={flowTaskId}
+                    onChange={setFlowTaskId}
+                  />
 
-                <TextField
-                  disabled={busy}
-                  label={t("target.baseBranchLabel")}
-                  placeholder="main"
-                  spellCheck={false}
-                  value={flowBaseBranch}
-                  onChange={setFlowBaseBranch}
-                />
+                  <TextField
+                    disabled={busy}
+                    label={t("target.runnerIdLabel")}
+                    placeholder="codex-default"
+                    spellCheck={false}
+                    value={flowRunnerId}
+                    onChange={setFlowRunnerId}
+                  />
 
-                <TextField
-                  className="col-span-2"
-                  disabled={busy}
-                  label={t("target.targetBranchLabel")}
-                  placeholder="feature/scheduler"
-                  spellCheck={false}
-                  value={flowTargetBranch}
-                  onChange={setFlowTargetBranch}
-                />
-              </div>
-            ) : null}
-            {jobKind !== "command" && jobKind !== "flow_run" ? (
-              <div className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[11px] text-mute">
-                {t("target.noTarget")}
-              </div>
-            ) : null}
-          </div>
+                  <TextField
+                    disabled={busy}
+                    label={t("target.baseBranchLabel")}
+                    placeholder="main"
+                    spellCheck={false}
+                    value={flowBaseBranch}
+                    onChange={setFlowBaseBranch}
+                  />
+
+                  <TextField
+                    className="sm:col-span-2"
+                    disabled={busy}
+                    label={t("target.targetBranchLabel")}
+                    placeholder="feature/scheduler"
+                    spellCheck={false}
+                    value={flowTargetBranch}
+                    onChange={setFlowTargetBranch}
+                  />
+                </div>
+              ) : null}
+              {jobKind !== "command" && jobKind !== "flow_run" ? (
+                <div className="rounded-lg border border-line bg-ivory px-3 py-2 font-mono text-[11px] text-mute">
+                  {t("target.noTarget")}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {!isCreate ? (
             <CheckboxField

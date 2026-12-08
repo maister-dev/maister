@@ -185,6 +185,7 @@ async function runSchedulerTickInternal(
         attempts.push({
           attemptId: failure.attemptId,
           errorCode: failure.errorCode,
+          errorMessage: failure.errorMessage,
           jobId: failure.jobId,
           jobKind: failure.jobKind,
           status: "Failed",

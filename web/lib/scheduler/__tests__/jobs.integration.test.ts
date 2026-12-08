@@ -1164,6 +1164,75 @@ describe("run_schedule dispatcher tick", () => {
   });
 });
 
+describe("ADR-241 tick-service cron runtime paths", () => {
+  it("reports corrupt claimed cron job in tick attempts with errorMessage, marks outcome partial, and still runs healthy due job", async () => {
+    runSystemSweepMock.mockResolvedValue({ bundleErrors: [] });
+    const now = new Date();
+    const past = new Date(now.getTime() - 120_000);
+    const farFuture = new Date("2099-01-01T00:00:00.000Z");
+
+    await ensureDefaultSchedulerJobs({ db: schedulerDb, now: farFuture });
+
+    await db.insert(schema.schedulerJobs).values([
+      {
+        id: "tick-corrupt-cron",
+        jobKind: "system_sweep",
+        target: {},
+        cadenceIntervalSeconds: null,
+        cronExpr: "not a cron",
+        timezone: "UTC",
+        nextRunAt: new Date(past.getTime() - 60_000),
+        maxFailures: 3,
+      },
+      {
+        id: "tick-healthy-cron",
+        jobKind: "system_sweep",
+        target: {},
+        cadenceIntervalSeconds: null,
+        cronExpr: "0 */2 * * *",
+        timezone: "UTC",
+        nextRunAt: past,
+        maxFailures: 3,
+      },
+    ]);
+
+    let completedOutcome: string | undefined;
+    const summary = await runSchedulerTick({
+      jobKind: "system_sweep",
+      onCompleted: (tick) => {
+        completedOutcome = tick?.outcome;
+      },
+    });
+
+    expect(completedOutcome).toBe("partial");
+    expect(summary.failedCount).toBe(1);
+    expect(summary.succeededCount).toBe(1);
+    expect(summary.attempts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          jobId: "tick-corrupt-cron",
+          status: "Failed",
+          errorCode: "CONFIG",
+          errorMessage: expect.stringMatching(/\S+/),
+        }),
+        expect.objectContaining({
+          jobId: "tick-healthy-cron",
+          status: "Succeeded",
+        }),
+      ]),
+    );
+
+    // Cron-mode system_sweep computes effectiveCadenceMs (~2h = 7_200_000ms) -> maxSampleGapMs = 14_400_000ms
+    expect(runSystemSweepMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executionObservation: expect.objectContaining({
+          maxSampleGapMs: 2 * 2 * 60 * 60 * 1_000,
+        }),
+      }),
+    );
+  });
+});
+
 async function insertSchedulerJob(args: {
   jobKind: schema.SchedulerJobKind;
   nextRunAt: Date;

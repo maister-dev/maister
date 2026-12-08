@@ -331,4 +331,83 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
       actorUserId: "admin-1",
     });
   });
+
+  it("handles GET 200, concurrent archive/delete 404 races on PATCH/DELETE/POST, and 500 CRASH", async () => {
+    getScheduleById.mockResolvedValue({
+      projectId: "proj-1",
+      schedule: sampleDto,
+    });
+
+    const getRes = await itemGet(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1"),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
+    );
+
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toEqual({ schedule: sampleDto });
+
+    updateSchedule.mockResolvedValueOnce(null);
+    const racePatch = await itemPatch(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      }),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
+    );
+
+    expect(racePatch.status).toBe(404);
+    expect(await racePatch.json()).toEqual({ message: "schedule not found" });
+
+    deleteSchedule.mockResolvedValueOnce(false);
+    const raceDel = await itemDelete(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
+    );
+
+    expect(raceDel.status).toBe(404);
+    expect(await raceDel.json()).toEqual({ message: "schedule not found" });
+
+    createSchedule.mockResolvedValueOnce({ id: "sched-gone" });
+    getProjectScheduleDTO.mockResolvedValueOnce(null);
+    const racePost = await createPost(
+      new NextRequest("http://localhost/api/admin/run-schedules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          projectId: "proj-1",
+          taskId: "task-1",
+          cronExpr: "0 3 * * *",
+          timezone: "UTC",
+        }),
+      }),
+    );
+
+    expect(racePost.status).toBe(404);
+
+    listAdminSchedules.mockRejectedValueOnce(new Error("db down"));
+    const listCrash = await listGet(
+      new NextRequest("http://localhost/api/admin/run-schedules"),
+    );
+
+    expect(listCrash.status).toBe(500);
+    expect(await listCrash.json()).toEqual({
+      code: "CRASH",
+      message: "internal error",
+    });
+
+    getScheduleById.mockRejectedValueOnce(new Error("db down"));
+    const itemCrash = await itemGet(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1"),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
+    );
+
+    expect(itemCrash.status).toBe(500);
+    expect(await itemCrash.json()).toEqual({
+      code: "CRASH",
+      message: "internal error",
+    });
+  });
 });

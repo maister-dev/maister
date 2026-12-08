@@ -677,12 +677,127 @@ describe("run-schedule service (integration)", () => {
         new Date(updated!.updatedAt.getTime() - 1000),
       );
 
-      expect(Math.abs(updated!.nextFireAt.getTime() - expectedNext.getTime())).toBeLessThanOrEqual(
-        60_000,
-      );
+      expect(
+        Math.abs(updated!.nextFireAt.getTime() - expectedNext.getTime()),
+      ).toBeLessThanOrEqual(60_000);
     } finally {
       await lockClient.query("ROLLBACK").catch(() => {});
       lockClient.release();
     }
+  });
+
+  it("ADR-241 admin queries (getScheduleById, listAdminSchedules, getAdminRunScheduleOptions) and archived-project guards execute against Postgres", async () => {
+    const activeA = await seedBase();
+    const activeB = await seedBase();
+    const archivedSeed = await seedBase();
+
+    // Seed a Done task and a disabled runner to verify option filtering
+    const doneTaskId = randomUUID();
+    const disabledRunnerId = randomUUID();
+
+    await db.insert(schema.tasks).values({
+      id: doneTaskId,
+      projectId: activeA.projectId,
+      number: 99,
+      title: "Completed task",
+      prompt: "done",
+      status: "Done",
+    });
+    await db.insert(schema.platformAcpRunners).values({
+      id: disabledRunnerId,
+      adapter: "codex",
+      capabilityAgent: "codex",
+      model: "gpt-disabled",
+      provider: { kind: "openai" },
+      enabled: false,
+    });
+
+    const schedActive = await service.createSchedule({
+      ...baseInput(activeA),
+      name: "Alpha Active",
+      enabled: true,
+    });
+    const schedDisabled = await service.createSchedule({
+      ...baseInput(activeB),
+      name: "Beta Paused",
+      enabled: false,
+    });
+    const schedArchived = await service.createSchedule({
+      ...baseInput(archivedSeed),
+      name: "Soon Archived",
+      enabled: true,
+    });
+
+    // Archive archivedSeed project
+    await db
+      .update(schema.projects)
+      .set({ archivedAt: new Date() })
+      .where(eq(schema.projects.id, archivedSeed.projectId));
+
+    // getScheduleById returns active schedule and null for archived/missing
+    const found = await queries.getScheduleById(schedActive.id);
+
+    expect(found?.projectId).toBe(activeA.projectId);
+    expect(found?.schedule.id).toBe(schedActive.id);
+    expect(await queries.getScheduleById(schedArchived.id)).toBeNull();
+    expect(await queries.getScheduleById("missing-id")).toBeNull();
+
+    // listAdminSchedules excludes archived projects, short-circuits __global__, and filters projectId/state
+    expect(
+      await queries.listAdminSchedules({ projectId: "__global__" }),
+    ).toEqual([]);
+    const onlyActiveA = await queries.listAdminSchedules({
+      projectId: activeA.projectId,
+      state: "active",
+    });
+
+    expect(onlyActiveA.map((s) => s.id)).toEqual([schedActive.id]);
+    const onlyDisabledB = await queries.listAdminSchedules({
+      projectId: activeB.projectId,
+      state: "disabled",
+    });
+
+    expect(onlyDisabledB.map((s) => s.id)).toEqual([schedDisabled.id]);
+    const allAdmin = await queries.listAdminSchedules({});
+
+    expect(allAdmin.map((s) => s.id)).not.toContain(schedArchived.id);
+
+    // getAdminRunScheduleOptions returns non-terminal tasks + enabled runners with formatted labels, null for archived/missing
+    const opts = await queries.getAdminRunScheduleOptions(activeA.projectId);
+
+    expect(opts).not.toBeNull();
+    expect(opts!.project.id).toBe(activeA.projectId);
+    expect(opts!.tasks.map((t) => t.id)).toEqual([activeA.taskId]);
+    expect(opts!.tasks.map((t) => t.id)).not.toContain(doneTaskId);
+    const matchingRunner = opts!.runners.find((r) => r.id === activeA.runnerId);
+
+    expect(matchingRunner).toBeDefined();
+    expect(matchingRunner!.label).toMatch(
+      new RegExp(`^${activeA.runnerId} \\(.+ · .+\\)$`),
+    );
+    expect(opts!.runners.map((r) => r.id)).not.toContain(disabledRunnerId);
+    expect(
+      await queries.getAdminRunScheduleOptions(archivedSeed.projectId),
+    ).toBeNull();
+    expect(await queries.getAdminRunScheduleOptions("nonexistent")).toBeNull();
+
+    // Archived-project write guards refuse createSchedule, updateSchedule, and deleteSchedule
+    await expectCode(
+      service.createSchedule(baseInput(archivedSeed)),
+      "PRECONDITION",
+    );
+    expect(
+      await service.updateSchedule(
+        archivedSeed.projectId,
+        schedArchived.id,
+        { name: "Should not update" },
+        { actorUserId: archivedSeed.userId },
+      ),
+    ).toBeNull();
+    expect(
+      await service.deleteSchedule(archivedSeed.projectId, schedArchived.id, {
+        actorUserId: archivedSeed.userId,
+      }),
+    ).toBe(false);
   });
 });

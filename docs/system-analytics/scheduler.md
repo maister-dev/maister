@@ -64,10 +64,12 @@ They preserve this domain's existing code-delivery behavior.
   only. It
   does NOT run the keepalive or reconcile sweeps, so the GC cron never transitions
   runs to `Crashed`; that live composition belongs to the `system_sweep` job kind.
-- **`webhook_delivery` job kind** (Implemented, ADR-077) — singleton outbound-webhook
-  drainer (one `webhook_delivery.default` job, 60s cadence, budget `webhookDelivery: 1`)
-  whose handler does fanout + drain + prune each tick. See
-  [outbound-webhooks.md](outbound-webhooks.md).
+- **`webhook_delivery` job kind** (Implemented, ADR-077; amended by ADR-241) —
+  outbound-webhook drainer seeded with one global singleton
+  `webhook_delivery.default` (60s cadence, interval-only, non-deletable),
+  whose handler does fanout + drain + prune each tick. Additional custom
+  `webhook_delivery` jobs are admin-creatable and share the same serialized
+  budget `webhookDelivery: 1`. See [outbound-webhooks.md](outbound-webhooks.md).
 - **`domain_event_dispatch` job kind** (Implemented, ADR-086) — singleton
   domain-event dispatcher (one `domain_event_dispatch.default` job, 60s
   cadence, budget `domainEventDispatch: 1`) whose handler advances
@@ -473,11 +475,26 @@ page clamping.
   either fixed-interval (`cadence_interval_seconds > 0`, `cron_expr IS NULL`,
   `timezone IS NULL`) or 5-field cron + IANA timezone (`cron_expr`, `timezone`,
   `cadence_interval_seconds IS NULL`). All 9 seeded global system singletons
-  MUST remain fixed-interval-only (`PATCH`/`POST` refuse cron mode with `422`).
-  Claim-time cron advancement MUST run inside the `claimDueJobs` transaction
-  using `web/lib/run-schedules/cron.ts` (`nextFireAt`), poison-disabling any
-  corrupted cron row (`disabled_at`, `consecutive_failures >= max_failures`,
-  attempt `Failed`, tick `partial`) without starving healthy due jobs.
+  MUST remain fixed-interval-only (`PATCH`/`POST` refuse cron mode with `422`),
+  reject `DELETE` with `409 scheduler_job_system_managed`, and reject `target`
+  overwrites (`422 scheduler_job_target_invalid`) so internal cursors are never
+  wiped. Reserved singleton IDs MUST NOT be created under a mismatched `jobKind`
+  (`422 CONFIG`). Switching a job from cron mode back to interval mode without
+  an explicit `nextRunAt` MUST clamp `next_run_at` to
+  `least(next_run_at, now() + cadence_interval_seconds)` so far-future cron
+  timestamps do not leave the job dormant. Re-enabling a disabled cron job with
+  an invalid stored `cron_expr`/`timezone` MUST fail with `422` instead of
+  returning `200 OK`. Project-scoped `scheduler_jobs` MUST enforce
+  `projects.archived_at IS NULL` across creation, updates, claiming,
+  tick-time disabling (`disableArchivedProjectSchedulerJobs`), and Layer 2
+  listing; `flow_run` jobs MUST also validate that `target.taskId` belongs to
+  an active project (and matches `projectId` when set).
+  Claim-time interval advancement MUST use `bigint` arithmetic to avoid `int4`
+  overflow; claim-time cron advancement MUST run inside the `claimDueJobs`
+  transaction using `web/lib/run-schedules/cron.ts` (`nextFireAt`),
+  poison-disabling any corrupted cron row (`disabled_at`,
+  `consecutive_failures >= max_failures`, attempt `Failed`, tick `partial`)
+  without starving healthy due jobs.
 - A due job MUST produce at most one unexpired `Claimed` or `Running` attempt.
 - Clock outage catch-up MUST run one attempt only and never backfill missed
   fixed-interval periods.
@@ -569,12 +586,15 @@ page clamping.
   active rows first, with project, source, reason, status, progress, created
   time, source `last_indexed_at`, and source/job error context. The queue is
   drained by `system_sweep.default`, not by a separate Brain-specific worker.
-- Scheduler job kind lists MUST share one catalog across parsing, filtering,
-  creation, and editing. All DB-supported kinds are visible/filterable:
-  `system_sweep`, `command`, `agent_tick`, `flow_run`, `run_schedule`,
-  `webhook_delivery`, `domain_event_dispatch`, `auto_launch_triaged`,
-  `auto_promote`, `repo_delivery_scan`, `pr_state_scan`,
-  `evaluation_dispatch`, and `evaluation_suite_scan`.
+- Scheduler job kind lists MUST share one catalog (`web/lib/scheduler/job-catalog.ts`)
+  across parsing, filtering, creation, and editing. All 13 DB-supported kinds
+  are visible on `/admin/scheduler`: the 9 global seeded singletons live
+  exclusively in `SchedulerClockCard` (Layer 1, always visible regardless of
+  filters), while the Layer 2 Unified Schedules & Jobs table (`excludeSeededSingletons: true`)
+  exposes and filters over the 6 `NON_SINGLETON_SCHEDULER_JOB_KINDS`
+  (`command`, `flow_run`, `system_sweep`, `webhook_delivery`,
+  `repo_delivery_scan`, `pr_state_scan`) and ignores singleton-only `jobKind`
+  URL params.
 - Custom job creation MUST match the admin API schema. The seeded singleton
   kinds `agent_tick`, `run_schedule`, `domain_event_dispatch`,
   `auto_launch_triaged`, `auto_promote`, `evaluation_dispatch`, and
@@ -698,9 +718,14 @@ must not enter `bundleErrors` or disable the scheduler job.
   `web/lib/scheduler/job-admin.ts` remains the server boundary.
 - Attempting to create seeded-only dispatcher kinds through the admin API
   returns `CONFIG`/422; the UI should not present those options.
-- Deleting a seeded row through a non-UI client removes the row under the
-  current route contract; the tick re-seeds known default jobs. The designed UI
-  avoids that sharp path by hiding destructive actions on seeded singletons.
+- Deleting any system-managed job kind (`agent_tick`, `run_schedule`,
+  `domain_event_dispatch`, `auto_launch_triaged`, `auto_promote`,
+  `repo_delivery_scan`, `pr_state_scan`, `evaluation_dispatch`,
+  `evaluation_suite_scan`) OR any of the 9 seeded singleton rows (including
+  `system_sweep.default` and `webhook_delivery.default`) is refused at the
+  service boundary (`web/lib/scheduler/job-admin.ts`) with `409 PRECONDITION`
+  (`details.reason: "scheduler_job_system_managed"`). The admin UI also hides
+  destructive delete on those rows.
 - C3 scratch resume (Implemented — 2026-09-27 review fix): the gate's scratch
   arm claims through `claimScratchIdleResume` and dispatches
   `driveScratchIdleResume` with the placement and pre-claim state that claim

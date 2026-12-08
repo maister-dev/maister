@@ -45,9 +45,22 @@ export function formatDateTimeInTimezone(
   iso: string | null,
   timeZone: string | null,
   locale: string,
+  options?: { includeTimeZoneName?: boolean },
 ): string | null {
   if (!iso) return null;
   try {
+    if (options?.includeTimeZoneName) {
+      return new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZoneName: "short",
+        ...(timeZone ? { timeZone } : {}),
+      }).format(new Date(iso));
+    }
+
     return new Intl.DateTimeFormat(locale, {
       dateStyle: "medium",
       timeStyle: "short",

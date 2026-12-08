@@ -238,5 +238,161 @@ describe("AdminRunScheduleModal (ADR-241)", () => {
     });
     expect(onSaved).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
+
+    // Verify DELETE confirmation submits DELETE /api/admin/run-schedules/sched-1
+    onSaved.mockReset();
+    onClose.mockReset();
+    act(() => root.unmount());
+    document.body.replaceChildren();
+
+    render(
+      createElement(AdminRunScheduleModal, {
+        projects: sampleProjects,
+        editingSchedule: sampleEditingRow,
+        onClose,
+        onSaved,
+      }),
+    );
+    await flush();
+
+    const deleteTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="automation-delete-trigger"]',
+    )!;
+
+    expect(deleteTrigger).not.toBeNull();
+    await act(async () => deleteTrigger.click());
+    await flush();
+
+    const confirmBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((button) => button.textContent?.includes("modal.deleteConfirmYes"))!;
+
+    expect(confirmBtn).toBeDefined();
+    await act(async () => confirmBtn.click());
+    await flush();
+
+    const deleteCall = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === "DELETE",
+    );
+
+    expect(deleteCall?.[0]).toBe("/api/admin/run-schedules/sched-1");
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("shows runnerOptionsFailed copy in Edit mode when /options fails and submits POST in Create mode", async () => {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes("/options")) {
+        return new Response("boom", { status: 500 });
+      }
+      if (init?.method === "POST") {
+        return Response.json(
+          { schedule: { id: "created-1" } },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ ok: true });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      createElement(AdminRunScheduleModal, {
+        projects: sampleProjects,
+        editingSchedule: sampleEditingRow,
+        onClose,
+        onSaved,
+      }),
+    );
+    await flush();
+
+    const alert = document.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain("runnerOptionsFailed");
+    expect(alert?.textContent).not.toContain("projectOptionsFailed");
+
+    // Now test Create mode POST /api/admin/run-schedules with projectId
+    act(() => root.unmount());
+    document.body.replaceChildren();
+
+    const createFetch = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes("/options")) {
+        return Response.json({
+          project: { id: "proj-1", slug: "alpha", name: "Alpha" },
+          tasks: [
+            {
+              id: "task-1",
+              number: 7,
+              title: "Smoke check",
+              status: "Backlog",
+            },
+          ],
+          runners: [
+            { id: "codex-default", label: "codex-default (codex · gpt-5)" },
+          ],
+        });
+      }
+      if (init?.method === "POST") {
+        return Response.json(
+          { schedule: { id: "created-1" } },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ ok: true });
+    });
+
+    vi.stubGlobal("fetch", createFetch);
+
+    render(
+      createElement(AdminRunScheduleModal, {
+        projects: sampleProjects,
+        onClose,
+        onSaved,
+      }),
+    );
+    await flush();
+
+    // Never fetches project-scoped /api/runs/launch-options
+    expect(
+      createFetch.mock.calls.some(([url]) =>
+        String(url).includes("/launch-options"),
+      ),
+    ).toBe(false);
+
+    // Select the task from the task select and submit
+    const taskTrigger = Array.from(
+      document.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.includes("modal.taskPlaceholder"))!;
+
+    await act(async () => taskTrigger.click());
+    await flush();
+    const taskOption = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((opt) => opt.textContent?.includes("#7 Smoke check"))!;
+
+    await act(async () => taskOption.click());
+    await flush();
+
+    const submit = document.querySelector<HTMLButtonElement>(
+      '[data-testid="automation-submit"]',
+    )!;
+
+    await act(async () => submit.click());
+    await flush();
+
+    const postCall = createFetch.mock.calls.find(
+      ([, init]) => init?.method === "POST",
+    );
+
+    expect(postCall?.[0]).toBe("/api/admin/run-schedules");
+    expect(JSON.parse(String(postCall?.[1]?.body))).toMatchObject({
+      projectId: "proj-1",
+      taskId: "task-1",
+    });
+    expect(onSaved).toHaveBeenCalledOnce();
   });
 });

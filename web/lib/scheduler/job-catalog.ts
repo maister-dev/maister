@@ -172,3 +172,17 @@ export function isSeededSingletonSchedulerJob(job: {
     SEEDED_SINGLETON_JOB_ID_SET.has(job.id)
   );
 }
+
+/**
+ * True when `job.id` is one of the 9 reserved seeded-singleton IDs, but
+ * `job.jobKind` does not match the kind that owns that singleton ID.
+ */
+export function isReservedSingletonIdMismatch(job: {
+  id: string;
+  jobKind: SchedulerJobKind;
+}): boolean {
+  return (
+    SEEDED_SINGLETON_JOB_ID_SET.has(job.id) &&
+    SEEDED_SINGLETON_IDS[job.jobKind] !== job.id
+  );
+}

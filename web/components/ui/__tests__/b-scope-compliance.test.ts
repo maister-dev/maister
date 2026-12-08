@@ -37,6 +37,7 @@ const MIGRATED_B_SCOPE_FILES: ReadonlySet<string> = new Set([
   "components/admin/scheduler-clock-card.tsx",
   "components/admin/scheduler-job-edit-modal.tsx",
   "components/admin/scheduler-singleton-edit-button.tsx",
+  "components/admin/scheduler-unified-rows.tsx",
   "components/admin/scheduler-unified-table.tsx",
   "components/admin/user-create-modal.tsx",
   "components/admin/user-edit-modal.tsx",

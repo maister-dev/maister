@@ -55,12 +55,13 @@ export default async function AdminSchedulerPage({
   const t = await getTranslations("adminScheduler");
   const sp = await searchParams;
 
-  const jobKind = NON_SINGLETON_SCHEDULER_JOB_KINDS.find(
-    (kind) => kind === sp.jobKind,
-  );
   const state = STATES.find((value) => value === sp.state);
   const rowType: SchedulerUnifiedRowType =
     ROW_TYPES.find((value) => value === sp.type) ?? "all";
+  const isNonEngineType = rowType === "run_schedule" || rowType === "one_time";
+  const jobKind = isNonEngineType
+    ? undefined
+    : NON_SINGLETON_SCHEDULER_JOB_KINDS.find((kind) => kind === sp.jobKind);
   const rawProjectId =
     typeof sp.projectId === "string" && sp.projectId.trim().length > 0
       ? sp.projectId.trim()
@@ -68,7 +69,7 @@ export default async function AdminSchedulerPage({
 
   const projects = await listActiveSchedulerProjects();
   const projectId =
-    rawProjectId === "__global__" ||
+    (!isNonEngineType && rawProjectId === "__global__") ||
     projects.some((project) => project.id === rawProjectId)
       ? rawProjectId
       : "";
@@ -82,13 +83,15 @@ export default async function AdminSchedulerPage({
     brainQueue,
     reconciliation,
   ] = await Promise.all([
-    listSchedulerStatusPage({
-      jobKind,
-      state,
-      projectId: projectId || undefined,
-      excludeSeededSingletons: true,
-      page: parsePageParam(sp.page),
-    }),
+    isNonEngineType
+      ? Promise.resolve({ rows: [], page: 1, pageCount: 1, total: 0 })
+      : listSchedulerStatusPage({
+          jobKind,
+          state,
+          projectId: projectId || undefined,
+          excludeSeededSingletons: true,
+          page: parsePageParam(sp.page),
+        }),
     listSystemSingletonSchedulerStatusRows(),
     listSchedulerRunScheduleOverviewRows({
       limit: 200,

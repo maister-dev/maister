@@ -1011,7 +1011,7 @@ scheduler_jobs {
   id, projectId?,
   jobKind: 'system_sweep' | 'command' | 'agent_tick' | 'flow_run'
          | 'run_schedule'            // singleton dispatcher
-         | 'webhook_delivery'        // ADR-077 — singleton drainer
+         | 'webhook_delivery'        // ADR-077/ADR-241 — seeded singleton drainer + custom jobs (shared budget 1)
          | 'domain_event_dispatch'   // ADR-086 — singleton dispatcher
          | 'auto_launch_triaged'     // ADR-112 — singleton dispatcher
          | 'auto_promote'            // ADR-126 — singleton dispatcher

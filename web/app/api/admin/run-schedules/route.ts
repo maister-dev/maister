@@ -107,6 +107,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     });
     const schedule = await getProjectScheduleDTO(body.projectId, created.id);
 
+    if (!schedule) {
+      return NextResponse.json(
+        { message: "schedule not found" },
+        { status: 404 },
+      );
+    }
+
     return NextResponse.json({ schedule }, { status: 201 });
   } catch (err) {
     return errorResponse(err);

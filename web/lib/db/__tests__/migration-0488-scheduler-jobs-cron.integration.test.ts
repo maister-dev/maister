@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+  listActiveSchedulerProjects,
   listSchedulerRunScheduleOverviewRows,
   listSchedulerScheduledLaunchOverviewRows,
   listSchedulerStatusPage,
@@ -10,12 +11,14 @@ import {
 } from "@/lib/queries/scheduler";
 import {
   createSchedulerJob,
+  deleteSchedulerJob,
   updateSchedulerJob,
 } from "@/lib/scheduler/job-admin";
 import { SEEDED_SINGLETON_JOB_IDS } from "@/lib/scheduler/job-catalog";
 import {
   claimDueJobs,
   disableArchivedPrStateScanJobs,
+  disableArchivedProjectSchedulerJobs,
   disableArchivedRepoDeliveryScanJobs,
   ensureDefaultSchedulerJobs,
   ensurePrStateScanJobs,
@@ -86,13 +89,18 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
         ),
       ).rejects.toThrow(/scheduler_jobs_schedule_shape_check/);
 
-      // Rejects blank cron_expr, overlong cron_expr (>100), blank timezone, overlong timezone (>64), and cadence <= 0
+      // Rejects blank/whitespace-only cron_expr, overlong cron_expr (>100), blank/whitespace timezone,
+      // timezone without cron, overlong timezone (>64), and cadence <= 0
       for (const [id, cadence, cron, tz] of [
         ["bad-blank-cron", null, "   ", "UTC"],
+        ["bad-tab-cron", null, "\t\n\r", "UTC"],
         ["bad-long-cron", null, "a".repeat(101), "UTC"],
         ["bad-blank-tz", null, "0 9 * * *", "   "],
+        ["bad-tab-tz", null, "0 9 * * *", "\t\n"],
+        ["bad-tz-no-cron", null, null, "UTC"],
         ["bad-long-tz", null, "0 9 * * *", "a".repeat(65)],
         ["bad-zero-cadence", 0, null, null],
+        ["bad-neg-cadence", -5, null, null],
       ] as const) {
         await expect(
           pool.query(
@@ -280,13 +288,30 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
 
       expect(manualDisabledScan[0].disabled_at).not.toBeNull();
 
-      // Re-enable manually -> recomputes next_run_at cleanly
+      // Re-enable manually -> recomputes next_run_at cleanly from now (no longer 2099-06-01)
       await updateSchedulerJob(repoScanId, { enabled: true }, db);
+      const { rows: reenabledScan } = await pool.query(
+        `SELECT disabled_at, next_run_at FROM scheduler_jobs WHERE id = $1`,
+        [repoScanId],
+      );
+
+      expect(reenabledScan[0].disabled_at).toBeNull();
+      expect(
+        new Date(reenabledScan[0].next_run_at).getUTCFullYear(),
+      ).toBeLessThan(2099);
 
       // Archive projectA -> disables scanner with archivedDisabled marker; unarchive -> re-enables!
+      // Test BOTH future next_run_at (preserved) AND past next_run_at (recomputed to next cron fire, not immediate)
+      const pastNextRun = new Date("2020-01-01T00:00:00.000Z");
+
       await updateSchedulerJob(
         prScanId,
         { cronExpr: "0 10 * * *", timezone: "UTC", nextRunAt: futureNextRun },
+        db,
+      );
+      await updateSchedulerJob(
+        repoScanId,
+        { cronExpr: "0 11 * * *", timezone: "UTC", nextRunAt: pastNextRun },
         db,
       );
       await pool.query(
@@ -298,12 +323,18 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
       await pool.query(`UPDATE projects SET archived_at = NULL WHERE id = $1`, [
         projectA,
       ]);
-      await ensureRepoDeliveryScanJobs({ db });
-      await ensurePrStateScanJobs({ db });
+      const unarchiveNow = new Date("2026-06-01T08:00:00.000Z");
+
+      await ensureRepoDeliveryScanJobs({ db, now: unarchiveNow });
+      await ensurePrStateScanJobs({ db, now: unarchiveNow });
 
       const { rows: unarchivedPr } = await pool.query(
         `SELECT disabled_at, next_run_at, target FROM scheduler_jobs WHERE id = $1`,
         [prScanId],
+      );
+      const { rows: unarchivedRepo } = await pool.query(
+        `SELECT disabled_at, next_run_at, target FROM scheduler_jobs WHERE id = $1`,
+        [repoScanId],
       );
 
       expect(unarchivedPr[0].disabled_at).toBeNull();
@@ -312,7 +343,14 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
       );
       expect(unarchivedPr[0].target).not.toHaveProperty("archivedDisabled");
 
+      expect(unarchivedRepo[0].disabled_at).toBeNull();
+      expect(new Date(unarchivedRepo[0].next_run_at).toISOString()).toBe(
+        "2026-06-01T11:00:00.000Z",
+      );
+      expect(unarchivedRepo[0].target).not.toHaveProperty("archivedDisabled");
+
       // No-op cron edit preserves next_run_at; switching back to interval clears cron_expr/timezone
+      // AND clamps far-future next_run_at to <= now + cadenceIntervalSeconds
       const fixedNext = new Date("2099-05-01T12:00:00.000Z");
 
       await updateSchedulerJob(
@@ -334,18 +372,47 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
       );
       expect(afterNoopCron[0].max_failures).toBe(5);
 
+      const beforeSwitchToInterval = Date.now();
+
       await updateSchedulerJob(
         "interval-sweep-b",
         { cadenceIntervalSeconds: 180 },
         db,
       );
       const { rows: backToInterval } = await pool.query(
-        `SELECT cadence_interval_seconds, cron_expr, timezone FROM scheduler_jobs WHERE id = 'interval-sweep-b'`,
+        `SELECT cadence_interval_seconds, cron_expr, timezone, next_run_at FROM scheduler_jobs WHERE id = 'interval-sweep-b'`,
       );
 
-      expect(backToInterval).toEqual([
-        { cadence_interval_seconds: 180, cron_expr: null, timezone: null },
-      ]);
+      expect(backToInterval[0]).toMatchObject({
+        cadence_interval_seconds: 180,
+        cron_expr: null,
+        timezone: null,
+      });
+      expect(
+        new Date(backToInterval[0].next_run_at).getTime(),
+      ).toBeLessThanOrEqual(beforeSwitchToInterval + 190_000);
+
+      // Bigint cadence advancement avoids PostgreSQL int4 overflow for large cadence + far-past next_run_at
+      await createSchedulerJob(
+        {
+          id: "large-cadence-job",
+          jobKind: "system_sweep",
+          cadenceIntervalSeconds: 1_500_000_000,
+          nextRunAt: new Date("1970-01-01T00:00:00.000Z"),
+        },
+        db,
+      );
+      const [largeClaim] = await claimDueJobs({
+        now: new Date("2026-03-08T09:00:00.000Z"),
+        jobKind: "system_sweep",
+        limit: 1,
+        db,
+      });
+
+      expect(largeClaim?.id).toBe("large-cadence-job");
+      expect(largeClaim!.nextRunAt.getTime()).toBeGreaterThan(
+        new Date("2026-03-08T09:00:00.000Z").getTime(),
+      );
 
       // Creating a job with unknown or archived projectId throws PRECONDITION (not PG 23503)
       await expect(
@@ -358,16 +425,82 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
           },
           db,
         ),
-      ).rejects.toThrow(/active project not found/i);
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
 
-      // revisionDigest reflects cronExpr/timezone edits on flow_run jobs
+      // Seeded singleton deletion, target protection, reserved-ID mismatch, and corrupt-cron re-enable guards
+      await expect(
+        deleteSchedulerJob("system_sweep.default", db),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "scheduler_job_system_managed" },
+      });
+      await expect(
+        deleteSchedulerJob("webhook_delivery.default", db),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "scheduler_job_system_managed" },
+      });
+      await expect(
+        updateSchedulerJob("system_sweep.default", { target: {} }, db),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        details: { reason: "scheduler_job_target_invalid" },
+      });
+      await expect(
+        createSchedulerJob(
+          {
+            id: "agent_tick.dispatcher",
+            jobKind: "command",
+            target: {
+              commandKind: "http_ping",
+              url: "https://example.com/healthz",
+            },
+            cadenceIntervalSeconds: 60,
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "CONFIG" });
+      await expect(
+        updateSchedulerJob("corrupt-cron", { enabled: true }, db),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        details: { reason: "scheduler_job_cadence_invalid" },
+      });
+      // Partial cron patch: timezone-only works on cron job, rejected on interval job
+      await expect(
+        updateSchedulerJob("interval-sweep-b", { timezone: "UTC" }, db),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        details: { reason: "scheduler_job_cadence_invalid" },
+      });
+      await updateSchedulerJob(
+        "cron-healthcheck-a",
+        { timezone: "America/New_York" },
+        db,
+      );
+
+      // revisionDigest reflects cronExpr/timezone edits on flow_run jobs + flow_run task validation
       const taskId = randomUUID();
+      const taskBId = randomUUID();
 
       await pool.query(
         `INSERT INTO tasks (id, project_id, number, title, prompt, status)
-         VALUES ($1, $2, 1, 'Digest check', 'Check digest', 'Backlog')`,
-        [taskId, projectA],
+         VALUES ($1, $2, 1, 'Digest check', 'Check digest', 'Backlog'),
+                ($3, $4, 2, 'Foreign task', 'Foreign', 'Backlog')`,
+        [taskId, projectA, taskBId, projectB],
       );
+      await expect(
+        createSchedulerJob(
+          {
+            id: "mismatched-flow-job",
+            jobKind: "flow_run",
+            projectId: projectA,
+            target: { taskId: taskBId },
+            cadenceIntervalSeconds: 60,
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
       await createSchedulerJob(
         {
           id: "digest-flow-job",
@@ -413,7 +546,148 @@ describe("migration 0488 & cron+timezone scheduler_jobs (ADR-241, integration)",
         details: { reason: "launch_source_changed" },
       });
 
-      // Overview queries short-circuit __global__ and filter launches by state in SQL
+      // Archived-project invariants for custom project-scoped scheduler_jobs + real SQL overview queries
+      const archivedProjectJobId = "archived-proj-cmd";
+
+      await createSchedulerJob(
+        {
+          id: archivedProjectJobId,
+          jobKind: "command",
+          projectId: projectB,
+          target: { commandKind: "http_ping", url: "https://example.com/b" },
+          cadenceIntervalSeconds: 60,
+          nextRunAt: new Date("2020-01-01T00:00:00.000Z"),
+        },
+        db,
+      );
+
+      // Seed active/disabled run_schedules and scheduled_task_launches across projectA and projectB
+      await pool.query(
+        `INSERT INTO run_schedules (id, project_id, task_id, name, cron_expr, timezone, overlap_policy, enabled, next_fire_at)
+         VALUES ('sched-a-active', $1, $2, 'Alpha Active', '0 9 * * *', 'UTC', 'skip', true, '2026-06-01T09:00:00Z'),
+                ('sched-b-disabled', $3, $4, 'Beta Paused', '0 9 * * *', 'UTC', 'skip', false, '2026-06-01T09:00:00Z')`,
+        [projectA, taskId, projectB, taskBId],
+      );
+      await pool.query(
+        `INSERT INTO scheduled_task_launches (
+           id, project_id, task_id, task_key, task_number, task_title,
+           scheduled_local_time, timezone, scheduled_for_at, armed_at,
+           launch_request, request_hash, idempotency_key, state, next_attempt_at, attempt_count
+         ) VALUES
+           ('launch-a-sched', $1, $2, 'ALP', 1, 'Digest check', '2026-06-01T10:00', 'UTC', '2026-06-01T10:00:00Z', now(), '{}'::jsonb, 'hash-1', 'idem-1', 'Scheduled', '2026-06-01T10:00:00Z', 0),
+           ('launch-a-done', $1, $2, 'ALP', 1, 'Digest check', '2026-05-01T10:00', 'UTC', '2026-05-01T10:00:00Z', now(), '{}'::jsonb, 'hash-2', 'idem-2', 'Launched', NULL, 1),
+           ('launch-b-sched', $3, $4, 'BET', 2, 'Foreign task', '2026-06-01T10:00', 'UTC', '2026-06-01T10:00:00Z', now(), '{}'::jsonb, 'hash-3', 'idem-3', 'Scheduled', '2026-06-01T10:00:00Z', 0)`,
+        [projectA, taskId, projectB, taskBId],
+      );
+
+      // Archive projectB and verify create/update/claim/disable/queries all enforce archived_at IS NULL
+      await pool.query(
+        `UPDATE projects SET archived_at = now() WHERE id = $1`,
+        [projectB],
+      );
+
+      await expect(
+        createSchedulerJob(
+          {
+            id: "archived-create-job",
+            jobKind: "system_sweep",
+            projectId: projectB,
+            cadenceIntervalSeconds: 60,
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        updateSchedulerJob(archivedProjectJobId, { enabled: true }, db),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+
+      const claimedArchivedCmd = await claimDueJobs({
+        now: new Date("2026-03-08T09:00:00.000Z"),
+        jobKind: "command",
+        db,
+      });
+
+      expect(claimedArchivedCmd.map((j) => j.id)).not.toContain(
+        archivedProjectJobId,
+      );
+
+      await disableArchivedProjectSchedulerJobs({ db });
+      const { rows: archivedDisabledJob } = await pool.query(
+        `SELECT disabled_at, target FROM scheduler_jobs WHERE id = $1`,
+        [archivedProjectJobId],
+      );
+
+      expect(archivedDisabledJob[0].disabled_at).not.toBeNull();
+      expect(archivedDisabledJob[0].target).toMatchObject({
+        archivedDisabled: true,
+      });
+
+      // listActiveSchedulerProjects excludes archived projectB
+      const activeProjects = await listActiveSchedulerProjects({ db });
+
+      expect(activeProjects.map((p) => p.id)).toEqual([projectA]);
+
+      // listSchedulerStatusPage excludes archived-project jobs, projects projectSlug/Name, and filters __global__
+      const activeNonSingletons = await listSchedulerStatusPage({
+        excludeSeededSingletons: true,
+        page: 1,
+        db,
+      });
+
+      expect(activeNonSingletons.rows.map((r) => r.id)).not.toContain(
+        archivedProjectJobId,
+      );
+      expect(
+        activeNonSingletons.rows.find((r) => r.id === "cron-healthcheck-a"),
+      ).toMatchObject({ projectId: projectA, projectSlug: expect.any(String) });
+
+      const globalOnlyPage = await listSchedulerStatusPage({
+        excludeSeededSingletons: true,
+        projectId: "__global__",
+        page: 1,
+        db,
+      });
+
+      expect(globalOnlyPage.rows.every((r) => r.projectId === null)).toBe(true);
+
+      // Overview queries execute real SQL (active/disabled/projectId/archived) + short-circuit __global__
+      const activeSchedules = await listSchedulerRunScheduleOverviewRows({
+        projectId: projectA,
+        state: "active",
+        db,
+      });
+
+      expect(activeSchedules.map((r) => r.scheduleId)).toEqual([
+        "sched-a-active",
+      ]);
+      expect(
+        (await listSchedulerRunScheduleOverviewRows({ db })).map(
+          (r) => r.scheduleId,
+        ),
+      ).not.toContain("sched-b-disabled");
+
+      const activeLaunches = await listSchedulerScheduledLaunchOverviewRows({
+        projectId: projectA,
+        state: "active",
+        db,
+      });
+      const inactiveLaunches = await listSchedulerScheduledLaunchOverviewRows({
+        projectId: projectA,
+        state: "disabled",
+        db,
+      });
+
+      expect(activeLaunches.map((r) => r.scheduledLaunchId)).toEqual([
+        "launch-a-sched",
+      ]);
+      expect(inactiveLaunches.map((r) => r.scheduledLaunchId)).toEqual([
+        "launch-a-done",
+      ]);
+      expect(
+        (await listSchedulerScheduledLaunchOverviewRows({ db })).map(
+          (r) => r.scheduledLaunchId,
+        ),
+      ).not.toContain("launch-b-sched");
       expect(
         await listSchedulerRunScheduleOverviewRows({
           projectId: "__global__",

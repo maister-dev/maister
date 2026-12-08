@@ -5,6 +5,12 @@ import type {
   SchedulerJobKind,
 } from "@/lib/db/schema";
 
+export type SchedulerProjectOption = {
+  id: string;
+  slug: string;
+  name: string;
+};
+
 export type SchedulerJobRow = {
   id: string;
   projectId: string | null;

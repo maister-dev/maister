@@ -9,6 +9,7 @@
 - **Source:** `web/app/(app)/admin/scheduler/page.tsx`,
   `web/components/admin/scheduler-clock-card.tsx`,
   `web/components/admin/scheduler-unified-table.tsx`,
+  `web/components/admin/scheduler-unified-rows.tsx`,
   `web/components/admin/scheduler-job-edit-modal.tsx`,
   `web/components/admin/admin-run-schedule-modal.tsx`.
 
@@ -16,10 +17,15 @@
 
 The Unified Schedules & Jobs table synchronizes `type`, `projectId` (active
 project or `__global__`), `jobKind` (non-singleton kinds), and `state` filters
-in the URL. Engine jobs apply `projectId`, `jobKind`, and `state` filters
-before counting and reading a 50-row repeatable-read snapshot (`excludeSeededSingletons: true`).
-Project task schedules and one-time launches are bounded to 200 rows each and
-render on page 1 when matching the active filters. A stale page after a
+in the URL. When `type` is `run_schedule` or `one_time`, `jobKind` and the
+`__global__` project option are hidden, cleared on selection, and ignored on
+server parse, and engine-job pagination (`page > 1`) is ignored so those
+project-scoped rows are never hidden behind a blank page. Engine jobs apply
+`projectId`, `jobKind`, `state`, and active-project (`archived_at IS NULL`)
+filters before counting and reading a 50-row repeatable-read snapshot
+(`excludeSeededSingletons: true`). Project task schedules and one-time launches
+are bounded to 200 active-project rows each and render on page 1 when `type` is
+`all` (or always when filtered directly by `type`). A stale page after a
 mutation loads the last valid page of the current selection. Clear restores all
 filters and returns to page one.
 
@@ -109,7 +115,7 @@ flowchart TD
 
 ### Admin and schedule controls
 
-The Engine jobs table uses shared select filters and status chips. Create and
+The Unified Schedules & Jobs table uses shared select filters and status chips. Create and
 edit use the large [shared dialog](components.md) with a scrollable body,
 fixed actions, and labeled controls. The project schedule editor uses the
 same dialog for task, cadence, timezone, runner, and overlap choices.

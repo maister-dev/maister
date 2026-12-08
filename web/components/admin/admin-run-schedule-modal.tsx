@@ -1,8 +1,10 @@
 "use client";
 
 import type { ScheduleDTO } from "@/lib/run-schedules/queries";
-import type { SchedulerProjectOption } from "@/lib/queries/scheduler";
-import type { SchedulerRunScheduleOverviewViewRow } from "@/types/scheduler";
+import type {
+  SchedulerProjectOption,
+  SchedulerRunScheduleOverviewViewRow,
+} from "@/types/scheduler";
 import type { ReactElement } from "react";
 
 import { useEffect, useMemo, useState } from "react";
@@ -90,9 +92,11 @@ export function AdminRunScheduleModal({
     if (!selectedProjectId || !requestKey) return;
 
     let cancelled = false;
+    const controller = new AbortController();
 
     fetch(
       `/api/admin/run-schedules/options?projectId=${encodeURIComponent(selectedProjectId)}`,
+      { signal: controller.signal },
     )
       .then(async (res) => {
         if (!res.ok) {
@@ -134,7 +138,7 @@ export function AdminRunScheduleModal({
         if (!cancelled) setOptionsState(next);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setOptionsState({
             requestKey,
             slug: "",
@@ -147,6 +151,7 @@ export function AdminRunScheduleModal({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [requestKey, selectedProjectId]);
 
@@ -188,7 +193,7 @@ export function AdminRunScheduleModal({
     (editingSchedule.taskStatus === "Done" ||
       editingSchedule.taskStatus === "Abandoned");
 
-  const optionsStatusSlot = (
+  const renderOptionsStatus = (busy: boolean): ReactElement => (
     <>
       {loadingOptions ? (
         <span className="text-[11.5px] text-mute" role="status">
@@ -200,9 +205,12 @@ export function AdminRunScheduleModal({
           className="flex items-center justify-between gap-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-[11.5px] text-danger"
           role="alert"
         >
-          <span>{t("projectOptionsFailed")}</span>
+          <span>
+            {isEdit ? t("runnerOptionsFailed") : t("projectOptionsFailed")}
+          </span>
           <Button
             data-testid="admin-schedule-options-retry"
+            disabled={busy}
             size="sm"
             type="button"
             variant="secondary"
@@ -225,6 +233,7 @@ export function AdminRunScheduleModal({
       canLaunchRun={false}
       editingRecurring={editingDto}
       initialMode="recurring"
+      loadingRunners={loadingOptions}
       loadingTasks={loadingOptions}
       renderHeaderSlot={({ busy }) =>
         isEdit ? (
@@ -235,13 +244,13 @@ export function AdminRunScheduleModal({
             </span>
             {editingTerminalTask ? (
               <span
-                className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[11.5px] text-amber"
+                className="rounded-lg border border-attention bg-attention-soft px-3 py-2 text-[11.5px] text-attention"
                 role="status"
               >
                 {t("terminalTaskWarning")}
               </span>
             ) : null}
-            {optionsStatusSlot}
+            {renderOptionsStatus(busy)}
           </div>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -249,13 +258,10 @@ export function AdminRunScheduleModal({
               <SelectField
                 disabled={busy}
                 label={t("projectPickerLabel")}
-                options={[
-                  { label: t("projectPickerPlaceholder"), value: "" },
-                  ...projects.map((project) => ({
-                    label: project.name,
-                    value: project.id,
-                  })),
-                ]}
+                options={projects.map((project) => ({
+                  label: project.name,
+                  value: project.id,
+                }))}
                 testId="admin-schedule-project-select"
                 value={selectedProjectId}
                 onChange={setSelectedProjectId}
@@ -265,13 +271,15 @@ export function AdminRunScheduleModal({
                 {t("noProjectsAvailable")}
               </div>
             )}
-            {optionsStatusSlot}
+            {renderOptionsStatus(busy)}
           </div>
         )
       }
       slug={resolvedSlug}
       tasks={tasks}
-      tasksLoadFailed={optionsFailed}
+      tasksLoadFailed={
+        optionsFailed || (!isEdit && selectedProjectId.length === 0)
+      }
       onClose={onClose}
       onSaved={onSaved}
     />

@@ -1299,7 +1299,7 @@ export const schedulerJobs = pgTable(
     ),
     scheduleShapeCheck: check(
       "scheduler_jobs_schedule_shape_check",
-      sql`((${t.cronExpr} IS NULL AND ${t.timezone} IS NULL AND ${t.cadenceIntervalSeconds} IS NOT NULL AND ${t.cadenceIntervalSeconds} > 0) OR (${t.cronExpr} IS NOT NULL AND ${t.timezone} IS NOT NULL AND ${t.cadenceIntervalSeconds} IS NULL AND btrim(${t.cronExpr}) <> '' AND char_length(${t.cronExpr}) <= 100 AND btrim(${t.timezone}) <> '' AND char_length(${t.timezone}) <= 64))`,
+      sql`((${t.cronExpr} IS NULL AND ${t.timezone} IS NULL AND ${t.cadenceIntervalSeconds} IS NOT NULL AND ${t.cadenceIntervalSeconds} > 0) OR (${t.cronExpr} IS NOT NULL AND ${t.timezone} IS NOT NULL AND ${t.cadenceIntervalSeconds} IS NULL AND btrim(${t.cronExpr}, E' \\t\\r\\n') <> '' AND char_length(${t.cronExpr}) <= 100 AND btrim(${t.timezone}, E' \\t\\r\\n') <> '' AND char_length(${t.timezone}) <= 64))`,
     ),
   }),
 );

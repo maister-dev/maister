@@ -19,8 +19,15 @@ vi.mock("next-intl", () => ({
   },
 }));
 
+const routerReplaceMock = vi.hoisted(() => vi.fn());
+const routerRefreshMock = vi.hoisted(() => vi.fn());
+
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: routerReplaceMock,
+    refresh: routerRefreshMock,
+  }),
   usePathname: () => "/admin/scheduler",
   useSearchParams: () => new URLSearchParams(),
 }));
@@ -36,6 +43,8 @@ let root: Root;
 afterEach(() => {
   if (root) act(() => root.unmount());
   document.body.replaceChildren();
+  routerReplaceMock.mockReset();
+  routerRefreshMock.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -259,7 +268,85 @@ describe("SchedulerUnifiedTable (ADR-241)", () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/admin/run-schedules/options?projectId=proj-1",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
+  });
+
+  it("keeps schedules visible when type=run_schedule even with page > 1, distinguishes empty vs filtered-empty, and disables New schedule when projects=[]", () => {
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: {
+          type: "run_schedule",
+          projectId: "",
+          jobKind: "all",
+          state: "all",
+        },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [sampleSchedule],
+        jobs: [],
+        launches: [],
+        page: 2,
+        pageCount: 3,
+      }),
+    );
+
+    expect(
+      document.querySelector('[data-testid="unified-schedule-row-sched-1"]'),
+    ).not.toBeNull();
+    // Filter selects use noun aria-labels (not "All types"/"All projects"/"All states" visible <label> text)
+    const labelTexts = Array.from(document.querySelectorAll("label")).map(
+      (label) => label.textContent?.trim() ?? "",
+    );
+
+    expect(labelTexts).not.toContain("filterTypeAll");
+    expect(labelTexts).not.toContain("filterProjectAll");
+    expect(labelTexts).not.toContain("filterStateAll");
+
+    // Unfiltered empty state uses unifiedEmpty and disables New schedule when projects=[]
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: { type: "all", projectId: "", jobKind: "all", state: "all" },
+        projects: [],
+        schedules: [],
+        jobs: [],
+        launches: [],
+        page: 1,
+        pageCount: 1,
+      }),
+    );
+
+    expect(document.body.textContent).toContain("unifiedEmpty");
+    expect(
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="admin-new-schedule-button"]',
+        )
+        ?.hasAttribute("disabled"),
+    ).toBe(true);
+
+    // Filtered empty state uses unifiedNoResults
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    render(
+      createElement(SchedulerUnifiedTable, {
+        filters: {
+          type: "all",
+          projectId: "proj-1",
+          jobKind: "all",
+          state: "all",
+        },
+        projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+        schedules: [],
+        jobs: [],
+        launches: [],
+        page: 1,
+        pageCount: 1,
+      }),
+    );
+
+    expect(document.body.textContent).toContain("unifiedNoResults");
   });
 
   it("opens Cron + Timezone SchedulerJobEditModal when clicking New engine job", async () => {

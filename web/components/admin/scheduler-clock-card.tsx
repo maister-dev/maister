@@ -20,6 +20,27 @@ const DRIVER_TONE: Record<SchedulerClockDriver, StatusChipTone> = {
   missing_tick: "danger",
 };
 
+const KNOWN_JOB_STATUSES = new Set([
+  "Claimed",
+  "Running",
+  "Succeeded",
+  "Failed",
+  "Skipped",
+]);
+
+function singletonStatusTone(
+  job: SchedulerCoreJobClockRow | undefined,
+): StatusChipTone {
+  if (!job) return "danger";
+  if (job.disabledAt) return "muted";
+  if (job.lastStatus === "Failed") return "danger";
+  if (job.lastStatus === "Succeeded") return "good";
+  if (job.lastStatus === "Running" || job.lastStatus === "Claimed")
+    return "attention";
+
+  return "neutral";
+}
+
 export async function SchedulerClockCard({
   clock,
   coreJobs,
@@ -143,16 +164,32 @@ export async function SchedulerClockCard({
 
       <div className="overflow-x-auto border-t border-line">
         <table className="w-full min-w-[780px] text-left text-sm">
-          <thead>
-            <tr className="text-mute">
-              <th className="px-5 py-3">{t("job")}</th>
-              <th className="px-3 py-3">{t("cadence")}</th>
-              <th className="px-3 py-3">{t("status")}</th>
-              <th className="px-3 py-3">{t("lastRun")}</th>
-              <th className="px-3 py-3">{t("duration")}</th>
-              <th className="px-3 py-3">{t("errorCode")}</th>
-              <th className="px-3 py-3">{t("nextRun")}</th>
-              <th className="px-5 py-3 text-right">{t("actions")}</th>
+          <thead className="border-b border-line bg-ivory">
+            <tr className="font-mono text-[10px] uppercase tracking-[0.12em] text-mute">
+              <th className="px-5 py-3" scope="col">
+                {t("job")}
+              </th>
+              <th className="px-3 py-3" scope="col">
+                {t("cadence")}
+              </th>
+              <th className="px-3 py-3" scope="col">
+                {t("status")}
+              </th>
+              <th className="px-3 py-3" scope="col">
+                {t("lastRun")}
+              </th>
+              <th className="px-3 py-3" scope="col">
+                {t("duration")}
+              </th>
+              <th className="px-3 py-3" scope="col">
+                {t("errorCode")}
+              </th>
+              <th className="px-3 py-3" scope="col">
+                {t("nextRun")}
+              </th>
+              <th className="px-5 py-3 text-right" scope="col">
+                {t("actions")}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -170,6 +207,16 @@ export async function SchedulerClockCard({
                 new Date(job.nextRunAt).getTime() <
                   new Date(clock.health.observedAt).getTime();
 
+              const statusLabel = !job
+                ? t("missingJob")
+                : job.disabledAt
+                  ? t("disabled")
+                  : job.lastStatus
+                    ? KNOWN_JOB_STATUSES.has(job.lastStatus)
+                      ? t(`jobStatus.${job.lastStatus}`)
+                      : job.lastStatus
+                    : t("never");
+
               return (
                 <tr key={id} className="border-t border-line">
                   <td className="px-5 py-3 font-mono text-xs">{id}</td>
@@ -179,28 +226,24 @@ export async function SchedulerClockCard({
                       : "—"}
                   </td>
                   <td className="px-3 py-3">
-                    {!job
-                      ? t("missingJob")
-                      : job.disabledAt
-                        ? t("disabled")
-                        : job.lastStatus
-                          ? t(`jobStatus.${job.lastStatus}`)
-                          : t("never")}
+                    <StatusChip tone={singletonStatusTone(job)}>
+                      {statusLabel}
+                    </StatusChip>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
                     {formatInstant(
                       job?.lastFinishedAt ?? null,
                       t("never"),
                       locale,
                     )}
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
                     {formatDuration(durationMs, t("never"))}
                   </td>
                   <td className="px-3 py-3 font-mono text-xs">
                     {job?.lastErrorCode ?? "—"}
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
                     <span>
                       {formatInstant(
                         job?.nextRunAt ?? null,
