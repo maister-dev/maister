@@ -562,9 +562,13 @@ async function qualifyBetweenReplicas(): Promise<string> {
 
   async function startEnrolledHost(label: string, artifact: InstalledHost | null) {
     await settings.goto("/admin/execution-host");
-    const hostNameInput = settings.getByLabel("Host name");
-    const releaseBuildInput = settings.getByLabel("Supervisor release build ID (optional)");
-    const generateButton = settings.getByRole("button", { name: "Generate one-time invitation" });
+    // Scope to visible <main> and role locators so React's hidden SSR streaming
+    // copy never triggers strict-mode collisions while the page reveals.
+    const main = settings.getByRole("main");
+    const hostNameInput = main.getByRole("textbox", { name: "Host name" });
+    const releaseBuildInput = main.getByRole("textbox", { name: "Supervisor release build ID (optional)" });
+    const generateButton = main.getByRole("button", { name: "Generate one-time invitation" });
+    await expect(hostNameInput).toBeVisible({ timeout: 25_000 });
     // Next.js SSR renders the controlled form before client hydration attaches React's
     // onChange handlers. Re-fill until hydration settles, both controlled values stick,
     // and the submit button becomes enabled.
@@ -593,10 +597,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
     void invitationResponse.catch(() => {});
     await generateButton.click();
     assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
-    const invitation = settings.getByLabel("Invitation token");
+    const invitation = main.getByRole("textbox", { name: "Invitation token" });
     await expect(invitation).toBeVisible({ timeout: 15_000 });
     if (artifact) {
-      await expect(settings.getByText(`--build-id '${artifact.manifest.buildId}'`, { exact: false })).toBeVisible();
+      await expect(main.getByText(`--build-id '${artifact.manifest.buildId}'`, { exact: false })).toBeVisible();
     }
 
     const socketPath = artifact?.socketPath ?? join(root, "workload.sock");
