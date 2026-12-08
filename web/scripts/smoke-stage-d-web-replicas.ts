@@ -562,12 +562,36 @@ async function qualifyBetweenReplicas(): Promise<string> {
 
   async function startEnrolledHost(label: string, artifact: InstalledHost | null) {
     await settings.goto("/admin/execution-host");
-    await settings.getByLabel("Host name").fill(label);
-    if (artifact)
-      await settings.getByLabel("Supervisor release build ID (optional)").fill(artifact.manifest.buildId);
+    const hostNameInput = settings.getByLabel("Host name");
+    const releaseBuildInput = settings.getByLabel("Supervisor release build ID (optional)");
+    const generateButton = settings.getByRole("button", { name: "Generate one-time invitation" });
+    // Next.js SSR renders the controlled form before client hydration attaches React's
+    // onChange handlers. Re-fill until hydration settles, both controlled values stick,
+    // and the submit button becomes enabled.
+    await expect.poll(async () => {
+      const enabled = await generateButton.isEnabled();
+      if (!enabled || (await hostNameInput.inputValue()) !== label) {
+        await hostNameInput.fill("");
+        await hostNameInput.fill(label);
+      }
+      if (artifact && (!enabled || (await releaseBuildInput.inputValue()) !== artifact.manifest.buildId)) {
+        await releaseBuildInput.fill("");
+        await releaseBuildInput.fill(artifact.manifest.buildId);
+      }
+      return (
+        (await generateButton.isEnabled()) &&
+        (await hostNameInput.inputValue()) === label &&
+        (!artifact || (await releaseBuildInput.inputValue()) === artifact.manifest.buildId)
+      );
+    }, {
+      timeout: 25_000,
+      intervals: [100, 250, 500],
+      message: `ExecutionHostInvitation form for "${label}" did not hydrate and enable submit button`,
+    }).toBe(true);
     const invitationResponse = settings.waitForResponse((response) => response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/api/admin/execution-hosts/invitations", { timeout: 25_000 });
-    await settings.getByRole("button", { name: "Generate one-time invitation" }).click();
+    void invitationResponse.catch(() => {});
+    await generateButton.click();
     assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
     const invitation = settings.getByLabel("Invitation token");
     await expect(invitation).toBeVisible({ timeout: 15_000 });
@@ -1312,6 +1336,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     const marker = `Stage D marker ${randomUUID()}`;
     await form.getByRole("textbox", { name: "Marker" }).fill(marker);
     const delivered = page.waitForResponse((reply) => reply.request().method() === "POST" && reply.url().endsWith(`/hitl/${question.id}/respond`));
+    void delivered.catch(() => {});
     await form.getByRole("button", { name: "Answer clarification" }).click();
     assert.equal((await delivered).status(), 202);
     const readQuestionRun = async () => (await database.pool.query<{
