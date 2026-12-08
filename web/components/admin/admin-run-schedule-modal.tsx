@@ -182,7 +182,17 @@ export function AdminRunScheduleModal({
       ? (optionsState?.tasks ?? [])
       : [];
 
-  const runners = loadedForSelected ? (optionsState?.runners ?? []) : [];
+  const runners = useMemo(
+    () => (loadedForSelected ? (optionsState?.runners ?? []) : []),
+    [loadedForSelected, optionsState?.runners],
+  );
+  const adminRecurringTarget = useMemo(
+    () => ({
+      projectId: selectedProjectId,
+      runners,
+    }),
+    [selectedProjectId, runners],
+  );
   const resolvedSlug =
     editingSchedule?.projectSlug ??
     selectedProject?.slug ??
@@ -197,7 +207,7 @@ export function AdminRunScheduleModal({
     <>
       {loadingOptions ? (
         <span className="text-[11.5px] text-mute" role="status">
-          {t("loadingProjectOptions")}
+          {isEdit ? t("loadingRunners") : t("loadingProjectOptions")}
         </span>
       ) : null}
       {optionsFailed ? (
@@ -226,14 +236,11 @@ export function AdminRunScheduleModal({
   return (
     <AutomationScheduleModal
       lockRecurringMode
-      adminRecurringTarget={{
-        projectId: selectedProjectId,
-        runners,
-      }}
+      adminRecurringTarget={adminRecurringTarget}
       canLaunchRun={false}
       editingRecurring={editingDto}
       initialMode="recurring"
-      loadingRunners={loadingOptions}
+      loadingRunners={false}
       loadingTasks={loadingOptions}
       renderHeaderSlot={({ busy }) =>
         isEdit ? (

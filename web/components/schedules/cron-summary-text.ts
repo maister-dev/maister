@@ -29,6 +29,33 @@ export const KNOWN_TASK_STATUS_KEYS: ReadonlySet<string> = new Set(
   AGENT_EVENT_FILTER_TASK_STATUSES,
 );
 
+export const KNOWN_JOB_STATUSES: ReadonlySet<string> = new Set([
+  "Claimed",
+  "Running",
+  "Succeeded",
+  "Failed",
+  "Skipped",
+]);
+
+export const KNOWN_ONE_TIME_STATE_KEYS: ReadonlySet<string> = new Set([
+  "Scheduled",
+  "Dispatching",
+  "RetryWaiting",
+  "Launched",
+  "Cancelled",
+  "Failed",
+]);
+
+export const KNOWN_ONE_TIME_OUTCOME_KEYS: ReadonlySet<string> = new Set([
+  "created",
+  "rearmed",
+  "claimed",
+  "retry_scheduled",
+  "cancelled",
+  "launched",
+  "failed",
+]);
+
 export const KNOWN_API_ERROR_CODES: ReadonlySet<string> = new Set([
   "UNAUTHENTICATED",
   "UNAUTHORIZED",

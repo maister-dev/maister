@@ -1,8 +1,6 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MaisterError } from "@/lib/errors";
-
 const requireGlobalRoleMock = vi.hoisted(() => vi.fn());
 const updateSchedulerJobMock = vi.hoisted(() => vi.fn());
 const deleteSchedulerJobMock = vi.hoisted(() => vi.fn());
@@ -14,6 +12,10 @@ vi.mock("@/lib/scheduler/job-admin", () => ({
   updateSchedulerJob: updateSchedulerJobMock,
   deleteSchedulerJob: deleteSchedulerJobMock,
 }));
+
+import { DELETE, PATCH } from "../route";
+
+import { MaisterError } from "@/lib/errors";
 
 function patchRequest(body: unknown): NextRequest {
   return new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
@@ -34,11 +36,12 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
 
   it("disables a job via PATCH enabled=false", async () => {
     updateSchedulerJobMock.mockResolvedValue(undefined);
-    const { PATCH } = await import("../route");
 
     const response = await PATCH(patchRequest({ enabled: false }), params);
 
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(requireGlobalRoleMock).toHaveBeenCalledWith("admin");
     expect(updateSchedulerJobMock).toHaveBeenCalledWith(
       "job-1",
       expect.objectContaining({ enabled: false }),
@@ -46,11 +49,10 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
   });
 
   it("rejects an empty PATCH body with 422", async () => {
-    const { PATCH } = await import("../route");
-
     const response = await PATCH(patchRequest({}), params);
 
     expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "CONFIG" });
     expect(updateSchedulerJobMock).not.toHaveBeenCalled();
   });
 
@@ -60,7 +62,6 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
         details: { reason: "scheduler_job_missing", private: "internal" },
       }),
     );
-    const { PATCH } = await import("../route");
 
     const response = await PATCH(patchRequest({ enabled: true }), params);
 
@@ -74,7 +75,6 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
 
   it("deletes a job", async () => {
     deleteSchedulerJobMock.mockResolvedValue(undefined);
-    const { DELETE } = await import("../route");
 
     const response = await DELETE(
       new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
@@ -84,12 +84,13 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
     );
 
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(requireGlobalRoleMock).toHaveBeenCalledWith("admin");
     expect(deleteSchedulerJobMock).toHaveBeenCalledWith("job-1");
   });
 
   it("patches cronExpr + timezone and rejects mixing cadenceIntervalSeconds with cronExpr", async () => {
     updateSchedulerJobMock.mockResolvedValue(undefined);
-    const { PATCH } = await import("../route");
 
     const ok = await PATCH(
       patchRequest({ cronExpr: " */15 * * * * ", timezone: " UTC " }),
@@ -97,6 +98,7 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
     );
 
     expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true });
     expect(updateSchedulerJobMock).toHaveBeenCalledWith(
       "job-1",
       expect.objectContaining({ cronExpr: "*/15 * * * *", timezone: "UTC" }),
@@ -112,53 +114,64 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
     );
 
     expect(mixed.status).toBe(422);
+    expect(await mixed.json()).toMatchObject({ code: "CONFIG" });
   });
 
-  it("rejects NUL bytes in jobId on PATCH and DELETE with 422", async () => {
-    const { DELETE, PATCH } = await import("../route");
-    const badParams = { params: Promise.resolve({ jobId: "bad\0id" }) };
+  it("rejects NUL bytes and overlong jobId on PATCH and DELETE with 422", async () => {
+    for (const badId of ["bad\0id", "j".repeat(129)]) {
+      const badParams = { params: Promise.resolve({ jobId: badId }) };
 
-    const patchRes = await PATCH(patchRequest({ enabled: false }), badParams);
-    const deleteRes = await DELETE(
-      new NextRequest("http://localhost/api/admin/scheduler-jobs/bad", {
-        method: "DELETE",
-      }),
-      badParams,
-    );
+      const patchRes = await PATCH(patchRequest({ enabled: false }), badParams);
+      const deleteRes = await DELETE(
+        new NextRequest("http://localhost/api/admin/scheduler-jobs/bad", {
+          method: "DELETE",
+        }),
+        badParams,
+      );
 
-    expect(patchRes.status).toBe(422);
-    expect(deleteRes.status).toBe(422);
+      expect(patchRes.status).toBe(422);
+      expect(await patchRes.json()).toMatchObject({ code: "CONFIG" });
+      expect(deleteRes.status).toBe(422);
+      expect(await deleteRes.json()).toMatchObject({ code: "CONFIG" });
+    }
     expect(updateSchedulerJobMock).not.toHaveBeenCalled();
     expect(deleteSchedulerJobMock).not.toHaveBeenCalled();
   });
 
-  it("enforces auth-first (401/403) before JSON parsing and maps malformed JSON, 409 DELETE, and 500 CRASH", async () => {
-    const { DELETE, PATCH } = await import("../route");
+  it("enforces auth-first (401/403) across both PATCH and DELETE before JSON parsing and maps malformed JSON, 409 DELETE, and 500 CRASH", async () => {
+    for (const [code, status] of [
+      ["UNAUTHENTICATED", 401],
+      ["UNAUTHORIZED", 403],
+    ] as const) {
+      requireGlobalRoleMock.mockRejectedValue(new MaisterError(code, "denied"));
+      const patchRes = await PATCH(
+        new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
+          method: "PATCH",
+          body: "{broken-json",
+        }),
+        params,
+      );
+      const delRes = await DELETE(
+        new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
+          method: "DELETE",
+        }),
+        params,
+      );
 
-    requireGlobalRoleMock.mockRejectedValueOnce(
-      new MaisterError("UNAUTHENTICATED", "login required"),
-    );
-    const unauthPatch = await PATCH(
-      new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
-        method: "PATCH",
-        body: "{broken-json",
-      }),
-      params,
-    );
+      expect(patchRes.status).toBe(status);
+      expect(await patchRes.json()).toMatchObject({ code });
+      expect(delRes.status).toBe(status);
+      expect(await delRes.json()).toMatchObject({ code });
+    }
 
-    expect(unauthPatch.status).toBe(401);
+    expect(requireGlobalRoleMock).toHaveBeenCalledTimes(4);
+    for (const call of requireGlobalRoleMock.mock.calls) {
+      expect(call).toEqual(["admin"]);
+    }
+    expect(updateSchedulerJobMock).not.toHaveBeenCalled();
+    expect(deleteSchedulerJobMock).not.toHaveBeenCalled();
 
-    requireGlobalRoleMock.mockRejectedValueOnce(
-      new MaisterError("UNAUTHORIZED", "admin required"),
-    );
-    const forbidDel = await DELETE(
-      new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
-        method: "DELETE",
-      }),
-      params,
-    );
-
-    expect(forbidDel.status).toBe(403);
+    requireGlobalRoleMock.mockResolvedValue({ id: "admin", role: "admin" });
 
     const malformed = await PATCH(
       new NextRequest("http://localhost/api/admin/scheduler-jobs/job-1", {
@@ -169,6 +182,7 @@ describe("/api/admin/scheduler-jobs/[jobId]", () => {
     );
 
     expect(malformed.status).toBe(422);
+    expect(await malformed.json()).toMatchObject({ code: "CONFIG" });
 
     deleteSchedulerJobMock.mockRejectedValueOnce(
       new MaisterError("PRECONDITION", "system-managed job cannot be deleted", {

@@ -12,6 +12,7 @@ import {
   formatInstant,
 } from "@/components/admin/observability-format";
 import { SchedulerSingletonEditButton } from "@/components/admin/scheduler-singleton-edit-button";
+import { KNOWN_JOB_STATUSES } from "@/components/schedules/cron-summary-text";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 
 const DRIVER_TONE: Record<SchedulerClockDriver, StatusChipTone> = {
@@ -19,14 +20,6 @@ const DRIVER_TONE: Record<SchedulerClockDriver, StatusChipTone> = {
   fallback_timer: "good",
   missing_tick: "danger",
 };
-
-const KNOWN_JOB_STATUSES = new Set([
-  "Claimed",
-  "Running",
-  "Succeeded",
-  "Failed",
-  "Skipped",
-]);
 
 function singletonStatusTone(
   job: SchedulerCoreJobClockRow | undefined,
@@ -69,7 +62,11 @@ export async function SchedulerClockCard({
         </div>
         <StatusChip tone={DRIVER_TONE[clock.driver]}>
           <span aria-hidden>
-            {clock.driver === "missing_tick" ? "✗ " : "✓ "}
+            {clock.driver === "missing_tick"
+              ? "✗ "
+              : clock.driver === "external_tick"
+                ? "⚠ "
+                : "✓ "}
           </span>
           {t(`driver.${clock.driver}`)}
         </StatusChip>
@@ -80,7 +77,7 @@ export async function SchedulerClockCard({
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("interval")}
           </dt>
-          <dd className="mt-1 text-sm text-ink">
+          <dd className="mt-1 text-sm tabular-nums text-ink">
             {clock.tickIntervalSeconds}
             {t("secondsSuffix")}
           </dd>
@@ -97,7 +94,7 @@ export async function SchedulerClockCard({
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("lastStarted")}
           </dt>
-          <dd className="mt-1 text-sm text-ink">
+          <dd className="mt-1 text-sm tabular-nums text-ink">
             {formatInstant(clock.health.lastStartedAt, t("never"), locale)}
           </dd>
         </div>
@@ -105,7 +102,7 @@ export async function SchedulerClockCard({
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("lastFinished")}
           </dt>
-          <dd className="mt-1 text-sm text-ink">
+          <dd className="mt-1 text-sm tabular-nums text-ink">
             {formatInstant(clock.health.lastFinishedAt, t("never"), locale)}
           </dd>
         </div>
@@ -113,7 +110,7 @@ export async function SchedulerClockCard({
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("duration")}
           </dt>
-          <dd className="mt-1 text-sm text-ink">
+          <dd className="mt-1 text-sm tabular-nums text-ink">
             {formatDuration(clock.health.lastDurationMs, t("never"))}
           </dd>
         </div>
@@ -131,13 +128,15 @@ export async function SchedulerClockCard({
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("active")}
           </dt>
-          <dd className="mt-1 text-sm text-ink">{clock.health.activeCount}</dd>
+          <dd className="mt-1 text-sm tabular-nums text-ink">
+            {clock.health.activeCount}
+          </dd>
         </div>
         <div>
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("overlap")}
           </dt>
-          <dd className="mt-1 text-sm text-ink">
+          <dd className="mt-1 text-sm tabular-nums text-ink">
             {t("overlapValue", {
               total: clock.health.skippedOverlapTotal,
               current: clock.health.skippedOverlapCurrentStreak,
@@ -149,7 +148,7 @@ export async function SchedulerClockCard({
           <dt className="font-mono text-[10px] uppercase text-mute">
             {t("process")}
           </dt>
-          <dd className="mt-1 font-mono text-xs text-ink">
+          <dd className="mt-1 font-mono text-xs tabular-nums text-ink">
             {clock.health.processId}
           </dd>
         </div>
@@ -169,7 +168,7 @@ export async function SchedulerClockCard({
               <th className="px-5 py-3" scope="col">
                 {t("job")}
               </th>
-              <th className="px-3 py-3" scope="col">
+              <th className="px-3 py-3 text-right" scope="col">
                 {t("cadence")}
               </th>
               <th className="px-3 py-3" scope="col">
@@ -178,7 +177,7 @@ export async function SchedulerClockCard({
               <th className="px-3 py-3" scope="col">
                 {t("lastRun")}
               </th>
-              <th className="px-3 py-3" scope="col">
+              <th className="px-3 py-3 text-right" scope="col">
                 {t("duration")}
               </th>
               <th className="px-3 py-3" scope="col">
@@ -220,7 +219,7 @@ export async function SchedulerClockCard({
               return (
                 <tr key={id} className="border-t border-line">
                   <td className="px-5 py-3 font-mono text-xs">{id}</td>
-                  <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
+                  <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-mute">
                     {typeof job?.cadenceIntervalSeconds === "number"
                       ? `${job.cadenceIntervalSeconds}${t("secondsSuffix")}`
                       : "—"}
@@ -237,7 +236,7 @@ export async function SchedulerClockCard({
                       locale,
                     )}
                   </td>
-                  <td className="px-3 py-3 font-mono text-xs tabular-nums text-mute">
+                  <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-mute">
                     {formatDuration(durationMs, t("never"))}
                   </td>
                   <td className="px-3 py-3 font-mono text-xs">

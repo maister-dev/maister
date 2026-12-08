@@ -159,6 +159,18 @@ export type AdminRunScheduleOptions = {
   runners: Array<{ id: string; label: string }>;
 };
 
+export async function getActiveScheduleProjectId(
+  scheduleId: string,
+): Promise<string | null> {
+  const rows = await db()
+    .select({ projectId: runSchedules.projectId })
+    .from(runSchedules)
+    .innerJoin(projects, eq(projects.id, runSchedules.projectId))
+    .where(and(eq(runSchedules.id, scheduleId), isNull(projects.archivedAt)));
+
+  return rows[0]?.projectId ?? null;
+}
+
 export async function getScheduleById(
   scheduleId: string,
 ): Promise<{ projectId: string; schedule: ScheduleDTO } | null> {

@@ -111,10 +111,10 @@ export function SchedulerUnifiedTable({
   const pageHref = (target: number): string => {
     const params = new URLSearchParams();
 
-    if (applied.type) params.set("type", applied.type);
-    if (applied.projectId) params.set("projectId", applied.projectId);
-    if (applied.jobKind) params.set("jobKind", applied.jobKind);
-    if (applied.state) params.set("state", applied.state);
+    if (values.type) params.set("type", values.type);
+    if (values.projectId) params.set("projectId", values.projectId);
+    if (values.jobKind) params.set("jobKind", values.jobKind);
+    if (values.state) params.set("state", values.state);
     if (target > 1) params.set("page", String(target));
 
     return params.size ? `/admin/scheduler?${params}` : "/admin/scheduler";
@@ -185,11 +185,12 @@ export function SchedulerUnifiedTable({
               {t("unifiedSub")}
             </p>
           </div>
+          {/* Keep modal openers enabled during router.refresh() so ModalSurface restores focus on save. */}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               className="shrink-0"
               data-testid="admin-new-schedule-button"
-              disabled={pending || projects.length === 0}
+              disabled={projects.length === 0}
               title={
                 projects.length === 0 ? t("noProjectsAvailable") : undefined
               }
@@ -203,7 +204,6 @@ export function SchedulerUnifiedTable({
             <Button
               className="shrink-0"
               data-testid="admin-new-job-button"
-              disabled={pending}
               type="button"
               variant="secondary"
               onClick={() => setCreatingJob(true)}
@@ -333,7 +333,6 @@ export function SchedulerUnifiedTable({
                   <ScheduleUnifiedRow
                     key={`schedule:${schedule.scheduleId}`}
                     locale={locale}
-                    pending={pending}
                     schedule={schedule}
                     t={t}
                     tBuilder={tBuilder}
@@ -345,7 +344,6 @@ export function SchedulerUnifiedTable({
                     key={`job:${job.id}`}
                     job={job}
                     locale={locale}
-                    pending={pending}
                     t={t}
                     tBuilder={tBuilder}
                     onEdit={() => setEditingJob(job)}

@@ -17,6 +17,7 @@ import {
   type SchedulerUnifiedRowType,
 } from "@/components/admin/scheduler-unified-table";
 import { WorkspaceReconciliationFindings } from "@/components/admin/workspace-reconciliation-findings";
+import { PageHeader } from "@/components/ui/page-header";
 import { requireGlobalRole } from "@/lib/authz";
 import { parsePageParam } from "@/lib/numbered-page";
 import {
@@ -74,6 +75,14 @@ export default async function AdminSchedulerPage({
       ? rawProjectId
       : "";
 
+  const page = isNonEngineType ? 1 : parsePageParam(sp.page);
+  const fetchSchedules =
+    (rowType === "run_schedule" || (rowType === "all" && page === 1)) &&
+    jobKind === undefined;
+  const fetchLaunches =
+    (rowType === "one_time" || (rowType === "all" && page === 1)) &&
+    jobKind === undefined;
+
   const clock = getSchedulerClockStatus();
   const [
     jobs,
@@ -90,19 +99,23 @@ export default async function AdminSchedulerPage({
           state,
           projectId: projectId || undefined,
           excludeSeededSingletons: true,
-          page: parsePageParam(sp.page),
+          page,
         }),
     listSystemSingletonSchedulerStatusRows(),
-    listSchedulerRunScheduleOverviewRows({
-      limit: 200,
-      projectId: projectId || undefined,
-      state,
-    }),
-    listSchedulerScheduledLaunchOverviewRows({
-      limit: 200,
-      projectId: projectId || undefined,
-      state,
-    }),
+    fetchSchedules
+      ? listSchedulerRunScheduleOverviewRows({
+          limit: 200,
+          projectId: projectId || undefined,
+          state,
+        })
+      : Promise.resolve([]),
+    fetchLaunches
+      ? listSchedulerScheduledLaunchOverviewRows({
+          limit: 200,
+          projectId: projectId || undefined,
+          state,
+        })
+      : Promise.resolve([]),
     listBrainIndexQueueRows({ limit: 50 }),
     listWorkspaceReconciliationFindings({ limit: 50 }),
   ]);
@@ -207,19 +220,11 @@ export default async function AdminSchedulerPage({
 
   return (
     <div className="flex w-full flex-col gap-6">
-      <header className="flex flex-col gap-2">
-        <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute">
-          {t("eyebrow")}
-        </div>
-        <div>
-          <h1 className="m-0 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-            {t("title")}
-          </h1>
-          <p className="mt-2 max-w-[680px] text-[13.5px] leading-[1.55] text-mute">
-            {t("sub")}
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        eyebrow={t("eyebrow")}
+        subtitle={t("sub")}
+        title={t("title")}
+      />
 
       {/* Layer 1: Clock telemetry + all 9 editable global system singletons */}
       <SchedulerClockCard

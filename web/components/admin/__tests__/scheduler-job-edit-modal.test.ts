@@ -438,4 +438,74 @@ describe("SchedulerJobEditModal", () => {
     expect(body.cronExpr).toBeUndefined();
     expect(body.projectId).toBeUndefined();
   });
+
+  it("validates id format and required target fields at the field level without calling fetch", async () => {
+    const request = vi.fn<typeof fetch>();
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: null,
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const idInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="idPlaceholder"]',
+    )!;
+
+    fill(idInput, "bad id with space");
+    await act(async () => action(dialog, "save").click());
+
+    expect(request).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain("idInvalidFormat");
+  });
+
+  it("opens an existing cron-mode job in cron mode and supports switching cron -> interval on PATCH", async () => {
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({ ok: true }),
+    );
+
+    vi.stubGlobal("fetch", request);
+    render(
+      createElement(SchedulerJobEditModal, {
+        job: job({
+          id: "cron-healthcheck",
+          jobKind: "command",
+          cadenceIntervalSeconds: null,
+          cronExpr: "0 9 * * 1-5",
+          timezone: "Europe/Berlin",
+          target: { commandKind: "http_ping", url: "https://example.com/ok" },
+        }),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+    expect(
+      dialog.querySelector('[data-testid="cron-builder-full"]'),
+    ).not.toBeNull();
+
+    const intervalTab = dialog.querySelector<HTMLButtonElement>(
+      '[data-testid="scheduler-job-mode-interval"]',
+    )!;
+
+    await act(async () => intervalTab.click());
+    await act(async () => action(dialog, "save").click());
+
+    expect(request).toHaveBeenCalledOnce();
+    const [url, init] = request.mock.calls[0]!;
+
+    expect(url).toBe("/api/admin/scheduler-jobs/cron-healthcheck");
+    expect(init?.method).toBe("PATCH");
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+    expect(body.cadenceIntervalSeconds).toBe(60);
+    expect(body.cronExpr).toBeUndefined();
+    expect(body.timezone).toBeUndefined();
+  });
 });

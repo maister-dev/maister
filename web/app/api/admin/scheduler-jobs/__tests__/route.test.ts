@@ -124,27 +124,33 @@ describe("/api/admin/scheduler-jobs", () => {
     expect(createSchedulerJobMock).not.toHaveBeenCalled();
   });
 
-  it("enforces auth-first (401/403) before JSON parsing on GET and POST", async () => {
+  it("enforces auth-first (401/403) before JSON parsing across both GET and POST", async () => {
     const { GET, POST } = await import("../route");
 
-    requireGlobalRoleMock.mockRejectedValueOnce(
-      new MaisterError("UNAUTHENTICATED", "login required"),
-    );
-    const unauthGet = await GET();
+    for (const [code, status] of [
+      ["UNAUTHENTICATED", 401],
+      ["UNAUTHORIZED", 403],
+    ] as const) {
+      requireGlobalRoleMock.mockRejectedValue(new MaisterError(code, "denied"));
+      const getRes = await GET();
+      const postRes = await POST(
+        new NextRequest("http://localhost/api/admin/scheduler-jobs", {
+          method: "POST",
+          body: "{broken-json",
+        }),
+      );
 
-    expect(unauthGet.status).toBe(401);
+      expect(getRes.status).toBe(status);
+      expect(await getRes.json()).toMatchObject({ code });
+      expect(postRes.status).toBe(status);
+      expect(await postRes.json()).toMatchObject({ code });
+    }
 
-    requireGlobalRoleMock.mockRejectedValueOnce(
-      new MaisterError("UNAUTHORIZED", "admin required"),
-    );
-    const forbidPost = await POST(
-      new NextRequest("http://localhost/api/admin/scheduler-jobs", {
-        method: "POST",
-        body: "{broken-json",
-      }),
-    );
-
-    expect(forbidPost.status).toBe(403);
+    expect(requireGlobalRoleMock).toHaveBeenCalledTimes(4);
+    for (const call of requireGlobalRoleMock.mock.calls) {
+      expect(call).toEqual(["admin"]);
+    }
+    expect(listSchedulerStatusRowsMock).not.toHaveBeenCalled();
     expect(createSchedulerJobMock).not.toHaveBeenCalled();
   });
 
@@ -159,6 +165,18 @@ describe("/api/admin/scheduler-jobs", () => {
     );
 
     expect(badJson.status).toBe(422);
+    expect(await badJson.json()).toMatchObject({ code: "CONFIG" });
+
+    const badId = await POST(
+      postRequest({
+        id: "has space",
+        jobKind: "system_sweep",
+        cadenceIntervalSeconds: 60,
+      }),
+    );
+
+    expect(badId.status).toBe(422);
+    expect(await badId.json()).toMatchObject({ code: "CONFIG" });
 
     createSchedulerJobMock.mockRejectedValueOnce(
       await configError("command http_ping target has unknown field: typo"),

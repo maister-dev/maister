@@ -483,18 +483,22 @@ page clamping.
   an explicit `nextRunAt` MUST clamp `next_run_at` to
   `least(next_run_at, now() + cadence_interval_seconds)` so far-future cron
   timestamps do not leave the job dormant. Re-enabling a disabled cron job with
-  an invalid stored `cron_expr`/`timezone` MUST fail with `422` instead of
-  returning `200 OK`. Project-scoped `scheduler_jobs` MUST enforce
-  `projects.archived_at IS NULL` across creation, updates, claiming,
-  tick-time disabling (`disableArchivedProjectSchedulerJobs`), and Layer 2
-  listing; `flow_run` jobs MUST also validate that `target.taskId` belongs to
-  an active project (and matches `projectId` when set).
+  an invalid stored `cron_expr`/`timezone` MUST fail with `422` (whether or not
+  `nextRunAt` is supplied) instead of returning `200 OK`. Project-scoped
+  `scheduler_jobs` MUST enforce `projects.archived_at IS NULL` across creation,
+  updates, deletion (`409 PRECONDITION`), claiming, tick-time disabling
+  (`disableArchivedProjectSchedulerJobs`, which sets `archivedDisabled: true` in
+  `target` only on system-managed scanners so custom `command`/`flow_run` target
+  schemas remain valid after unarchive), transactional cron-scanner unarchive,
+  and Layer 2 listing; `flow_run` jobs MUST validate that `target.taskId`
+  belongs to an active project (matching `projectId` when set) and derive
+  `project_id` from that active task when `projectId` is omitted.
   Claim-time interval advancement MUST use `bigint` arithmetic to avoid `int4`
-  overflow; claim-time cron advancement MUST run inside the `claimDueJobs`
-  transaction using `web/lib/run-schedules/cron.ts` (`nextFireAt`),
-  poison-disabling any corrupted cron row (`disabled_at`,
-  `consecutive_failures >= max_failures`, attempt `Failed`, tick `partial`)
-  without starving healthy due jobs.
+  overflow; claim-time cron advancement MUST anchor `nextFireAt` on
+  `max(now, previous_next_run_at)` inside the `claimDueJobs` transaction using
+  `web/lib/run-schedules/cron.ts`, poison-disabling any corrupted cron row
+  (`disabled_at`, `consecutive_failures >= max_failures`, attempt `Failed`,
+  tick `partial`) without starving healthy due jobs.
 - A due job MUST produce at most one unexpired `Claimed` or `Running` attempt.
 - Clock outage catch-up MUST run one attempt only and never backfill missed
   fixed-interval periods.

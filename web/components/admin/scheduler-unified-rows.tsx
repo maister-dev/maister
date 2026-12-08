@@ -15,6 +15,9 @@ import Link from "next/link";
 import {
   formatCronSummary,
   formatDateTimeInTimezone,
+  KNOWN_JOB_STATUSES,
+  KNOWN_ONE_TIME_OUTCOME_KEYS,
+  KNOWN_ONE_TIME_STATE_KEYS,
   KNOWN_RUN_STATUS_KEYS,
   KNOWN_TASK_STATUS_KEYS,
 } from "@/components/schedules/cron-summary-text";
@@ -22,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { buttonRecipe } from "@/components/ui/primitives";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
-import { summarizeSchedulerTargetForDisplay } from "@/lib/scheduler/job-targets";
+import { parseSchedulerTargetForDisplay } from "@/lib/scheduler/job-targets";
 
 const OUTCOME_TONE: Record<RunScheduleFireOutcome, StatusChipTone> = {
   launched: "good",
@@ -40,23 +43,6 @@ const OUTCOME_TONE: Record<RunScheduleFireOutcome, StatusChipTone> = {
   launch_failed: "danger",
   incompatible_disabled: "danger",
 };
-
-const KNOWN_JOB_STATUSES = new Set([
-  "Claimed",
-  "Running",
-  "Succeeded",
-  "Failed",
-  "Skipped",
-]);
-
-const KNOWN_ONE_TIME_STATES = new Set([
-  "Scheduled",
-  "Dispatching",
-  "RetryWaiting",
-  "Launched",
-  "Failed",
-  "Cancelled",
-]);
 
 function oneTimeStateTone(state: string): StatusChipTone {
   if (state === "Launched") return "good";
@@ -79,14 +65,12 @@ function isProjectScannerKind(jobKind: SchedulerJobKind): boolean {
 export function ScheduleUnifiedRow({
   schedule,
   locale,
-  pending,
   t,
   tBuilder,
   onEdit,
 }: {
   schedule: SchedulerRunScheduleOverviewViewRow;
   locale: string;
-  pending: boolean;
   t: ReturnType<typeof useTranslations<"adminScheduler">>;
   tBuilder: ReturnType<typeof useTranslations<"scheduleBuilder">>;
   onEdit: () => void;
@@ -215,7 +199,7 @@ export function ScheduleUnifiedRow({
             <StatusChip
               className={
                 schedule.lastFireOutcome === "dispatching"
-                  ? "animate-pulse"
+                  ? "animate-pulse motion-reduce:animate-none"
                   : undefined
               }
               tone={OUTCOME_TONE[schedule.lastFireOutcome]}
@@ -227,7 +211,11 @@ export function ScheduleUnifiedRow({
           )}
           {lastRunHref ? (
             <StatusChip
-              aria-label={`${t("schedules.openLastRun")} · ${schedule.scheduleName}`}
+              aria-label={
+                localizedLastRunStatus
+                  ? `${localizedLastRunStatus} · ${t("schedules.openLastRun")} · ${schedule.scheduleName}`
+                  : `${t("schedules.openLastRun")} · ${schedule.scheduleName}`
+              }
               className="underline-offset-2 hover:underline"
               href={lastRunHref}
             >
@@ -255,7 +243,6 @@ export function ScheduleUnifiedRow({
         <div className="inline-flex items-center gap-2">
           <Button
             aria-label={`${t("edit")} · ${schedule.scheduleName}`}
-            disabled={pending}
             size="sm"
             type="button"
             variant="secondary"
@@ -279,24 +266,46 @@ export function ScheduleUnifiedRow({
 export function EngineJobUnifiedRow({
   job,
   locale,
-  pending,
   t,
   tBuilder,
   onEdit,
 }: {
   job: SchedulerJobRow;
   locale: string;
-  pending: boolean;
   t: ReturnType<typeof useTranslations<"adminScheduler">>;
   tBuilder: ReturnType<typeof useTranslations<"scheduleBuilder">>;
   onEdit: () => void;
 }): ReactElement {
   const isDisabled = job.disabledAt !== null;
   const isScanner = isProjectScannerKind(job.jobKind);
-  const targetSummary = summarizeSchedulerTargetForDisplay({
+  const parsedTarget = parseSchedulerTargetForDisplay({
     jobKind: job.jobKind,
     target: job.target,
   });
+  const targetDisplayText = parsedTarget.ok
+    ? parsedTarget.kind === "http_ping"
+      ? parsedTarget.timeoutMs !== undefined
+        ? t("targetSummary.httpPingTimeout", {
+            url: parsedTarget.url,
+            timeoutMs: parsedTarget.timeoutMs,
+          })
+        : t("targetSummary.httpPing", { url: parsedTarget.url })
+      : parsedTarget.kind === "console_ping"
+        ? parsedTarget.timeoutMs !== undefined
+          ? t("targetSummary.consolePingTimeout", {
+              host: parsedTarget.host,
+              timeoutMs: parsedTarget.timeoutMs,
+            })
+          : t("targetSummary.consolePing", { host: parsedTarget.host })
+        : parsedTarget.kind === "flow_run"
+          ? parsedTarget.runnerId
+            ? t("targetSummary.flowRunWithRunner", {
+                taskId: parsedTarget.taskId,
+                runnerId: parsedTarget.runnerId,
+              })
+            : t("targetSummary.flowRun", { taskId: parsedTarget.taskId })
+          : t("targetSummary.none")
+    : t("invalidTarget");
   const cronSummary = job.cronExpr
     ? formatCronSummary(job.cronExpr, (k, v) => tBuilder(k, v))
     : null;
@@ -335,15 +344,13 @@ export function EngineJobUnifiedRow({
           <span
             className={clsx(
               "max-w-[240px] truncate text-[11.5px]",
-              targetSummary.ok ? "text-ink-2" : "font-mono text-danger",
+              parsedTarget.ok ? "text-ink-2" : "font-mono text-danger",
             )}
             title={
-              targetSummary.ok
-                ? targetSummary.summary
-                : targetSummary.errorMessage
+              parsedTarget.ok ? targetDisplayText : parsedTarget.errorMessage
             }
           >
-            {targetSummary.ok ? targetSummary.summary : t("invalidTarget")}
+            {targetDisplayText}
           </span>
         </div>
       </td>
@@ -379,8 +386,9 @@ export function EngineJobUnifiedRow({
           </>
         ) : (
           <span className="font-mono text-[11px] tabular-nums text-ink-2">
-            {job.cadenceIntervalSeconds ?? "—"}
-            {t("secondsSuffix")}
+            {typeof job.cadenceIntervalSeconds === "number"
+              ? `${job.cadenceIntervalSeconds}${t("secondsSuffix")}`
+              : "—"}
           </span>
         )}
       </td>
@@ -434,7 +442,6 @@ export function EngineJobUnifiedRow({
       <td className="px-5 py-3.5 text-right">
         <Button
           aria-label={`${t("edit")} · ${job.id}`}
-          disabled={pending}
           size="sm"
           type="button"
           variant="secondary"
@@ -458,9 +465,14 @@ export function OneTimeLaunchUnifiedRow({
 }): ReactElement {
   const automationsHref = `/projects/${encodeURIComponent(launch.projectSlug)}?tab=automations`;
   const taskRef = `${launch.taskKey}-${launch.taskNumber}`;
-  const localizedState = KNOWN_ONE_TIME_STATES.has(launch.state)
+  const localizedState = KNOWN_ONE_TIME_STATE_KEYS.has(launch.state)
     ? tBuilder(`modal.oneTimeStates.${launch.state}`)
     : launch.state;
+  const localizedOutcome =
+    launch.latestOutcome &&
+    KNOWN_ONE_TIME_OUTCOME_KEYS.has(launch.latestOutcome)
+      ? t(`scheduledLaunches.outcomes.${launch.latestOutcome}`)
+      : launch.latestOutcome;
 
   return (
     <tr
@@ -469,7 +481,7 @@ export function OneTimeLaunchUnifiedRow({
     >
       <td className="px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
-          <StatusChip tone="attention">{t("rowType.one_time")}</StatusChip>
+          <StatusChip tone="neutral">{t("rowType.one_time")}</StatusChip>
           <span
             className="max-w-[260px] truncate text-[12.5px] font-semibold text-ink"
             title={`${taskRef} ${launch.taskTitle}`}
@@ -500,7 +512,7 @@ export function OneTimeLaunchUnifiedRow({
       </td>
       <td className="px-4 py-3.5 font-mono text-[10.5px] tabular-nums text-mute">
         {t("scheduledLaunches.attempt")} {launch.attemptCount}
-        {launch.latestOutcome ? ` · ${launch.latestOutcome}` : ""}
+        {localizedOutcome ? ` · ${localizedOutcome}` : ""}
         {launch.errorCode ? (
           <div
             className="mt-1 max-w-[220px] truncate text-danger"

@@ -34,6 +34,16 @@ import {
 
 const DEFAULT_JOB_CRON = "0 9 * * 1-5";
 const MAX_PG_INT4 = 2_147_483_647;
+const JOB_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+type FieldErrorKey =
+  | "id"
+  | "cadence"
+  | "maxFailures"
+  | "commandUrl"
+  | "commandHost"
+  | "commandTimeoutMs"
+  | "flowTaskId";
 
 function parsePositiveInt4(raw: string): number | null {
   const trimmed = raw.trim();
@@ -157,7 +167,22 @@ export function SchedulerJobEditModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<FieldErrorKey, string>>
+  >({});
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  function clearFieldError(field: FieldErrorKey): void {
+    setFieldErrors((current) => {
+      if (current[field] === undefined) return current;
+      const next = { ...current };
+
+      delete next[field];
+
+      return next;
+    });
+    setError(null);
+  }
 
   const cronValid = useMemo(() => {
     if (scheduleMode !== "cron") return true;
@@ -166,7 +191,51 @@ export function SchedulerJobEditModal({
     return previewCronSchedule(cronExpr, timezone, { count: 1 }).ok;
   }, [cronDraftInvalid, cronExpr, scheduleMode, timezone]);
 
-  function buildTarget(): Record<string, unknown> | null {
+  function buildTarget(
+    nextFieldErrors: Partial<Record<FieldErrorKey, string>>,
+  ): Record<string, unknown> | null {
+    if (jobKind === "command") {
+      if (commandTimeoutMs.trim().length > 0) {
+        const parsedTimeout = Number(commandTimeoutMs.trim());
+
+        if (!Number.isFinite(parsedTimeout) || parsedTimeout <= 0) {
+          nextFieldErrors.commandTimeoutMs = t("target.timeoutInvalid");
+        }
+      }
+      if (commandKind === "http_ping") {
+        const trimmedUrl = commandUrl.trim();
+
+        if (!trimmedUrl) {
+          nextFieldErrors.commandUrl = t("target.urlRequired");
+        } else {
+          try {
+            const parsed = new URL(trimmedUrl);
+
+            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+              nextFieldErrors.commandUrl = t("target.urlInvalid");
+            }
+          } catch {
+            nextFieldErrors.commandUrl = t("target.urlInvalid");
+          }
+        }
+      } else if (!commandHost.trim()) {
+        nextFieldErrors.commandHost = t("target.hostRequired");
+      }
+    } else if (jobKind === "flow_run") {
+      if (!flowTaskId.trim()) {
+        nextFieldErrors.flowTaskId = t("target.taskIdRequired");
+      }
+    }
+
+    if (
+      nextFieldErrors.commandTimeoutMs ||
+      nextFieldErrors.commandUrl ||
+      nextFieldErrors.commandHost ||
+      nextFieldErrors.flowTaskId
+    ) {
+      return null;
+    }
+
     try {
       return normalizeSchedulerTargetDraft({
         jobKind,
@@ -183,7 +252,11 @@ export function SchedulerJobEditModal({
         }),
       });
     } catch {
-      setError(t("targetInvalid"));
+      if (jobKind === "command" && commandKind === "console_ping") {
+        nextFieldErrors.commandHost = t("target.hostInvalid");
+      } else {
+        setError(t("targetInvalid"));
+      }
 
       return null;
     }
@@ -191,19 +264,22 @@ export function SchedulerJobEditModal({
 
   async function save(): Promise<void> {
     setError(null);
+    const nextFieldErrors: Partial<Record<FieldErrorKey, string>> = {};
+
+    const trimmedId = id.trim();
+
+    if (isCreate && trimmedId.length > 0 && !JOB_ID_PATTERN.test(trimmedId)) {
+      nextFieldErrors.id = t("idInvalidFormat");
+    }
 
     const shouldSendTarget =
       isCreate || jobKind === "command" || jobKind === "flow_run";
-    const target = shouldSendTarget ? buildTarget() : undefined;
-
-    if (target === null) return;
+    const target = shouldSendTarget ? buildTarget(nextFieldErrors) : undefined;
 
     const maxFailuresNum = parsePositiveInt4(maxFailures);
 
     if (maxFailuresNum === null) {
-      setError(t("maxFailuresInvalid"));
-
-      return;
+      nextFieldErrors.maxFailures = t("maxFailuresInvalid");
     }
 
     let cadenceNum: number | undefined;
@@ -214,11 +290,10 @@ export function SchedulerJobEditModal({
       const parsedCadence = parsePositiveInt4(cadence);
 
       if (parsedCadence === null) {
-        setError(t("cadenceInvalid"));
-
-        return;
+        nextFieldErrors.cadence = t("cadenceInvalid");
+      } else {
+        cadenceNum = parsedCadence;
       }
-      cadenceNum = parsedCadence;
     } else {
       if (
         !cronValid ||
@@ -226,12 +301,22 @@ export function SchedulerJobEditModal({
         timezone.trim().length === 0
       ) {
         setError(t("cronInvalid"));
+        setFieldErrors(nextFieldErrors);
 
         return;
       }
       resolvedCron = cronExpr.trim();
       resolvedTz = timezone.trim();
     }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+
+      return;
+    }
+
+    setFieldErrors({});
+    if (target === null || maxFailuresNum === null) return;
 
     setBusy(true);
 
@@ -378,13 +463,18 @@ export function SchedulerJobEditModal({
           {isCreate ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField
+                description={t("idHint")}
                 disabled={busy}
+                errorMessage={fieldErrors.id}
                 label={t("idLabel")}
                 maxLength={128}
                 placeholder={t("idPlaceholder")}
                 spellCheck={false}
                 value={id}
-                onChange={setId}
+                onChange={(nextValue) => {
+                  setId(nextValue);
+                  clearFieldError("id");
+                }}
               />
 
               <SelectField
@@ -395,9 +485,11 @@ export function SchedulerJobEditModal({
                   value: kind,
                 }))}
                 value={jobKind}
-                onChange={(nextValue) =>
-                  setJobKind(nextValue as SchedulerJobKind)
-                }
+                onChange={(nextValue) => {
+                  setJobKind(nextValue as SchedulerJobKind);
+                  setError(null);
+                  setFieldErrors({});
+                }}
               />
             </div>
           ) : (
@@ -458,11 +550,12 @@ export function SchedulerJobEditModal({
                   },
                 ]}
                 layout="fill"
-                mode="group"
+                mode="radio"
                 size="sm"
                 tone="sans"
                 onSelect={(nextKey) => {
                   setError(null);
+                  setFieldErrors({});
                   setScheduleMode(nextKey as SchedulerJobScheduleMode);
                 }}
               />
@@ -483,36 +576,51 @@ export function SchedulerJobEditModal({
               />
               <div className="max-w-[240px]">
                 <TextField
+                  isRequired
                   disabled={busy}
+                  errorMessage={fieldErrors.maxFailures}
                   label={t("maxFailures")}
                   min={1}
                   step={1}
                   type="number"
                   value={maxFailures}
-                  onChange={setMaxFailures}
+                  onChange={(nextValue) => {
+                    setMaxFailures(nextValue);
+                    clearFieldError("maxFailures");
+                  }}
                 />
               </div>
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField
+                isRequired
                 disabled={busy}
+                errorMessage={fieldErrors.cadence}
                 label={t("cadence")}
                 min={1}
                 step={1}
                 type="number"
                 value={cadence}
-                onChange={setCadence}
+                onChange={(nextValue) => {
+                  setCadence(nextValue);
+                  clearFieldError("cadence");
+                }}
               />
 
               <TextField
+                isRequired
                 disabled={busy}
+                errorMessage={fieldErrors.maxFailures}
                 label={t("maxFailures")}
                 min={1}
                 step={1}
                 type="number"
                 value={maxFailures}
-                onChange={setMaxFailures}
+                onChange={(nextValue) => {
+                  setMaxFailures(nextValue);
+                  clearFieldError("maxFailures");
+                }}
               />
             </div>
           )}
@@ -530,41 +638,57 @@ export function SchedulerJobEditModal({
                       { label: t("target.consolePing"), value: "console_ping" },
                     ]}
                     value={commandKind}
-                    onChange={(nextValue) =>
-                      setCommandKind(nextValue as SchedulerCommandKind)
-                    }
+                    onChange={(nextValue) => {
+                      setCommandKind(nextValue as SchedulerCommandKind);
+                      setError(null);
+                      setFieldErrors({});
+                    }}
                   />
 
                   <TextField
                     disabled={busy}
+                    errorMessage={fieldErrors.commandTimeoutMs}
                     label={t("target.timeoutMsLabel")}
                     min={1}
                     placeholder="5000"
                     step={1}
                     type="number"
                     value={commandTimeoutMs}
-                    onChange={setCommandTimeoutMs}
+                    onChange={(nextValue) => {
+                      setCommandTimeoutMs(nextValue);
+                      clearFieldError("commandTimeoutMs");
+                    }}
                   />
 
                   {commandKind === "http_ping" ? (
                     <TextField
+                      isRequired
                       className="sm:col-span-2"
                       disabled={busy}
+                      errorMessage={fieldErrors.commandUrl}
                       label={t("target.urlLabel")}
                       placeholder="https://example.com/healthz"
                       spellCheck={false}
                       value={commandUrl}
-                      onChange={setCommandUrl}
+                      onChange={(nextValue) => {
+                        setCommandUrl(nextValue);
+                        clearFieldError("commandUrl");
+                      }}
                     />
                   ) : (
                     <TextField
+                      isRequired
                       className="sm:col-span-2"
                       disabled={busy}
+                      errorMessage={fieldErrors.commandHost}
                       label={t("target.hostLabel")}
                       placeholder="example.com"
                       spellCheck={false}
                       value={commandHost}
-                      onChange={setCommandHost}
+                      onChange={(nextValue) => {
+                        setCommandHost(nextValue);
+                        clearFieldError("commandHost");
+                      }}
                     />
                   )}
                 </div>
@@ -572,13 +696,18 @@ export function SchedulerJobEditModal({
               {jobKind === "flow_run" ? (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <TextField
+                    isRequired
                     className="sm:col-span-2"
                     disabled={busy}
+                    errorMessage={fieldErrors.flowTaskId}
                     label={t("target.taskIdLabel")}
                     placeholder="task-id"
                     spellCheck={false}
                     value={flowTaskId}
-                    onChange={setFlowTaskId}
+                    onChange={(nextValue) => {
+                      setFlowTaskId(nextValue);
+                      clearFieldError("flowTaskId");
+                    }}
                   />
 
                   <TextField

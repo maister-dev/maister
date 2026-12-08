@@ -73,6 +73,7 @@ describe("SchedulerSingletonEditButton (ADR-241)", () => {
       "edit · system_sweep.default",
     );
 
+    act(() => openBtn.focus());
     await act(async () => openBtn.click());
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -121,5 +122,45 @@ describe("SchedulerSingletonEditButton (ADR-241)", () => {
     );
     expect(refreshMock).toHaveBeenCalledOnce();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // Opener stays enabled during refresh so ModalSurface restores keyboard focus to it
+    expect(openBtn.disabled).toBe(false);
+    expect(document.activeElement).toBe(openBtn);
+  });
+
+  it("keeps the dialog open and skips router.refresh when PATCH fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        Response.json(
+          {
+            code: "CONFIG",
+            message: "invalid cadence",
+            details: { reason: "scheduler_job_cadence_invalid" },
+          },
+          { status: 422 },
+        ),
+      ),
+    );
+
+    render(
+      createElement(SchedulerSingletonEditButton, { job: sampleSingleton }),
+    );
+
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>("button")!.click(),
+    );
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const saveBtn = [...dialog.querySelectorAll("button")].find(
+      (b) => b.textContent === "save",
+    )!;
+
+    await act(async () => saveBtn.click());
+
+    expect(refreshMock).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+      "schedulerJobCadenceInvalid",
+    );
   });
 });

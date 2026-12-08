@@ -8,6 +8,7 @@ import { adminErrorResponse } from "@/lib/api/admin-error-response";
 import { requireGlobalRole } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
+  getActiveScheduleProjectId,
   getProjectScheduleDTO,
   getScheduleById,
 } from "@/lib/run-schedules/queries";
@@ -111,17 +112,17 @@ export async function PATCH(
       );
     }
 
-    const found = await getScheduleById(scheduleId);
+    const projectId = await getActiveScheduleProjectId(scheduleId);
 
-    if (!found) return notFound();
+    if (!projectId) return notFound();
 
-    const updated = await updateSchedule(found.projectId, scheduleId, body, {
+    const updated = await updateSchedule(projectId, scheduleId, body, {
       actorUserId: admin.id,
     });
 
     if (!updated) return notFound();
 
-    const schedule = await getProjectScheduleDTO(found.projectId, scheduleId);
+    const schedule = await getProjectScheduleDTO(projectId, scheduleId);
 
     if (!schedule) return notFound();
 
@@ -142,11 +143,11 @@ export async function DELETE(
 
     assertValidScheduleId(scheduleId);
 
-    const found = await getScheduleById(scheduleId);
+    const projectId = await getActiveScheduleProjectId(scheduleId);
 
-    if (!found) return notFound();
+    if (!projectId) return notFound();
 
-    const deleted = await deleteSchedule(found.projectId, scheduleId, {
+    const deleted = await deleteSchedule(projectId, scheduleId, {
       actorUserId: admin.id,
     });
 

@@ -35,6 +35,7 @@ describe("/api/admin/run-schedules/options (ADR-241)", () => {
     );
 
     expect(unauth.status).toBe(401);
+    expect(await unauth.json()).toMatchObject({ code: "UNAUTHENTICATED" });
     expect(getAdminRunScheduleOptions).not.toHaveBeenCalled();
 
     requireGlobalRole.mockRejectedValueOnce(
@@ -48,14 +49,19 @@ describe("/api/admin/run-schedules/options (ADR-241)", () => {
     );
 
     expect(forbidden.status).toBe(403);
+    expect(await forbidden.json()).toMatchObject({ code: "UNAUTHORIZED" });
     expect(getAdminRunScheduleOptions).not.toHaveBeenCalled();
+    expect(requireGlobalRole).toHaveBeenCalledTimes(2);
+    expect(requireGlobalRole).toHaveBeenNthCalledWith(1, "admin");
+    expect(requireGlobalRole).toHaveBeenNthCalledWith(2, "admin");
   });
 
-  it("returns 422 when projectId is missing, blank, or contains NUL bytes", async () => {
+  it("returns 422 when projectId is missing, blank, too long, or contains NUL bytes", async () => {
     for (const url of [
       "http://localhost/api/admin/run-schedules/options",
       "http://localhost/api/admin/run-schedules/options?projectId=%20%20",
       "http://localhost/api/admin/run-schedules/options?projectId=bad%00id",
+      `http://localhost/api/admin/run-schedules/options?projectId=${"p".repeat(129)}`,
     ]) {
       const res = await GET(new NextRequest(url));
 

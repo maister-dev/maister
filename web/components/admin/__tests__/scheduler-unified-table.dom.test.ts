@@ -101,6 +101,20 @@ const sampleJob: SchedulerJobRow = {
   lastErrorCode: null,
 };
 
+const sampleLaunch = {
+  scheduledLaunchId: "launch-1",
+  projectSlug: "alpha",
+  projectName: "Alpha",
+  taskKey: "ALP",
+  taskNumber: 12,
+  taskTitle: "Run smoke suite",
+  state: "Scheduled",
+  nextAttemptAt: "2026-12-08T04:00:00.000Z",
+  attemptCount: 0,
+  latestOutcome: "failed",
+  errorCode: null,
+};
+
 describe("SchedulerUnifiedTable (ADR-241)", () => {
   it("renders schedules, cron engine jobs, and one-time launches in one unified table", () => {
     render(
@@ -109,24 +123,31 @@ describe("SchedulerUnifiedTable (ADR-241)", () => {
         projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
         schedules: [sampleSchedule],
         jobs: [sampleJob],
-        launches: [
-          {
-            scheduledLaunchId: "launch-1",
-            projectSlug: "alpha",
-            projectName: "Alpha",
-            taskKey: "ALP",
-            taskNumber: 12,
-            taskTitle: "Run smoke suite",
-            state: "Scheduled",
-            nextAttemptAt: "2026-12-08T04:00:00.000Z",
-            attemptCount: 0,
-            latestOutcome: null,
-            errorCode: null,
-          },
-        ],
+        launches: [sampleLaunch],
         page: 1,
         pageCount: 1,
       }),
+    );
+
+    // WCAG 2.5.3: Schedule last-run link accessible name includes visible run status
+    const runLink = document.querySelector<HTMLAnchorElement>(
+      'a[href="/runs/run-1"]',
+    );
+
+    expect(runLink?.getAttribute("aria-label")).toContain(
+      "panel.runStatuses.Done",
+    );
+    expect(runLink?.getAttribute("aria-label")).toContain(
+      "schedules.openLastRun",
+    );
+
+    // One-time launch renders localized outcome (not raw identifier)
+    const launchRow = document.querySelector(
+      '[data-testid="unified-launch-row-launch-1"]',
+    )!;
+
+    expect(launchRow.textContent).toContain(
+      "scheduledLaunches.outcomes.failed",
     );
 
     expect(
@@ -207,30 +228,91 @@ describe("SchedulerUnifiedTable (ADR-241)", () => {
     expect(scannerRow.textContent).toContain("GIT_FETCH_FAILED");
   });
 
-  it("omits the Kind filter when filtered to run_schedule or one_time and excludes singleton kinds", async () => {
+  it("omits the Kind filter and __global__ option for run_schedule and one_time, filters one-time state, and renders null cadence as em-dash", async () => {
+    for (const type of ["run_schedule", "one_time"] as const) {
+      render(
+        createElement(SchedulerUnifiedTable, {
+          filters: {
+            type,
+            projectId: "",
+            jobKind: "all",
+            state: "all",
+          },
+          projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
+          schedules: [sampleSchedule],
+          jobs: [sampleJob],
+          launches: [sampleLaunch],
+          page: 1,
+          pageCount: 1,
+        }),
+      );
+
+      expect(
+        document.querySelector('[data-testid="scheduler-filter-kind"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector(
+          '[data-testid="unified-job-row-healthcheck-cron"]',
+        ),
+      ).toBeNull();
+
+      act(() => root.unmount());
+      document.body.replaceChildren();
+    }
+
+    // Null cadence engine job renders "—" rather than "—secondsSuffix", and disabled state filter filters one-time launches
     render(
       createElement(SchedulerUnifiedTable, {
         filters: {
-          type: "run_schedule",
+          type: "all",
           projectId: "",
           jobKind: "all",
-          state: "all",
+          state: "disabled",
         },
         projects: [{ id: "proj-1", slug: "alpha", name: "Alpha" }],
-        schedules: [sampleSchedule],
-        jobs: [sampleJob],
-        launches: [],
+        schedules: [],
+        jobs: [
+          {
+            ...sampleJob,
+            id: "null-cadence-job",
+            cronExpr: null,
+            timezone: null,
+            cadenceIntervalSeconds: null,
+            disabledAt: "2026-12-08T00:00:00.000Z",
+          },
+        ],
+        launches: [
+          {
+            ...sampleLaunch,
+            scheduledLaunchId: "launch-active",
+            state: "Scheduled",
+            latestOutcome: "created",
+          },
+          {
+            ...sampleLaunch,
+            scheduledLaunchId: "launch-done",
+            state: "Launched",
+            latestOutcome: "launched",
+          },
+        ],
         page: 1,
         pageCount: 1,
       }),
     );
 
-    expect(document.body.textContent).not.toContain("filterKindAll");
+    const nullCadenceRow = document.querySelector(
+      '[data-testid="unified-job-row-null-cadence-job"]',
+    )!;
+
+    expect(nullCadenceRow.textContent).not.toContain("—secondsSuffix");
     expect(
       document.querySelector(
-        '[data-testid="unified-job-row-healthcheck-cron"]',
+        '[data-testid="unified-launch-row-launch-active"]',
       ),
     ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="unified-launch-row-launch-done"]'),
+    ).not.toBeNull();
   });
 
   it("opens AdminRunScheduleModal when clicking Edit on a project task schedule row", async () => {

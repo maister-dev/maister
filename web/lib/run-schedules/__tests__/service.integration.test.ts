@@ -642,6 +642,11 @@ describe("run-schedule service (integration)", () => {
         [createdOmitted.id],
       );
 
+      const { rows: lockPidRows } = await lockClient.query<{ pid: number }>(
+        `SELECT pg_backend_pid() AS pid`,
+      );
+      const holderPid = lockPidRows[0]!.pid;
+
       const tzUpdatePromise = service
         .updateSchedule(
           seed.projectId,
@@ -655,7 +660,26 @@ describe("run-schedule service (integration)", () => {
           return res;
         });
 
-      await new Promise((r) => setTimeout(r, 80));
+      // Deterministically wait until Postgres reports tzUpdatePromise is blocked on holderPid's row lock
+      const deadline = Date.now() + 5_000;
+      let blocked = false;
+
+      while (Date.now() < deadline) {
+        const { rows: waiters } = await testDatabase.pool.query<{
+          pid: number;
+        }>(
+          `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`,
+          [holderPid],
+        );
+
+        if (waiters.length > 0) {
+          blocked = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+
+      expect(blocked).toBe(true);
       expect(tzUpdateSettledBeforeCommit).toBe(false);
 
       await lockClient.query(
@@ -734,13 +758,20 @@ describe("run-schedule service (integration)", () => {
       .set({ archivedAt: new Date() })
       .where(eq(schema.projects.id, archivedSeed.projectId));
 
-    // getScheduleById returns active schedule and null for archived/missing
+    // getScheduleById & getActiveScheduleProjectId return active schedule and null for archived/missing
     const found = await queries.getScheduleById(schedActive.id);
 
     expect(found?.projectId).toBe(activeA.projectId);
     expect(found?.schedule.id).toBe(schedActive.id);
     expect(await queries.getScheduleById(schedArchived.id)).toBeNull();
     expect(await queries.getScheduleById("missing-id")).toBeNull();
+    expect(await queries.getActiveScheduleProjectId(schedActive.id)).toBe(
+      activeA.projectId,
+    );
+    expect(
+      await queries.getActiveScheduleProjectId(schedArchived.id),
+    ).toBeNull();
+    expect(await queries.getActiveScheduleProjectId("missing-id")).toBeNull();
 
     // listAdminSchedules excludes archived projects, short-circuits __global__, and filters projectId/state
     expect(
@@ -760,6 +791,8 @@ describe("run-schedule service (integration)", () => {
     expect(onlyDisabledB.map((s) => s.id)).toEqual([schedDisabled.id]);
     const allAdmin = await queries.listAdminSchedules({});
 
+    expect(allAdmin.map((s) => s.id)).toContain(schedActive.id);
+    expect(allAdmin.map((s) => s.id)).toContain(schedDisabled.id);
     expect(allAdmin.map((s) => s.id)).not.toContain(schedArchived.id);
 
     // getAdminRunScheduleOptions returns non-terminal tasks + enabled runners with formatted labels, null for archived/missing

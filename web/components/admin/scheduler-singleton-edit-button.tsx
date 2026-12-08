@@ -21,7 +21,7 @@ export function SchedulerSingletonEditButton({
   const t = useTranslations("adminScheduler");
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
 
   const modalJob: SchedulerJobRow = {
     id: job.id,
@@ -43,9 +43,9 @@ export function SchedulerSingletonEditButton({
 
   return (
     <>
+      {/* Keep the opener enabled during router.refresh() so ModalSurface can restore focus on save. */}
       <Button
         aria-label={`${t("edit")} · ${job.id}`}
-        disabled={pending}
         size="sm"
         type="button"
         variant="secondary"

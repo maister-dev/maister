@@ -92,9 +92,9 @@ describe("SchedulerClockCard", () => {
     expect(markup).toContain("disabled");
     expect(markup).toContain("never");
     expect(markup).toContain("SYSTEM_SWEEP_FAILED");
-    expect(markup).toContain("42");
     expect(markup).toContain("overdue");
     expect(markup).toContain("Sep 22, 2026");
+    expect(markup).toContain("UTC");
 
     // Verify a freshly seeded never-run singleton does NOT render "missingJob"
     const runScheduleRow = markup
@@ -111,5 +111,35 @@ describe("SchedulerClockCard", () => {
 
     expect(agentTickRow).toContain("disabled");
     expect(agentTickRow).not.toContain("overdue");
+  });
+
+  it("renders distinct warning and error glyphs for external_tick and missing_tick drivers", async () => {
+    const externalMarkup = renderToStaticMarkup(
+      await SchedulerClockCard({
+        clock: {
+          ...clock,
+          cronTokenConfigured: true,
+          driver: "external_tick",
+        },
+        coreJobIds: SEEDED_SINGLETON_JOB_IDS,
+        coreJobs: [],
+      }),
+    );
+
+    expect(externalMarkup).toContain("⚠ ");
+    expect(externalMarkup).toContain("configured");
+
+    const missingMarkup = renderToStaticMarkup(
+      await SchedulerClockCard({
+        clock: {
+          ...clock,
+          driver: "missing_tick",
+        },
+        coreJobIds: SEEDED_SINGLETON_JOB_IDS,
+        coreJobs: [],
+      }),
+    );
+
+    expect(missingMarkup).toContain("✗ ");
   });
 });

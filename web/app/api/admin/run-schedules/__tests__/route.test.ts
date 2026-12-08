@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const requireGlobalRole = vi.fn();
 const listAdminSchedules = vi.fn();
+const getActiveScheduleProjectId = vi.fn();
 const getProjectScheduleDTO = vi.fn();
 const getScheduleById = vi.fn();
 const createSchedule = vi.fn();
@@ -15,6 +16,8 @@ vi.mock("@/lib/authz", () => ({
 
 vi.mock("@/lib/run-schedules/queries", () => ({
   listAdminSchedules: (...args: unknown[]) => listAdminSchedules(...args),
+  getActiveScheduleProjectId: (...args: unknown[]) =>
+    getActiveScheduleProjectId(...args),
   getProjectScheduleDTO: (...args: unknown[]) => getProjectScheduleDTO(...args),
   getScheduleById: (...args: unknown[]) => getScheduleById(...args),
 }));
@@ -104,12 +107,24 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
       );
 
       expect(getList.status).toBe(status);
+      expect(await getList.json()).toMatchObject({ code });
       expect(postRes.status).toBe(status);
+      expect(await postRes.json()).toMatchObject({ code });
       expect(getItem.status).toBe(status);
+      expect(await getItem.json()).toMatchObject({ code });
       expect(patchRes.status).toBe(status);
+      expect(await patchRes.json()).toMatchObject({ code });
       expect(delRes.status).toBe(status);
+      expect(await delRes.json()).toMatchObject({ code });
     }
 
+    expect(requireGlobalRole).toHaveBeenCalledTimes(10);
+    for (const call of requireGlobalRole.mock.calls) {
+      expect(call).toEqual(["admin"]);
+    }
+    expect(listAdminSchedules).not.toHaveBeenCalled();
+    expect(getScheduleById).not.toHaveBeenCalled();
+    expect(getActiveScheduleProjectId).not.toHaveBeenCalled();
     expect(createSchedule).not.toHaveBeenCalled();
     expect(updateSchedule).not.toHaveBeenCalled();
     expect(deleteSchedule).not.toHaveBeenCalled();
@@ -187,6 +202,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(unknownKey.status).toBe(422);
+    expect(await unknownKey.json()).toMatchObject({ code: "CONFIG" });
 
     const nulCron = await createPost(
       new NextRequest("http://localhost/api/admin/run-schedules", {
@@ -202,6 +218,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(nulCron.status).toBe(422);
+    expect(await nulCron.json()).toMatchObject({ code: "CONFIG" });
 
     createSchedule.mockRejectedValueOnce(
       new MaisterError("PRECONDITION", "Active project not found: archived"),
@@ -226,6 +243,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
 
   it("returns bare 404 { message } matching OpenAPI NotFoundBody on missing/archived schedule", async () => {
     getScheduleById.mockResolvedValue(null);
+    getActiveScheduleProjectId.mockResolvedValue(null);
 
     const getRes = await itemGet(
       new NextRequest("http://localhost/api/admin/run-schedules/missing"),
@@ -254,7 +272,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     expect(await delRes.json()).toEqual({ message: "schedule not found" });
   });
 
-  it("rejects empty PATCH bodies and NUL scheduleId with 422", async () => {
+  it("rejects empty PATCH bodies, unknown keys, and invalid scheduleId across GET/PATCH/DELETE with 422", async () => {
     const emptyPatch = await itemPatch(
       new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
         method: "PATCH",
@@ -265,20 +283,51 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(emptyPatch.status).toBe(422);
+    expect(await emptyPatch.json()).toMatchObject({ code: "CONFIG" });
 
-    const nulId = await itemGet(
-      new NextRequest("http://localhost/api/admin/run-schedules/bad"),
-      { params: Promise.resolve({ scheduleId: "bad\0id" }) },
+    const unknownPatchKey = await itemPatch(
+      new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true, unknownField: 1 }),
+      }),
+      { params: Promise.resolve({ scheduleId: "sched-1" }) },
     );
 
-    expect(nulId.status).toBe(422);
+    expect(unknownPatchKey.status).toBe(422);
+    expect(await unknownPatchKey.json()).toMatchObject({ code: "CONFIG" });
+
+    for (const badId of ["bad\0id", "x".repeat(129)]) {
+      const getBad = await itemGet(
+        new NextRequest("http://localhost/api/admin/run-schedules/bad"),
+        { params: Promise.resolve({ scheduleId: badId }) },
+      );
+      const patchBad = await itemPatch(
+        new NextRequest("http://localhost/api/admin/run-schedules/bad", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ enabled: false }),
+        }),
+        { params: Promise.resolve({ scheduleId: badId }) },
+      );
+      const delBad = await itemDelete(
+        new NextRequest("http://localhost/api/admin/run-schedules/bad", {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ scheduleId: badId }) },
+      );
+
+      expect(getBad.status).toBe(422);
+      expect(await getBad.json()).toMatchObject({ code: "CONFIG" });
+      expect(patchBad.status).toBe(422);
+      expect(await patchBad.json()).toMatchObject({ code: "CONFIG" });
+      expect(delBad.status).toBe(422);
+      expect(await delBad.json()).toMatchObject({ code: "CONFIG" });
+    }
   });
 
   it("updates and deletes an existing schedule via service and returns 404 if post-update DTO disappears", async () => {
-    getScheduleById.mockResolvedValue({
-      projectId: "proj-1",
-      schedule: sampleDto,
-    });
+    getActiveScheduleProjectId.mockResolvedValue("proj-1");
     updateSchedule.mockResolvedValue({ id: "sched-1" });
     getProjectScheduleDTO.mockResolvedValueOnce({
       ...sampleDto,
@@ -317,6 +366,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(vanishedRes.status).toBe(404);
+    expect(await vanishedRes.json()).toEqual({ message: "schedule not found" });
 
     const delRes = await itemDelete(
       new NextRequest("http://localhost/api/admin/run-schedules/sched-1", {
@@ -337,6 +387,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
       projectId: "proj-1",
       schedule: sampleDto,
     });
+    getActiveScheduleProjectId.mockResolvedValue("proj-1");
 
     const getRes = await itemGet(
       new NextRequest("http://localhost/api/admin/run-schedules/sched-1"),
@@ -386,6 +437,7 @@ describe("/api/admin/run-schedules routes (ADR-241)", () => {
     );
 
     expect(racePost.status).toBe(404);
+    expect(await racePost.json()).toEqual({ message: "schedule not found" });
 
     listAdminSchedules.mockRejectedValueOnce(new Error("db down"));
     const listCrash = await listGet(

@@ -58,6 +58,23 @@ export type SchedulerTargetDraft =
   | SchedulerFlowRunTargetDraft
   | Record<string, unknown>;
 
+export type SchedulerTargetDisplay =
+  | { ok: true; kind: "http_ping"; url: string; timeoutMs?: number }
+  | { ok: true; kind: "console_ping"; host: string; timeoutMs?: number }
+  | { ok: true; kind: "flow_run"; taskId: string; runnerId?: string }
+  | { ok: true; kind: "none" }
+  | { ok: false; errorMessage: string };
+
+const POSTGRES_SAFE_TEXT_RE =
+  /^(?:[^\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
+
+function assertPostgresSafeText(value: string): void {
+  if (!POSTGRES_SAFE_TEXT_RE.test(value)) {
+    throw new Error(
+      "scheduler target field contains unsupported Unicode or NUL",
+    );
+  }
+}
 const HTTP_PING_TARGET_KEYS = new Set(["commandKind", "timeoutMs", "url"]);
 const CONSOLE_PING_TARGET_KEYS = new Set(["commandKind", "host", "timeoutMs"]);
 const FLOW_RUN_TARGET_KEYS = new Set([
@@ -159,6 +176,51 @@ export function summarizeSchedulerTarget(args: {
   }
 
   return "No target";
+}
+
+export function parseSchedulerTargetForDisplay(args: {
+  jobKind: SchedulerJobKind;
+  target: Record<string, unknown>;
+}): SchedulerTargetDisplay {
+  try {
+    if (args.jobKind === "command") {
+      const target = buildCommandTarget(commandDraftFromUnknown(args.target));
+
+      if (target.commandKind === "http_ping") {
+        return {
+          ok: true,
+          kind: "http_ping",
+          url: target.url,
+          timeoutMs: target.timeoutMs,
+        };
+      }
+
+      return {
+        ok: true,
+        kind: "console_ping",
+        host: target.host,
+        timeoutMs: target.timeoutMs,
+      };
+    }
+
+    if (args.jobKind === "flow_run") {
+      const target = buildFlowRunTarget(flowRunDraftFromUnknown(args.target));
+
+      return {
+        ok: true,
+        kind: "flow_run",
+        taskId: target.taskId,
+        runnerId: target.runnerId,
+      };
+    }
+
+    return { ok: true, kind: "none" };
+  } catch (err) {
+    return {
+      errorMessage: err instanceof Error ? err.message : String(err),
+      ok: false,
+    };
+  }
 }
 
 export function summarizeSchedulerTargetForDisplay(args: {
@@ -270,7 +332,12 @@ function optionalNumberOrString(
 }
 
 function optionalString(value: unknown): string | null | undefined {
-  if (value === undefined || value === null || typeof value === "string") {
+  if (value === undefined || value === null) {
+    return value;
+  }
+  if (typeof value === "string") {
+    assertPostgresSafeText(value);
+
     return value;
   }
 
@@ -280,6 +347,9 @@ function optionalString(value: unknown): string | null | undefined {
 function optionalTrimmedString(
   value: string | null | undefined,
 ): string | undefined {
+  if (typeof value === "string") {
+    assertPostgresSafeText(value);
+  }
   const trimmed = value?.trim();
 
   return trimmed && trimmed.length > 0 ? trimmed : undefined;

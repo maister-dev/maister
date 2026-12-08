@@ -233,11 +233,13 @@ export async function updateSchedule(
     if (patch.runnerId !== undefined) values.runnerId = patch.runnerId;
     if (patch.enabled !== undefined) values.enabled = patch.enabled;
 
-    // Re-arm only on the Paused→Active transition — a redundant enabled:true
-    // (e.g. bundled with a rename) must not push a due fire forward.
+    // Re-arm only when cadence/timezone actually changes or on the
+    // Paused→Active transition — a redundant enabled:true or unchanged
+    // cron/timezone (e.g. bundled with a rename) must not push a due fire
+    // forward.
     const recompute =
-      patchedCronExpr !== undefined ||
-      patchedTimezone !== undefined ||
+      (patchedCronExpr !== undefined && patchedCronExpr !== current.cronExpr) ||
+      (patchedTimezone !== undefined && patchedTimezone !== current.timezone) ||
       (patch.enabled === true && !current.enabled);
 
     if (recompute) {

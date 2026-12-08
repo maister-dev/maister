@@ -2620,9 +2620,15 @@ paths:
         Admin-only. Creates a scheduler job using either fixed-interval
         (`cadenceIntervalSeconds`) or 5-field cron + IANA timezone
         (`cronExpr` + `timezone`, ADR-241 migration `0488`). Mixing
-        `cadenceIntervalSeconds` with `cronExpr`/`timezone` returns `422 CONFIG`.
+        `cadenceIntervalSeconds` with `cronExpr`/`timezone`, omitting all
+        schedule fields, supplying only one of `cronExpr`/`timezone`, creating a
+        seeded singleton ID in cron mode or with a non-null `projectId`, or
+        passing NUL bytes / unpaired UTF-16 surrogates in `target` string fields
+        returns `422 CONFIG`.
         Per-kind `target` shape is validated: `command` uses `http_ping` or
-        `console_ping`; `flow_run` requires `taskId`; no-target jobs use `{}`.
+        `console_ping`; `flow_run` requires `taskId` and derives `project_id`
+        from the authorized active task when `projectId` is omitted; no-target
+        jobs use `{}`.
         `run_schedule`, `domain_event_dispatch`, `agent_tick`,
         `auto_launch_triaged`, `auto_promote`, `repo_delivery_scan`,
         `pr_state_scan`, `evaluation_dispatch`, and `evaluation_suite_scan` are
@@ -2731,8 +2737,10 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: |
-            Invalid body, reserved singleton ID with mismatched `jobKind`, or
-            invalid per-kind target/schedule. Service validation can return
+            Invalid body, missing/partial schedule fields, singleton cron mode
+            or non-null `projectId`, reserved singleton ID with mismatched
+            `jobKind`, NUL/unpaired-surrogate text in `target`, or invalid
+            per-kind target/schedule. Service validation can return
             `scheduler_job_target_invalid` or `scheduler_job_cadence_invalid`
             in `details.reason`.
           content:
@@ -2744,13 +2752,16 @@ paths:
       summary: (M24; amended by ADR-241) Update a scheduler job
       description: |
         Admin-only. Mutates schedule (`cadenceIntervalSeconds` OR `cronExpr` +
-        `timezone`), target, maxFailures, nextRunAt, or enabled state.
+        `timezone`; partial `cronExpr`-only or `timezone`-only patches inherit
+        the counterpart on an existing cron-mode row and return `422` on an
+        interval-mode row), target, maxFailures, nextRunAt, or enabled state.
         `enabled=true` clears `disabledAt` and resets `consecutiveFailures`.
         Switching a seeded global singleton to cron mode, editing `target` on a
         system-managed or seeded singleton job, or re-enabling a cron job with
-        an invalid stored cron expression is refused with `422`. Switching from
-        cron mode back to interval mode without an explicit `nextRunAt` clamps
-        `next_run_at` to `least(next_run_at, now() + cadenceIntervalSeconds)`.
+        an invalid stored cron expression (with or without `nextRunAt`) is
+        refused with `422`. Switching from cron mode back to interval mode
+        without an explicit `nextRunAt` clamps `next_run_at` to
+        `least(next_run_at, now() + cadenceIntervalSeconds)`.
         Updates on jobs belonging to archived projects are refused with `409`.
         The `/admin/scheduler` UI uses interval-only controls for the 9 global
         system singletons in the Clock Card and `CronScheduleBuilder` for
@@ -2821,7 +2832,9 @@ paths:
         Admin-only. Deletes the job and cascades its attempt ledger. The
         service refuses all system-managed job kinds AND all 9 seeded global
         singleton rows (including `system_sweep.default` and
-        `webhook_delivery.default`) with `409 scheduler_job_system_managed`.
+        `webhook_delivery.default`) with `409 scheduler_job_system_managed`, and
+        refuses deleting jobs belonging to archived projects with
+        `409 PRECONDITION`.
         The `/admin/scheduler` editor hides Delete for system-managed jobs and
         seeded singleton rows and confirms deletion for eligible jobs.
       operationId: deleteAdminSchedulerJob
@@ -2844,8 +2857,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: |
-            Job missing (`scheduler_job_missing`) or system-managed / seeded
-            singleton (`scheduler_job_system_managed`).
+            Job missing (`scheduler_job_missing`), system-managed / seeded
+            singleton (`scheduler_job_system_managed`), or owning project
+            archived (`PRECONDITION`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -3126,7 +3140,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422":
-          description: Validation error (invalid `scheduleId` or body).
+          description: |
+            Validation error (invalid `scheduleId`, body, `cronExpr`/`timezone`,
+            or unknown `runnerId`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -42458,6 +42474,9 @@ components:
               auto_launch_triaged,
               auto_promote,
               repo_delivery_scan,
+              pr_state_scan,
+              evaluation_dispatch,
+              evaluation_suite_scan,
             ]
         attempts:
           type: array
@@ -42481,6 +42500,9 @@ components:
                     auto_launch_triaged,
                     auto_promote,
                     repo_delivery_scan,
+                    pr_state_scan,
+                    evaluation_dispatch,
+                    evaluation_suite_scan,
                   ]
               status:
                 type: string
@@ -42668,6 +42690,8 @@ components:
               NeedsInput,
               NeedsInputIdle,
               HumanWorking,
+              Waiting,
+              WaitingOnChildren,
               Review,
               Done,
               Abandoned,

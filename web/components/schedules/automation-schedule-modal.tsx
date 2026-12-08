@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl";
 import { Tabs } from "@/components/navigation/tabs";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import {
+  KNOWN_ONE_TIME_STATE_KEYS,
   KNOWN_TASK_STATUS_KEYS,
   pad2,
 } from "@/components/schedules/cron-summary-text";
@@ -195,15 +196,6 @@ const KNOWN_LAUNCH_REASON_KEYS = new Set([
   "runner_unresolved",
   "target_terminal",
   "unknown",
-]);
-
-const KNOWN_ONE_TIME_STATE_KEYS = new Set([
-  "Scheduled",
-  "Dispatching",
-  "RetryWaiting",
-  "Launched",
-  "Cancelled",
-  "Failed",
 ]);
 
 const TERMINAL_ONE_TIME_STATES = new Set(["Launched", "Cancelled", "Failed"]);
@@ -395,6 +387,7 @@ export function AutomationScheduleModal({
     }
 
     let cancelled = false;
+    const controller = new AbortController();
 
     scheduleUiDebug("automation-modal", "launchOptionsFetch", {
       isCreate,
@@ -402,7 +395,9 @@ export function AutomationScheduleModal({
       taskId,
     });
 
-    fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`)
+    fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`, {
+      signal: controller.signal,
+    })
       .then(async (res) => {
         if (!res.ok) {
           return { payload: null, fetchFailed: true };
@@ -422,7 +417,7 @@ export function AutomationScheduleModal({
         });
       })
       .catch(() => {
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         setLaunchOptionsState({
           requestKey: launchOptionsRequestKey,
           payload: null,
@@ -432,6 +427,7 @@ export function AutomationScheduleModal({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [isCreate, launchOptionsRequestKey, slug, taskId]);
 
@@ -521,6 +517,14 @@ export function AutomationScheduleModal({
   ]);
 
   const [cronDraftInvalid, setCronDraftInvalid] = useState(false);
+
+  const adminProjectId = adminRecurringTarget?.projectId;
+
+  useEffect(() => {
+    if (isCreate && adminProjectId !== undefined) {
+      setError(null);
+    }
+  }, [adminProjectId, isCreate]);
 
   useEffect(() => {
     if (
@@ -1018,7 +1022,7 @@ export function AutomationScheduleModal({
                   },
                 ]}
                 layout="fill"
-                mode="group"
+                mode="radio"
                 size="sm"
                 tone="sans"
                 onSelect={(nextKey) =>
@@ -1038,61 +1042,66 @@ export function AutomationScheduleModal({
 
           {renderHeaderSlot ? renderHeaderSlot({ busy }) : null}
 
-          <div className="flex flex-col gap-1.5">
-            {isCreate ? (
-              schedulableTasks.length > 0 ? (
+          {isCreate &&
+          schedulableTasks.length === 0 &&
+          (loadingTasks || tasksLoadFailed) ? null : (
+            <div className="flex flex-col gap-1.5">
+              {isCreate ? (
+                schedulableTasks.length > 0 ? (
+                  <SelectField
+                    disabled={busy}
+                    label={t("modal.taskLabel")}
+                    options={[
+                      { label: t("modal.taskPlaceholder"), value: "" },
+                      ...schedulableTasks.map((task) => {
+                        const statusLabel = KNOWN_TASK_STATUS_KEYS.has(
+                          task.status,
+                        )
+                          ? t(`events.taskStatuses.${task.status}`)
+                          : task.status;
+
+                        return {
+                          label: `${task.title} (${statusLabel})`,
+                          value: task.id,
+                        };
+                      }),
+                    ]}
+                    value={taskId}
+                    onChange={(nextTaskId) => {
+                      setTaskId(nextTaskId);
+                      setRunnerId(null);
+                      setError(null);
+                    }}
+                  />
+                ) : (
+                  <p className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
+                    {t("modal.noTasksAvailable")}
+                  </p>
+                )
+              ) : (
                 <SelectField
-                  disabled={busy}
+                  disabled
                   label={t("modal.taskLabel")}
                   options={[
-                    { label: t("modal.taskPlaceholder"), value: "" },
-                    ...schedulableTasks.map((task) => {
-                      const statusLabel = KNOWN_TASK_STATUS_KEYS.has(
-                        task.status,
-                      )
-                        ? t(`events.taskStatuses.${task.status}`)
-                        : task.status;
-
-                      return {
-                        label: `${task.title} (${statusLabel})`,
-                        value: task.id,
-                      };
-                    }),
+                    {
+                      label: isEditRecurring
+                        ? (editingRecurring.taskTitle ??
+                          editingRecurring.taskId)
+                        : editingOneTime!.taskLabel,
+                      value: isEditRecurring
+                        ? editingRecurring.taskId
+                        : (editingOneTime!.taskId ?? editingOneTime!.id),
+                    },
                   ]}
-                  value={taskId}
-                  onChange={(nextTaskId) => {
-                    setTaskId(nextTaskId);
-                    setRunnerId(null);
-                    setError(null);
-                  }}
-                />
-              ) : loadingTasks || tasksLoadFailed ? null : (
-                <p className="rounded-lg border border-line bg-ivory px-3 py-2 text-[12px] text-mute">
-                  {t("modal.noTasksAvailable")}
-                </p>
-              )
-            ) : (
-              <SelectField
-                disabled
-                label={t("modal.taskLabel")}
-                options={[
-                  {
-                    label: isEditRecurring
-                      ? (editingRecurring.taskTitle ?? editingRecurring.taskId)
-                      : editingOneTime!.taskLabel,
-                    value: isEditRecurring
+                  value={
+                    isEditRecurring
                       ? editingRecurring.taskId
-                      : (editingOneTime!.taskId ?? editingOneTime!.id),
-                  },
-                ]}
-                value={
-                  isEditRecurring
-                    ? editingRecurring.taskId
-                    : (editingOneTime!.taskId ?? editingOneTime!.id)
-                }
-              />
-            )}
-          </div>
+                      : (editingOneTime!.taskId ?? editingOneTime!.id)
+                  }
+                />
+              )}
+            </div>
+          )}
 
           {mode === "recurring" ? (
             <>

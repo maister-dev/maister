@@ -7,11 +7,11 @@ export function formatInstant(
   locale: string,
 ): string {
   return value
-    ? new Intl.DateTimeFormat(locale, {
+    ? `${new Intl.DateTimeFormat(locale, {
         dateStyle: "medium",
         timeStyle: "medium",
         timeZone: "UTC",
-      }).format(new Date(value))
+      }).format(new Date(value))} UTC`
     : missing;
 }
 
