@@ -129,4 +129,39 @@ describe("shared Testcontainers database helper lifecycle", () => {
     ).rejects.toBeInstanceOf(AggregateError);
     expect(mocks.start).toHaveBeenCalledTimes(1);
   });
+
+  it("retries a transient cold-pull 404 No such image for PGVECTOR_IMAGE up to 3 attempts", async () => {
+    const missing = new Error(
+      "(HTTP code 404) no such container - No such image: pgvector/pgvector:pg16 ",
+    );
+
+    mocks.start
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing);
+
+    const error = await startBarePostgresTestDb({
+      databaseName: "missing_image_retry_exhausted",
+    }).catch((caught: unknown) => caught);
+
+    expect(mocks.start).toHaveBeenCalledTimes(3);
+    expect(error).toBeInstanceOf(TestDatabaseDockerUnavailableError);
+    expect(error).toMatchObject({ cause: missing });
+  });
+
+  it("does not retry a 404 No such image for an unrelated image", async () => {
+    const unrelated = new Error(
+      "(HTTP code 404) no such container - No such image: postgres:16 ",
+    );
+
+    mocks.start.mockRejectedValueOnce(unrelated);
+
+    const error = await startBarePostgresTestDb({
+      databaseName: "unrelated_image_no_retry",
+    }).catch((caught: unknown) => caught);
+
+    expect(mocks.start).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(TestDatabaseDockerUnavailableError);
+    expect(error).toMatchObject({ cause: unrelated });
+  });
 });

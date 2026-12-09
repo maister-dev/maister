@@ -386,35 +386,72 @@ async function allocatePostgresContainer(
   }
 }
 
+type RetryableStartFailure = Readonly<{
+  reason: "reclaimed_port_binding_timeout" | "missing_image_after_pull";
+  maxAttempts: number;
+  delayMs: number;
+}>;
+
+function retryablePostgresStartFailure(
+  error: unknown,
+  attempt: number,
+): RetryableStartFailure | null {
+  if (
+    !(error instanceof TestDatabaseDockerUnavailableError) ||
+    !(error.cause instanceof Error)
+  )
+    return null;
+  if (
+    /^Timed out after \d+ms while waiting for container ports to be bound to the host$/u.test(
+      error.cause.message,
+    )
+  )
+    return {
+      reason: "reclaimed_port_binding_timeout",
+      maxAttempts: 2,
+      delayMs: 0,
+    };
+  // Testcontainers resolves pullImage() on stream "end" without inspecting
+  // JSON error frames from Docker Engine, so a transient cold pull failure
+  // surfaces at createContainer() as HTTP 404 No such image.
+  if (
+    /\(HTTP code 404\)/u.test(error.cause.message) &&
+    error.cause.message.includes(`No such image: ${PGVECTOR_IMAGE}`)
+  )
+    return {
+      reason: "missing_image_after_pull",
+      maxAttempts: 3,
+      delayMs: 500 * attempt,
+    };
+
+  return null;
+}
+
 /** Retry only a proven reclaimed pre-SQL allocation; all other startup failures remain fatal. */
 async function startPostgresContainer(
   options: TestDatabaseOptions,
   lane: TestDatabaseLane,
   startedAt: number,
 ): Promise<StartedPostgreSqlContainer> {
-  try {
-    return await allocatePostgresContainer(options, lane, startedAt);
-  } catch (error) {
-    if (
-      !(error instanceof TestDatabaseDockerUnavailableError) ||
-      !(error.cause instanceof Error) ||
-      !/^Timed out after \d+ms while waiting for container ports to be bound to the host$/u.test(
-        error.cause.message,
-      )
-    )
-      throw error;
-    logger.warn(
-      {
-        lane,
-        phase: "container-start-retry",
-        attempt: 1,
-        maxAttempts: 2,
-        reason: "reclaimed_port_binding_timeout",
-      },
-      "retrying reclaimed PostgreSQL allocation before SQL",
-    );
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await allocatePostgresContainer(options, lane, startedAt);
+    } catch (error) {
+      const retry = retryablePostgresStartFailure(error, attempt);
 
-    return allocatePostgresContainer(options, lane, startedAt);
+      if (!retry || attempt >= retry.maxAttempts) throw error;
+      logger.warn(
+        {
+          lane,
+          phase: "container-start-retry",
+          attempt,
+          maxAttempts: retry.maxAttempts,
+          reason: retry.reason,
+        },
+        "retrying reclaimed PostgreSQL allocation before SQL",
+      );
+      if (retry.delayMs > 0) await delay(retry.delayMs);
+    }
   }
 }
 
