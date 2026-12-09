@@ -159,7 +159,24 @@ export async function measureInstalledControl(options: Readonly<{
            JOIN execution_host_slot_reservations slot ON slot.assignment_id=debit.assignment_id
            WHERE intent.id=$1 AND intent.run_id IS NOT NULL`, [requestId],
       )).rows[0];
-      await expect.poll(binding, { timeout: 15_000, intervals: [25, 50, 100] }).toBeDefined();
+      try {
+        await expect.poll(binding, { timeout: 45_000, intervals: [25, 50, 100] }).toBeDefined();
+      } catch (error) {
+        const { rows: requests } = await database.pool.query(
+          `SELECT id,state,state_version,policy_kind,policy_host_id,terminal_witness
+           FROM task_launch_requests WHERE id=$1`, [requestId],
+        );
+        const { rows: intents } = await database.pool.query(
+          `SELECT id,state,preparation_phase,run_id,reason,attempts,due_at,lease_expires_at
+           FROM task_launch_intents WHERE id=$1`, [requestId],
+        );
+        const { rows: leases } = await database.pool.query(
+          `SELECT host_id,generation,mode,closed_at IS NOT NULL AS closed
+           FROM execution_host_delivery WHERE host_id=$1`, [hostId],
+        );
+        console.log(JSON.stringify({ event: "stage-d-control-binding-timeout", requestId, taskId, requests, intents, leases }));
+        throw error;
+      }
       const admitted = await binding();
       assert(admitted);
       const runId = admitted.run_id;

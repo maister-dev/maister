@@ -189,7 +189,11 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
         sourceCursor = await reconcilePendingTaskLaunchSources(input.db, sourceCursor);
       }
       failures.delete("source");
-      if (sourceCursor === undefined) await runEventWakeBus.waitForProjection(MAX_RECONCILE_WAIT_MS, controller.signal);
+      if (sourceCursor === undefined)
+        await runEventWakeBus.waitForLaunchSource(
+          MAX_RECONCILE_WAIT_MS,
+          controller.signal,
+        );
     } catch (error) {
       failures.set("source", isMaisterError(error) ? error.code : "service_failure");
       log.error({ workerId, causeChain: operationalCauseChain(error) }, "task launch source worker degraded");

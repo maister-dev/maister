@@ -568,7 +568,8 @@ async function acceptVersionedTaskLaunch(
     if (actor.kind === "project_token") await actor.recordAudit(tx);
     return initialRequestReceipt(created);
   });
-  runEventWakeBus.wakeProjection();
+  if (replacement) runEventWakeBus.wakeProjection();
+  else runEventWakeBus.wakeLaunchSource();
   return receipt;
 }
 

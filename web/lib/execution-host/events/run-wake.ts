@@ -19,10 +19,19 @@ class RunEventWakeBus {
 
   wakeProjection(): void {
     this.emitter.emit("projection-work");
+    this.emitter.emit("task-launch-source");
+  }
+
+  wakeLaunchSource(): void {
+    this.emitter.emit("task-launch-source");
   }
 
   waitForProjection(timeoutMs: number, signal: AbortSignal): Promise<void> {
     return this.wait("projection-work", timeoutMs, signal);
+  }
+
+  waitForLaunchSource(timeoutMs: number, signal: AbortSignal): Promise<void> {
+    return this.wait("task-launch-source", timeoutMs, signal);
   }
 
   wait(runId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
