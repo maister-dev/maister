@@ -169,6 +169,7 @@ export function PersonalMemoryPageEditor({
         <WorkspacePageFields
           disabled={busy}
           value={metadata}
+          workspace="personal"
           onChange={setMetadata}
         />
         <div className="flex flex-wrap gap-2">

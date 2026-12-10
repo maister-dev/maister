@@ -33228,10 +33228,19 @@ paths:
     get:
       operationId: getWorkspaceAuthoringGuide
       summary: Read the effective memory-authoring guide
-      description: Current knowledge editors can inspect the text and effective revision. Installation compare and history require admin authority.
+      description: Current knowledge editors can inspect the text and effective revision and read the active authoring language. Installation compare and history require admin authority. A project uses its own preference and My Memory uses the current user's personal preference. Both inherit the installation language when unset.
       x-implementation-status: Implemented
       x-required-scope: knowledge:write
       security: *a1
+      parameters:
+        - in: query
+          name: projectId
+          schema: *a2
+          description: Resolve the current readable project's knowledge language.
+        - in: query
+          name: workspace
+          schema: { type: string, enum: [ personal ] }
+          description: Resolve My Memory language. Mutually exclusive with projectId.
       responses:
         "200":
           description: Authorized outcome.
@@ -33251,6 +33260,8 @@ paths:
           headers:
             Cache-Control:
               schema: { type: string, enum: [ no-store ] }
+            X-MAISter-Knowledge-Language:
+              schema: { type: string, enum: [ en, ru ] }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }

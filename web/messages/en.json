@@ -8987,6 +8987,8 @@
       "lessonDismissed": "Suggestion dismissed",
       "lessonTarget": "Destination page",
       "interveningEdit": "The page changed since this proposal",
+      "authoringLanguage": "Knowledge language · {language}",
+      "language": { "en": "English", "ru": "Russian" },
       "reviewCurrentRevision": "Compare the intervening edit and submit a new proposal against the current revision.",
       "publishPersonalLesson": "Accept into My Memory",
       "dismissLesson": "Dismiss suggestion",

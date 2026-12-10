@@ -101,18 +101,30 @@ export function workspaceMetadataPatch(
   };
 }
 
-function AuthoringGuide(): ReactElement {
+type AuthoringWorkspace = Readonly<{ projectId: string }> | "personal";
+
+function AuthoringGuide({
+  workspace,
+}: {
+  workspace?: AuthoringWorkspace;
+}): ReactElement {
   const t = useTranslations("knowledge");
   const [guide, setGuide] = useState<MemoryAuthoringGuide>();
+  const [language, setLanguage] = useState<"en" | "ru">();
   const [state, setState] = useState<"loading" | "error">();
 
   async function load(): Promise<void> {
     setState("loading");
     try {
-      const response = await fetch("/api/knowledge/authoring-guide");
+      const scope = workspace === "personal" ? { workspace } : workspace;
+      const query = new URLSearchParams(scope);
+      const response = await fetch(`/api/knowledge/authoring-guide?${query}`);
 
       if (!response.ok) throw new Error("Authoring guide was unavailable");
       setGuide((await response.json()) as MemoryAuthoringGuide);
+      const current = response.headers.get("x-maister-knowledge-language");
+
+      if (current === "en" || current === "ru") setLanguage(current);
       setState(undefined);
     } catch {
       setState("error");
@@ -138,6 +150,13 @@ function AuthoringGuide(): ReactElement {
         </div>
       ) : guide ? (
         <div className="mt-2 rounded-lg border border-line p-3">
+          {language && (
+            <p className="text-sm" data-testid="knowledge-authoring-language">
+              {t("workspace.authoringLanguage", {
+                language: t(`workspace.language.${language}`),
+              })}
+            </p>
+          )}
           <code className="break-all text-xs">{guide.revision}</code>
           <MarkdownBody
             text={
@@ -156,10 +175,12 @@ export function WorkspacePageFields({
   value,
   disabled,
   onChange,
+  workspace,
 }: {
   value: WorkspacePageMetadata;
   disabled: boolean;
   onChange: (value: WorkspacePageMetadata) => void;
+  workspace?: AuthoringWorkspace;
 }): ReactElement {
   const t = useTranslations("knowledge");
   const tags = workspaceTagValues(value.tags);
@@ -240,7 +261,10 @@ export function WorkspacePageFields({
           ))}
         </div>
       </details>
-      <AuthoringGuide />
+      <AuthoringGuide
+        key={typeof workspace === "object" ? workspace.projectId : workspace}
+        workspace={workspace}
+      />
     </>
   );
 }

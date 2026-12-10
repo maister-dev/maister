@@ -388,10 +388,57 @@ it("KW-07 publishes a full replacement, rejects stale writes and restores the cu
   authorizedAdmin = false;
   try {
     expect((await getAdminSettings()).status).toBe(403);
-    const editor = await getEditorGuide();
+    const editor = await getEditorGuide(
+      new NextRequest("http://localhost/api/knowledge/authoring-guide"),
+    );
 
     expect(editor.status).toBe(200);
     expect(await editor.json()).toEqual(custom.authoringGuide);
+    expect(editor.headers.get("x-maister-knowledge-language")).toBe("ru");
+    const projectId = await seedBrainProject(ctx.db);
+
+    await ctx.db
+      .execute(sql`INSERT INTO users(id,email,role,account_status,must_change_password)
+      VALUES(${adminId},'knowledge-authoring@test.local','member','active',false) ON CONFLICT DO NOTHING`);
+    await ctx.db.execute(
+      sql`UPDATE projects SET knowledge_language='en' WHERE id=${projectId}`,
+    );
+    await ctx.db
+      .execute(sql`INSERT INTO project_members(id,project_id,user_id,role)
+      VALUES(gen_random_uuid()::text,${projectId},${adminId},'member')`);
+    const project = await getEditorGuide(
+      new NextRequest(
+        `http://localhost/api/knowledge/authoring-guide?projectId=${projectId}`,
+      ),
+    );
+
+    expect(project.status).toBe(200);
+    expect(project.headers.get("x-maister-knowledge-language")).toBe("en");
+    expect(await project.json()).toEqual(custom.authoringGuide);
+    await ctx.db
+      .execute(sql`INSERT INTO librarian_conversations(id,user_id,personal_memory_language)
+      VALUES(gen_random_uuid()::text,${adminId},'en')`);
+    const personal = await getEditorGuide(
+      new NextRequest(
+        "http://localhost/api/knowledge/authoring-guide?workspace=personal",
+      ),
+    );
+
+    expect(personal.status).toBe(200);
+    expect(personal.headers.get("x-maister-knowledge-language")).toBe("en");
+    expect(await personal.json()).toEqual(custom.authoringGuide);
+    await ctx.db.execute(
+      sql`DELETE FROM project_members WHERE project_id=${projectId} AND user_id=${adminId}`,
+    );
+    expect([403, 404]).toContain(
+      (
+        await getEditorGuide(
+          new NextRequest(
+            `http://localhost/api/knowledge/authoring-guide?projectId=${projectId}`,
+          ),
+        )
+      ).status,
+    );
   } finally {
     authorizedAdmin = true;
   }

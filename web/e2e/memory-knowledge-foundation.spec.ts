@@ -655,7 +655,7 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   ]);
   await withE2EDb(async (pool) => {
     await pool.query(
-      "INSERT INTO projects(id,slug,name,repo_path,task_key,brain_enabled) VALUES ($1,$2,$3,$4,$5,true)",
+      "INSERT INTO projects(id,slug,name,repo_path,task_key,brain_enabled,knowledge_language) VALUES ($1,$2,$3,$4,$5,true,'ru')",
       [
         projectId,
         "topic-" + projectId,
@@ -704,6 +704,12 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   await inventory
     .getByRole("button", { name: copy.workspace.createTopic })
     .click();
+  await inventory
+    .getByText(copy.workspace.authoringGuide, { exact: true })
+    .click();
+  await expect(
+    inventory.getByTestId("knowledge-authoring-language"),
+  ).toHaveText("Knowledge language · Russian");
   const topicTitle = "Task-status presentation";
 
   await inventory
@@ -802,7 +808,7 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   ).toBeVisible();
   await expect(
     page.getByRole("link", { name: sourceTitles[0], exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(2);
   await expect(
     page.getByRole("link", { name: sourceTitles[1], exact: true }),
   ).toBeVisible();

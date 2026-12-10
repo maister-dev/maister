@@ -184,6 +184,7 @@ export function DirectKnowledgeEditor({
   const selectedChoice = owners.find(
     (choice) => choice.value === selectedOwner,
   );
+  const activeOwner = record?.owner ?? fixedOwner ?? selectedChoice?.owner;
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -418,6 +419,11 @@ export function DirectKnowledgeEditor({
       <WorkspacePageFields
         disabled={busy}
         value={metadata}
+        workspace={
+          activeOwner?.kind === "project"
+            ? { projectId: activeOwner.projectId }
+            : undefined
+        }
         onChange={setMetadata}
       />
 
