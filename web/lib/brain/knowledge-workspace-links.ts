@@ -7,8 +7,6 @@ import type {
   KnowledgeTransaction,
 } from "./knowledge-access";
 
-import { posix } from "node:path";
-
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
@@ -18,23 +16,15 @@ import { knowledgeReadPolicyCte } from "./knowledge-query-policy";
 
 import { MaisterError } from "@/lib/errors";
 import {
-  knowledgeLookupKey,
-  parseKnowledgeMarkdown,
-} from "@/lib/knowledge-markdown/codec";
+  captureKnowledgeLinkTokens,
+  resolveKnowledgePathHint,
+  type BoundToken,
+} from "@/lib/knowledge-markdown/bindings";
 
 const log = pino({
   name: "brain:workspace-links",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-type BoundToken = Readonly<{
-  kind: "mention" | "relation";
-  target: string;
-  start: number | null;
-  end: number | null;
-  property: "depends_on" | "related_to" | null;
-  syntax: "markdown" | "wikilink";
-}>;
 
 const storedBindingSchema = z.object({
   kind: z.string(),
@@ -49,64 +39,6 @@ const recordSnapshotSchema = z.object({
   frontmatter: z.string().nullable(),
 });
 
-type RecordSnapshot = z.infer<typeof recordSnapshotSchema>;
-
-function captureTokens(snapshot: RecordSnapshot): BoundToken[] {
-  const page = parseKnowledgeMarkdown(snapshot.assertion);
-  const relations = snapshot.frontmatter
-    ? parseKnowledgeMarkdown(`---\n${snapshot.frontmatter.trimEnd()}\n---\n`)
-        .relations
-    : page.relations;
-
-  return [
-    ...page.links.map((link): BoundToken => ({
-      kind: "mention",
-      target: link.target,
-      syntax: link.syntax,
-      start: link.start,
-      end: link.end,
-      property: null,
-    })),
-    ...relations.map((relation): BoundToken => ({
-      kind: "relation",
-      target: relation.target,
-      syntax: "wikilink",
-      start: null,
-      end: null,
-      property: relation.property,
-    })),
-  ];
-}
-
-function resolvePathHint(
-  token: BoundToken,
-  sourcePath: string | null,
-): string | null {
-  if (token.syntax === "wikilink")
-    return knowledgeLookupKey(token.target.split("#", 1)[0]!);
-  const address = token.target.split("#", 1)[0]!;
-
-  if (!address || address.includes("?")) return null;
-
-  let decoded: string;
-
-  try {
-    decoded = decodeURIComponent(address);
-  } catch {
-    return null; // An ordinary URL outside the portable note grammar.
-  }
-
-  if (decoded.startsWith("/") || decoded.includes("\\")) return null;
-  const joined = posix.join(
-    sourcePath ? posix.dirname(sourcePath) : "",
-    decoded,
-  );
-
-  if (joined.startsWith("../") || !/\.md$/i.test(joined)) return null;
-
-  return knowledgeLookupKey(joined.slice(0, -3));
-}
-
 async function findLinkTarget(
   tx: KnowledgeTransaction,
   identity: KnowledgePrincipalIdentity,
@@ -114,7 +46,7 @@ async function findLinkTarget(
   token: BoundToken,
   sourcePath: string | null,
 ): Promise<string | undefined> {
-  const key = resolvePathHint(token, sourcePath);
+  const key = resolveKnowledgePathHint(token, sourcePath);
 
   if (!key) return undefined;
   const selectedOwner =
@@ -177,6 +109,7 @@ export async function bindWorkspaceLinks(
       SELECT record_id,${input.revision},occurrence,kind,target_kind,target_id,target_revision,token,start_offset,end_offset,property
       FROM brain_workspace_link_occurrences
       WHERE record_id=${input.recordId} AND revision=${input.priorRevision} AND (${unchanged} OR kind='source')
+      ON CONFLICT DO NOTHING
     `);
   }
   if (unchanged) return;
@@ -185,7 +118,7 @@ export async function bindWorkspaceLinks(
 
   if (!parsedSnapshot.success)
     throw new MaisterError("CONFIG", "The stored page cannot be indexed");
-  const tokens = captureTokens(parsedSnapshot.data);
+  const tokens = captureKnowledgeLinkTokens(parsedSnapshot.data);
 
   if (tokens.length === 0) return;
   const priorRows = (

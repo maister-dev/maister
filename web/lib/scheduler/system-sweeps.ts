@@ -30,6 +30,7 @@ import { reportStrandedAgentTurns } from "@/lib/agents/stranded-turns";
 import { runBrainDecaySweep } from "@/lib/brain/decay";
 import { runBrainReindexSweep } from "@/lib/brain/reindex";
 import { runMemoryIndexSweep } from "@/lib/agent-memory-vault/embedding-sweep";
+import { runPersonalMemoryEmbeddingSweep } from "@/lib/personal-memory/embeddings";
 import { runCapabilitiesCleanupSweep } from "@/lib/capabilities/cleanup";
 import {
   ensureLocalExecutionDataPlane,
@@ -782,6 +783,26 @@ export async function runSystemSweep(
     errors.push("memory index sweep failed");
     bundleErrors.push("memory index sweep failed");
     log.error({ code }, "system_sweep memory index threw");
+  }
+
+  try {
+    const personalMemoryIndex = await runPersonalMemoryEmbeddingSweep(getDb());
+
+    errors.push(
+      ...personalMemoryIndex.errors.map(
+        (code) => `personal memory embedding: ${code}`,
+      ),
+    );
+    log.debug(
+      personalMemoryIndex,
+      "system_sweep personal memory index complete",
+    );
+  } catch (error) {
+    const code = error instanceof Error ? error.name : "UnknownError";
+
+    errors.push("personal memory index sweep failed");
+    bundleErrors.push("personal memory index sweep failed");
+    log.error({ code }, "system_sweep personal memory index threw");
   }
 
   const gc = await runGcBundle();

@@ -106,7 +106,7 @@ export async function KnowledgeHeader({
   children,
 }: {
   title?: string;
-  activeTab?: "browse" | "reviews" | "memory";
+  activeTab?: "browse" | "reviews" | "memory" | "personal";
   children?: ReactNode;
 }): Promise<ReactElement> {
   const t = await getTranslations("knowledge");

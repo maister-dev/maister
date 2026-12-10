@@ -68,11 +68,11 @@ export function LibrarianMemoryDialog(input: {
               ? {
                   expectedRevision: editing.revision,
                   kind,
-                  content: content.trim(),
+                  content,
                 }
               : {
                   kind,
-                  content: content.trim(),
+                  content,
                   scope,
                   ...(scope === "project"
                     ? { projectSlug: projectSlug.trim() }
@@ -204,7 +204,7 @@ export function LibrarianMemoryDialog(input: {
         <TextareaField
           aria-label={t("memoryContent")}
           font="sans"
-          maxLength={2000}
+          maxLength={32000}
           value={content}
           onChange={setContent}
         />

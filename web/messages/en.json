@@ -2771,6 +2771,7 @@
     "memoryAuthoringRestore": "Restore built-in",
     "memoryAuthoringCompare": "Compare with current built-in",
     "memoryAuthoringHideComparison": "Hide comparison",
+    "suggestPersonalLessonsAfterScratch": "Suggest personal lessons after my private Scratch Runs",
     "brainDimensionsInvalid": "Dimensions must be a positive integer.",
     "brainSaved": "Saved",
     "brainProjectTitle": "Project Brain",
@@ -8965,6 +8966,49 @@
       "errorConflict": "A reindex is already in progress or settings changed.",
       "errorUnavailable": "Embedding or indexing service is unavailable.",
       "errorFailed": "Could not start reindexing."
+    },
+    "workspace": {
+      "path": "Folder and page path",
+      "pathHint": "Delivery/Review policy",
+      "pathConflict": "That page path is already in use.",
+      "removeTag": "Remove tag {tag}",
+      "loading": "Loading…",
+      "authoringGuide": "Authoring guide",
+      "reloadGuide": "Retry loading the guide",
+      "relations": "Named relations",
+      "relation": {
+        "depends_on": "Depends on",
+        "related_to": "Related to"
+      },
+      "outgoing": "Outgoing links",
+      "incoming": "Backlinks",
+      "mention": "Text mention",
+      "sharedTag": "Shared tags",
+      "folders": "Folders",
+      "unorganized": "Unorganized",
+      "myMemory": "My Memory",
+      "addPersonal": "New personal page",
+      "personalLanguage": "Personal memory language",
+      "defaultLanguage": "Use installation default",
+      "saveError": "The page could not be saved.",
+      "pageSearch": "Search My Memory",
+      "addTagFilter": "Filter by tag",
+      "searchEvidence": "Result {position} · {branches}",
+      "inspect": "Inspect source",
+      "openSource": "Open source",
+      "removeSelection": "Remove {title}",
+      "createTopic": "Create topic from selection",
+      "topicFolder": "Topics",
+      "inventory": {
+        "knowledge": "Brain notes",
+        "repository_section": "Indexed sections",
+        "run": "Run history"
+      },
+      "branch": {
+        "vector": "semantic",
+        "fts": "full text",
+        "trigram": "similar text"
+      }
     },
     "directEditor": {
       "createHeading": "Add knowledge note",

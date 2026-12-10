@@ -2771,6 +2771,7 @@
     "memoryAuthoringRestore": "Восстановить встроенную версию",
     "memoryAuthoringCompare": "Сравнить с текущей встроенной версией",
     "memoryAuthoringHideComparison": "Скрыть сравнение",
+    "suggestPersonalLessonsAfterScratch": "Предлагать личные уроки после моих приватных Scratch-запусков",
     "brainDimensionsInvalid": "Размерность должна быть положительным целым числом.",
     "brainSaved": "Сохранено",
     "brainProjectTitle": "Мозг проекта",
@@ -8965,6 +8966,49 @@
       "errorConflict": "Переиндексация уже идёт или настройки изменились.",
       "errorUnavailable": "Сервис индексации или эмбеддингов недоступен.",
       "errorFailed": "Не удалось запустить переиндексацию."
+    },
+    "workspace": {
+      "path": "Путь к папке и странице",
+      "pathHint": "Разработка/Порядок проверки",
+      "pathConflict": "Этот путь уже занят.",
+      "removeTag": "Удалить тег {tag}",
+      "loading": "Загрузка…",
+      "authoringGuide": "Руководство по ведению памяти",
+      "reloadGuide": "Повторить загрузку руководства",
+      "relations": "Именованные связи",
+      "relation": {
+        "depends_on": "Зависит от",
+        "related_to": "Связано с"
+      },
+      "outgoing": "Исходящие ссылки",
+      "incoming": "Обратные ссылки",
+      "mention": "Упоминание в тексте",
+      "sharedTag": "Общие теги",
+      "folders": "Папки",
+      "unorganized": "Без папки",
+      "myMemory": "Моя память",
+      "addPersonal": "Новая личная страница",
+      "personalLanguage": "Язык личной памяти",
+      "defaultLanguage": "Использовать язык установки",
+      "saveError": "Не удалось сохранить страницу.",
+      "pageSearch": "Поиск в моей памяти",
+      "addTagFilter": "Фильтр по тегу",
+      "searchEvidence": "Результат {position} · {branches}",
+      "inspect": "Посмотреть источник",
+      "openSource": "Открыть источник",
+      "removeSelection": "Убрать «{title}»",
+      "createTopic": "Создать тему из выбранного",
+      "topicFolder": "Темы",
+      "inventory": {
+        "knowledge": "Записи Brain",
+        "repository_section": "Индексированные разделы",
+        "run": "История запусков"
+      },
+      "branch": {
+        "vector": "по смыслу",
+        "fts": "по тексту",
+        "trigram": "по похожему тексту"
+      }
     },
     "directEditor": {
       "createHeading": "Добавить запись знаний",

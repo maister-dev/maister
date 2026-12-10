@@ -2,6 +2,9 @@ import "server-only";
 
 import { NextResponse, type NextRequest } from "next/server";
 
+import { privateJson } from "@/lib/api/private-json";
+import { personalRevisionFromUrl } from "@/lib/personal-memory/page-http";
+import { openPersonalMemoryPage } from "@/lib/personal-memory/page-reader";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { invalidBody, librarianErrorResponse } from "@/lib/librarian/http";
@@ -13,6 +16,25 @@ import {
 } from "@/lib/librarian/memory";
 
 type RouteContext = { params: Promise<{ itemId: string }> };
+
+export async function GET(
+  request: NextRequest,
+  context: RouteContext,
+): Promise<NextResponse> {
+  try {
+    const owner = await requireActiveSession();
+    const { itemId } = await context.params;
+
+    return privateJson(
+      await openPersonalMemoryPage(getDb(), owner.id, {
+        itemId,
+        revision: personalRevisionFromUrl(request.nextUrl.searchParams),
+      }),
+    );
+  } catch (error) {
+    return librarianErrorResponse(error, "GET /api/librarian/memory/[itemId]");
+  }
+}
 
 export async function PATCH(
   request: NextRequest,
@@ -38,7 +60,7 @@ export async function PATCH(
     if (!item)
       throw new Error(`edited librarian memory item ${itemId} missing`);
 
-    return NextResponse.json({ item });
+    return privateJson({ item, itemId, revision: item.revision });
   } catch (error) {
     return librarianErrorResponse(
       error,
