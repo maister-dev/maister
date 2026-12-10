@@ -8,6 +8,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { WorkspaceSnapshot } from "./workspace-snapshot";
+
 import { FileTreeList } from "@/components/workbench/file-tree";
 import { Button } from "@/components/ui/button";
 
@@ -53,10 +55,12 @@ export function WorkspaceFolderTree({
   endpoint,
   root,
   noteRoot,
+  snapshotProject,
 }: {
   endpoint: string;
   root: WorkspaceFolderPage;
   noteRoot: string;
+  snapshotProject?: { id: string; canImport: boolean };
 }): ReactElement {
   const t = useTranslations("knowledge");
   const common = useTranslations("common");
@@ -170,6 +174,14 @@ export function WorkspaceFolderTree({
               )}
             </div>
           ),
+      )}
+      {snapshotProject && (
+        <WorkspaceSnapshot
+          canImport={snapshotProject.canImport}
+          folders={Object.values(pages).flatMap((page) => page.folders)}
+          items={Object.values(pages).flatMap((page) => page.items)}
+          projectId={snapshotProject.id}
+        />
       )}
     </div>
   );

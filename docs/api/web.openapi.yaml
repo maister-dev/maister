@@ -22068,7 +22068,7 @@ paths:
       operationId: getPersonalWorkspaceItem
       summary: Read an exact owned personal page
       description: Resolve the owner from the verified credential. Only the owner can retrieve a current, non-forgotten item and its authorized history.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security:
         - sessionCookie: []
       parameters:
@@ -33018,7 +33018,7 @@ paths:
       operationId: listWorkspaceFolders
       summary: Browse immediate folder children
       description: Requires current knowledge:read for the verified owner and each source. The page contains only authorized children, sorted by normalized path and stable ID.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       x-required-scope: knowledge:read
       security: &a1
         - { sessionCookie: [] }
@@ -33075,7 +33075,7 @@ paths:
       operationId: listWorkspaceConnections
       summary: Traverse a page revision
       description: Requires current knowledge:read for both endpoints. Return exact authorized context for each retained occurrence, ordered by reference and occurrence position.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       x-required-scope: knowledge:read
       security: *a1
       parameters:
@@ -33124,7 +33124,7 @@ paths:
       operationId: listPersonalWorkspaceFolders
       summary: Browse personal folders
       description: Use the authenticated owner's current sources. A related project does not change the owner.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       parameters:
         - *a6
@@ -33153,7 +33153,7 @@ paths:
       operationId: listPersonalWorkspaceConnections
       summary: Traverse connections from or to an owned personal page
       description: Apply owner and source access before projecting links or contexts. Recheck on continuation.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       parameters:
         - name: itemId
@@ -33179,12 +33179,57 @@ paths:
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
         "422": { $ref: "#/components/responses/WorkspaceInvalid" }
+  /api/knowledge/unorganized:
+    get:
+      operationId: listUnorganizedKnowledge
+      summary: Find project records, indexed sections, or Run evidence without a visible topic association
+      x-implementation-status: Implemented
+      security: *a1
+      parameters:
+        - name: projectId
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [ knowledge, repository_section, run ], default: knowledge }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 2000 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 10000, default: 0 }
+      responses:
+        "200":
+          description: Up to twenty accessible selections and excerpts. Run overviews and exact retained results have distinct kinds and meanings.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, nextOffset]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [source, label]
+                      properties:
+                        source: { $ref: "#/components/schemas/CBWorkspaceReference" }
+                        label: { type: string, minLength: 1, maxLength: 256 }
+                        excerpt: { type: string, maxLength: 8192 }
+                  nextOffset: { type: integer, minimum: 1, maximum: 10000, nullable: true }
+        "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
+        "403": { $ref: "#/components/responses/WorkspaceForbidden" }
+        "400": { description: Invalid query. }
   /api/knowledge/authoring-guide:
     get:
       operationId: getWorkspaceAuthoringGuide
       summary: Read the effective memory-authoring guide
       description: Current knowledge editors can inspect the text and effective revision. Installation compare and history require admin authority.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       x-required-scope: knowledge:write
       security: *a1
       responses:
@@ -33655,7 +33700,7 @@ paths:
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ stale_snapshot_preview ] }
+                      reason: { type: string, enum: [ stale_snapshot_preview, unresolved_snapshot_entries ] }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
@@ -33726,7 +33771,7 @@ paths:
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ stale_snapshot_preview ] }
+                      reason: { type: string, enum: [ stale_snapshot_preview, unresolved_snapshot_entries ] }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
@@ -34760,6 +34805,7 @@ components:
               kind: { type: string, enum: [ relation, mention, shared_tag ] }
               source: { $ref: "#/components/schemas/CBWorkspaceReference" }
               target: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              offset: { type: integer, minimum: 0, description: UTF-16 start offset in the source revision for a text mention. }
               context: { type: string, minLength: 1, maxLength: 1000 }
               property: { type: string, enum: [ depends_on, related_to ] }
               tags: &a2
@@ -34871,7 +34917,7 @@ components:
         previewToken: { type: string, minLength: 1, maxLength: 2048 }
         candidates:
           type: array
-          maxItems: 20
+          maxItems: 12
           items:
             type: object
             additionalProperties: false
@@ -34881,6 +34927,7 @@ components:
               target: { $ref: "#/components/schemas/CBWorkspaceReference" }
               title: { type: string, minLength: 1, maxLength: 256 }
               diff: *a5
+              content: *a5
               evidence:
                 type: array
                 maxItems: 64
@@ -34894,7 +34941,7 @@ components:
         previewToken: { type: string, minLength: 1, maxLength: 2048 }
         selected:
           type: array
-          maxItems: 20
+          maxItems: 12
           items:
             type: object
             additionalProperties: false
@@ -34913,7 +34960,7 @@ components:
       properties:
         items:
           type: array
-          maxItems: 20
+          maxItems: 12
           items:
             type: object
             additionalProperties: false
@@ -35018,6 +35065,7 @@ components:
               path: *a6
               outcome: { type: string, enum: [ create, edit, unchanged, conflict, unsupported ] }
               current: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              diff: *a5
               problem: { type: string, minLength: 1, maxLength: 256 }
     WorkspaceSnapshotReceipt:
       type: object
@@ -59266,6 +59314,7 @@ components:
       additionalProperties: false
       required: [id, owner, revision, title, assertionPreview, assertionTruncated, kind, basis, lifecycle, visibility, confirmationState, freshnessState, conflict, updatedAt]
       properties:
+        position: { type: integer, minimum: 1, description: One-based position in the returned page or numbered UI search. }
         matchedBy:
           type: array
           maxItems: 3

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 
+import AdmZip from "adm-zip";
 import { Ajv } from "ajv";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -22,7 +23,7 @@ import { parse } from "yaml";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import knowledgeToolSchemas from "../../../../../runtime/knowledge-tool-input.schema.json";
-import { PERSONAL_KNOWLEDGE_TOOLS } from "../../../../../runtime/knowledge-tool-effects";
+import { PERSONAL_KNOWLEDGE_TOOLS, PERSONAL_MEMORY_TOOLS } from "../../../../../runtime/knowledge-tool-effects";
 
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { lockKnowledgeReadConsumer } from "@/lib/brain/knowledge-disclosure";
@@ -34,6 +35,9 @@ import {
   reviewKnowledgeProposal,
   confirmKnowledgeRecord,
 } from "@/lib/brain/proposals";
+import { POST as snapshotExport } from "@/app/api/knowledge/snapshots/export/route";
+import { POST as snapshotPreview } from "@/app/api/knowledge/snapshots/import/preview/route";
+import { POST as snapshotApply } from "@/app/api/knowledge/snapshots/import/apply/route";
 import { GET as readEvidence } from "@/app/api/knowledge/[recordId]/evidence/route";
 import { GET as searchRecords } from "@/app/api/knowledge/route";
 import { GET as browseFolders } from "@/app/api/knowledge/folders/route";
@@ -1176,7 +1180,7 @@ it("IT-CBX-02 the built MCP publishes nested native schemas and calls the real H
 
     expect(result.tools.map((tool) => tool.name).sort()).toEqual(
       Object.keys(knowledgeToolSchemas)
-        .filter((name) => !new Set<string>(PERSONAL_KNOWLEDGE_TOOLS).has(name))
+        .filter((name) => !new Set<string>([...PERSONAL_KNOWLEDGE_TOOLS, ...PERSONAL_MEMORY_TOOLS]).has(name))
         .sort(),
     );
     for (const tool of result.tools)
@@ -3032,3 +3036,81 @@ it("KW-03 reads only the bound exact Run result and keeps captured repository by
   });
   expect((await open("2")).status).toBe(404);
 });
+
+function uploadSnapshot(path: string, projectId: string, zip: Buffer, options: Readonly<Record<string, string>> = {}): NextRequest {
+  const data = new FormData();
+  data.set("projectId", projectId);
+  data.set("archive", new File([new Uint8Array(zip)], "workspace.zip", { type: "application/zip" }));
+  for (const [field, value] of Object.entries(options)) data.set(field, value);
+  return new NextRequest("http://localhost" + path, {
+    method: "POST",
+    headers: { "Origin": "http://localhost", "Host": "localhost", "Sec-Fetch-Site": "same-origin" },
+    body: data,
+  });
+}
+
+it("KW-09 publishes an Obsidian edit under the same ID, preserves exact links and replays without a revision", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+  await database.pool.query("UPDATE projects SET brain_enabled=true WHERE id=$1", [projectId]);
+  await database.pool.query("INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')", [randomUUID(), projectId, readerId]);
+  const actor = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+  const { record: source } = await createDirectKnowledgeRecord(database.db, actor, {
+    owner, kind: "lesson", title: "Rule", path: "Delivery/Rule", content: "Show confirmed task status.",
+    tags: ["delivery"], idempotencyKey: randomUUID(),
+  });
+  const { record: note } = await createDirectKnowledgeRecord(database.db, actor, {
+    owner, kind: "lesson", title: "Topic", path: "Delivery/Topic", content: "Apply [[Delivery/Rule|the rule]].",
+    tags: ["delivery"], frontmatter: "owner: Team\ndepends_on: ['[[Delivery/Rule]]']\n", idempotencyKey: randomUUID(),
+  });
+  await updateDirectKnowledgeRecord(database.db, actor, source.id, {
+    expectedRevision: 1, path: "Rules/Current", reason: "Organize the delivery rule", idempotencyKey: randomUUID(),
+  });
+  const exported = await snapshotExport(jsonRequest("/api/knowledge/snapshots/export", { projectId, recordIds: [note.id, source.id] }));
+  expect(exported.status).toBe(200);
+  const bytes = Buffer.from(await exported.arrayBuffer());
+  const zip = new AdmZip(bytes);
+  expect(zip.readAsText("Delivery/Topic.md")).toContain("[[Rules/Current|the rule]]");
+  expect(zip.readAsText("Delivery/Topic.md")).toContain("[[Rules/Current]]");
+
+  const previewPath = "/api/knowledge/snapshots/import/preview";
+  const applyPath = "/api/knowledge/snapshots/import/apply";
+  const unchanged = await snapshotPreview(uploadSnapshot(previewPath, projectId, bytes));
+  const fresh = await unchanged.json();
+  expect(unchanged.status, JSON.stringify(fresh)).toBe(200);
+  expect(fresh.entries.map(({ outcome }: { outcome: string }) => outcome)).toEqual(["unchanged", "unchanged"]);
+  const noChanges = await snapshotApply(uploadSnapshot(applyPath, projectId, bytes, {
+    previewToken: fresh.previewToken, idempotencyKey: randomUUID(), resolutions: "{}",
+  }));
+  expect(await noChanges.json()).toMatchObject({ created: 0, revised: 0, unchanged: 2 });
+
+  zip.updateFile("Delivery/Topic.md", Buffer.from(zip.readAsText("Delivery/Topic.md").replace("Apply", "Review before applying")));
+  const edited = zip.toBuffer();
+  const latest = await snapshotPreview(uploadSnapshot(previewPath, projectId, edited));
+  const draft = await latest.json();
+  expect(draft.entries.map(({ outcome }: { outcome: string }) => outcome)).toEqual(["edit", "unchanged"]);
+  const key = randomUUID();
+  const apply = (token: string, idempotencyKey: string, archive = edited) => snapshotApply(uploadSnapshot(applyPath, projectId, archive, {
+    previewToken: token, idempotencyKey, resolutions: "{}",
+  }));
+  const accepted = await apply(draft.previewToken, key);
+  const receipt = await accepted.json();
+  expect(accepted.status, JSON.stringify(receipt)).toBe(200);
+  expect(receipt).toMatchObject({ created: 0, revised: 1, unchanged: 1, items: [{ id: note.id, revision: 2 }, { id: source.id, revision: 2 }] });
+  assertContract("WorkspaceSnapshotReceipt", receipt);
+  expect(await (await apply(draft.previewToken, key)).json()).toEqual(receipt);
+  expect((await apply(draft.previewToken, key, bytes)).status).toBe(409);
+
+  const repeated = await snapshotPreview(uploadSnapshot(previewPath, projectId, edited));
+  const repeatedBody = await repeated.json();
+  expect(await (await apply(repeatedBody.previewToken, randomUUID())).json()).toMatchObject({ created: 0, revised: 0, unchanged: 2 });
+  expect(await (await readRecord(note.id)).json()).toMatchObject({
+    assertion: "Review before applying [[Rules/Current|the rule]].", revision: 2, tags: ["delivery"],
+  });
+  expect((await database.pool.query("SELECT DISTINCT target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=2", [note.id])).rows).toEqual([{ target_id: source.id }]);
+
+  await database.pool.query("DELETE FROM project_members WHERE project_id=$1 AND user_id=$2", [projectId, readerId]);
+  expect([403, 404]).toContain((await apply(draft.previewToken, key)).status);
+}, 40000);

@@ -8988,6 +8988,36 @@
       "lessonTarget": "Destination page",
       "publishPersonalLesson": "Accept into My Memory",
       "dismissLesson": "Dismiss suggestion",
+      "snapshot": {
+        "title": "Obsidian snapshot",
+        "select": "Select folders or pages to export",
+        "export": "Export ZIP",
+        "archive": "Markdown ZIP archive",
+        "preview": "Preview import",
+        "apply": "Apply import",
+        "diff": "View diff",
+        "choose": "Choose a resolution",
+        "keep": "Keep current",
+        "replace": "Apply imported change",
+        "receipt": "Created {created}, revised {revised}, unchanged {unchanged}",
+        "outcome": {
+          "create": "New page",
+          "edit": "Update page",
+          "unchanged": "Unchanged",
+          "conflict": "Needs a decision",
+          "unsupported": "Skipped"
+        },
+        "problem": {
+          "unsupported_file": "Only Markdown files are supported.",
+          "unsupported_embed": "This page references an unsupported local attachment.",
+          "invalid_markdown": "The file has invalid Markdown metadata or a nonportable path.",
+          "duplicate_path": "Multiple files use the same path.",
+          "both_changed": "This page changed in MAIster and Obsidian.",
+          "existing_editable_path": "The path already has a page with different content.",
+          "path_exists": "Another page occupies this path.",
+          "ambiguous_link": "A link matches multiple pages. Use its full folder path and preview again."
+        }
+      },
       "extractLessons": "Extract lessons",
       "lessonCandidates": "Lesson candidates",
       "lessonInsufficient": "The Run has insufficient evidence for a lesson.",

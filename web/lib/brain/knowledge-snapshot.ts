@@ -1,0 +1,990 @@
+import "server-only";
+
+import type {
+  KnowledgeDatabase,
+  KnowledgeTransaction,
+} from "./knowledge-access";
+import type { KnowledgePrincipal } from "./knowledge-types";
+import type { KnowledgeRecordDto } from "./knowledge-read-types";
+
+import { timingSafeEqual } from "node:crypto";
+
+import AdmZip from "adm-zip";
+import { createTwoFilesPatch } from "diff";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import {
+  authorizeKnowledge,
+  resolveKnowledgePrincipal,
+} from "./knowledge-access";
+import {
+  createDirectKnowledgeRecord,
+  updateDirectKnowledgeRecord,
+} from "./knowledge-direct";
+import {
+  configureKnowledgeReadExecution,
+  lockKnowledgeWriteConsumer,
+} from "./knowledge-disclosure";
+import { knowledgeReadPolicyCte } from "./knowledge-query-policy";
+import { readKnowledgeRecord } from "./knowledge-records";
+import { unavailableKnowledgeReference } from "./knowledge-restrictions";
+import { readableWorkspaceRunReferences } from "./knowledge-workspace-sources";
+import { bindWorkspaceLinks } from "./knowledge-workspace-links";
+
+import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
+import { cursorSignature } from "@/lib/cursor-signature";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { contentDigest } from "@/lib/evaluations/digest";
+import {
+  importMaxBytes,
+  importMaxEntries,
+  importMaxFileBytes,
+} from "@/lib/instance-config";
+import {
+  captureKnowledgeLinkTokens,
+  resolveKnowledgePathHint,
+} from "@/lib/knowledge-markdown/bindings";
+import {
+  knowledgeLookupKey,
+  normalizeKnowledgePath,
+  parseKnowledgeMarkdown,
+} from "@/lib/knowledge-markdown/codec";
+import {
+  parsePortablePage,
+  serializePortablePage,
+  snapshotManifestPath,
+} from "@/lib/knowledge-markdown/snapshot";
+import { truncateUtf16 } from "@/lib/utf8";
+import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
+import { collectImportEntries } from "@/lib/local-packages/import";
+
+const maximumPages = 200;
+const id = z.string().min(1).max(128);
+const checksum = z.string().regex(/^[a-f0-9]{64}$/);
+const revision = z.number().int().positive().max(2147483647);
+const pathname = z.string().min(1).max(512);
+const namespace = "maister.knowledge.snapshot.v1";
+const manifest = z.strictObject({
+  version: z.literal(1),
+  projectId: id,
+  entries: z
+    .array(z.strictObject({ id, revision, path: pathname, hash: checksum }))
+    .max(maximumPages),
+});
+const previewToken = z.strictObject({
+  actor: id,
+  projectId: id,
+  archive: checksum,
+  plan: checksum,
+  until: z.number(),
+});
+const reference = z.strictObject({
+  kind: z.literal("knowledge"),
+  id,
+  label: z.string(),
+  revision,
+});
+const receiptSchema = z.strictObject({
+  created: z.number().int().nonnegative(),
+  revised: z.number().int().nonnegative(),
+  unchanged: z.number().int().nonnegative(),
+  items: z.array(reference).max(maximumPages),
+});
+const binding = z.object({
+  kind: z.enum(["mention", "relation"]),
+  token: z.string().nullable(),
+  start_offset: z.number().nullable(),
+  target_id: id,
+  target_revision: revision.nullable(),
+  property: z.enum(["depends_on", "related_to"]).nullable(),
+});
+
+export const snapshotSelectionSchema = z
+  .strictObject({
+    projectId: id,
+    recordIds: z.array(id).max(maximumPages).default([]),
+    folderPaths: z.array(pathname).max(maximumPages).default([]),
+  })
+  .refine((value) => value.recordIds.length + value.folderPaths.length > 0);
+export const snapshotResolutionSchema = z.record(
+  pathname,
+  z.enum(["keep", "replace"]),
+);
+export const snapshotDeliveryKeySchema = z
+  .string()
+  .regex(/^[A-Za-z0-9._:-]{8,128}$/);
+type Selection = z.infer<typeof snapshotSelectionSchema>;
+type ImportedPage = ReturnType<typeof parsePortablePage>;
+type PlannedContent = Omit<ImportedPage, "path"> & { path: string | null };
+type PlannedPage = {
+  path: string;
+  outcome: "create" | "edit" | "unchanged" | "conflict" | "unsupported";
+  problem?: string;
+  current?: KnowledgeRecordDto;
+  desired?: PlannedContent;
+  occupied?: string;
+};
+type Actor = Extract<KnowledgePrincipal, { kind: "user" }>;
+type SnapshotInput = Readonly<{ projectId: string; archive: Uint8Array }>;
+
+function ownerOf(projectId: string) {
+  return { kind: "project" as const, projectId };
+}
+
+function portableReference(record: KnowledgeRecordDto) {
+  return {
+    kind: "knowledge" as const,
+    id: record.id,
+    label: record.title,
+    revision: record.revision,
+  };
+}
+
+function changedPreview(): MaisterError {
+  return new MaisterError("CONFLICT", "Refresh and review the current state.", {
+    details: { reason: "stale_snapshot_preview" },
+  });
+}
+
+function oversized(): MaisterError {
+  return new MaisterError(
+    "PRECONDITION",
+    "The collection exceeds the archive limits.",
+    { details: { reason: "payload_too_large" } },
+  );
+}
+
+function archivePath(record: KnowledgeRecordDto): string {
+  return record.path ?? `Unorganized/${contentDigest(record.id).slice(0, 24)}`;
+}
+
+async function readProjectRecord(
+  tx: KnowledgeTransaction,
+  actor: Actor,
+  projectId: string,
+  recordId: string,
+  exact?: number,
+) {
+  const [head] = (
+    await tx.execute(sql`
+    SELECT current_revision FROM brain_items WHERE id=${recordId} AND project_id=${projectId} AND status='active' FOR SHARE
+  `)
+  ).rows;
+
+  if (!head) throw unavailableKnowledgeReference();
+  const { record } = await readKnowledgeRecord(tx, actor, {
+    recordId,
+    ...(exact ? { revision: exact } : {}),
+  });
+
+  if (record.assertionTruncated) throw oversized();
+
+  return record;
+}
+
+async function exportRecord(
+  tx: KnowledgeTransaction,
+  actor: Actor,
+  projectId: string,
+  origin: string,
+  record: KnowledgeRecordDto,
+  paths: ReadonlyMap<string, string>,
+): Promise<string> {
+  const { rows } = await tx.execute(sql`
+    SELECT kind,token,start_offset,target_id,target_revision,property FROM brain_workspace_link_occurrences
+    WHERE record_id=${record.id} AND revision=${record.revision} AND target_kind='knowledge' AND kind IN('mention','relation')
+    ORDER BY occurrence
+  `);
+  const links = [];
+
+  for (const target of z.array(binding).parse(rows)) {
+    if (paths.has(target.target_id) && !target.target_revision) {
+      links.push({
+        start: target.start_offset,
+        property: target.property,
+        token: target.token,
+        targetPath: paths.get(target.target_id)!,
+      });
+      continue;
+    }
+    try {
+      const item = await readProjectRecord(
+        tx,
+        actor,
+        projectId,
+        target.target_id,
+        target.target_revision ?? undefined,
+      );
+      const href = new URL(`/knowledge/${encodeURIComponent(item.id)}`, origin);
+
+      if (target.target_revision)
+        href.searchParams.set("revision", String(item.revision));
+      links.push({
+        start: target.start_offset,
+        property: target.property,
+        token: target.token,
+        targetPath: href.href,
+      });
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        error.details?.reason !== "knowledge_reference_unavailable"
+      )
+        throw error;
+    }
+  }
+
+  const sources: string[] = [];
+
+  for (const entry of record.evidence) {
+    if ("witness" in entry && entry.witness.availability === "available")
+      sources.push(
+        new URL(
+          `/knowledge/witnesses/${encodeURIComponent(entry.witness.id)}`,
+          origin,
+        ).href,
+      );
+  }
+  const native = await readableWorkspaceRunReferences(tx, actor, record, {
+    projects: [projectId],
+    company: false,
+  });
+
+  for (const entry of native) {
+    const id = encodeURIComponent(entry.id);
+    const path =
+      entry.kind === "run_result" && entry.revision
+        ? `/knowledge/results/${id}/${entry.revision}`
+        : `/runs/${id}`;
+
+    sources.push(new URL(path, origin).href);
+  }
+  const refs = await tx.execute(sql`
+    SELECT target_id,target_revision FROM brain_workspace_link_occurrences
+    WHERE record_id=${record.id} AND revision=${record.revision} AND kind='source' AND target_kind='knowledge'
+    ORDER BY occurrence LIMIT 64
+  `);
+
+  for (const entry of refs.rows) {
+    if (
+      typeof entry.target_id !== "string" ||
+      typeof entry.target_revision !== "number"
+    )
+      continue;
+    try {
+      const source = await readProjectRecord(
+        tx,
+        actor,
+        projectId,
+        entry.target_id,
+        entry.target_revision,
+      );
+
+      sources.push(
+        new URL(
+          `/knowledge/${encodeURIComponent(source.id)}?revision=${source.revision}`,
+          origin,
+        ).href,
+      );
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        error.details?.reason !== "knowledge_reference_unavailable"
+      )
+        throw error;
+    }
+  }
+
+  return serializePortablePage({
+    id: record.id,
+    revision: record.revision,
+    path: paths.get(record.id)!,
+    body: record.assertion,
+    tags: record.tags,
+    aliases: record.aliases,
+    frontmatter: record.frontmatter,
+    links,
+    sources,
+  });
+}
+
+export async function exportWorkspaceSnapshot(
+  db: KnowledgeDatabase,
+  actor: Actor,
+  selection: Selection,
+  origin: string,
+): Promise<Buffer> {
+  return db.transaction(async (tx) => {
+    await configureKnowledgeReadExecution(tx, actor.kind);
+    await authorizeKnowledge(
+      tx,
+      actor,
+      ownerOf(selection.projectId),
+      "knowledge:read",
+    );
+    const identity = await resolveKnowledgePrincipal(
+      tx,
+      actor,
+      "knowledge:read",
+    );
+    const folders = selection.folderPaths.map(
+      (path) => normalizeKnowledgePath(path).key,
+    );
+    const scope = knowledgeReadPolicyCte(
+      identity,
+      sql`
+      i.project_id=${selection.projectId} AND i.status='active' AND
+      (i.id=ANY(${sql.param(selection.recordIds)}::text[]) OR EXISTS (
+        SELECT FROM unnest(${sql.param(folders)}::text[]) f(path) WHERE starts_with(i.path_key,f.path || '/')
+      ))
+    `,
+    );
+    const { rows } = await tx.execute(
+      sql`${scope} SELECT id FROM knowledge_readable_records ORDER BY id LIMIT ${maximumPages + 1}`,
+    );
+    const ids = z
+      .array(z.object({ id }))
+      .parse(rows)
+      .map((row) => row.id);
+
+    if (selection.recordIds.some((requested) => !ids.includes(requested)))
+      throw unavailableKnowledgeReference();
+    if (ids.length > maximumPages || ids.length + 1 > importMaxEntries())
+      throw oversized();
+
+    const records = [];
+
+    for (const recordId of ids)
+      records.push(
+        await readProjectRecord(tx, actor, selection.projectId, recordId),
+      );
+    const paths = new Map(
+      records.map((record) => [record.id, archivePath(record)] as const),
+    );
+    const explicit = new Set(
+      records.flatMap((record) =>
+        record.path ? [knowledgeLookupKey(record.path)] : [],
+      ),
+    );
+
+    for (const record of records) {
+      if (record.path) continue;
+      let member = paths.get(record.id)!;
+
+      while (explicit.has(knowledgeLookupKey(member))) member += "-unfiled";
+      explicit.add(knowledgeLookupKey(member));
+      paths.set(record.id, member);
+    }
+
+    const zip = new AdmZip();
+    const entries = [];
+    let total = 0;
+
+    for (const record of records) {
+      const path = paths.get(record.id)!;
+      const text = await exportRecord(
+        tx,
+        actor,
+        selection.projectId,
+        origin,
+        record,
+        paths,
+      );
+      const content = Buffer.from(text);
+
+      total += content.length;
+      if (content.length > importMaxFileBytes() || total > importMaxBytes())
+        throw oversized();
+      zip.addFile(path + ".md", content);
+      entries.push({
+        id: record.id,
+        revision: record.revision,
+        path,
+        hash: contentDigest(text),
+      });
+    }
+    const payload = {
+      version: 1 as const,
+      projectId: selection.projectId,
+      entries,
+    };
+    const signature = cursorSignature(
+      namespace,
+      JSON.stringify(payload),
+    ).toString("hex");
+    const header = Buffer.from(JSON.stringify({ payload, signature }, null, 2));
+
+    if (
+      header.length > importMaxFileBytes() ||
+      total + header.length > importMaxBytes()
+    )
+      throw oversized();
+    zip.addFile(snapshotManifestPath, header);
+
+    const bytes = zip.toBuffer();
+
+    if (bytes.length > importMaxBytes()) throw oversized();
+
+    return bytes;
+  });
+}
+
+async function parseArchive(input: SnapshotInput) {
+  const { source, entries } = await collectImportEntries({
+    kind: "archive",
+    fileName: "knowledge.zip",
+    bytes: input.archive,
+  });
+
+  if (source !== "zip")
+    throw new MaisterError("CONFIG", "Import requires a ZIP collection");
+  if (entries.length > maximumPages + 1) throw oversized();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const files = new Map<
+    string,
+    { hash: string; note?: ImportedPage; problem?: string }
+  >();
+  let signed: z.infer<typeof manifest> | undefined;
+
+  for (const entry of entries) {
+    if (entry.path === snapshotManifestPath) {
+      if (signed)
+        throw new MaisterError(
+          "CONFIG",
+          "The archive has duplicate snapshot manifests",
+        );
+      try {
+        const { payload, signature } = z
+          .strictObject({ payload: manifest, signature: checksum })
+          .parse(JSON.parse(decoder.decode(entry.bytes)));
+        const expected = cursorSignature(namespace, JSON.stringify(payload));
+
+        if (
+          !timingSafeEqual(expected, Buffer.from(signature, "hex")) ||
+          payload.projectId !== input.projectId
+        ) {
+          throw new MaisterError(
+            "CONFIG",
+            "The snapshot manifest does not match this project",
+          );
+        }
+        signed = payload;
+      } catch (error) {
+        if (isMaisterError(error)) throw error;
+        throw new MaisterError("CONFIG", "The snapshot manifest is invalid", {
+          cause: error,
+        });
+      }
+      continue;
+    }
+    if (files.has(entry.path))
+      throw new MaisterError(
+        "CONFIG",
+        "The archive has duplicate member names",
+      );
+    if (!entry.path.toLowerCase().endsWith(".md")) {
+      files.set(entry.path, { hash: "", problem: "unsupported_file" });
+      continue;
+    }
+    try {
+      const text = decoder.decode(entry.bytes);
+      const note = parsePortablePage(entry.path, text);
+      const unsupported = /!\[\[|!\[[^\]\n]*\]\((?!https?:)/i.test(note.body);
+
+      files.set(entry.path, {
+        hash: contentDigest(text),
+        note,
+        ...(unsupported && { problem: "unsupported_embed" }),
+      });
+    } catch (error) {
+      if (!(
+        isMaisterError(error) ||
+        error instanceof TypeError ||
+        error instanceof z.ZodError
+      ))
+        throw error;
+      files.set(entry.path, { hash: "", problem: "invalid_markdown" });
+    }
+  }
+  if (files.size > maximumPages) throw oversized();
+
+  return {
+    files,
+    signed,
+    digest: contentDigest(Buffer.from(input.archive).toString("base64")),
+  };
+}
+
+function projection(record: KnowledgeRecordDto) {
+  const parsed = parseKnowledgeMarkdown(record.assertion);
+
+  return {
+    path: record.path ?? null,
+    title: record.title,
+    body: parsed.body,
+    frontmatter: (record.frontmatter ?? parsed.frontmatter).replace(
+      /\r?\n$/,
+      "",
+    ),
+    tags: record.tags ?? parsed.tags,
+    aliases: record.aliases ?? parsed.aliases,
+  };
+}
+
+function compare(note: PlannedContent) {
+  return {
+    path: note.path,
+    title: note.title,
+    body: note.body,
+    frontmatter: note.frontmatter.replace(/\r?\n$/, ""),
+    tags: note.tags,
+    aliases: note.aliases,
+  };
+}
+
+async function planImport(
+  tx: KnowledgeTransaction,
+  actor: Actor,
+  projectId: string,
+  incoming: Awaited<ReturnType<typeof parseArchive>>,
+): Promise<PlannedPage[]> {
+  const manifestById = new Map(
+    incoming.signed?.entries.map((entry) => [entry.id, entry]),
+  );
+  const incomingPaths = new Map<string, ImportedPage[]>();
+  const ids = new Set<string>();
+
+  for (const value of incoming.files.values()) {
+    const file = value.note;
+
+    if (!file) continue;
+    const group = incomingPaths.get(file.key) ?? [];
+
+    group.push(file);
+    incomingPaths.set(file.key, group);
+    if (file.identity) {
+      if (ids.has(file.identity.id))
+        throw new MaisterError("CONFIG", "The archive repeats a page ID");
+      ids.add(file.identity.id);
+    }
+  }
+
+  const identity = await resolveKnowledgePrincipal(tx, actor, "knowledge:read");
+  const scope = knowledgeReadPolicyCte(
+    identity,
+    sql`i.project_id=${projectId} AND i.status='active'`,
+  );
+  const { rows } = await tx.execute(sql`
+    ${scope} SELECT i.id,i.path_key,i.title,i.current_revision,r.aliases
+    FROM knowledge_readable_records i JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=i.current_revision
+    LIMIT 10001
+  `);
+
+  if (rows.length > 10000) throw oversized();
+  const readable = z
+    .array(
+      z.object({
+        id,
+        path_key: z.string().nullable(),
+        title: z.string(),
+        current_revision: revision,
+        aliases: z.array(z.string()).nullable(),
+      }),
+    )
+    .parse(rows);
+  const byPath = new Map(
+    readable.flatMap((row) =>
+      row.path_key === null ? [] : [[row.path_key, row] as const],
+    ),
+  );
+  const plan: PlannedPage[] = [];
+
+  for (const [member, input] of [...incoming.files].sort(([left], [right]) =>
+    left.localeCompare(right),
+  )) {
+    const note = input.note;
+    const path = note?.path ?? member;
+
+    if (!note || input.problem) {
+      plan.push({
+        path,
+        outcome: "unsupported",
+        problem: input.problem ?? "invalid_markdown",
+      });
+      continue;
+    }
+    const existing = byPath.get(note.key);
+
+    if ((incomingPaths.get(note.key)?.length ?? 0) > 1) {
+      plan.push({ path, outcome: "conflict", problem: "duplicate_path" });
+      continue;
+    }
+    const selectedId = note.identity?.id ?? existing?.id;
+    const current = selectedId
+      ? await readProjectRecord(tx, actor, projectId, selectedId)
+      : undefined;
+    const base = note.identity
+      ? await readProjectRecord(
+          tx,
+          actor,
+          projectId,
+          note.identity.id,
+          note.identity.revision,
+        )
+      : undefined;
+    const exported = note.identity
+      ? manifestById.get(note.identity.id)
+      : undefined;
+    const trustworthyBase =
+      exported && base && exported.revision === base.revision
+        ? exported
+        : undefined;
+    const baseNote = base ? parseKnowledgeMarkdown(base.assertion) : null;
+    const baseHeading = baseNote?.body.match(/^#\s+(.+?)\s*$/m)?.[1];
+    const currentForPlan = { current };
+    const basePath =
+      trustworthyBase?.path === path && !base?.path ? null : path;
+    const equalToExport = trustworthyBase?.hash === input.hash;
+    const unchangedTitle =
+      base &&
+      trustworthyBase &&
+      path === trustworthyBase.path &&
+      (note.title === baseHeading ||
+        (!baseHeading && note.title === path.split("/").at(-1)));
+    const desired = {
+      ...note,
+      path: basePath,
+      title: unchangedTitle ? base.title : note.title,
+    };
+    const target = { ...currentForPlan, desired };
+
+    if (!current) {
+      plan.push({ path, outcome: "create", desired });
+      continue;
+    }
+    const liveHash = contentDigest(projection(current));
+    const desiredHash = contentDigest(compare(desired));
+
+    if (
+      liveHash === desiredHash ||
+      (equalToExport && trustworthyBase?.path === path) ||
+      (base && desiredHash === contentDigest(projection(base)))
+    ) {
+      plan.push({ path, outcome: "unchanged", ...target });
+      continue;
+    }
+    const occupied =
+      existing && existing.id !== current.id ? existing.id : undefined;
+
+    if (!base || base.revision !== current.revision) {
+      plan.push({
+        path,
+        outcome: "conflict",
+        problem: base ? "both_changed" : "existing_editable_path",
+        occupied,
+        ...target,
+      });
+      continue;
+    }
+    plan.push({ path, outcome: "edit", occupied, ...target });
+  }
+
+  const moving = new Set(
+    plan.flatMap((entry) =>
+      entry.current &&
+      entry.outcome === "edit" &&
+      entry.current.path !== entry.desired?.path
+        ? [entry.current.id]
+        : [],
+    ),
+  );
+
+  for (const entry of plan) {
+    if (entry.occupied && !moving.has(entry.occupied)) {
+      entry.outcome = "conflict";
+      entry.problem = "path_exists";
+      entry.desired = undefined;
+    }
+    if (!entry.desired || entry.outcome === "unchanged") continue;
+    const tokens = captureKnowledgeLinkTokens({
+      assertion: entry.desired.body,
+      frontmatter: entry.desired.frontmatter,
+    });
+
+    for (const token of tokens) {
+      const key = resolveKnowledgePathHint(token, entry.desired.path ?? null);
+
+      if (
+        !key ||
+        key.includes("/") ||
+        incomingPaths.has(key) ||
+        byPath.has(key)
+      )
+        continue;
+      const names = new Set([
+        ...[...incomingPaths.values()]
+          .flat()
+          .filter(
+            (page) =>
+              knowledgeLookupKey(page.title) === key ||
+              page.aliases.some((alias) => knowledgeLookupKey(alias) === key),
+          )
+          .map((page) => page.identity?.id ?? page.path),
+        ...readable
+          .filter(
+            (page) =>
+              knowledgeLookupKey(page.title) === key ||
+              page.aliases?.some((alias) => knowledgeLookupKey(alias) === key),
+          )
+          .map((page) => page.id),
+      ]);
+
+      if (names.size <= 1) continue;
+      entry.outcome = "conflict";
+      entry.problem = "ambiguous_link";
+      entry.desired = undefined;
+      break;
+    }
+  }
+
+  return plan;
+}
+
+function reviewedDigest(plan: readonly PlannedPage[]): string {
+  return contentDigest(
+    plan.map(({ path, outcome, problem, current, desired, occupied }) => ({
+      path,
+      outcome,
+      problem: problem ?? null,
+      current: current ? portableReference(current) : null,
+      desired: desired ? contentDigest(compare(desired)) : null,
+      occupied: occupied ?? null,
+    })),
+  );
+}
+
+async function authorizeImport(
+  tx: KnowledgeTransaction,
+  actor: Actor,
+  projectId: string,
+): Promise<void> {
+  await authorizeKnowledge(tx, actor, ownerOf(projectId), "knowledge:read");
+  await authorizeKnowledge(tx, actor, ownerOf(projectId), "knowledge:propose");
+}
+
+export async function previewWorkspaceSnapshot(
+  db: KnowledgeDatabase,
+  actor: Actor,
+  input: SnapshotInput,
+) {
+  await db.transaction((tx) => authorizeImport(tx, actor, input.projectId));
+  const incoming = await parseArchive(input);
+
+  return db.transaction(async (tx) => {
+    await configureKnowledgeReadExecution(tx, actor.kind);
+    await authorizeImport(tx, actor, input.projectId);
+    const plan = await planImport(tx, actor, input.projectId, incoming);
+    const preview = {
+      actor: actor.userId,
+      projectId: input.projectId,
+      archive: incoming.digest,
+      plan: reviewedDigest(plan),
+      until: Date.now() + 30 * 60_000,
+    };
+
+    return {
+      previewToken: signCursorPayload(namespace, preview),
+      entries: plan.map(({ path, outcome, problem, current, desired }) => ({
+        path,
+        outcome,
+        ...(problem && { problem }),
+        ...(current && { current: portableReference(current) }),
+        ...(current &&
+          desired &&
+          outcome === "conflict" && {
+            diff: truncateUtf16(
+              createTwoFilesPatch(
+                current.title,
+                desired.title,
+                projection(current).frontmatter +
+                  "\n---\n" +
+                  projection(current).body,
+                desired.frontmatter + "\n---\n" + desired.body,
+              ),
+              32000,
+            ),
+          }),
+      })),
+    };
+  });
+}
+
+export async function applyWorkspaceSnapshot(
+  db: KnowledgeDatabase,
+  actor: Actor,
+  input: SnapshotInput & {
+    previewToken: string;
+    idempotencyKey: string;
+    resolutions: z.infer<typeof snapshotResolutionSchema>;
+  },
+) {
+  await db.transaction((tx) => authorizeImport(tx, actor, input.projectId));
+  const incoming = await parseArchive(input);
+  const verified = previewToken.safeParse(
+    parseCursorPayload(namespace, input.previewToken),
+  );
+
+  if (
+    !verified.success ||
+    verified.data.actor !== actor.userId ||
+    verified.data.projectId !== input.projectId
+  )
+    throw changedPreview();
+  const requestDigest = contentDigest({
+    archive: incoming.digest,
+    resolutions: input.resolutions,
+  });
+
+  return db
+    .transaction(async (tx) => {
+      await lockKnowledgeWriteConsumer(tx, actor);
+      await authorizeImport(tx, actor, input.projectId);
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`knowledge-snapshot:${input.projectId}`},0))`,
+      );
+      const [prior] = (
+        await tx.execute(sql`
+      SELECT request_digest,outcome FROM brain_workspace_snapshot_receipts
+      WHERE project_id=${input.projectId} AND actor_user_id=${actor.userId} AND delivery_key=${input.idempotencyKey}
+    `)
+      ).rows;
+
+      if (prior) {
+        if (prior.request_digest !== requestDigest) throw changedPreview();
+        const result = receiptSchema.parse(prior.outcome);
+
+        for (const item of result.items)
+          await readProjectRecord(
+            tx,
+            actor,
+            input.projectId,
+            item.id,
+            item.revision,
+          );
+
+        return result;
+      }
+      if (
+        verified.data.archive !== incoming.digest ||
+        verified.data.until < Date.now()
+      )
+        throw changedPreview();
+      await tx.execute(
+        sql`SELECT id FROM brain_items WHERE project_id=${input.projectId} ORDER BY id FOR UPDATE`,
+      );
+      const plan = await planImport(tx, actor, input.projectId, incoming);
+
+      if (reviewedDigest(plan) !== verified.data.plan) throw changedPreview();
+      if (
+        plan.some(
+          (entry) =>
+            entry.outcome === "conflict" &&
+            !Object.hasOwn(input.resolutions, entry.path),
+        )
+      )
+        throw changedPreview();
+
+      await tx.execute(
+        sql`SET CONSTRAINTS brain_items_project_path_unique DEFERRED`,
+      );
+      const batch: KnowledgeDatabase = {
+        execute: (query) => tx.execute(query),
+        transaction: (action) => action(tx),
+      };
+      const result = {
+        created: 0,
+        revised: 0,
+        unchanged: 0,
+        items: [] as z.infer<typeof reference>[],
+      };
+      const rebind: {
+        id: string;
+        revision: number;
+        priorRevision: number | null;
+      }[] = [];
+      const owner = ownerOf(input.projectId);
+
+      for (const entry of plan) {
+        if (entry.outcome === "unsupported") continue;
+        const prior = entry.current;
+
+        if (
+          entry.outcome === "unchanged" ||
+          input.resolutions[entry.path] === "keep"
+        ) {
+          result.unchanged++;
+          if (prior) result.items.push(portableReference(prior));
+          continue;
+        }
+        const page = entry.desired;
+
+        if (!page || !page.body.trim()) throw changedPreview();
+        const idempotencyKey = `snapshot:${contentDigest({ request: input.idempotencyKey, path: entry.path })}`;
+        const payload = {
+          title: page.title,
+          path: page.path,
+          content: page.body,
+          tags: page.tags,
+          aliases: page.aliases,
+          frontmatter: page.frontmatter,
+          idempotencyKey,
+        };
+        const { record } = prior
+          ? await updateDirectKnowledgeRecord(batch, actor, prior.id, {
+              ...payload,
+              expectedRevision: prior.revision,
+              reason: "Imported from an Obsidian snapshot",
+            })
+          : await createDirectKnowledgeRecord(batch, actor, {
+              ...payload,
+              owner,
+              kind: "observation",
+              basis: "unknown",
+            });
+
+        rebind.push({
+          id: record.id,
+          revision: record.revision,
+          priorRevision: prior?.revision ?? null,
+        });
+        result.items.push(portableReference(record));
+        if (prior) result.revised++;
+        else result.created++;
+      }
+      for (const record of rebind) {
+        await tx.execute(sql`
+        DELETE FROM brain_workspace_link_occurrences WHERE record_id=${record.id} AND revision=${record.revision} AND kind<>'source'
+      `);
+        await bindWorkspaceLinks(tx, {
+          principal: actor,
+          owner,
+          recordId: record.id,
+          revision: record.revision,
+          priorRevision: record.priorRevision,
+        });
+      }
+
+      await tx.execute(sql`
+      INSERT INTO brain_workspace_snapshot_receipts(project_id,actor_user_id,delivery_key,request_digest,outcome)
+      VALUES(${input.projectId},${actor.userId},${input.idempotencyKey},${requestDigest},${JSON.stringify(result)}::jsonb)
+    `);
+
+      return result;
+    })
+    .catch((error: unknown) => {
+      if (isUniqueViolation(error, "brain_items_project_path_unique"))
+        throw changedPreview();
+      throw redactQueryError(error);
+    });
+}

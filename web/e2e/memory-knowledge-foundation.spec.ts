@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import AdmZip from "adm-zip";
 import { expect, test } from "@playwright/test";
 import { z } from "zod";
 
@@ -345,7 +346,9 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   await page.locator('input[name="email"]').fill(email);
   await page.locator('input[name="password"]').fill(adminPassword);
   await page.locator('form button[type="submit"]').click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/login"));
+  await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
+    waitUntil: "load",
+  });
   const source = await page.request.post("/api/knowledge/sources", {
     data: {
       owner: { kind: "company", companyId },
@@ -479,9 +482,10 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     details.getByText(witness.sha256, { exact: true }),
   ).toBeVisible();
   const recordPath = new URL(page.url()).pathname;
-  const freshness = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === `/api${recordPath}/freshness` &&
-    response.request().method() === "POST",
+  const freshness = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api${recordPath}/freshness` &&
+      response.request().method() === "POST",
   );
 
   await main.getByRole("button", { name: copy.markStale, exact: true }).click();
@@ -563,4 +567,169 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
       z.array(z.object({ id: z.string() })).parse(row.evidence_witnesses),
     ).toEqual([{ id: witness.id }]);
   }
+});
+
+test("organizes existing lessons and exchanges the topic through the Obsidian ZIP controls", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const projectId = randomUUID();
+  const owner = { kind: "project", projectId };
+  const query = new URLSearchParams({ owner: `p:${projectId}` });
+  const copy = en.knowledge;
+  const sourceTitles = [
+    "Task status depends on the current result",
+    "Explain whether a status is pending",
+  ];
+
+  await context.addCookies([
+    { name: "NEXT_LOCALE", value: "en", url: baseURL! },
+  ]);
+  await withE2EDb(async (pool) => {
+    await pool.query(
+      "INSERT INTO projects(id,slug,name,repo_path,task_key,brain_enabled) VALUES ($1,$2,$3,$4,$5,true)",
+      [
+        projectId,
+        "topic-" + projectId,
+        "Workspace collection",
+        "/tmp/topic-" + projectId,
+        "KW" + projectId.slice(0, 7).toUpperCase(),
+      ],
+    );
+  });
+  for (const title of sourceTitles) {
+    const response = await page.request.post("/api/knowledge/records", {
+      data: {
+        owner,
+        kind: "lesson",
+        title,
+        content: title + ".",
+        idempotencyKey: randomUUID(),
+      },
+    });
+
+    expect(response.status(), await response.text()).toBe(201);
+  }
+  await page.goto(`/knowledge?${query}`);
+  const inventory = page.locator("details").filter({
+    has: page.getByText(copy.workspace.unorganized, { exact: true }),
+  });
+
+  await inventory
+    .getByText(copy.workspace.unorganized, { exact: true })
+    .click();
+  await inventory
+    .getByRole("checkbox", { name: sourceTitles[0], exact: true })
+    .check();
+  const search = inventory.getByRole("textbox", {
+    name: copy.search,
+    exact: true,
+  });
+
+  await search.fill("pending");
+  await inventory
+    .getByRole("button", { name: copy.search, exact: true })
+    .click();
+  await inventory
+    .getByRole("checkbox", { name: sourceTitles[1], exact: true })
+    .check();
+  await inventory
+    .getByRole("button", { name: copy.workspace.createTopic })
+    .click();
+  const topicTitle = "Task-status presentation";
+
+  await inventory
+    .getByRole("textbox", { name: copy.directEditor.titleLabel })
+    .fill(topicTitle);
+  await inventory
+    .getByRole("textbox", { name: copy.directEditor.contentLabel })
+    .fill("Present the current status with its evidence.");
+  await inventory
+    .getByRole("textbox", { name: copy.workspace.path })
+    .fill("Delivery/Task-status presentation");
+  await inventory
+    .getByRole("textbox", { name: copy.directEditor.tagsLabel })
+    .fill("delivery, review");
+  const creation = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/knowledge/records") &&
+      response.request().method() === "POST",
+  );
+
+  await inventory
+    .getByRole("button", { name: copy.directEditor.submitCreate })
+    .click();
+  const created = await creation;
+
+  expect(created.status()).toBe(201);
+  const { id } = z.object({ id: z.string() }).parse(await created.json());
+
+  await page.waitForURL(`**/knowledge/${id}`, { waitUntil: "load" });
+  await expect(
+    page.getByRole("heading", { name: topicTitle, exact: true }),
+  ).toBeVisible();
+  await page.goto(`/knowledge?${query}`);
+  await page.getByRole("treeitem", { name: "Delivery", exact: true }).click();
+  await expect(
+    page.getByRole("treeitem", { name: topicTitle, exact: true }),
+  ).toBeVisible();
+
+  const snapshot = page.locator("details").filter({
+    has: page.getByText(copy.workspace.snapshot.title, { exact: true }),
+  });
+
+  await snapshot
+    .getByText(copy.workspace.snapshot.title, { exact: true })
+    .click();
+  await snapshot
+    .getByRole("checkbox", { name: "Delivery", exact: true })
+    .check();
+  const download = page.waitForEvent("download");
+
+  await snapshot
+    .getByRole("button", { name: copy.workspace.snapshot.export })
+    .click();
+  const zipped = await download;
+  const bytes = new AdmZip((await zipped.path())!);
+  const member = "Delivery/Task-status presentation.md";
+
+  bytes.updateFile(
+    member,
+    Buffer.from(
+      bytes
+        .readAsText(member)
+        .replace("Present the current status", "Present the verified status"),
+    ),
+  );
+  await snapshot.getByLabel(copy.workspace.snapshot.archive).setInputFiles({
+    name: "knowledge.zip",
+    mimeType: "application/zip",
+    buffer: bytes.toBuffer(),
+  });
+  await snapshot
+    .getByRole("button", { name: copy.workspace.snapshot.preview })
+    .click();
+  await expect(
+    snapshot.getByText(copy.workspace.snapshot.outcome.edit, { exact: true }),
+  ).toBeVisible();
+  await snapshot
+    .getByRole("button", { name: copy.workspace.snapshot.apply })
+    .click();
+  await expect(snapshot.getByRole("status")).toContainText(
+    "Created 0, revised 1, unchanged 0",
+  );
+  await page.getByRole("treeitem", { name: topicTitle, exact: true }).click();
+  await expect(
+    page.getByText("Present the verified status with its evidence.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: sourceTitles[0], exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: sourceTitles[1], exact: true }),
+  ).toBeVisible();
 });

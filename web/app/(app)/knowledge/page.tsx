@@ -178,6 +178,21 @@ export default async function KnowledgePage({
               endpoint={folderEndpoint}
               noteRoot="/knowledge"
               root={folders.value}
+              snapshotProject={
+                input.owner?.kind === "project"
+                  ? {
+                      id: input.owner.projectId,
+                      canImport: proposalOwners.some(
+                        ({ owner }) =>
+                          owner.kind === "project" &&
+                          owner.projectId ===
+                            (input.owner?.kind === "project"
+                              ? input.owner.projectId
+                              : null),
+                      ),
+                    }
+                  : undefined
+              }
             />
           )}
         </aside>
