@@ -48,7 +48,7 @@ function evidenceHref(
   );
 }
 
-/** Only native Run links, not proximity on the same task, qualify as input evidence. */
+/** Decisions qualify through a native Run link or the Run's frozen launch input. */
 export async function readTaskRunDecisionHistory(
   tx: SqlTransaction,
   runId: string,
@@ -73,6 +73,31 @@ export async function readTaskRunDecisionHistory(
       FROM task_clarifications c WHERE c.origin_run_id=${runId} AND c.status='answered'
         AND c.answered_at IS NOT NULL AND c.answer IS NOT NULL
         AND NOT EXISTS(SELECT FROM hitl_requests h WHERE h.id=c.source_hitl_request_id AND h.answer_attribution IS NOT NULL)
+      UNION ALL
+      SELECT 'choice',input.entry->>'id',input.entry->>'id',intent.accepted_at,
+        jsonb_build_object('question',input.entry->>'question','optionsRecorded',recorded.question_schema,
+          'acceptedResponse',input.entry->'answer','answeredAt',input.entry->>'answeredAt',
+          'answeredBy',coalesce(recorded.answer_attribution->>'ownerUserId',recorded.answered_by_user_id),
+          'rationale',input.entry->>'additionalNote','originRunId',recorded.origin_run_id,
+          'conditions',jsonb_build_object('source','task_launch_input','version',2,'inputRevision',intent.input_revision,
+            'sequence',input.entry->'seq','blocking',recorded.blocking,'answerFormat',recorded.answer_format,
+            'requestReason',recorded.reason))
+      FROM runs r JOIN task_launch_intents intent ON intent.id=r.task_launch_intent_id
+        AND intent.original_run_id=r.id AND intent.project_id=r.project_id AND intent.task_id=r.task_id
+      CROSS JOIN LATERAL jsonb_array_elements(intent.input_snapshot->'clarifications') input(entry)
+      LEFT JOIN task_clarifications recorded ON recorded.id=input.entry->>'id' AND recorded.task_id=r.task_id
+        AND recorded.question=input.entry->>'question' AND recorded.answer=input.entry->'answer'
+        AND to_char(recorded.answered_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')=input.entry->>'answeredAt'
+        AND (recorded.origin_run_id IS NULL OR EXISTS (
+          SELECT FROM runs origin WHERE origin.id=recorded.origin_run_id AND origin.task_id=r.task_id
+            AND origin.project_id=r.project_id AND origin.run_kind NOT IN ('scratch','librarian')
+            AND (origin.knowledge_access IS NULL OR (origin.knowledge_access->>'state'='complete'
+              AND origin.knowledge_access->'restrictions'='[]'::jsonb))
+        ))
+      WHERE r.id=${runId} AND intent.input_snapshot->'version'=to_jsonb(2)
+        AND input.entry->>'status'='answered' AND jsonb_typeof(input.entry->'id')='string'
+        AND input.entry->>'answeredAt' IS NOT NULL AND input.entry->'answer' <> 'null'::jsonb
+        AND NOT EXISTS(SELECT FROM task_clarifications own WHERE own.id=input.entry->>'id' AND own.origin_run_id=r.id)
     ), anchored_comments AS (
       SELECT 'comment',c.id,c.hitl_request_id,c.created_at,
         jsonb_build_object('body',left(c.body,3500),'actor',c.author_label,'actorId',c.author_user_id,'visit',c.gate_attempt,
@@ -175,7 +200,14 @@ export async function readTaskRunDecisionHistory(
     if (entries.length >= 12) continue;
     const details = { ...item.details };
 
-    for (const field of ["reason", "rationale", "outcome", "nextChange"]) {
+    for (const field of [
+      "reason",
+      "rationale",
+      "outcome",
+      "nextChange",
+      "optionsRecorded",
+      "answeredBy",
+    ]) {
       if (details[field] === null) details[field] = "unknown";
     }
     entries.push({
