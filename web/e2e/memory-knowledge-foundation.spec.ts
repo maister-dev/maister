@@ -528,15 +528,17 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     .object({ id: z.string() })
     .parse(await inboxDraft.json());
 
-  await page.goto(
+  const inboxPage = await context.newPage();
+
+  await inboxPage.goto(
     `/knowledge/reviews?${new URLSearchParams({ kind: "knowledge", proposalKind: "knowledge", proposalId: inboxId })}`,
   );
-  const inboxBar = page.getByTestId("knowledge-proposal-decision-bar");
+  const inboxBar = inboxPage.getByTestId("knowledge-proposal-decision-bar");
 
   await inboxBar
     .getByRole("textbox")
     .fill("Checked the current supporting observation.");
-  const inboxDecision = page.waitForResponse(
+  const inboxDecision = inboxPage.waitForResponse(
     (response) =>
       response
         .url()
