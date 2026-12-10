@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
@@ -32,6 +33,12 @@ import { getVisibleProjects } from "@/lib/queries/visible-projects";
 import { getLibrarianConversationView } from "@/lib/librarian/view";
 
 const path = "/knowledge/memory/personal";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge.workspace");
+
+  return { title: t("myMemory") };
+}
 
 export default async function MyMemoryPage({
   searchParams,

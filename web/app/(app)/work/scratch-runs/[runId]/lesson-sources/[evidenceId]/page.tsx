@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -9,6 +10,12 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { readScratchEvidence } from "@/lib/knowledge-learning/scratch-evidence";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge.workspace");
+
+  return { title: t("lessonEvidence") };
+}
 
 export default async function ScratchLessonSourcePage({
   params,

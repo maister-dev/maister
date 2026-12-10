@@ -6,7 +6,9 @@ const getDbMock = vi.hoisted(() => vi.fn());
 const hostToolStatusMock = vi.hoisted(() => vi.fn());
 const checkSupervisorDiagnosticsMock = vi.hoisted(() => vi.fn());
 const readPersonalHostInventoryMock = vi.hoisted(() =>
-  vi.fn<typeof import("@/lib/execution-host/personal-inventory").readPersonalHostInventory>(),
+  vi.fn<
+    typeof import("@/lib/execution-host/personal-inventory").readPersonalHostInventory
+  >(),
 );
 const mcpServersPanelMock = vi.hoisted(() => vi.fn(() => null));
 const selectedTables = vi.hoisted(() => [] as unknown[]);
@@ -27,6 +29,12 @@ vi.mock("@/lib/authz", async (importOriginal) => ({
 
 vi.mock("@/lib/db/client", () => ({
   getDb: getDbMock,
+}));
+vi.mock("@/lib/memory-authoring/settings", () => ({
+  readMemoryAuthoringSettings: async () => ({
+    knowledgeLanguage: "en",
+    authoringGuide: null,
+  }),
 }));
 
 vi.mock("@/lib/db/schema", async (importOriginal) => ({

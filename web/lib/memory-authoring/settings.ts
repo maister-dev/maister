@@ -75,18 +75,26 @@ function digest(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-async function readBundledFile(): Promise<string> {
+async function readBundledFile(
+  path: string,
+  fallback?: string,
+): Promise<string> {
   try {
-    return await readFile(join(process.cwd(), skillPath), "utf8");
+    return await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!fallback || (error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw error;
 
-    return readFile(join(process.cwd(), "web", skillPath), "utf8");
+    return readBundledFile(fallback);
   }
 }
 
 export async function loadBundledMemoryAuthoring(): Promise<BundledMemoryAuthoring> {
-  const text = await readBundledFile();
+  const root = process.cwd();
+  const text = await readBundledFile(
+    join(root, skillPath),
+    join(root, "web", skillPath),
+  );
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   const header = z
     .object({

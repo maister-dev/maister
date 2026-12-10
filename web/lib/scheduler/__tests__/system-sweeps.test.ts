@@ -142,6 +142,16 @@ vi.mock("@/lib/librarian/turn-recovery", () => ({
 vi.mock("@/lib/librarian/retention", () => ({
   runLibrarianRetention: runLibrarianRetentionMock,
 }));
+vi.mock("@/lib/personal-memory/scratch-lessons", () => ({
+  runPrivateScratchLessonSweep: async () => 0,
+}));
+vi.mock("@/lib/personal-memory/embeddings", () => ({
+  runPersonalMemoryEmbeddingSweep: async () => ({
+    claimed: 0,
+    ready: 0,
+    errors: [],
+  }),
+}));
 vi.mock("@/lib/specialist-assignments/controls", () => ({
   reconcileAssignmentCancellations: reconcileAssignmentCancellationsMock,
 }));

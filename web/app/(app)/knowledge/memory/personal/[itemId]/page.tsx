@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 
@@ -28,6 +29,12 @@ import {
 } from "@/lib/personal-memory/page-reader";
 
 const root = "/knowledge/memory/personal";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge.workspace");
+
+  return { title: t("myMemory") };
+}
 
 export default async function MyMemoryNote({
   params,

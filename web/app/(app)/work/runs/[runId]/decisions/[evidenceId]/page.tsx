@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -7,6 +8,12 @@ import { getTranslations } from "next-intl/server";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { readAuthorizedTaskEvidence } from "@/lib/knowledge-learning/project-lessons";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge.workspace");
+
+  return { title: t("lessonEvidence") };
+}
 
 export default async function TaskLessonEvidencePage({
   params,
@@ -28,7 +35,10 @@ export default async function TaskLessonEvidencePage({
 
   return (
     <section className="mx-auto grid w-full max-w-4xl gap-4">
-      <Link className="text-sm text-accent underline" href={`/runs/${encodeURIComponent(runId)}?inspector=open`}>
+      <Link
+        className="text-sm text-accent underline"
+        href={`/runs/${encodeURIComponent(runId)}?inspector=open`}
+      >
         {t("sourceRun")}
       </Link>
       <h1 className="text-lg font-semibold text-ink">{t("lessonEvidence")}</h1>

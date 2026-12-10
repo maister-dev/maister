@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
@@ -10,6 +11,12 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { listPersonalMemory } from "@/lib/librarian/memory";
 import { inspectPersonalScratchLesson } from "@/lib/personal-memory/scratch-lessons";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("knowledge.workspace");
+
+  return { title: t("lessonReview") };
+}
 
 export default async function PersonalScratchLessonPage({
   params,
