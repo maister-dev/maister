@@ -23,6 +23,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { assertScratchLessonProposalSource } from "./lesson-source-authority";
 import { bindWorkspaceLinks } from "./knowledge-workspace-links";
 import { authorizeKnowledge, knowledgeOwner } from "./knowledge-access";
 import {
@@ -1165,6 +1166,7 @@ export async function reviewKnowledgeProposal(
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       await lockKnowledgeWriteConsumer(tx, input.principal);
       const proposal = await nativeProposal(tx, input.proposalId);
+      await assertScratchLessonProposalSource(tx, input.proposalId);
       const owner = knowledgeOwner(proposal);
       const authority = await authorizeKnowledge(
         tx,

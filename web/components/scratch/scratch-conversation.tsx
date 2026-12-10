@@ -30,6 +30,7 @@ import {
   MessageImageAttachments,
   type DialogueAttachmentSummary,
 } from "@/components/attachments/message-image-attachments";
+import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
 import { useScratchDetailPage } from "@/components/scratch/use-scratch-detail-page";
 import { livePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
@@ -107,6 +108,7 @@ function scratchStatusTone(status: ScratchDialogStatus): StatusChipTone {
 type ScratchConversationProps = {
   runId: string;
   canAct: boolean;
+  lessonAudience?: "project" | "personal";
   compact?: boolean;
   productPresentation?: boolean;
   runnerLabel?: string;
@@ -136,6 +138,7 @@ export function ScratchConversation(
 function ScratchConversationView({
   runId,
   canAct,
+  lessonAudience,
   compact = false,
   productPresentation = false,
   runnerLabel,
@@ -977,6 +980,10 @@ function ScratchConversationView({
           labels={transcriptLabels}
           messages={messages}
           renderAttachments={renderMessageAttachments}
+          renderMessageActions={lessonAudience && canAct ? (message) =>
+            (message.role === "assistant" || (message.role === "user" && message.delivery !== "queued"))
+              ? <LessonExtraction runId={runId} scratch={{ audience: lessonAudience, selection: { messageId: message.id } }} />
+              : null : undefined}
           renderFlowActionResult={renderFlowActionResult}
           running={status === "Running" || status === "Starting"}
           structuredAskActor={structuredAskActor}

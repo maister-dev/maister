@@ -7574,6 +7574,7 @@ export const scratchRuns = pgTable(
       withTimezone: true,
     }),
     personalLessonGeneration: text("personal_lesson_generation"),
+    personalLessonProcessedAt: timestamp("personal_lesson_processed_at", { withTimezone: true }),
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
@@ -12771,9 +12772,8 @@ export const LIBRARIAN_MEMORY_ORIGINS = [
 ] as const;
 
 export type LibrarianMemorySourceRef = {
-  messageId: string;
   projectId: string | null;
-};
+} & ({ messageId: string } | { scratchRunId: string; evidenceKey: string; digest: string });
 
 export type LibrarianSummaryContent = {
   decisions: string[];
@@ -12951,6 +12951,10 @@ export const librarianScratchLessonReceipts = pgTable(
       () => librarianMemoryItems.id,
       { onDelete: "set null" },
     ),
+    candidate: jsonb("candidate").$type<Readonly<Record<string, unknown>>>(),
+    leaseToken: text("lease_token"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    generatedAt: timestamp("generated_at", { withTimezone: true }),
     suppressedAt: timestamp("suppressed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -12965,6 +12969,21 @@ export const librarianScratchLessonReceipts = pgTable(
       "librarian_scratch_lesson_receipt_identity_check",
       sql`${t.episodeKey} ~ '^[0-9a-f]{64}$' AND ${t.candidateSlot} >= 0`,
     ),
+  }),
+);
+
+export const scratchLessonSourceAudiences = pgTable(
+  "scratch_lesson_source_audiences",
+  {
+    runId: text("run_id").notNull().references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    sourceKind: text("source_kind", { enum: ["message", "result"] }).notNull(),
+    sourceId: text("source_id").notNull(),
+    digest: text("digest").notNull(),
+    visibility: text("visibility", { enum: ["private", "project"] }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.runId, t.sourceKind, t.sourceId] }),
+    shape: check("scratch_lesson_source_audience_shape", sql`${t.sourceKind} IN ('message','result') AND ${t.visibility} IN ('private','project') AND ${t.digest} ~ '^[0-9a-f]{64}$'`),
   }),
 );
 

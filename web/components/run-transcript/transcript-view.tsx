@@ -593,6 +593,7 @@ export function TranscriptView({
   renderCustomMessage,
   renderFlowActionResult,
   renderMessageFooter,
+  renderMessageActions,
   structuredAskActor,
 }: {
   messages: TranscriptMessage[];
@@ -608,6 +609,7 @@ export function TranscriptView({
     payload: ScratchFlowActionResultPayload,
   ) => ReactElement | null;
   renderMessageFooter?: (message: TranscriptMessage) => ReactElement | null;
+  renderMessageActions?: (message: TranscriptMessage) => ReactElement | null;
   structuredAskActor?: {
     userId: string;
     runId: string;
@@ -917,6 +919,7 @@ export function TranscriptView({
         {renderBlock(block)}
         <PreviewNotice labels={labels} message={block.message} />
         {footer}
+        {renderMessageActions?.(block.message)}
       </div>
     );
   }

@@ -143,6 +143,8 @@ import {
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
+import { LessonExtraction } from "@/components/brain/lesson-extraction";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import { hitlRequests, workspaces } from "@/lib/db/schema";
 import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
@@ -2167,6 +2169,9 @@ export default async function RunDetailLayout({
         hideChangeSummary={isOperational}
         inspector={
           <>
+            {canAct && canReadRepoFiles && detail.taskNumber !== null && detail.runKind !== "scratch" && isSettledRunStatus(detail.status) ? (
+              <LessonExtraction runId={runId} />
+            ) : null}
             {!hasWorkbench && checksSummary ? (
               <InspectorFlowChecks>{checksSummary}</InspectorFlowChecks>
             ) : null}

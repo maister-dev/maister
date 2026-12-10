@@ -5,6 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { knowledgeReadPolicyCte } from "@/lib/brain/knowledge-query-policy";
 import { knowledgeLookupKey } from "@/lib/knowledge-markdown/paths";
@@ -77,7 +78,7 @@ export async function bindPersonalMemoryLinks(
 
     if (binding) used.add(binding.occurrence);
     const projectLink = token.syntax === "wikilink" ? /^([^:]+)::(.+)$/.exec(token.target) : null;
-    if (!targetId && projectLink) {
+    if (!targetId && projectLink && await isBrainSchemaApplied(tx)) {
       const principal = await resolveKnowledgePrincipal(tx, { kind: "user", userId: input.ownerId }, "knowledge:read");
       const path = knowledgeLookupKey(projectLink[2]!.split("#", 1)[0]!);
       const policy = knowledgeReadPolicyCte(principal, sql`

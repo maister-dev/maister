@@ -5,12 +5,14 @@ import { z } from "zod";
 
 import { requireActiveSession } from "@/lib/authz";
 import { decideLibrarianCard } from "@/lib/librarian/card-decisions";
+import { personalScratchLessonEdits } from "@/lib/personal-memory/scratch-lessons";
 import { invalidBody, librarianErrorResponse } from "@/lib/librarian/http";
 
 const bodySchema = z
   .object({
     decision: z.enum(["accept", "reject"]),
     expectedRevision: z.number().int().nonnegative().optional(),
+    edits: personalScratchLessonEdits.optional(),
   })
   .strict();
 

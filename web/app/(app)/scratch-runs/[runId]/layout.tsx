@@ -14,6 +14,9 @@ import {
   readPinnedProductArtifact,
   type ProductArtifactLink,
 } from "@/lib/product-workspace/artifact-read";
+import { LessonExtraction } from "@/components/brain/lesson-extraction";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
+import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { ScratchResultWorkspace } from "@/components/product-workspace/scratch-result-workspace";
 import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
@@ -145,6 +148,9 @@ export default async function ScratchRunDetailLayout({
     getScratchSessionSummary(detail.runId),
     getWorkspaceMode(user.id),
   ]);
+  const lessonAudience = canAct && visibility === "project"
+    ? "project" : canAct && visibility === "private" && isOwn ? "personal" : undefined;
+  const lessonResult = lessonAudience ? await loadRunPublicResult(getDb(), runId, { kind: "user", userId: user.id }) : null;
   const productPresentation = mode === "product" && role !== "viewer";
   const productText = productPresentation
     ? await getTranslations("productWorkspace")
@@ -325,6 +331,12 @@ export default async function ScratchRunDetailLayout({
         changeSummary={changeSummary}
         inspector={
           <div className="flex flex-col gap-3">
+            {lessonAudience === "personal" && isSettledRunStatus(detail.status) && (
+              <LessonExtraction runId={runId} scratch={{ audience: "personal", selection: { selection: "completed_run" } }} />
+            )}
+            {lessonAudience && lessonResult?.resultStatus === "valid" && lessonResult.revision && (
+              <LessonExtraction runId={runId} scratch={{ audience: lessonAudience, selection: { resultRevision: lessonResult.revision } }} />
+            )}
             <LiveRunInspector
               actions={inspectorActions}
               changeScope="run"
@@ -365,6 +377,8 @@ export default async function ScratchRunDetailLayout({
           <div className="flex flex-wrap items-center gap-2">
             <ScratchVisibilityControl
               canChange={isOwn && canAct}
+              protectedHistory={auth.personalMemoryProtectedAt !== null}
+              cleanLaunch={isOwn && canAct ? { projectId: detail.projectId, baseBranch: detail.projectMainBranch } : undefined}
               linkedTaskId={linkedTaskId}
               runId={detail.runId}
               visibility={visibility}
@@ -401,6 +415,7 @@ export default async function ScratchRunDetailLayout({
                 : undefined
             }
             isOwn={isOwn}
+            lessonAudience={lessonAudience}
             links={artifactLinks}
             linkedMediaRunId={followup?.source?.runId}
             productPresentation={productPresentation}

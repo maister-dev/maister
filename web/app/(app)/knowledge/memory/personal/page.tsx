@@ -22,6 +22,7 @@ import {
 import { getDb } from "@/lib/db/client";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { readBrowserCursorPage } from "@/lib/keyset-cursor";
+import { listPrivateScratchLessonCards } from "@/lib/personal-memory/scratch-lessons";
 import { personalSearchFromUrl } from "@/lib/personal-memory/page-http";
 import {
   browsePersonalMemoryFolders,
@@ -47,7 +48,7 @@ export default async function MyMemoryPage({
   filters.delete("cursor");
   const input = personalSearchFromUrl(filters);
   const db = getDb();
-  const [folders, results, projects, { conversation }] =
+  const [folders, results, projects, { conversation }, cards] =
     await Promise.all([
       browsePersonalMemoryFolders(db, owner.id, ""),
       readBrowserCursorPage(cursor, () =>
@@ -58,6 +59,7 @@ export default async function MyMemoryPage({
       ),
       getVisibleProjects(owner.id, owner.role, db),
       getLibrarianConversationView(owner.id, db),
+      listPrivateScratchLessonCards(db, owner.id),
     ]);
 
   return (
@@ -79,6 +81,25 @@ export default async function MyMemoryPage({
               conversation.suggestPersonalLessonsAfterScratch ?? false
             }
           />
+          {cards.length > 0 && (
+            <section className={knowledgePanelClass}>
+              <h2 className="text-sm font-semibold">
+                {t("workspace.lessonCandidates")}
+              </h2>
+              <ul className="grid gap-2 pt-2 text-sm">
+                {cards.map((card) => (
+                  <li key={card.id}>
+                    <Link
+                      className="text-accent underline"
+                      href={`${path}/review/${encodeURIComponent(card.runId)}/${encodeURIComponent(card.id)}`}
+                    >
+                      {card.title}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <ListFilterControls
             applied={{ q: input.q ?? "" }}
             label={t("workspace.myMemory")}

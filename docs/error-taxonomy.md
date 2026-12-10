@@ -1120,7 +1120,7 @@ Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group
 | `request_key_mismatch` | `CONFLICT` 409 | The caller reused a delivery key with different input. |
 | `stale_lesson_preview` | `CONFLICT` 409 | The evidence, candidate version, or reviewed target changed. |
 | `lesson_source_ineligible` | `PRECONDITION` 409 | The authorized source is not eligible for the requested destination. |
-| `scratch_personal_disclosure` | `CONFLICT` 409 | The Scratch audience is fenced to its owner. |
+| `scratch_personal_memory_protected` | `CONFLICT` 409 | The Scratch audience is fenced to its owner. |
 | `stale_authoring_settings` | `CONFLICT` 409 | The installation revision changed before publish or restore. |
 | `stale_snapshot_preview` | `CONFLICT` 409 | The archive, resolution or reviewed head changed. |
 | `unresolved_snapshot_entries` | `CONFLICT` 409 | The preview still contains entries that require a decision. |

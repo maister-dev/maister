@@ -6,13 +6,14 @@ import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 import { LockClosedIcon, UsersIcon } from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { StatusChip } from "@/components/ui/status-chip";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiError } from "@/lib/api-error";
+import { readLaunchStream } from "@/lib/runs/launch-progress";
 import { PRODUCT_PROJECT_CONVERSATIONS_CHANGED } from "@/lib/scratch-runs/visibility-contract";
 
 export function ScratchVisibilityControl({
@@ -20,11 +21,15 @@ export function ScratchVisibilityControl({
   linkedTaskId,
   runId,
   visibility,
+  cleanLaunch,
+  protectedHistory = false,
 }: {
   canChange: boolean;
   linkedTaskId: string | null;
   runId: string;
   visibility: ScratchVisibility;
+  cleanLaunch?: { projectId: string; baseBranch: string };
+  protectedHistory?: boolean;
 }): ReactElement {
   const t = useTranslations("scratch");
   const tApiErrors = useTranslations("apiErrors");
@@ -33,10 +38,11 @@ export function ScratchVisibilityControl({
   const titleId = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const launchKey = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isPrivate = visibility === "private";
-  const blocked = !isPrivate && linkedTaskId !== null;
-  const blockedReason = blocked ? t("visibility.linkedCannotHide") : undefined;
+  const blocked = isPrivate ? protectedHistory : linkedTaskId !== null;
+  const blockedReason = blocked ? t(isPrivate ? "visibility.protectedHistory" : "visibility.linkedCannotHide") : undefined;
   const blockedReasonId = `${titleId}-blocked`;
   const Icon = isPrivate ? LockClosedIcon : UsersIcon;
   const action = isPrivate ? "Share" : "Hide";
@@ -77,6 +83,35 @@ export function ScratchVisibilityControl({
     }
   }
 
+  async function startClean(): Promise<void> {
+    if (!cleanLaunch || busy) return;
+    setBusy(true);
+    setError(null);
+    launchKey.current ??= crypto.randomUUID();
+
+    try {
+      const response = await fetch("/api/scratch-runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...cleanLaunch, visibility: "project", launchKey: launchKey.current }),
+      });
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+        return;
+      }
+      const streamed = await readLaunchStream<{ runId: string }>(response, () => {});
+      if (!streamed.result || streamed.error) {
+        setError(streamed.error ? apiErrorText(streamed.error, tApiErrors) : t("launchInterrupted"));
+        return;
+      }
+      router.push(`/scratch-runs/${encodeURIComponent(streamed.result.runId)}`);
+    } catch {
+      setError(tApiErrors("requestFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!canChange) {
     return (
       <StatusChip casing="normal" size="md" tone="muted">
@@ -110,6 +145,12 @@ export function ScratchVisibilityControl({
           </span>
         ) : null}
       </span>
+      {isPrivate && cleanLaunch && (
+        <Button isDisabled={busy} size="sm" variant="secondary" onPress={() => void startClean()}>
+          {t("visibility.startShared")}
+        </Button>
+      )}
+      {error && !open && <p className="text-sm text-danger" role="alert">{error}</p>}
       {open && !blocked ? (
         <ConfirmDialog
           body={t(`visibility.confirm${action}Body`)}

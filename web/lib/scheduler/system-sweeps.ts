@@ -30,6 +30,7 @@ import { reportStrandedAgentTurns } from "@/lib/agents/stranded-turns";
 import { runBrainDecaySweep } from "@/lib/brain/decay";
 import { runBrainReindexSweep } from "@/lib/brain/reindex";
 import { runMemoryIndexSweep } from "@/lib/agent-memory-vault/embedding-sweep";
+import { runPrivateScratchLessonSweep } from "@/lib/personal-memory/scratch-lessons";
 import { runPersonalMemoryEmbeddingSweep } from "@/lib/personal-memory/embeddings";
 import { runCapabilitiesCleanupSweep } from "@/lib/capabilities/cleanup";
 import {
@@ -783,6 +784,16 @@ export async function runSystemSweep(
     errors.push("memory index sweep failed");
     bundleErrors.push("memory index sweep failed");
     log.error({ code }, "system_sweep memory index threw");
+  }
+
+  try {
+    const processed = await runPrivateScratchLessonSweep(getDb());
+    log.debug({ processed }, "system_sweep private Scratch lesson review complete");
+  } catch (error) {
+    const code = error instanceof Error ? error.name : "UnknownError";
+    errors.push("private Scratch lesson sweep failed");
+    bundleErrors.push("private Scratch lesson sweep failed");
+    log.error({ code }, "system_sweep private Scratch lesson review threw");
   }
 
   try {

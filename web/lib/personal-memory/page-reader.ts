@@ -16,6 +16,7 @@ import {
   RRF_K,
   RRF_WEIGHTS,
 } from "@/lib/brain/hybrid-search";
+import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { configureKnowledgeReadExecution } from "@/lib/brain/knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "@/lib/brain/knowledge-query-policy";
@@ -294,7 +295,7 @@ export async function traversePersonalMemoryConnections(
       FROM librarian_memory_links l JOIN brain_items i ON i.id=l.target_id
       WHERE l.item_id=${itemId} AND l.revision=${from.revision} AND l.target_kind='knowledge'
     `);
-    const projectEdges = direction === "out" ? sql`
+    const projectEdges = direction === "out" && (await isBrainSchemaApplied(tx)) ? sql`
       UNION ALL
       SELECT NULL,jsonb_build_object('id',i.id,'revision',r.revision,'title',r.title),l.kind,l.start_offset,l.property,
         NULL::text[],l.target_id,l.occurrence

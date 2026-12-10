@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
+import { createTwoFilesPatch } from "diff";
 import { getTranslations } from "next-intl/server";
 
 import { KnowledgeProposalDecisionBar } from "@/components/brain/knowledge-proposal-decision-bar";
@@ -89,25 +90,16 @@ export default async function KnowledgeProposalPage({
               {t(`state.${proposal.status}`)}
             </p>
             {revisions?.state === "available" ? (
-              <div className="grid gap-4 md:grid-cols-2">
-                <div>
-                  <h2 className="font-semibold">
-                    {t("originalClaim")} · r{revisions.value.base.revision}
-                  </h2>
-                  <p className="whitespace-pre-wrap break-words text-sm">
-                    {revisions.value.base.assertion}
-                  </p>
-                </div>
-                <div>
-                  <h2 className="font-semibold">{t("proposedClaim")}</h2>
-                  <p className="whitespace-pre-wrap break-words text-sm">
-                    {content.assertion}
-                  </p>
-                </div>
+              <div className="space-y-3">
+                <h2 className="font-semibold">{t("originalClaim")} · r{revisions.value.base.revision}</h2>
+                <pre className="overflow-x-auto whitespace-pre text-xs" data-testid="knowledge-proposal-diff">
+                  {createTwoFilesPatch(revisions.value.base.title, content.title, revisions.value.base.assertion, content.assertion,
+                    `r${revisions.value.base.revision}`, t("proposedClaim"))}
+                </pre>
                 {revisions.value.current.revision !==
                 revisions.value.base.revision ? (
                   <Link
-                    className="underline md:col-span-2"
+                    className="text-sm text-danger underline"
                     href={`/knowledge/${encodeURIComponent(revisions.value.current.id)}?revision=${revisions.value.current.revision}`}
                   >
                     {t("currentRecord")} · r{revisions.value.current.revision}
