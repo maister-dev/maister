@@ -247,8 +247,11 @@ it("KW-11 preserves the owner-only Scratch source, converges manual and automati
 it("KW-05 extracts an answered choice from a historical failed task Run and reuses its proposal", async () => {
   const { createDirectKnowledgeRecord } =
     await import("@/lib/brain/knowledge-direct");
-  const { previewTaskRunLessons, submitTaskRunLessons, suggestLessonsFromFinishedTaskRun } =
-    await import("@/lib/knowledge-learning/project-lessons");
+  const {
+    previewTaskRunLessons,
+    submitTaskRunLessons,
+    suggestLessonsFromFinishedTaskRun,
+  } = await import("@/lib/knowledge-learning/project-lessons");
   const { seedRun } = await import("@/test-support/execution-host-seed");
   const userId = await seedActiveUser(instance.db, { role: "admin" });
   const projectId = await seedProject(instance.db);
@@ -289,7 +292,17 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
     `INSERT INTO hitl_requests
       (id,run_id,step_id,kind,prompt,schema,response,answer_attribution,responded_at,additional_note)
      VALUES($1,$2,'review','form','How should failed checks display?',$3::jsonb,$4::jsonb,$5::jsonb,now(),'Reviewers need one line per failure.')`,
-    [decisionId, runId, JSON.stringify({ options: ["full log", "summary"] }), JSON.stringify("summary"), JSON.stringify({ version: 1, answeredVia: "session", ownerUserId: userId })],
+    [
+      decisionId,
+      runId,
+      JSON.stringify({ options: ["full log", "summary"] }),
+      JSON.stringify("summary"),
+      JSON.stringify({
+        version: 1,
+        answeredVia: "session",
+        ownerUserId: userId,
+      }),
+    ],
   );
   const actor = { runId, userId };
   const preview = await previewTaskRunLessons(instance.db, actor);
@@ -325,32 +338,145 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
     { reused: true, reviewId: submitted.items[0]!.reviewId },
   ]);
   const { emitDomainEvent } = await import("@/lib/domain-events/outbox");
-  await instance.pool.query("UPDATE projects SET lesson_suggestion_generation=$1,lesson_suggestion_enabled_at=now() WHERE id=$2", [randomUUID(), projectId]);
+
+  await instance.pool.query(
+    "UPDATE projects SET lesson_suggestion_generation=$1,lesson_suggestion_enabled_at=now() WHERE id=$2",
+    [randomUUID(), projectId],
+  );
   const previous = providerCalls;
+
   await suggestLessonsFromFinishedTaskRun(instance.db, runId);
   expect(providerCalls).toBe(previous);
 
-  const newRun = await seedRun(instance.db, { projectId, createdByUserId: userId, runKind: "agent", status: "Failed" });
-  await instance.pool.query("UPDATE runs SET task_id=$1 WHERE id=$2", [taskId, newRun]);
+  const newRun = await seedRun(instance.db, {
+    projectId,
+    createdByUserId: userId,
+    runKind: "agent",
+    status: "Failed",
+  });
+
+  await instance.pool.query("UPDATE runs SET task_id=$1 WHERE id=$2", [
+    taskId,
+    newRun,
+  ]);
   await instance.pool.query(
     `INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,schema,response,answer_attribution,responded_at,additional_note)
       SELECT $1,$2,step_id,kind,prompt,schema,response,answer_attribution,now(),additional_note FROM hitl_requests WHERE id=$3`,
     [randomUUID(), newRun, decisionId],
   );
   await emitDomainEvent({
-    db: instance.db, kind: "run.failed", projectId, runId: newRun, taskId,
-    actor: { type: "system", id: null }, parentRunId: null,
+    db: instance.db,
+    kind: "run.failed",
+    projectId,
+    runId: newRun,
+    taskId,
+    actor: { type: "system", id: null },
+    parentRunId: null,
     cause: { code: null, reason: "fixture_failed", source: "operator" },
     payload: { runId: newRun, taskId, runKind: "agent", flowId: null },
   });
   await suggestLessonsFromFinishedTaskRun(instance.db, newRun);
   expect(providerCalls).toBe(previous + 1);
-  const current = await previewTaskRunLessons(instance.db, { runId: newRun, userId });
-  const saved = await submitTaskRunLessons(instance.db, { runId: newRun, userId }, {
-    previewToken: z.string().parse(current.previewToken), idempotencyKey: randomUUID(),
-    selected: [{ candidateId: current.candidates[0]!.candidateId }],
+  const current = await previewTaskRunLessons(instance.db, {
+    runId: newRun,
+    userId,
   });
+  const saved = await submitTaskRunLessons(
+    instance.db,
+    { runId: newRun, userId },
+    {
+      previewToken: z.string().parse(current.previewToken),
+      idempotencyKey: randomUUID(),
+      selected: [{ candidateId: current.candidates[0]!.candidateId }],
+    },
+  );
+
   expect(saved.items).toMatchObject([{ reused: true, status: "pending" }]);
   expect(providerCalls).toBe(previous + 1);
+});
 
+it("KW-06 admits only project-emitted Scratch evidence and rechecks visibility before publishing", async () => {
+  const { previewTaskRunLessons, submitTaskRunLessons } =
+    await import("@/lib/knowledge-learning/project-lessons");
+  const { reviewKnowledgeProposal } =
+    await import("@/lib/brain/knowledge-proposals");
+  const userId = await seedActiveUser(instance.db, { role: "admin" });
+  const projectId = await seedProject(instance.db);
+
+  await instance.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  const { runId } = await seedScratchRun(instance.db, {
+    projectId,
+    createdByUserId: userId,
+  });
+
+  async function message(sequence: number, content: string) {
+    const id = randomUUID();
+
+    await instance.pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,sender_user_id,content,delivery) VALUES($1,$2,$3,'user',$4,$5,'prompted')",
+      [id, runId, sequence, userId, content],
+    );
+
+    return id;
+  }
+  const privateId = await message(
+    1,
+    "Private preferences should stay within the original audience.",
+  );
+
+  await instance.pool.query(
+    "UPDATE scratch_runs SET visibility='project' WHERE run_id=$1",
+    [runId],
+  );
+  const sharedId = await message(
+    2,
+    "The verified review link belongs with its status.",
+  );
+  const actor = { runId, userId };
+
+  expect(
+    (
+      await previewTaskRunLessons(instance.db, {
+        ...actor,
+        scratch: { messageId: privateId },
+      })
+    ).outcome,
+  ).toBe("insufficient_evidence");
+  const preview = await previewTaskRunLessons(instance.db, {
+    ...actor,
+    scratch: { messageId: sharedId },
+  });
+  const payload = {
+    previewToken: z.string().parse(preview.previewToken),
+    idempotencyKey: randomUUID(),
+    selected: [{ candidateId: preview.candidates[0]!.candidateId }],
+  };
+  const receipt = await submitTaskRunLessons(
+    instance.db,
+    actor,
+    payload,
+    "scratch",
+  );
+  const proposalId = receipt.items[0]!.reviewId;
+  const principal = { kind: "user" as const, userId };
+
+  await instance.pool.query(
+    "UPDATE scratch_runs SET visibility='private' WHERE run_id=$1",
+    [runId],
+  );
+  await expect(
+    reviewKnowledgeProposal(instance.db, {
+      principal,
+      proposalId,
+      decision: "accept",
+      idempotencyKey: randomUUID(),
+      expectedRevision: 1,
+      reason: "Reviewed source eligibility",
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
 });

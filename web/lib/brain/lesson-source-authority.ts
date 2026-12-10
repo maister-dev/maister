@@ -18,9 +18,12 @@ export async function assertScratchLessonProposalSource(
   ).rows;
 
   if (!origin) return;
-  const [state] = (await tx.execute(sql`
+  const [state] = (
+    await tx.execute(sql`
     SELECT visibility,personal_memory_protected_at FROM scratch_runs WHERE run_id=${origin.run_id} FOR SHARE
-  `)).rows;
+  `)
+  ).rows;
+
   if (
     state?.visibility !== "project" ||
     state.personal_memory_protected_at !== null

@@ -6,7 +6,10 @@ import type { KnowledgeSourceSelection } from "./knowledge-workspace-sources";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { authorizeKnowledge, resolveKnowledgePrincipal } from "./knowledge-access";
+import {
+  authorizeKnowledge,
+  resolveKnowledgePrincipal,
+} from "./knowledge-access";
 import {
   knowledgeReadPolicyCte,
   knowledgeSourceRestrictionsReadable,
@@ -15,8 +18,8 @@ import {
   authorizeWorkspaceRun,
   knowledgeSourceSelectionSchema,
 } from "./knowledge-workspace-sources";
-
 import { configureKnowledgeReadExecution } from "./knowledge-disclosure";
+
 import { requireProjectActionForUser } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { postgresTextSchema } from "@/lib/text-schema";

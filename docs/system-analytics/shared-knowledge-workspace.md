@@ -103,6 +103,12 @@ A prospective activation generation governs each automatic destination separatel
 | Scratch contains protected personal context | Visibility promotion returns 409. The owner may launch a separate project-visible Scratch with a fresh session and workspace. |
 | Archive exceeds configured compressed, inflated, per-file or entry limits | 413 before apply. Unsupported content is shown in preview. |
 
+## Migration boundaries
+
+Brain migration `0018_shared_knowledge_workspace` owns live shared paths, retained Markdown settings, link occurrences and snapshot receipts. Main migration `0489_shared_knowledge_workspace` extends personal page revisions and authoring history. Migration `0490_authoring_before_runner_setup` permits the installation settings singleton to exist before the first Ready runner. Migration `0491_scratch_knowledge_credentials` admits only assignment-bound Scratch read credentials and holds owner-only retrieval receipts. Migrations `0492_lesson_intake` and `0493_scratch_lesson_evidence` retain prospective enablement and record evidence audience at emission. Unknown historical Scratch audience stays unknown. Migration `0494_knowledge_navigation_receipts` stores ordered authorized navigation and exact references without copying page bodies.
+
+The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
+
 ## Linked artifacts
 
 - [Session API](../api/web.openapi.yaml), [scoped operations](../api/external/operations.openapi.yaml), [harvest decision](../decisions/adr-242.md), [Scratch visibility](scratch-runs.md), [accepted Run results](run-results.md) and [Librarian memory](librarian-memory.md).
