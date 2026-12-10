@@ -8986,6 +8986,8 @@
       "openPersonalLesson": "Открыть страницу памяти",
       "lessonDismissed": "Предложение отклонено",
       "lessonTarget": "Целевая страница",
+      "interveningEdit": "Страница изменилась после создания предложения",
+      "reviewCurrentRevision": "Сравните изменения и отправьте новое предложение к текущей версии.",
       "publishPersonalLesson": "Сохранить в мою память",
       "dismissLesson": "Отклонить предложение",
       "snapshot": {

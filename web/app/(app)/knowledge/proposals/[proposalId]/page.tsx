@@ -5,6 +5,7 @@ import Link from "next/link";
 import { createTwoFilesPatch } from "diff";
 import { getTranslations } from "next-intl/server";
 
+import { RawDiff } from "@/components/runs/raw-diff";
 import { KnowledgeProposalDecisionBar } from "@/components/brain/knowledge-proposal-decision-bar";
 import {
   KnowledgeActor,
@@ -72,6 +73,11 @@ export default async function KnowledgeProposalPage({
   if (view.state === "unavailable") return <KnowledgeUnavailable />;
   const { proposal, content, canReview, canAcceptAndConfirm, revisions } =
     view.value;
+  const comparison = revisions?.state === "available" ? revisions.value : null;
+  const conflict =
+    proposal.status === "pending" &&
+    comparison !== null &&
+    comparison.base.revision !== comparison.current.revision;
   const supportingWitnessIds = proposal.evidence.flatMap((entry) =>
     entry.relation === "supports" &&
     "witness" in entry &&
@@ -89,20 +95,52 @@ export default async function KnowledgeProposalPage({
             <p className="mb-3 text-sm font-semibold">
               {t(`state.${proposal.status}`)}
             </p>
-            {revisions?.state === "available" ? (
+            {comparison ? (
               <div className="space-y-3">
-                <h2 className="font-semibold">{t("originalClaim")} · r{revisions.value.base.revision}</h2>
-                <pre className="overflow-x-auto whitespace-pre text-xs" data-testid="knowledge-proposal-diff">
-                  {createTwoFilesPatch(revisions.value.base.title, content.title, revisions.value.base.assertion, content.assertion,
-                    `r${revisions.value.base.revision}`, t("proposedClaim"))}
-                </pre>
-                {revisions.value.current.revision !==
-                revisions.value.base.revision ? (
+                <h2 className="font-semibold">
+                  {t("originalClaim")} · r{comparison.base.revision}
+                </h2>
+                <div data-testid="knowledge-proposal-diff">
+                  <RawDiff
+                    diff={createTwoFilesPatch(
+                      comparison.base.title,
+                      content.title,
+                      comparison.base.assertion,
+                      content.assertion,
+                      `r${comparison.base.revision}`,
+                      t("proposedClaim"),
+                    )}
+                  />
+                </div>
+                {conflict && (
+                  <section
+                    className="space-y-2"
+                    data-testid="knowledge-intervening-diff"
+                  >
+                    <h3 className="font-semibold">
+                      {t("workspace.interveningEdit")}
+                    </h3>
+                    <p className="text-sm text-mute">
+                      {t("workspace.reviewCurrentRevision")}
+                    </p>
+                    <RawDiff
+                      diff={createTwoFilesPatch(
+                        comparison.base.title,
+                        comparison.current.title,
+                        comparison.base.assertion,
+                        comparison.current.assertion,
+                        `r${comparison.base.revision}`,
+                        `r${comparison.current.revision}`,
+                      )}
+                    />
+                  </section>
+                )}
+                {comparison.current.revision !== comparison.base.revision ? (
                   <Link
                     className="text-sm text-danger underline"
-                    href={`/knowledge/${encodeURIComponent(revisions.value.current.id)}?revision=${revisions.value.current.revision}`}
+                    href={`/knowledge/${encodeURIComponent(comparison.current.id)}?revision=${comparison.current.revision}`}
                   >
-                    {t("currentRecord")} · r{revisions.value.current.revision}
+                    {t("currentRecord")} · r{comparison.current.revision}
                   </Link>
                 ) : null}
               </div>
@@ -163,10 +201,10 @@ export default async function KnowledgeProposalPage({
             <section className={knowledgePanelClass}>
               {canReview ? (
                 <KnowledgeProposalDecisionBar
-                  canAccept
                   canReject
                   requireReasonForAccept
-                  canAcceptAndConfirm={canAcceptAndConfirm}
+                  canAccept={!conflict}
+                  canAcceptAndConfirm={!conflict && canAcceptAndConfirm}
                   standalone={{
                     proposalId: proposal.id,
                     expectedRevision: proposal.revision,

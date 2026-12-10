@@ -250,7 +250,7 @@ for (const locale of ["en", "ru"] as const) {
 }
 
 test("a company reviewer can atomically confirm an agent proposal only after receiving confirm authority", async ({
-  page,
+  page: loginPage,
   context,
 }, testInfo) => {
   test.setTimeout(90_000);
@@ -261,7 +261,6 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   const agentToken = generateToken();
   const email = `reviewer-${reviewerId}@example.test`;
   const title = `Independent observation ${runId.slice(0, 8)}`;
-  const main = page.getByRole("main");
   const copy = en.knowledge;
 
   testInfo.annotations.push({ type: "runId", description: runId });
@@ -342,13 +341,16 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   });
 
   await context.clearCookies();
-  await page.goto("/login");
-  await page.locator('input[name="email"]').fill(email);
-  await page.locator('input[name="password"]').fill(adminPassword);
-  await page.locator('form button[type="submit"]').click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
+  await loginPage.goto("/login");
+  await loginPage.locator('input[name="email"]').fill(email);
+  await loginPage.locator('input[name="password"]').fill(adminPassword);
+  await loginPage.locator('form button[type="submit"]').click();
+  await loginPage.waitForURL((url) => !url.pathname.startsWith("/login"), {
     waitUntil: "load",
   });
+  await loginPage.close();
+  const page = await context.newPage();
+  const main = page.getByRole("main");
   const source = await page.request.post("/api/knowledge/sources", {
     data: {
       owner: { kind: "company", companyId },
@@ -568,6 +570,62 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
       z.array(z.object({ id: z.string() })).parse(row.evidence_witnesses),
     ).toEqual([{ id: witness.id }]);
   }
+
+  const staleDraft = await page.request.post(
+    "/api/v1/ext/knowledge/proposals",
+    {
+      headers: { authorization: `Bearer ${agentToken.secret}` },
+      data: {
+        idempotencyKey: randomUUID(),
+        content: {
+          ...draft,
+          change: "correct",
+          recordId: citedId,
+          expectedRevision: 2,
+          assertion: "Proposed change to the supporting observation",
+          evidence: [draft.evidence[1]],
+        },
+      },
+    },
+  );
+
+  expect(staleDraft.status(), await staleDraft.text()).toBe(201);
+  const { id: staleId } = z
+    .object({ id: z.string() })
+    .parse(await staleDraft.json());
+
+  const conflictPage = await context.newPage();
+
+  await conflictPage.goto(`/knowledge/proposals/${staleId}`);
+  const staleBar = conflictPage.getByTestId("knowledge-proposal-decision-bar");
+
+  await staleBar.getByRole("textbox").fill("Compared the proposed evidence.");
+  const intervening = await page.request.patch(`/api/knowledge/${citedId}`, {
+    data: {
+      expectedRevision: 2,
+      content: "Intervening review note",
+      reason: "Preserve a newly recorded detail.",
+      idempotencyKey: randomUUID(),
+    },
+  });
+
+  expect(intervening.status(), await intervening.text()).toBe(200);
+  const staleDecision = conflictPage.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/knowledge/proposals/${staleId}/decision`) &&
+      response.request().method() === "POST",
+  );
+
+  await staleBar.getByTestId("accept-btn").click();
+  expect((await staleDecision).status()).toBe(409);
+  await expect(
+    conflictPage.getByTestId("knowledge-intervening-diff"),
+  ).toContainText("+Intervening review note");
+  await expect(
+    conflictPage.getByTestId("knowledge-proposal-diff"),
+  ).toContainText("+Proposed change to the supporting observation");
+  await expect(staleBar.getByTestId("accept-btn")).toHaveCount(0);
+  await expect(staleBar.getByTestId("reject-btn")).toBeEnabled();
 });
 
 test("organizes existing lessons and exchanges the topic through the Obsidian ZIP controls", async ({

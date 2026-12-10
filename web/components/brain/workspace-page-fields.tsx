@@ -122,13 +122,21 @@ function AuthoringGuide(): ReactElement {
   return (
     <details
       onToggle={(event) => {
-        if (event.currentTarget.open && !guide && !state) void load();
+        if (event.currentTarget.open && state !== "loading") void load();
       }}
     >
       <summary className="cursor-pointer text-sm font-medium text-ink">
         {t("workspace.authoringGuide")}
       </summary>
-      {guide ? (
+      {state === "loading" ? (
+        <div role="status">{t("workspace.loading")}</div>
+      ) : state === "error" ? (
+        <div role="status">
+          <Button type="button" onPress={() => void load()}>
+            {t("workspace.reloadGuide")}
+          </Button>
+        </div>
+      ) : guide ? (
         <div className="mt-2 rounded-lg border border-line p-3">
           <code className="break-all text-xs">{guide.revision}</code>
           <MarkdownBody
@@ -139,15 +147,7 @@ function AuthoringGuide(): ReactElement {
             }
           />
         </div>
-      ) : state === "error" ? (
-        <div role="status">
-          <Button type="button" onPress={() => void load()}>
-            {t("workspace.reloadGuide")}
-          </Button>
-        </div>
-      ) : (
-        <div role="status">{t("workspace.loading")}</div>
-      )}
+      ) : null}
     </details>
   );
 }
