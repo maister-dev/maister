@@ -3138,9 +3138,65 @@ it("KW-09 publishes an Obsidian edit under the same ID, preserves exact links an
   const repeatedBody = await repeated.json();
   expect(await (await apply(repeatedBody.previewToken, randomUUID())).json()).toMatchObject({ created: 0, revised: 0, unchanged: 2 });
   expect(await (await readRecord(note.id)).json()).toMatchObject({
-    assertion: "Review before applying [[Rules/Current|the rule]].", revision: 2, tags: ["delivery"],
+    assertion: "Review before applying [[Delivery/Rule|the rule]].", revision: 2, tags: ["delivery"],
   });
   expect((await database.pool.query("SELECT DISTINCT target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=2", [note.id])).rows).toEqual([{ target_id: source.id }]);
+
+  const outsideExport = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id] }),
+  );
+  const outsideZip = new AdmZip(Buffer.from(await outsideExport.arrayBuffer()));
+  const member = "Delivery/Topic.md";
+
+  outsideZip.updateFile(member, Buffer.from(
+    outsideZip.readAsText(member).replace("Review before applying", "Read closely before applying"),
+  ));
+  const outsideEdited = outsideZip.toBuffer();
+  const outsideDraft = await (await snapshotPreview(uploadSnapshot(previewPath, projectId, outsideEdited))).json();
+  expect(outsideDraft.entries.map(({ outcome }: { outcome: string }) => outcome)).toEqual(["edit"]);
+  expect(await (await apply(outsideDraft.previewToken, randomUUID(), outsideEdited)).json()).toMatchObject({ created: 0, revised: 1 });
+  expect((await database.pool.query("SELECT kind,target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=3 ORDER BY kind", [note.id])).rows).toEqual([
+    { kind: "mention", target_id: source.id },
+    { kind: "relation", target_id: source.id },
+  ]);
+  const outsideRepeat = await (await snapshotPreview(uploadSnapshot(previewPath, projectId, outsideEdited))).json();
+
+  expect(await (await apply(outsideRepeat.previewToken, randomUUID(), outsideEdited)).json()).toMatchObject({ created: 0, revised: 0, unchanged: 1 });
+
+  await updateDirectKnowledgeRecord(database.db, actor, source.id, {
+    expectedRevision: 2, path: "Rules/Verified", reason: "Move the canonical rule", idempotencyKey: randomUUID(),
+  });
+  const collection = await snapshotExport(jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }));
+  const movedZip = new AdmZip(Buffer.from(await collection.arrayBuffer()));
+
+  await updateDirectKnowledgeRecord(database.db, actor, source.id, {
+    expectedRevision: 3, path: "Rules/Approved", reason: "Rename the rule after export", idempotencyKey: randomUUID(),
+  });
+  await createDirectKnowledgeRecord(database.db, actor, {
+    owner, kind: "lesson", title: "Another rule", path: "Rules/Verified", content: "New occupant of the old path.", idempotencyKey: randomUUID(),
+  });
+  movedZip.updateFile(member, Buffer.from(movedZip.readAsText(member).replace("Read closely", "Read thoroughly")));
+  const movedEdited = movedZip.toBuffer();
+  const movedDraft = await (await snapshotPreview(uploadSnapshot(previewPath, projectId, movedEdited))).json();
+
+  expect(await (await apply(movedDraft.previewToken, randomUUID(), movedEdited)).json()).toMatchObject({ created: 0, revised: 1, unchanged: 1 });
+  expect((await database.pool.query("SELECT DISTINCT target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=4", [note.id])).rows).toEqual([{ target_id: source.id }]);
+
+  const swapExport = await snapshotExport(jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }));
+  const swapZip = new AdmZip(Buffer.from(await swapExport.arrayBuffer()));
+  const ruleMember = "Rules/Approved.md";
+  const originalTopic = swapZip.readFile(member)!;
+
+  swapZip.updateFile(member, swapZip.readFile(ruleMember)!);
+  swapZip.updateFile(ruleMember, originalTopic);
+  const swapped = swapZip.toBuffer();
+  const swapDraft = await (await snapshotPreview(uploadSnapshot(previewPath, projectId, swapped))).json();
+
+  expect(await (await apply(swapDraft.previewToken, randomUUID(), swapped)).json()).toMatchObject({ created: 0, revised: 2, unchanged: 0 });
+  expect((await database.pool.query("SELECT id,path FROM brain_items WHERE id = ANY($1::text[])", [[note.id, source.id]])).rows).toEqual(expect.arrayContaining([
+    { id: note.id, path: "Rules/Approved" },
+    { id: source.id, path: "Delivery/Topic" },
+  ]));
 
   await database.pool.query("DELETE FROM project_members WHERE project_id=$1 AND user_id=$2", [projectId, readerId]);
   expect([403, 404]).toContain((await apply(draft.previewToken, key)).status);

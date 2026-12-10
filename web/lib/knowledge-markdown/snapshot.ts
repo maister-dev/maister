@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import { isMap, isScalar, isSeq } from "yaml";
 import { z } from "zod";
 
@@ -27,6 +28,19 @@ export type PortableLink = Readonly<{
   token: string | null;
   targetPath: string;
 }>;
+
+export const portableRewriteSchema = z.strictObject({
+  field: z.enum([
+    "wikilink",
+    "link",
+    "destination",
+    "depends_on",
+    "related_to",
+  ]),
+  exported: z.string().min(1).max(4096),
+  original: z.string().min(1).max(4096),
+});
+type PortableRewrite = z.infer<typeof portableRewriteSchema>;
 
 function plainFrontmatter(source: string, remove: readonly string[]): string {
   const block = splitFrontmatter(source);
@@ -75,7 +89,7 @@ export function serializePortablePage(input: {
   frontmatter?: string;
   links: readonly PortableLink[];
   sources?: readonly string[];
-}): string {
+}): { markdown: string; rewrites: readonly PortableRewrite[] } {
   const parsed = parseKnowledgeMarkdown(input.body);
   const byOffset = new Map(
     input.links.flatMap((link) =>
@@ -88,6 +102,7 @@ export function serializePortablePage(input: {
   ).relations;
   const aliases = input.aliases ?? parsed.aliases;
   const tags = input.tags ?? parsed.tags;
+  const relationRewrites: PortableRewrite[] = [];
   const edits = Object.fromEntries(
     (["depends_on", "related_to"] as const).map((property) => [
       property,
@@ -98,7 +113,14 @@ export function serializePortablePage(input: {
             (link) => link.property === property && link.token === item.target,
           );
 
-          return `[[${match?.targetPath ?? item.target}${item.label ? `|${item.label}` : ""}]]`;
+          const suffix = item.label ? `|${item.label}` : "";
+          const original = `[[${item.target}${suffix}]]`;
+          const exported = `[[${match?.targetPath ?? item.target}${suffix}]]`;
+
+          if (exported !== original)
+            relationRewrites.push({ field: property, exported, original });
+
+          return exported;
         }),
     ]),
   );
@@ -107,6 +129,7 @@ export function serializePortablePage(input: {
     "maister_revision",
   ]);
   let body = parsed.body;
+  const inlineRewrites: PortableRewrite[] = [];
   const offset = input.body.length - body.length;
 
   for (const link of parsed.links.toReversed()) {
@@ -131,6 +154,19 @@ export function serializePortablePage(input: {
               .map(encodeURIComponent)
               .join("/") + fragment;
 
+    const original = input.body.slice(link.start, link.end);
+
+    if (rendered !== original)
+      inlineRewrites.push({
+        field:
+          link.syntax === "wikilink"
+            ? external
+              ? "link"
+              : "wikilink"
+            : "destination",
+        exported: rendered,
+        original,
+      });
     body =
       body.slice(0, link.start - offset) +
       rendered +
@@ -141,7 +177,94 @@ export function serializePortablePage(input: {
     : "";
   const header = `---\nmaister_id: ${JSON.stringify(input.id)}\nmaister_revision: ${input.revision}\n${sourceLine}${initial && !initial.endsWith("\n") ? initial + "\n" : initial}---\n`;
 
-  return updateKnowledgeMetadata(header + body, { tags, aliases, ...edits });
+  return {
+    markdown: updateKnowledgeMetadata(header + body, {
+      tags,
+      aliases,
+      ...edits,
+    }),
+    rewrites: [...inlineRewrites.reverse(), ...relationRewrites],
+  };
+}
+
+/** Restore unchanged link text authenticated by the export manifest. */
+export function restoreSnapshotLinks(
+  page: Readonly<{ body: string; frontmatter: string }>,
+  rewrites: readonly PortableRewrite[],
+): { body: string; frontmatter: string } {
+  const remaining = new Map<string, string[]>();
+
+  for (const { field, exported, original } of rewrites) {
+    const key = `${field}:${exported}`;
+    const originals = remaining.get(key) ?? [];
+
+    originals.push(original);
+    remaining.set(key, originals);
+  }
+  const replacements: { from: number; to: number; original: string }[] = [];
+
+  for (const link of parseKnowledgeMarkdown(page.body).links) {
+    if (link.syntax !== "wikilink") continue;
+    const { start, end } = link;
+    const original = remaining
+      .get(`wikilink:${page.body.slice(start, end)}`)
+      ?.shift();
+
+    if (original) replacements.push({ from: start, to: end, original });
+  }
+
+  markdownLanguage.parser.parse(page.body).iterate({
+    enter(node) {
+      if (node.name !== "Link") return;
+      const url = node.node.getChild("URL");
+
+      if (!url) return;
+      for (const [field, { from, to }] of [
+        ["link", node],
+        ["destination", url],
+      ] as const) {
+        const original = remaining
+          .get(`${field}:${page.body.slice(from, to)}`)
+          ?.shift();
+
+        if (!original) continue;
+        replacements.push({ from, to, original });
+
+        return false;
+      }
+    },
+  });
+  let body = page.body;
+
+  for (const { from, to, original } of replacements.sort(
+    (left, right) => right.from - left.from,
+  ))
+    body = body.slice(0, from) + original + body.slice(to);
+  if (!page.frontmatter) return { body, frontmatter: page.frontmatter };
+  const source = `---\n${page.frontmatter.trimEnd()}\n---\n`;
+  const relations = parseKnowledgeMarkdown(source).relations;
+  const metadata = Object.fromEntries(
+    (["depends_on", "related_to"] as const).flatMap((property) => {
+      const before = relations
+        .filter((relation) => relation.property === property)
+        .map(({ target, label }) => `[[${target}${label ? `|${label}` : ""}]]`);
+      const after = before.map(
+        (value) => remaining.get(`${property}:${value}`)?.shift() ?? value,
+      );
+
+      return before.some((value, index) => value !== after[index])
+        ? [[property, after]]
+        : [];
+    }),
+  );
+
+  return {
+    body,
+    frontmatter: Object.keys(metadata).length
+      ? parseKnowledgeMarkdown(updateKnowledgeMetadata(source, metadata))
+          .frontmatter
+      : page.frontmatter,
+  };
 }
 
 export function parsePortablePage(path: string, markdown: string) {

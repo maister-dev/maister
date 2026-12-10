@@ -52,6 +52,8 @@ import {
 } from "@/lib/knowledge-markdown/codec";
 import {
   parsePortablePage,
+  portableRewriteSchema,
+  restoreSnapshotLinks,
   serializePortablePage,
   snapshotManifestPath,
 } from "@/lib/knowledge-markdown/snapshot";
@@ -69,7 +71,15 @@ const manifest = z.strictObject({
   version: z.literal(1),
   projectId: id,
   entries: z
-    .array(z.strictObject({ id, revision, path: pathname, hash: checksum }))
+    .array(
+      z.strictObject({
+        id,
+        revision,
+        path: pathname,
+        hash: checksum,
+        rewrites: z.array(portableRewriteSchema).max(768).optional(),
+      }),
+    )
     .max(maximumPages),
 });
 const previewToken = z.strictObject({
@@ -190,7 +200,7 @@ async function exportRecord(
   origin: string,
   record: KnowledgeRecordDto,
   paths: ReadonlyMap<string, string>,
-): Promise<string> {
+) {
   const { rows } = await tx.execute(sql`
     SELECT kind,token,start_offset,target_id,target_revision,property FROM brain_workspace_link_occurrences
     WHERE record_id=${record.id} AND revision=${record.revision} AND target_kind='knowledge' AND kind IN('mention','relation')
@@ -420,7 +430,7 @@ export async function exportWorkspaceSnapshot(
 
     for (const record of records) {
       const path = paths.get(record.id)!;
-      const text = await exportRecord(
+      const { markdown, rewrites } = await exportRecord(
         tx,
         actor,
         selection.projectId,
@@ -428,7 +438,7 @@ export async function exportWorkspaceSnapshot(
         record,
         paths,
       );
-      const content = Buffer.from(text);
+      const content = Buffer.from(markdown);
 
       total += content.length;
       if (content.length > importMaxFileBytes() || total > importMaxBytes())
@@ -438,7 +448,8 @@ export async function exportWorkspaceSnapshot(
         id: record.id,
         revision: record.revision,
         path,
-        hash: contentDigest(text),
+        hash: contentDigest(markdown),
+        ...(rewrites.length && { rewrites }),
       });
     }
     const payload = {
@@ -691,6 +702,8 @@ async function planImport(
         (!baseHeading && note.title === path.split("/").at(-1)));
     const desired = {
       ...note,
+      ...(trustworthyBase?.rewrites &&
+        restoreSnapshotLinks(note, trustworthyBase.rewrites)),
       path: basePath,
       title: unchangedTitle ? base.title : note.title,
     };

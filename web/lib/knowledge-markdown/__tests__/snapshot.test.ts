@@ -5,7 +5,7 @@ import { parsePortablePage, serializePortablePage } from "../snapshot";
 it("round-trips Obsidian identity, unrelated YAML and moved links through a ZIP member", () => {
   const body =
     "---\n# keep this\nowner: Team\ntags: [review]\naliases: [Policy]\ndepends_on: ['[[Rule]]']\n---\n# Policy\n\n[Reference](../Rule.md) and [[Rule|the rule]].\n";
-  const portable = serializePortablePage({
+  const { markdown: portable } = serializePortablePage({
     id: "stable-page",
     revision: 3,
     path: "Delivery/Policy",
