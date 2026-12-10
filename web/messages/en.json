@@ -8991,6 +8991,10 @@
       "snapshot": {
         "title": "Obsidian snapshot",
         "select": "Select folders or pages to export",
+        "reviewExport": "Review export",
+        "linkedPages": "Linked pages outside the selection",
+        "includeLinkedPage": "Include {title}",
+        "linkedPagesHint": "The ZIP uses MAIster links for the pages you leave outside the selection.",
         "export": "Export ZIP",
         "archive": "Markdown ZIP archive",
         "preview": "Preview import",

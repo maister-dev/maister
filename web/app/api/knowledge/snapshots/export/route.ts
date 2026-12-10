@@ -4,10 +4,12 @@ import { resolveRequestPublicOrigin } from "@/lib/auth/safe-redirect";
 import { requireActiveSession } from "@/lib/authz";
 import {
   knowledgeErrorResponse,
+  knowledgeJson,
   readKnowledgeJson,
 } from "@/lib/brain/knowledge-http";
 import {
   exportWorkspaceSnapshot,
+  previewWorkspaceExport,
   snapshotSelectionSchema,
 } from "@/lib/brain/knowledge-snapshot";
 import { getDb } from "@/lib/db/client";
@@ -27,6 +29,10 @@ export async function POST(request: NextRequest): Promise<Response> {
       throw new MaisterError(
         "CONFIG",
         "Select pages or folders in one project",
+      );
+    if (request.headers.get("accept") === "application/json")
+      return knowledgeJson(
+        await previewWorkspaceExport(getDb(), actor, selection.data),
       );
     const archive = await exportWorkspaceSnapshot(
       getDb(),

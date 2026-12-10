@@ -39,8 +39,12 @@ const receiptShape = z.object({
   revised: z.number(),
   unchanged: z.number(),
 });
+const exportPreviewShape = z.object({
+  linkedPages: z.array(z.object({ id: z.string(), title: z.string() })),
+});
 
 type Preview = z.infer<typeof previewShape>;
+type ExportPreview = z.infer<typeof exportPreviewShape>;
 
 async function responsePayload(response: Response): Promise<unknown> {
   const payload: unknown = await response.json().catch(() => null);
@@ -75,6 +79,12 @@ export function WorkspaceSnapshot({
   const router = useRouter();
   const [folderPaths, setFolders] = useState<readonly string[]>([]);
   const [recordIds, setRecords] = useState<readonly string[]>([]);
+  const [additionalPages, setAdditionalPages] = useState<
+    ExportPreview["linkedPages"]
+  >([]);
+  const [exportPreview, setExportPreview] = useState<ExportPreview | null>(
+    null,
+  );
   const [archive, setArchive] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [resolutions, setResolutions] = useState<
@@ -87,6 +97,29 @@ export function WorkspaceSnapshot({
   const [error, setError] = useState<string | null>(null);
   const delivery = useRef<KnowledgeDelivery | null>(null);
   const root = "/api/knowledge/snapshots";
+
+  async function reviewExport(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(`${root}/export`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ projectId, folderPaths, recordIds }),
+      });
+
+      setExportPreview(
+        exportPreviewShape.parse(await responsePayload(response)),
+      );
+    } catch (failure) {
+      setError(t(knowledgeClientErrorKey(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function download(): Promise<void> {
     setBusy(true);
@@ -176,17 +209,18 @@ export function WorkspaceSnapshot({
     setSelected: (values: readonly string[]) => void,
   ): ReactElement {
     return (
-      <label className="flex items-center gap-2" key={value}>
+      <label key={value} className="flex items-center gap-2">
         <input
-          type="checkbox"
           checked={selected.includes(value)}
-          onChange={(event) =>
+          type="checkbox"
+          onChange={(event) => {
+            setExportPreview(null);
             setSelected(
               event.currentTarget.checked
                 ? [...selected, value]
                 : selected.filter((previous) => previous !== value),
-            )
-          }
+            );
+          }}
         />
         {label}
       </label>
@@ -209,13 +243,56 @@ export function WorkspaceSnapshot({
           {items.map(({ id, label }) =>
             option(id, label, recordIds, setRecords),
           )}
-          <Button
-            isDisabled={busy || (!folderPaths.length && !recordIds.length)}
-            size="sm"
-            onPress={() => void download()}
-          >
-            {t("workspace.snapshot.export")}
-          </Button>
+          {additionalPages
+            .filter(({ id }) => !items.some((item) => item.id === id))
+            .map(({ id, title }) => option(id, title, recordIds, setRecords))}
+          {exportPreview ? (
+            <>
+              {exportPreview.linkedPages.length > 0 && (
+                <div className="grid gap-2">
+                  <h3 className="text-sm font-semibold">
+                    {t("workspace.snapshot.linkedPages")}
+                  </h3>
+                  <p className="text-xs text-mute">
+                    {t("workspace.snapshot.linkedPagesHint")}
+                  </p>
+                  {exportPreview.linkedPages.map((linked) => (
+                    <Button
+                      key={linked.id}
+                      size="sm"
+                      onPress={() => {
+                        setAdditionalPages((pages) => [
+                          ...pages.filter(({ id }) => id !== linked.id),
+                          linked,
+                        ]);
+                        setRecords((ids) => [...ids, linked.id]);
+                        setExportPreview(null);
+                      }}
+                    >
+                      {t("workspace.snapshot.includeLinkedPage", {
+                        title: linked.title,
+                      })}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <Button
+                isDisabled={busy}
+                size="sm"
+                onPress={() => void download()}
+              >
+                {t("workspace.snapshot.export")}
+              </Button>
+            </>
+          ) : (
+            <Button
+              isDisabled={busy || (!folderPaths.length && !recordIds.length)}
+              size="sm"
+              onPress={() => void reviewExport()}
+            >
+              {t("workspace.snapshot.reviewExport")}
+            </Button>
+          )}
         </fieldset>
         {canImport && (
           <fieldset

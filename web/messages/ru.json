@@ -8991,6 +8991,10 @@
       "snapshot": {
         "title": "Снимок Obsidian",
         "select": "Выберите папки или страницы для экспорта",
+        "reviewExport": "Предпросмотр экспорта",
+        "linkedPages": "Связанные страницы вне выборки",
+        "includeLinkedPage": "Включить «{title}»",
+        "linkedPagesHint": "Для страниц вне выборки ZIP сохраняет ссылки на MAIster.",
         "export": "Экспорт ZIP",
         "archive": "ZIP-архив Markdown",
         "preview": "Предпросмотр импорта",

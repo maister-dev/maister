@@ -309,6 +309,85 @@ async function exportRecord(
   });
 }
 
+async function readSnapshotSelection(
+  tx: KnowledgeTransaction,
+  actor: Actor,
+  selection: Selection,
+) {
+  await configureKnowledgeReadExecution(tx, actor.kind);
+  await authorizeKnowledge(
+    tx,
+    actor,
+    ownerOf(selection.projectId),
+    "knowledge:read",
+  );
+  const identity = await resolveKnowledgePrincipal(tx, actor, "knowledge:read");
+  const folders = selection.folderPaths.map(
+    (path) => normalizeKnowledgePath(path).key,
+  );
+  const scope = knowledgeReadPolicyCte(
+    identity,
+    sql`
+    i.project_id=${selection.projectId} AND i.status='active' AND
+    (i.id=ANY(${sql.param(selection.recordIds)}::text[]) OR EXISTS (
+      SELECT FROM unnest(${sql.param(folders)}::text[]) f(path) WHERE starts_with(i.path_key,f.path || '/')
+    ))
+  `,
+  );
+  const { rows } = await tx.execute(
+    sql`${scope} SELECT id FROM knowledge_readable_records ORDER BY id LIMIT ${maximumPages + 1}`,
+  );
+  const ids = z
+    .array(z.object({ id }))
+    .parse(rows)
+    .map((row) => row.id);
+
+  if (selection.recordIds.some((requested) => !ids.includes(requested)))
+    throw unavailableKnowledgeReference();
+  if (ids.length > maximumPages || ids.length + 1 > importMaxEntries())
+    throw oversized();
+
+  const records = [];
+
+  for (const recordId of ids)
+    records.push(
+      await readProjectRecord(tx, actor, selection.projectId, recordId),
+    );
+
+  return { records, identity };
+}
+
+export async function previewWorkspaceExport(
+  db: KnowledgeDatabase,
+  actor: Actor,
+  selection: Selection,
+) {
+  return db.transaction(async (tx) => {
+    const { records, identity } = await readSnapshotSelection(
+      tx,
+      actor,
+      selection,
+    );
+    const ids = records.map(({ id }) => id);
+    const scope = knowledgeReadPolicyCte(
+      identity,
+      sql`i.project_id=${selection.projectId} AND i.status='active' AND EXISTS (
+        SELECT FROM brain_workspace_link_occurrences l
+        JOIN brain_items source ON source.id=l.record_id AND source.current_revision=l.revision
+        WHERE l.record_id=ANY(${sql.param(ids)}::text[]) AND l.target_id=i.id
+          AND l.target_kind='knowledge' AND l.kind IN ('mention','relation') AND l.target_revision IS NULL
+      ) AND NOT (i.id=ANY(${sql.param(ids)}::text[]))`,
+    );
+    const { rows } = await tx.execute(
+      sql`${scope} SELECT id,title FROM knowledge_readable_records ORDER BY title,id LIMIT ${maximumPages}`,
+    );
+
+    return {
+      linkedPages: z.array(z.object({ id, title: z.string() })).parse(rows),
+    };
+  });
+}
+
 export async function exportWorkspaceSnapshot(
   db: KnowledgeDatabase,
   actor: Actor,
@@ -316,49 +395,7 @@ export async function exportWorkspaceSnapshot(
   origin: string,
 ): Promise<Buffer> {
   return db.transaction(async (tx) => {
-    await configureKnowledgeReadExecution(tx, actor.kind);
-    await authorizeKnowledge(
-      tx,
-      actor,
-      ownerOf(selection.projectId),
-      "knowledge:read",
-    );
-    const identity = await resolveKnowledgePrincipal(
-      tx,
-      actor,
-      "knowledge:read",
-    );
-    const folders = selection.folderPaths.map(
-      (path) => normalizeKnowledgePath(path).key,
-    );
-    const scope = knowledgeReadPolicyCte(
-      identity,
-      sql`
-      i.project_id=${selection.projectId} AND i.status='active' AND
-      (i.id=ANY(${sql.param(selection.recordIds)}::text[]) OR EXISTS (
-        SELECT FROM unnest(${sql.param(folders)}::text[]) f(path) WHERE starts_with(i.path_key,f.path || '/')
-      ))
-    `,
-    );
-    const { rows } = await tx.execute(
-      sql`${scope} SELECT id FROM knowledge_readable_records ORDER BY id LIMIT ${maximumPages + 1}`,
-    );
-    const ids = z
-      .array(z.object({ id }))
-      .parse(rows)
-      .map((row) => row.id);
-
-    if (selection.recordIds.some((requested) => !ids.includes(requested)))
-      throw unavailableKnowledgeReference();
-    if (ids.length > maximumPages || ids.length + 1 > importMaxEntries())
-      throw oversized();
-
-    const records = [];
-
-    for (const recordId of ids)
-      records.push(
-        await readProjectRecord(tx, actor, selection.projectId, recordId),
-      );
+    const { records } = await readSnapshotSelection(tx, actor, selection);
     const paths = new Map(
       records.map((record) => [record.id, archivePath(record)] as const),
     );

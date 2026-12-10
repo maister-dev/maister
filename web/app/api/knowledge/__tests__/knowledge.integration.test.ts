@@ -3068,7 +3068,38 @@ it("KW-09 publishes an Obsidian edit under the same ID, preserves exact links an
   await updateDirectKnowledgeRecord(database.db, actor, source.id, {
     expectedRevision: 1, path: "Rules/Current", reason: "Organize the delivery rule", idempotencyKey: randomUUID(),
   });
-  const exported = await snapshotExport(jsonRequest("/api/knowledge/snapshots/export", { projectId, recordIds: [note.id, source.id] }));
+  const exportPath = "/api/knowledge/snapshots/export";
+  const reviewExport = () => {
+    const request = jsonRequest(exportPath, {
+      projectId,
+      recordIds: [note.id],
+    });
+
+    request.headers.set("Accept", "application/json");
+
+    return snapshotExport(request);
+  };
+  const reviewed = await reviewExport();
+
+  expect(reviewed.headers.get("Content-Type")).toContain("application/json");
+  expect(await reviewed.json()).toEqual({
+    linkedPages: [{ id: source.id, title: "Rule" }],
+  });
+  const withoutLinkedPage = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id] }),
+  );
+  const selectedZip = new AdmZip(
+    Buffer.from(await withoutLinkedPage.arrayBuffer()),
+  );
+
+  expect(selectedZip.getEntry("Rules/Current.md")).toBeNull();
+  expect(selectedZip.readAsText("Delivery/Topic.md")).toContain(
+    `/knowledge/${source.id}`,
+  );
+  const exported = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }),
+  );
+
   expect(exported.status).toBe(200);
   const bytes = Buffer.from(await exported.arrayBuffer());
   const zip = new AdmZip(bytes);
@@ -3113,4 +3144,5 @@ it("KW-09 publishes an Obsidian edit under the same ID, preserves exact links an
 
   await database.pool.query("DELETE FROM project_members WHERE project_id=$1 AND user_id=$2", [projectId, readerId]);
   expect([403, 404]).toContain((await apply(draft.previewToken, key)).status);
+  expect([403, 404]).toContain((await reviewExport()).status);
 }, 40000);

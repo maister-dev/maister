@@ -33614,9 +33614,14 @@ paths:
     post:
       operationId: exportWorkspaceSnapshot
       summary: Export a project collection as an Obsidian ZIP
-      description: Authorize the selection and every source at export. Return a bounded ZIP attachment. The selection contains only project pages from one project.
+      description: Authorize the selection and every source at export. Request application/json to preview authorized linked pages outside the selection. Submit the expanded selection or download the bounded ZIP with permalinks. The selection contains only project pages from one project.
       x-implementation-status: Designed
       security: *a1
+      parameters:
+        - in: header
+          name: Accept
+          schema: { type: string, enum: [ application/json, application/zip ] }
+          description: Omit for a ZIP attachment. Choose application/json for a read-only linked-page preview.
       requestBody:
         required: true
         content:
@@ -33625,7 +33630,7 @@ paths:
             example: { projectId: maister-project-id, folderPaths: [ Delivery ] }
       responses:
         "200":
-          description: Authorized Markdown ZIP attachment.
+          description: Authorized linked-page preview or Markdown ZIP attachment.
           headers:
             Content-Disposition:
               schema: { type: string }
@@ -33633,6 +33638,26 @@ paths:
           content:
             application/zip:
               schema: { type: string, format: binary }
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ linkedPages ]
+                properties:
+                  linkedPages:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [ id, title ]
+                      properties:
+                        id: *a2
+                        title: { type: string }
+              example:
+                linkedPages:
+                  - id: task-status-rule
+                    title: Task-status presentation
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }

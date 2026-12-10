@@ -646,7 +646,9 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
     .fill(topicTitle);
   await inventory
     .getByRole("textbox", { name: copy.directEditor.contentLabel })
-    .fill("Present the current status with its evidence.");
+    .fill(
+      `Present the current status with its evidence.\n\nSee [[${sourceTitles[0]}|the status rule]].`,
+    );
   await inventory
     .getByRole("textbox", { name: copy.workspace.path })
     .fill("Delivery/Task-status presentation");
@@ -687,6 +689,12 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   await snapshot
     .getByRole("checkbox", { name: "Delivery", exact: true })
     .check();
+  await snapshot
+    .getByRole("button", { name: copy.workspace.snapshot.reviewExport })
+    .click();
+  await expect(
+    snapshot.getByRole("button", { name: `Include ${sourceTitles[0]}` }),
+  ).toBeVisible();
   const download = page.waitForEvent("download");
 
   await snapshot
