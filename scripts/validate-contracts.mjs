@@ -83,6 +83,7 @@ function resolvePointer(doc, ref) {
 
     current = current[segment];
   }
+  return current;
 }
 
 function visitRefs(doc, node, path = "$") {
@@ -835,6 +836,45 @@ function validateCompanyBrainExamples() {
   return count;
 }
 
+function validateKnowledgeWorkspaceExamples() {
+  const workspaceOperation = /^(?:list(?:Ext|Personal)?Workspace|get(?:Personal)?Workspace|ext(?:Get|Search)PersonalWorkspace|(?:export|apply|preview)WorkspaceSnapshot|(?:preview|submit)(?:TaskRun|ScratchProject|ScratchPersonal)Lesson)/;
+  let count = 0;
+  for (const file of ["docs/api/web.openapi.yaml", "docs/api/external/operations.openapi.yaml"]) {
+    const document = JSON.parse(JSON.stringify(readYaml(file), (_key, value) => normalizeOpenApiBounds(value)));
+    const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
+    ajv.addSchema(document, "workspace");
+    const validateContent = (owner, content, pointer) => {
+      for (const [media, representation] of Object.entries(content ?? {})) {
+        const examples = Object.values(representation.examples ?? {}).map((example) => example.value);
+        if (Object.hasOwn(representation, "example")) examples.push(representation.example);
+        if (examples.length === 0) continue;
+        const mediaPointer = media.replaceAll("~", "~0").replaceAll("/", "~1");
+        const validate = ajv.getSchema(`workspace#${pointer}/content/${mediaPointer}/schema`);
+        for (const value of examples) {
+          if (!validate?.(value)) throw new Error(`${file}: ${owner} example fails schema: ${ajv.errorsText(validate?.errors)}`);
+          count++;
+        }
+      }
+    };
+    for (const [path, methods] of Object.entries(document.paths)) {
+      for (const [method, operation] of Object.entries(methods)) {
+        if (!workspaceOperation.test(operation?.operationId ?? "")) continue;
+        const pointer = `/paths/${path.replaceAll("/", "~1")}/${method}`;
+        validateContent(operation.operationId, operation.requestBody?.content, `${pointer}/requestBody`);
+        for (const [status, response] of Object.entries(operation.responses)) {
+          if (response.$ref) {
+            validateContent(operation.operationId, resolvePointer(document, response.$ref).content, response.$ref.slice(1));
+          } else {
+            validateContent(operation.operationId, response.content, `${pointer}/responses/${status}`);
+          }
+        }
+      }
+    }
+  }
+  if (count < 40) throw new Error("Knowledge workspace contract examples are incomplete");
+  return count;
+}
+
 // Reviewed C-02 through C-11 transport surface. Keeping this inventory
 // independent prevents deleting both an operation and its example silently.
 const STAGE_C_REQUIRED_OPERATIONS = [
@@ -1051,6 +1091,8 @@ export async function validateContracts({ log = true } = {}) {
   for (const file of ASYNCAPI_FILES) await validateAsyncApi(file, { log });
   const count = validateCompanyBrainExamples();
   if (log) console.log(`validate-contracts: ${count} Company Brain surface examples and schema parity ok`);
+  const workspaceCount = validateKnowledgeWorkspaceExamples();
+  if (log) console.log(`validate-contracts: ${workspaceCount} Knowledge workspace examples ok`);
   const stageCCount = validateStageCWorkspaceExamples();
   if (log) console.log(`validate-contracts: ${stageCCount} Stage C designed operations and examples ok`);
 }

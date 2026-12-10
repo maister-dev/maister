@@ -5919,6 +5919,165 @@ paths:
           $ref: "#/components/responses/UnprocessableEntity"
 
   /api/v1/ext/librarian/memory:
+    get:
+      operationId: extSearchPersonalWorkspace
+      summary: Search the active consumer's own My Memory
+      description: Derive the owner from the verified turn or private Scratch credential. Requires personal memory use and current source access.
+      x-implementation-status: Designed
+      x-maister-designed: true
+      x-maister-tool: personal_memory_search
+      x-required-scope: librarian:memory
+      security:
+        - librarianTurnToken: []
+        - scratchKnowledgeToken: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            minLength: 0
+            maxLength: 2000
+          example: How should I present my review?
+          description: Owner search text.
+        - name: tag
+          in: query
+          style: form
+          explode: true
+          description: Require every distinct normalized tag. Repeat the parameter for each tag. Query text is optional.
+          schema:
+            type: array
+            maxItems: 10
+            items:
+              type: string
+              minLength: 1
+              maxLength: 64
+          example:
+            - workflow
+            - task-status
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+          example: 20
+          description: Maximum items in the page.
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+          example: opaque-next-page
+          description: Continuation bound to the principal, current access, filters and sort.
+      responses:
+        "200":
+          description: Authorized outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CBPersonalWorkspaceSearchPage"
+              example:
+                items:
+                  - ref:
+                      kind: personal
+                      id: 414bf19e-7375-4414-98de-f4933e4d09d9
+                      revision: 1
+                      label: Preferred review format
+                    snippet: Prefer a short checklist.
+                    matchedBy:
+                      - vector
+                nextCursor: null
+                retrievalMode: hybrid
+        "401":
+          description: An active authorized credential is required.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - UNAUTHENTICATED
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+              example:
+                code: UNAUTHENTICATED
+                message: An active authorized credential is required.
+        "403":
+          description: The credential lacks this action.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - UNAUTHORIZED
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+              example:
+                code: UNAUTHORIZED
+                message: The credential lacks this action.
+        "404":
+          description: Source not available.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - PRECONDITION
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+              example:
+                code: PRECONDITION
+                message: Source not available.
+        "422":
+          description: The request fields are invalid.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - CONFIG
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+              example:
+                code: CONFIG
+                message: The request fields are invalid.
     post:
       tags: [librarian]
       summary: Remember an item the owner explicitly asked to keep
@@ -6782,7 +6941,24 @@ paths:
         - projectToken: []
         - librarianTurnToken: []
         - installationAgentToken: []
+        - scratchKnowledgeToken: []
       parameters:
+        - name: tag
+          in: query
+          style: form
+          explode: true
+          description: Require every distinct normalized tag. Repeat the parameter for each tag. Query text is optional.
+          schema:
+            type: array
+            maxItems: 10
+            items:
+              type: string
+              minLength: 1
+              maxLength: 64
+          example:
+            - workflow
+            - task-status
+          x-maister-designed: true
         - name: cursor
           in: query
           schema:
@@ -6891,6 +7067,7 @@ paths:
         - projectToken: []
         - librarianTurnToken: []
         - installationAgentToken: []
+        - scratchKnowledgeToken: []
       parameters:
         - name: recordId
           in: path
@@ -11546,8 +11723,223 @@ paths:
         "201": { description: "Published recordingId, sha256, sizeBytes and manifestDigest." }
         "409": { description: Changed intent or the assembly budget is occupied. }
         "422": { description: "Invalid media, declared seal or limits." }
+  /api/v1/ext/knowledge/folders:
+    get:
+      operationId: listExtWorkspaceFolders
+      summary: Browse immediate folder children
+      description: Requires current knowledge:read for the verified owner and each source. The page contains only authorized children, sorted by normalized path and stable ID.
+      x-implementation-status: Designed
+      x-maister-designed: true
+      x-maister-tool: knowledge_folders
+      x-required-scope: knowledge:read
+      security: &a1
+        - { projectToken: [] }
+        - { librarianTurnToken: [] }
+        - { installationAgentToken: [] }
+        - { scratchKnowledgeToken: [] }
+        - { scratchKnowledgeToken: [] }
+        - { scratchKnowledgeToken: [] }
+      parameters:
+        - name: ownerKind
+          in: query
+          schema: { type: string, enum: [ project, company ] }
+          example: project
+          description: Owner kind selector.
+        - name: ownerId
+          in: query
+          schema: &a2 { type: string, minLength: 1, maxLength: 128 }
+          example: maister-project-id
+          description: Owner selector intersected with the verified project's or aggregate consumer's authority.
+        - name: path
+          in: query
+          schema: { type: string, minLength: 0, maxLength: 1024 }
+          example: Delivery
+          description: Normalized owner-relative folder. Omit for root.
+        - &a3
+          name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+          example: 20
+          description: Maximum items in the page.
+        - &a4
+          name: cursor
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+          example: opaque-next-page
+          description: Continuation bound to the principal, current access, filters and sort.
+      responses:
+        "200":
+          description: Authorized outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CBWorkspaceFolderPage" }
+              example:
+                folders:
+                  - { path: Delivery, label: Delivery }
+                items:
+                  - &a5 { kind: knowledge, id: 414bf19e-7375-4414-98de-f4933e4d09d9, revision: 1, label: Task-status presentation }
+                nextCursor: null
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [ no-store ] }
+        "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
+        "403": { $ref: "#/components/responses/WorkspaceForbidden" }
+        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "422": { $ref: "#/components/responses/WorkspaceInvalid" }
+  /api/v1/ext/knowledge/{recordId}/connections:
+    get:
+      operationId: listExtWorkspaceConnections
+      summary: Traverse a page revision
+      description: Requires current knowledge:read for both endpoints. Return exact authorized context for each retained occurrence, ordered by reference and occurrence position.
+      x-implementation-status: Designed
+      x-maister-designed: true
+      x-maister-tool: knowledge_connections
+      x-required-scope: knowledge:read
+      security: *a1
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          schema: *a2
+          example: 414bf19e-7375-4414-98de-f4933e4d09d9
+        - name: direction
+          in: query
+          schema: { type: string, enum: [ in, out ] }
+          example: out
+          description: Incoming or outgoing connections.
+          required: true
+        - &a7
+          name: revision
+          in: query
+          schema: &a6 { type: integer, minimum: 1, maximum: 2147483647 }
+          example: 1
+          description: Exact immutable revision. Omit to read the current head.
+        - *a3
+        - *a4
+      responses:
+        "200":
+          description: Authorized outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CBWorkspaceConnectionPage" }
+              example:
+                items:
+                  - kind: mention
+                    source: *a5
+                    target: { kind: knowledge, id: glossary-note-id, revision: 1, label: Glossary }
+                    context: Open [[Delivery/Glossary]].
+                nextCursor: null
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [ no-store ] }
+        "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
+        "403": { $ref: "#/components/responses/WorkspaceForbidden" }
+        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "422": { $ref: "#/components/responses/WorkspaceInvalid" }
+  /api/v1/ext/knowledge/results/{runId}/{revision}:
+    get:
+      operationId: getWorkspaceExactResult
+      summary: Read an exact accepted Run result referenced by a page
+      description: Authorize the referring page revision and exact retained result under the verified consumer and current source policy. A reference does not grant broader Run access.
+      x-implementation-status: Designed
+      x-maister-designed: true
+      x-maister-tool: knowledge_result_get
+      x-required-scope: knowledge:read
+      security: *a1
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: *a2
+          example: dbc70b70-576b-48d2-afb0-63e8803d100b
+        - name: revision
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 10 }
+          example: "1"
+        - name: recordId
+          in: query
+          schema: *a2
+          example: 414bf19e-7375-4414-98de-f4933e4d09d9
+          description: Referring page ID.
+          required: true
+        - name: recordRevision
+          in: query
+          schema: *a6
+          example: 1
+          description: Exact referring page revision.
+          required: true
+      responses:
+        "200":
+          description: Authorized outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CBRetainedRunResult" }
+              example:
+                runId: dbc70b70-576b-48d2-afb0-63e8803d100b
+                revision: 1
+                validity: valid
+                schemaRef: operational_v1
+                schemaSha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                schemaVersion: 1
+                producerKind: agent_session
+                producerRef: triager
+                nodeAttemptId: null
+                value: { summary: Review EN/RU labels and colors. }
+                valueBytes: 47
+                invalidReason: null
+                publishedAt: 2026-12-10T09:00:00Z
+                collectedAt: null
+                supersededByRevision: null
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [ no-store ] }
+        "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
+        "403": { $ref: "#/components/responses/WorkspaceForbidden" }
+        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "422": { $ref: "#/components/responses/WorkspaceInvalid" }
+  /api/v1/ext/librarian/memory/{itemId}:
+    parameters:
+      - name: itemId
+        in: path
+        required: true
+        schema: *a2
+        example: 414bf19e-7375-4414-98de-f4933e4d09d9
+    get:
+      operationId: extGetPersonalWorkspaceItem
+      summary: Read an exact owned personal page
+      description: Resolve the owner from the verified credential. Only the owner can retrieve a current, non-forgotten item and its authorized history.
+      x-implementation-status: Designed
+      x-maister-designed: true
+      x-maister-tool: personal_memory_get
+      x-required-scope: librarian:memory
+      security:
+        - { librarianTurnToken: [] }
+        - { scratchKnowledgeToken: [] }
+      parameters:
+        - *a7
+      responses:
+        "200":
+          description: Authorized outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CBPersonalWorkspacePage" }
+              example: { itemId: 414bf19e-7375-4414-98de-f4933e4d09d9, revision: 1, title: Preferred review format, content: Prefer a short checklist., destination: personal, tags: [ workflow ] }
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [ no-store ] }
+        "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
+        "403": { $ref: "#/components/responses/WorkspaceForbidden" }
+        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "422": { $ref: "#/components/responses/WorkspaceInvalid" }
+
 components:
   securitySchemes:
+    scratchKnowledgeToken:
+      type: http
+      scheme: bearer
+      description: Assignment and active-turn bound Scratch read credential.
+
     projectToken:
       type: http
       scheme: bearer
@@ -11709,6 +12101,54 @@ components:
         type: string
         enum: ["true"]
   responses:
+    WorkspaceInvalid:
+      description: The request fields are invalid.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ code, message ]
+            properties:
+              code: { type: string, enum: [ CONFIG ] }
+              message: { type: string, minLength: 1, maxLength: 1024 }
+          example: { code: CONFIG, message: The request fields are invalid. }
+    WorkspaceUnauthenticated:
+      description: An active authorized credential is required.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ code, message ]
+            properties:
+              code: { type: string, enum: [ UNAUTHENTICATED ] }
+              message: { type: string, minLength: 1, maxLength: 1024 }
+          example: { code: UNAUTHENTICATED, message: An active authorized credential is required. }
+    WorkspaceForbidden:
+      description: The credential lacks this action.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ code, message ]
+            properties:
+              code: { type: string, enum: [ UNAUTHORIZED ] }
+              message: { type: string, minLength: 1, maxLength: 1024 }
+          example: { code: UNAUTHORIZED, message: The credential lacks this action. }
+    WorkspaceConcealed:
+      description: Source not available.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ code, message ]
+            properties:
+              code: { type: string, enum: [ PRECONDITION ] }
+              message: { type: string, minLength: 1, maxLength: 1024 }
+          example: { code: PRECONDITION, message: Source not available. }
     R3AttachmentRead404:
       description: The attachment or its source is unavailable under current access.
       content:
@@ -12207,6 +12647,129 @@ components:
           schema: { $ref: "#/components/schemas/ExtErrorBody" }
 
   schemas:
+    CBWorkspaceReference:
+      type: object
+      additionalProperties: false
+      required: [ kind, id, label ]
+      properties:
+        kind: { type: string, enum: [ knowledge, personal, repository_section, run, run_result, witness ] }
+        id: &a3 { type: string, minLength: 1, maxLength: 128 }
+        revision: &a4 { type: integer, minimum: 1, maximum: 2147483647 }
+        label: { type: string, minLength: 1, maxLength: 256 }
+    CBWorkspaceConnectionPage:
+      type: object
+      additionalProperties: false
+      required: [ items, nextCursor ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [ kind, source, target ]
+            properties:
+              kind: { type: string, enum: [ relation, mention, shared_tag ] }
+              source: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              target: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              context: { type: string, minLength: 1, maxLength: 1000 }
+              property: { type: string, enum: [ depends_on, related_to ] }
+              tags: &a2
+                type: array
+                maxItems: 10
+                items: { type: string, minLength: 1, maxLength: 64 }
+        nextCursor: &a1 { type: string, minLength: 1, maxLength: 2048, nullable: true }
+    CBWorkspaceFolderPage:
+      type: object
+      additionalProperties: false
+      required: [ folders, items, nextCursor ]
+      properties:
+        folders:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [ path, label ]
+            properties:
+              path: { type: string, minLength: 1, maxLength: 1024 }
+              label: { type: string, minLength: 1, maxLength: 256 }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/CBWorkspaceReference" }
+        nextCursor: *a1
+    CBPersonalWorkspacePage:
+      type: object
+      additionalProperties: false
+      required: [ itemId, revision, title, content, destination ]
+      properties:
+        path: { type: string, minLength: 1, maxLength: 1024, nullable: true }
+        aliases:
+          type: array
+          maxItems: 20
+          items: { type: string, minLength: 1, maxLength: 256 }
+        tags: *a2
+        frontmatter: { type: string, minLength: 0, maxLength: 16000 }
+        itemId: *a3
+        revision: *a4
+        title: { type: string, minLength: 1, maxLength: 256 }
+        content: { type: string, minLength: 1, maxLength: 32000 }
+        destination: { type: string, enum: [ personal ] }
+    CBPersonalWorkspaceSearchPage:
+      type: object
+      additionalProperties: false
+      required: [ items, nextCursor, retrievalMode ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [ ref ]
+            properties:
+              ref: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              snippet: { type: string, minLength: 1, maxLength: 1000 }
+              matchedBy:
+                type: array
+                maxItems: 3
+                items: { type: string, enum: [ vector, fts, trigram ] }
+                uniqueItems: true
+                minItems: 1
+        nextCursor: *a1
+        retrievalMode: { type: string, enum: [ hybrid, lexical-only ] }
+    CBRetainedRunResult:
+      type: object
+      additionalProperties: false
+      oneOf:
+        - not: { required: [ findings ] }
+          properties:
+            validity: { enum: [ invalid ] }
+            value: { type: object, nullable: true, enum: [ null ] }
+            invalidReason: { type: string, minLength: 1 }
+        - properties:
+            validity: { enum: [ valid, stale, superseded ] }
+            value: { type: object }
+            invalidReason: { type: string, nullable: true, enum: [ null ] }
+      required: [ runId, revision, validity, schemaRef, schemaSha256, schemaVersion, producerKind, producerRef, nodeAttemptId, value, valueBytes, invalidReason, publishedAt, collectedAt, supersededByRevision ]
+      properties:
+        runId: { type: string, minLength: 1, maxLength: 128 }
+        revision: { type: integer, minimum: 1, maximum: 2147483647 }
+        validity: { type: string, enum: [ valid, stale, superseded, invalid ] }
+        schemaRef: { type: string, minLength: 1, maxLength: 1024 }
+        schemaSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+        schemaVersion: { type: integer, minimum: 1 }
+        producerKind: { type: string, enum: [ flow_node, agent_session ] }
+        producerRef: { type: string, minLength: 1, maxLength: 512 }
+        nodeAttemptId: { type: string, nullable: true, minLength: 1, maxLength: 128 }
+        value: { type: object, nullable: true, additionalProperties: true }
+        valueBytes: { type: integer, minimum: 0 }
+        invalidReason: { type: string, nullable: true, minLength: 1, maxLength: 128 }
+        publishedAt: { type: string, format: date-time }
+        collectedAt: { type: string, format: date-time, nullable: true }
+        supersededByRevision: { type: integer, nullable: true, minimum: 1, maximum: 2147483647 }
+        findings: { $ref: "#/components/schemas/CBFindings" }
     RunWebPreviewDeclaration:
       type: object
       additionalProperties: false
@@ -21647,6 +22210,22 @@ components:
         - conflict
         - updatedAt
       properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          nullable: true
+        aliases:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        frontmatter:
+          type: string
+          minLength: 0
+          maxLength: 16000
         id:
           type: string
           minLength: 1
@@ -21669,7 +22248,7 @@ components:
         tags:
           type: array
           items: { type: string }
-          description: Editable tags on the current head. Historical exact revisions omit this field.
+          description: Tags captured at this revision. Earlier revisions without captured tags omit this field.
         assertion:
           type: string
           minLength: 1
@@ -27064,6 +27643,17 @@ components:
       additionalProperties: false
       required: [id, owner, revision, title, assertionPreview, assertionTruncated, kind, basis, lifecycle, visibility, confirmationState, freshnessState, conflict, updatedAt]
       properties:
+        matchedBy:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+            enum:
+              - vector
+              - fts
+              - trigram
+          uniqueItems: true
+          minItems: 1
         id: {type: string, minLength: 1, maxLength: 128}
         owner: {$ref: "#/components/schemas/CBOwner"}
         revision: {type: integer, minimum: 1, maximum: 2147483647}

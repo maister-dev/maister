@@ -626,3 +626,9 @@ See the [Product workspace screen](../projects/product-workspace.md) for view sw
 ## Gate Chat & Structured Ask clipboard images (Implemented)
 
 `GateChatPanel` supports `Ctrl+V` / `Cmd+V` screenshot paste, drag-and-drop, and image-only turns (up to 6 PNG/JPEG images, 8 MiB each / 24 MiB combined) with inline thumbnails backed by `GET /api/runs/{runId}/hitl/{hitlRequestId}/chat/attachments/{attachmentId}`, and `StructuredAskUploadField` supports `clipboardData.items` screenshot paste with staged thumbnail preview. See [Clipboard image paste](../../system-analytics/clipboard-image-paste.md).
+
+## Shared Knowledge workspace (Designed)
+
+Finished task Runs expose Extract lessons even if the project switch is off or the Run has no accepted result.
+
+[Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

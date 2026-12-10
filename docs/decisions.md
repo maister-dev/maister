@@ -163,7 +163,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-119](#adr-119-manual-force-relaunch-additive-concurrent-runs-per-task--atomic-attempt-number-allocation)                                                | Manual force-relaunch (additive concurrent runs per task) + atomic attempt-number allocation                                                   | Implemented                                                          | 2026-06-30 |
 | [ADR-120](#adr-120-artifact-body-injection-into-prompts)                                                                                                     | Artifact body injection into prompts                                                                                                           | Implemented                                                          | 2026-06-30 |
 | [ADR-121](#adr-121-priority-ordered-dependency-draining-task-queue-unified-admission-gate)                                                                   | Priority-ordered dependency-draining task queue (unified admission gate)                                                                       | Implemented                                                          | 2026-06-30 |
-| [ADR-122](#adr-122-project-brain-per-project-memory-substrate)                                                                                               | Project Brain (per-project memory substrate)                                                                                                   | Accepted; D3 superseded by ADR-131                                   | 2026-07-02 |
+| [ADR-122](#adr-122-project-brain-per-project-memory-substrate)                                                                                               | Project Brain (per-project memory substrate)                                                                                                   | Accepted; D3 superseded by ADR-131; task harvest partially superseded by ADR-242                                   | 2026-07-02 |
 | ADR-123                                                                                                                                                      | _Reserved — number burned by the unlanded Tact-0 plan (workspace-boundary default-deny + agent token scopes); do not reuse_                    | Reserved                                                             | —          |
 | [ADR-124](#adr-124-experiment-comparison-studio-for-pinned-base-comparison-runs)                                                                             | Experiment Comparison Studio for pinned-base comparison runs                                                                                   | Accepted                                                             | 2026-07-03 |
 | [ADR-125](#adr-125-budget-breach-four-way-fork-with-staged-claims)                                                                                           | Budget-breach four-way fork with staged claims                                                                                                 | Implemented                                                          | 2026-07-02 |
@@ -281,6 +281,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-239](#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) | Antigravity CLI (`agy`) as a distinct ACP adapter family | Implemented | 2026-12-06 |
 | [ADR-240](#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux) | Structured event match filters and unified schedule, one-time, and event automation UX | Implemented | 2026-12-06 |
 | [ADR-241](#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management) | Cron and timezone scheduling for engine jobs, unified Admin Scheduler view, and global admin schedule management | Implemented | 2026-12-07 |
+| [ADR-242](#adr-242-review-task-and-scratch-learning-before-publication) | Review task and Scratch learning before publication | Accepted | 2026-12-10 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -1377,7 +1378,7 @@ Full record: [`decisions/adr-121.md`](decisions/adr-121.md)
 
 ### ADR-122: Project Brain (per-project memory substrate)
 
-**Status:** Accepted; D3 superseded by ADR-131
+**Status:** Accepted; D3 superseded by ADR-131; task harvest partially superseded by ADR-242
 **Date:** 2026-07-02
 
 Full record: [`decisions/adr-122.md`](decisions/adr-122.md)
@@ -2731,3 +2732,12 @@ Full record: [`decisions/adr-240.md`](decisions/adr-240.md)
 **Date:** 2026-12-07
 
 Full record: [`decisions/adr-241.md`](decisions/adr-241.md)
+
+---
+
+### ADR-242: Review task and Scratch learning before publication
+
+**Status:** Accepted
+**Date:** 2026-12-10
+
+Full record: [`decisions/adr-242.md`](decisions/adr-242.md)

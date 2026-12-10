@@ -207,6 +207,12 @@ flowchart TD
     SNAP --> FENCE["Force mode=new + active governed_memory_source fence"]
 ```
 
+### Shared Knowledge workspace (Designed)
+
+My Memory reads and edits the revision ledger. Text retrieval covers the head immediately and owner-scoped vectors follow asynchronously. Forget invalidates all readable revisions, cached results and evidence replay. Scratch-origin cards use the same owner review and target revision check.
+
+[Workspace contract](shared-knowledge-workspace.md).
+
 ## Expectations
 
 - **LMM-01:** Direct memory writes MUST require an owner-message turn token. Instructions require an explicit owner "remember" request, but the server cannot infer the meaning of free-form text; other inferred items MUST remain visible suggestions until the owner accepts a card. The turn-kind gate on `POST /api/v1/ext/librarian/memory` and the card decide route enforce the server-observable boundary (Implemented).

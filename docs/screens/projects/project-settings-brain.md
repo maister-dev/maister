@@ -76,3 +76,9 @@ Namespace: `settings.*`.
 - [`api/web.openapi.yaml`](../../api/web.openapi.yaml)
 
 Project Brain policy and runner selections use shared controls. Existing project defaults, confirmation, and updates keep their request contracts.
+
+## Shared Knowledge workspace (Designed)
+
+The Brain panel offers Knowledge language and Automatically suggest lessons from completed task runs as independent settings.
+
+[Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

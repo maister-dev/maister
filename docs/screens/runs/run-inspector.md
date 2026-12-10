@@ -266,3 +266,9 @@ In constrained space the inspector opens on demand and returns focus to its trig
 ## Media review
 
 Show the source-authorized question and accepted attachment in the transcript and Human Decisions. Keep acceptance separate from delivery. Open a representation on demand and return focus to the original card. [Media screen behavior and acceptance](../../system-analytics/media-questions.md)
+
+## Shared Knowledge workspace (Designed)
+
+Authorized reviewers open the authoring-guide receipt, ordered search/read results, proposal diff and linked evidence from the Run.
+
+[Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

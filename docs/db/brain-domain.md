@@ -369,3 +369,9 @@ Main migrations `0441_ambient_memory_defaults`, `0442_scratch_ambient_sources` a
 - **Brain `0017_snapshot_dispatches`.** Each recorded prompt dispatch key refers to one ambient snapshot. The indexed snapshot foreign key cascades on deletion. Replaying the same snapshot can create another dispatch link. Existing history without a dispatch key stays unanchored.
 
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
+
+## Shared Knowledge workspace (Designed)
+
+The Brain lineage adds scoped note paths, immutable revisioned page metadata and indexed link occurrences. The same lineage holds current personal embeddings and durable project extraction and snapshot receipts.
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).

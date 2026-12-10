@@ -76,3 +76,9 @@ Namespace: flat `settings.brain...` message keys loaded through
 - [`api/web.openapi.yaml`](../api/web.openapi.yaml)
 
 Platform settings use shared text fields, switches, and actions. Saving and test failures stay visible in their existing status and alert regions.
+
+## Shared Knowledge workspace (Designed)
+
+Installation admins inspect the effective authoring guide, compare with the built-in, publish a full replacement, restore the current built-in and set the default knowledge language.
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).

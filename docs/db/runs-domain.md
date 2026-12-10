@@ -1164,3 +1164,9 @@ Migrations `0422` and `0423` add `runs.run_kind = 'space_librarian'` (persistent
 ### Scratch prompt-bound question (Designed)
 
 See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).
+
+## Shared Knowledge workspace (Designed)
+
+Memory-capable Run admission records its guide revision, digest and applicable language. Scratch stores an owner-only audience lock for personal disclosures.
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).

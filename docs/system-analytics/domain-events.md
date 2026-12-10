@@ -486,6 +486,12 @@ the decision table lives in [`tasks.md`](tasks.md#completion-after-a-confirmed-m
 Skips and deterministic refusals advance the cursor; only unexpected errors
 throw for dispatcher retry.
 
+### Shared Knowledge workspace (Designed)
+
+The task-completion branch of `memory_harvest` carries the activation generation observed at terminal intake. The dispatcher rechecks it on delivery and uses the shared proposal receipt. Earlier or disabled generations have no task publication effect. See [ADR-242](../decisions/adr-242.md).
+
+[Workspace contract](shared-knowledge-workspace.md).
+
 ## Expectations
 
 - The `emitDomainEvent` INSERT MUST share the transaction of its domain write

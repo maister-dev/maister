@@ -6351,3 +6351,7 @@ Main migration `0441_ambient_memory_defaults` (following `0440_scratch_run_visib
 | Main `0442_scratch_ambient_sources` | `run_messages.sender_user_id`, `scratch_runs.ambient_sources` | Queued Scratch messages retain their sender. The user FK uses `ON DELETE SET NULL`. Source witnesses gate shared Scratch reads alongside the conversation visibility check. |
 | Brain `0016_snapshot_history_and_edit_reason` | `brain_snapshots.legacy_duplicate`, `brain_record_changes.edit_reason` | The first historical run snapshot in creation-time and ID order owns its deduplication key. Subsequent historical duplicates retain their original evidence. New snapshots use the partial unique index. Direct edits retain a bounded rationale. |
 | Brain `0017_snapshot_dispatches` | `brain_snapshot_dispatches(prompt_dispatch_key, snapshot_id)` | A primary key identifies one exact dispatch. The indexed snapshot FK cascades on deletion. Historical rows keep their existing provenance. |
+
+## Shared Knowledge workspace (Designed)
+
+The migration uses the separate main and Brain ledgers in the same PostgreSQL database. See the [Brain ERD](db/brain-domain.md), [Librarian ERD](db/librarian-domain.md), [Project ERD](db/projects-domain.md) and [Run ERD](db/runs-domain.md) for the owner of each change.
