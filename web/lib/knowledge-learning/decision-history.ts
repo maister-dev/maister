@@ -63,6 +63,7 @@ export async function readTaskRunDecisionHistory(
             'workspacePolicy',h.workspace_policy,'reworkTarget',h.rework_target)) AS details
       FROM hitl_requests h WHERE h.run_id=${runId} AND h.responded_at IS NOT NULL AND h.response IS NOT NULL
         AND (h.answer_attribution IS NOT NULL OR h.flow_answer_user_id IS NOT NULL)
+        AND h.decision IS DISTINCT FROM 'rework'
         AND h.kind IN('form','human','agent_question','decision_request')
       UNION ALL
       SELECT 'choice',c.id,coalesce(c.source_hitl_request_id,c.id),c.answered_at,
@@ -91,13 +92,17 @@ export async function readTaskRunDecisionHistory(
         jsonb_build_object('body',left(m.content,3500),'actorId',f.actor_id,'messageId',f.message_id,
           'anchor',jsonb_build_object('artifactRevision',f.revision_id,'targetId',f.target_id,'targetLabel',f.target_label))
       FROM product_artifact_feedback f JOIN run_messages m ON m.id=f.message_id WHERE f.run_id=${runId}
-    ), manual_reviews AS (
+    ), manual_reviews(kind,source_id,group_id,occurred_at,details) AS (
       SELECT 'attempt',h.id,h.id,h.responded_at,
         jsonb_build_object('requester',coalesce(h.answer_attribution->>'ownerUserId',h.flow_answer_user_id),
-          'affectedAttempt',h.flow_node_attempt_id,'reason',h.additional_note,'reworkTarget',h.rework_target,
+          'affectedAttempt',before.id,'reason',h.additional_note,'reworkTarget',h.rework_target,
           'baseRevision',h.review_tip_sha,'nextAttempt',next.id,'nextChange',next.completion_git_anchor,'outcome',
           CASE WHEN next.status='Failed' THEN 'unresolved' ELSE NULL END)
       FROM hitl_requests h
+      LEFT JOIN LATERAL (
+        SELECT a.id FROM node_attempts a WHERE a.run_id=h.run_id AND a.node_id=h.rework_target
+          AND a.started_at<=h.responded_at ORDER BY a.attempt DESC LIMIT 1
+      ) before ON true
       LEFT JOIN LATERAL (
         SELECT a.* FROM node_attempts a WHERE a.run_id=h.run_id AND a.node_id=h.rework_target
           AND a.started_at>h.responded_at ORDER BY a.attempt LIMIT 1
@@ -121,7 +126,8 @@ export async function readTaskRunDecisionHistory(
           'reason',failed.verdict,'nextAttempt',after.id,'nextChange',
           CASE WHEN n.completion_git_anchor->>'head' IS DISTINCT FROM after.completion_git_anchor->>'head' THEN after.completion_git_anchor END,
           'recheckId',recheck.id,'outcome',
-          CASE WHEN recheck.status='passed' AND n.completion_git_anchor IS NOT NULL AND after.completion_git_anchor IS NOT NULL
+          CASE WHEN recheck.status='passed' AND n.completion_git_anchor->>'state' IN ('captured','verified')
+            AND after.completion_git_anchor->>'state' IN ('captured','verified')
             AND n.completion_git_anchor->>'head' <> after.completion_git_anchor->>'head'
             AND (recheck.verdict->>'commitSha' IS NULL OR recheck.verdict->>'commitSha'=after.completion_git_anchor->>'head') THEN 'verified'
             WHEN recheck.status='failed' THEN 'unresolved' ELSE NULL END)
@@ -133,12 +139,13 @@ export async function readTaskRunDecisionHistory(
       WHERE failed.run_id=${runId} AND (failed.status='failed' OR EXISTS(
         SELECT FROM domain_events e WHERE e.run_id=failed.run_id AND e.kind='gate.failed' AND e.payload->>'gateResultId'=failed.id
       ))
+    ), attempt_followup_groups AS (
+      SELECT node_group AS group_id,details->>'nextAttempt' AS next_attempt FROM verification
+      UNION
+      SELECT group_id,details->>'nextAttempt' FROM manual_reviews WHERE details->>'nextAttempt' IS NOT NULL
     ), followup AS (
-      SELECT 'attempt',a.id,v.node_group,a.started_at,jsonb_build_object('status',a.status,'change',a.completion_git_anchor,'reentryFrom',a.rework_from_node)
-      FROM (
-        SELECT DISTINCT node_group,details->>'nextAttempt' AS next_attempt
-        FROM verification
-      ) v JOIN node_attempts a ON a.id=v.next_attempt
+      SELECT 'attempt',a.id,v.group_id,a.started_at,jsonb_build_object('status',a.status,'change',a.completion_git_anchor,'reentryFrom',a.rework_from_node)
+      FROM attempt_followup_groups v JOIN node_attempts a ON a.id=v.next_attempt
       UNION ALL
       SELECT 'check',g.id,v.node_group,coalesce(g.ended_at,g.created_at),
         jsonb_build_object('gateId',g.gate_id,'status',g.status,'verdict',g.verdict,'attempt',g.node_attempt_id)
@@ -166,16 +173,17 @@ export async function readTaskRunDecisionHistory(
     const entries = groups.get(key) ?? [];
 
     if (entries.length >= 12) continue;
+    const details = { ...item.details };
+
+    for (const field of ["reason", "rationale", "outcome", "nextChange"]) {
+      if (details[field] === null) details[field] = "unknown";
+    }
     entries.push({
       kind: item.kind,
       identity: item.kind + ":" + item.source_id,
       href: evidenceHref(runId, item),
       excerpt: truncateUtf16(
-        JSON.stringify(
-          { observedAt: item.occurred_at, ...item.details },
-          null,
-          2,
-        ),
+        JSON.stringify({ observedAt: item.occurred_at, ...details }, null, 2),
         8000,
       ),
     });

@@ -304,6 +304,13 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
       }),
     ],
   );
+  const commentId = randomUUID();
+
+  await instance.pool.query(
+    `INSERT INTO review_comments(id,run_id,hitl_request_id,node_id,gate_attempt,author_user_id,author_label,file_path,side,line,line_content,body)
+     VALUES($1,$2,$3,'review',1,$4,'Reviewer','src/checks.ts','new',18,'return failure;','Keep the recorded failure reason available.')`,
+    [commentId, runId, decisionId, userId],
+  );
   const actor = { runId, userId };
   const preview = await previewTaskRunLessons(instance.db, actor);
 
@@ -320,6 +327,14 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
   );
   expect(choice.evidence[0]!.excerpt).toContain(
     "Reviewers need one line per failure.",
+  );
+  expect(choice.evidence).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        anchor: "comment:" + commentId,
+        excerpt: expect.stringContaining('"path": "src/checks.ts"'),
+      }),
+    ]),
   );
   const input = {
     previewToken: z.string().parse(preview.previewToken),
@@ -393,6 +408,92 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
 
   expect(saved.items).toMatchObject([{ reused: true, status: "pending" }]);
   expect(providerCalls).toBe(previous + 1);
+});
+
+it("KW-05 keeps manual returns and automatic rechecks retraceable from a lesson preview", async () => {
+  const { previewTaskRunLessons, readAuthorizedTaskEvidence } =
+    await import("@/lib/knowledge-learning/project-lessons");
+  const { seedRun } = await import("@/test-support/execution-host-seed");
+  const userId = await seedActiveUser(instance.db, { role: "admin" });
+  const projectId = await seedProject(instance.db);
+  const taskId = randomUUID();
+
+  await instance.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await instance.pool.query(
+    "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,1,'Rework checks','Record the correction')",
+    [taskId, projectId],
+  );
+  const runId = await seedRun(instance.db, {
+    projectId,
+    createdByUserId: userId,
+    runKind: "agent",
+    status: "Failed",
+  });
+
+  await instance.pool.query("UPDATE runs SET task_id=$1 WHERE id=$2", [
+    taskId,
+    runId,
+  ]);
+  const manualId = randomUUID();
+  const manualBefore = randomUUID();
+  const manualAfter = randomUUID();
+  const gateBefore = randomUUID();
+  const gateAfter = randomUUID();
+  const failedCheck = randomUUID();
+  const passedCheck = randomUUID();
+  const oldHead = "a".repeat(40);
+  const newHead = "b".repeat(40);
+
+  await instance.pool.query(
+    `INSERT INTO node_attempts(id,run_id,node_id,node_type,attempt,status,started_at,completion_git_anchor) VALUES
+     ($2,$1,'manual','cli',1,'Reworked','2026-01-01T12:00:00Z',NULL),
+     ($3,$1,'manual','cli',2,'Failed','2026-01-01T12:02:00Z',NULL),
+     ($4,$1,'automatic','cli',1,'Reworked','2026-01-01T12:03:00Z',jsonb_build_object('head',$6::text,'base',$6::text,'state','verified')),
+     ($5,$1,'automatic','cli',2,'Succeeded','2026-01-01T12:05:00Z',jsonb_build_object('head',$7::text,'base',$6::text,'state','verified'))`,
+    [runId, manualBefore, manualAfter, gateBefore, gateAfter, oldHead, newHead],
+  );
+  await instance.pool.query(
+    `INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,decision,responded_at,answer_attribution,rework_target,additional_note)
+     VALUES($1,$2,'review','human','Review the changes','rework','2026-01-01T12:01:00Z',jsonb_build_object('version',1,'answeredVia','session','ownerUserId',$3::text),'manual','Preserve the original label.')`,
+    [manualId, runId, userId],
+  );
+  await instance.pool.query(
+    `INSERT INTO gate_results(id,run_id,node_attempt_id,gate_id,kind,status,created_at,verdict) VALUES
+     ($2,$1,$4,'parity','command_check','failed','2026-01-01T12:04:00Z',jsonb_build_object('reason','Labels differ')),
+     ($3,$1,$5,'parity','command_check','passed','2026-01-01T12:06:00Z',jsonb_build_object('commitSha',$6::text))`,
+    [runId, failedCheck, passedCheck, gateBefore, gateAfter, newHead],
+  );
+  const preview = await previewTaskRunLessons(instance.db, { runId, userId });
+
+  expect(preview.candidates).toHaveLength(2);
+  const [manual, automatic] = preview.candidates;
+
+  expect(manual!.evidence.map(({ anchor }) => anchor)).toEqual([
+    `attempt:${manualId}`,
+    `attempt:${manualAfter}`,
+  ]);
+  expect(manual!.evidence[0]!.excerpt).toContain('"outcome": "unresolved"');
+  expect(manual!.evidence[0]!.excerpt).toContain(
+    `"affectedAttempt": "${manualBefore}"`,
+  );
+  expect(automatic!.evidence.map(({ anchor }) => anchor)).toEqual([
+    `check:${failedCheck}`,
+    `attempt:${gateAfter}`,
+    `check:${passedCheck}`,
+  ]);
+  expect(automatic!.evidence[0]!.excerpt).toContain('"outcome": "verified"');
+  for (const entry of preview.candidates.flatMap(({ evidence }) => evidence)) {
+    const exact = await readAuthorizedTaskEvidence(instance.db, {
+      runId,
+      userId,
+      evidenceId: entry.anchor,
+    });
+
+    expect(exact).toMatchObject({ identity: entry.anchor, href: entry.href });
+  }
 });
 
 it("KW-06 admits only project-emitted Scratch evidence and rechecks visibility before publishing", async () => {

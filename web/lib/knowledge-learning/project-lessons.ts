@@ -404,13 +404,13 @@ export async function previewTaskRunLessons(db: Db, actor: Actor) {
         ),
         32000,
       ),
-      evidence: candidate.evidence
-        .filter(({ identity }) => document.evidence.includes(identity))
-        .map(({ identity, digest: _digest, ...entry }) => ({
+      evidence: candidate.evidence.map(
+        ({ identity, digest: _digest, ...entry }) => ({
           ...entry,
           excerpt: truncateUtf16(entry.excerpt, 2000),
           anchor: identity,
-        })),
+        }),
+      ),
     });
   }
   await db.transaction((tx) => authorizeTaskEvidence(tx, actor));
@@ -545,7 +545,6 @@ export async function submitTaskRunLessons(
       const evidence = [];
 
       for (const entry of receipt.candidate.evidence) {
-        if (!proposed.evidence.includes(entry.identity)) continue;
         if (
           !episode.some(
             (revision) =>
