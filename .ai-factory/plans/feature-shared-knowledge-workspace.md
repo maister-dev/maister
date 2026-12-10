@@ -26,6 +26,8 @@ Read-only check in signed-in Firefox (Admin, RU), 10 December 2026. Recheck at p
 
 **Observed effort.** The catalog shows both titles. Their conflict link uses a UUID. Finding provenance required opening two verification panels and comparing the source Runs with task history. I built two result URLs from Run IDs and verified r1 in each viewer. Metadata entry and ordinary member access remain unmeasured.
 
+**Semantic fixture recheck.** In signed-in Firefox, the first lesson still showed revision 1 and the passage “Derive human-facing status in one shared mapping (status + triage + qualification/blocked reason) and make every surface — headers, board, lists, API — consume it; when each screen maps raw fields independently, the same record shows conflicting labels and colors across views.” Use “Почему одна карточка меняет цвет и подпись при переходе между экранами и где это исправить?” as the initial stand question. The existing deployment reported text-only retrieval and returned no accessible match. The query returned no rank, matched passage or vector diagnostic. The semantic gate requires the feature deployment and a proven vector path.
+
 ## Specification and executable contracts
 
 **Task 0 verification.** `pnpm validate:docs:all`, `pnpm validate:contracts` (125 workspace example checks) and `pnpm --filter @maister/mcp test` (659 unit and 22 stdio integration tests) passed on the Designed checkpoint. Public EN/RU instructions are scheduled with the Task 10 status flip so they describe behavior available to users.

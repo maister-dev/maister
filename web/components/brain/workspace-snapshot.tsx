@@ -15,7 +15,6 @@ import {
 } from "./knowledge-client";
 
 import { Button } from "@/components/ui/button";
-import { CheckboxField } from "@/components/ui/checkbox-field";
 import { MaisterError, isMaisterErrorCode } from "@/lib/errors-core";
 
 const previewShape = z.object({
@@ -177,19 +176,20 @@ export function WorkspaceSnapshot({
     setSelected: (values: readonly string[]) => void,
   ): ReactElement {
     return (
-      <CheckboxField
-        key={value}
-        isSelected={selected.includes(value)}
-        onChange={(checked) =>
-          setSelected(
-            checked
-              ? [...selected, value]
-              : selected.filter((previous) => previous !== value),
-          )
-        }
-      >
+      <label className="flex items-center gap-2" key={value}>
+        <input
+          type="checkbox"
+          checked={selected.includes(value)}
+          onChange={(event) =>
+            setSelected(
+              event.currentTarget.checked
+                ? [...selected, value]
+                : selected.filter((previous) => previous !== value),
+            )
+          }
+        />
         {label}
-      </CheckboxField>
+      </label>
     );
   }
 

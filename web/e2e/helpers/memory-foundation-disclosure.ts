@@ -93,7 +93,7 @@ async function updateDisclosure(
     ),
     row
       .getByRole("button", { name: copy.markStale, exact: true })
-      .click(actionTimeout),
+      .press("Enter", actionTimeout),
   ]);
 
   expect(freshness.ok()).toBe(true);
