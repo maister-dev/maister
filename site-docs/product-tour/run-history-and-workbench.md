@@ -71,6 +71,9 @@ artifact whenever a node or consensus card shows only a preview excerpt.
 Click **Changes** in the header to jump to the diff. Expand the graph to full
 screen for wide workflows, and press Escape to return to the selected node.
 Long messages in the transcript expand through **Show full message**.
+Choose **Compact** to read the conversation with routine tool activity folded.
+Questions that need an answer and failed operations remain visible. Choose
+**Detailed** to inspect individual tool calls and their results.
 
 In **Changes** on an addressed Run, choose an image and open **Compare before
 and after**. Both sides use the same workspace revision. You can switch between

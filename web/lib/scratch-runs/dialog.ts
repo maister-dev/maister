@@ -38,6 +38,7 @@ export type ScratchMessage = {
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   createdAt: string;
+  canBranch?: true;
   structuredAsk?: TranscriptStructuredAsk;
   // ADR-182: how a user row reached the agent (null on older and non-user rows).
   delivery?: ScratchMessageDelivery | null;

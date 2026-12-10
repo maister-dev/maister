@@ -21,6 +21,7 @@ import { readStubSessionRecords } from "./_seed/session-records";
 
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { git } from "@/test-support/git-fixture";
+import { submitInstalledRun } from "@/scripts/stage-d-installed-run";
 
 type Task = Readonly<{ taskId: string; number: number; title: string }>;
 let fixture: ManualTaskLaunchFixture;
@@ -95,14 +96,18 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
     expect(placement.status()).toBe(200);
 
-    await page.goto(`/projects/${fixture.slug}`);
-    const dialog = await openLaunch(page, selected.title);
-    const accepted = page.waitForResponse((response) => response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/task-launch-intents");
-    await dialog.getByRole("button", { name: "Launch", exact: true }).click();
-    const response = await accepted;
-    expect(response.status(), await response.text()).toBe(202);
-    const receipt = await response.json();
+    // Task admission remains usable when the optional configuration banner cannot load.
+    const workflow = (url: URL): boolean =>
+      url.pathname.endsWith("/persist-config") && url.searchParams.get("view") === "workflow";
+    let failedBannerReads = 0;
+    await page.route(workflow, async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      failedBannerReads++;
+      await route.abort();
+    });
+    const receipt = await submitInstalledRun(page, fixture.slug, selected.title);
+    expect(failedBannerReads).toBeGreaterThan(0);
+    const dialog = page.getByTestId("task-launch-dialog");
     expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "anyEligible" }, stateVersion: 1 });
     await expect(dialog.getByText("Queued · waiting for repository verification")).toBeVisible();
     expect(await launchRows(selected.taskId)).toEqual([]);

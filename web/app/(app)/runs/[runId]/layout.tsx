@@ -2318,7 +2318,7 @@ export default async function RunDetailLayout({
                 runId={detail.runId}
               >
                 <RunTranscriptHistory
-                  compactTools
+                  defaultMode="compact"
                   canAnswerStructuredAsk={canAct}
                   nodeId={null}
                   readerId={user.id}

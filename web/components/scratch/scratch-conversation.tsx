@@ -13,6 +13,7 @@ import type { HitlErrorMessage } from "@/lib/ui-error-message";
 import type { ScratchFlowActionResultPayload } from "@/lib/scratch-runs/transcript";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
@@ -30,7 +31,9 @@ import {
   MessageImageAttachments,
   type DialogueAttachmentSummary,
 } from "@/components/attachments/message-image-attachments";
+import { TranscriptCanvas } from "@/components/run-transcript/transcript-canvas";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
+import { ScratchBranchDialog } from "@/components/scratch/scratch-branch-dialog";
 import { useScratchDetailPage } from "@/components/scratch/use-scratch-detail-page";
 import { livePreviewDraftReceipt } from "@/lib/product-workspace/live-preview-draft";
 import { ScratchPermissionPanel } from "@/components/scratch/scratch-permission-panel";
@@ -61,6 +64,7 @@ import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
 import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 import { isStaleViewErrorCode } from "@/lib/ui-error-message";
+import { PRODUCT_PROJECT_CONVERSATIONS_CHANGED } from "@/lib/scratch-runs/visibility-contract";
 import {
   canReplayHitlAnswer,
   isPendingHitlDeliveryState,
@@ -174,6 +178,10 @@ function ScratchConversationView({
       historyNavigation.current?.focus({ preventScroll: true });
   }, [loading, page]);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [branchDraft, setBranchDraft] = useState<{
+    message: ScratchDetail["messages"][number];
+    attachments: ScratchDetail["attachments"];
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hitlError, setHitlError] = useState<
     | {
@@ -860,6 +868,11 @@ function ScratchConversationView({
   const messages = clearedAsk
     ? detail.messages.filter((message) => message.id !== clearedAsk.id)
     : detail.messages;
+  const branchableMessages = new Map(
+    messages
+      .filter((message) => message.canBranch)
+      .map((message) => [message.id, message]),
+  );
   const structuredAskActor = detail.structuredAskViewer
     ? {
         ...detail.structuredAskViewer,
@@ -966,9 +979,9 @@ function ScratchConversationView({
           <p className="text-[13px] text-mute">{t("noMessages")}</p>
         </div>
       ) : (
-        <ScratchTranscript
+        <TranscriptCanvas
           key={page}
-          compactTools={productPresentation}
+          defaultMode={productPresentation ? "compact" : "detailed"}
           entirePageCleared={
             latestClear != null &&
             lastSequence != null &&
@@ -978,11 +991,48 @@ function ScratchConversationView({
           messages={messages}
           renderAttachments={renderMessageAttachments}
           renderFlowActionResult={renderFlowActionResult}
+          renderUserMessageAction={(messageId) => {
+            const message = branchableMessages.get(messageId);
+
+            if (!message) return null;
+
+            return (
+              <Button
+                aria-haspopup="dialog"
+                size="sm"
+                variant="ghost"
+                onPress={() =>
+                  setBranchDraft({
+                    message,
+                    attachments: attachmentsByMessage.get(messageId) ?? [],
+                  })
+                }
+              >
+                <ArrowUturnLeftIcon aria-hidden="true" className="size-4" />
+                {t("branch.action")}
+              </Button>
+            );
+          }}
           running={status === "Running" || status === "Starting"}
           structuredAskActor={structuredAskActor}
           userLabel={detail.run.createdByDisplayName}
         />
       )}
+      {branchDraft ? (
+        <ScratchBranchDialog
+          key={branchDraft.message.id}
+          attachments={branchDraft.attachments}
+          message={branchDraft.message}
+          onClose={() => setBranchDraft(null)}
+          onCreated={(newRunId) => {
+            setBranchDraft(null);
+            router.push(`/scratch-runs/${encodeURIComponent(newRunId)}`);
+            window.dispatchEvent(
+              new Event(PRODUCT_PROJECT_CONVERSATIONS_CHANGED),
+            );
+          }}
+        />
+      ) : null}
       {activeAsk ? (
         <div className="min-w-0 border-t border-line-soft">
           <ScratchTranscript

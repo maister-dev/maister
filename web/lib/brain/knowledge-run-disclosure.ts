@@ -24,7 +24,7 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 export type KnowledgeRecipient = Exclude<
   KnowledgePrincipal,
@@ -57,7 +57,7 @@ export function runDisclosureGovernedSql(refs: {
 }): ReturnType<typeof sql<boolean>> {
   return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)} OR EXISTS (
     SELECT 1 FROM scratch_runs product_followup WHERE product_followup.run_id=${refs.id}
-      AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL)), false)`;
+      AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL OR product_followup.branch_source_run_id IS NOT NULL)), false)`;
 }
 
 async function vaultRunRestrictions(
@@ -122,11 +122,18 @@ export async function authorizeRunsKnowledgeDisclosure(
         SELECT COALESCE(source.id, ''), walk.lineage || COALESCE(source.id, ''),
           source.id IS NULL OR source.id = ANY(walk.lineage) OR cardinality(walk.lineage) >= 64
         FROM product_sources walk
-        JOIN scratch_runs followup ON followup.run_id=walk.id AND followup.product_source IS NOT NULL
-        LEFT JOIN product_artifact_revisions result ON result.id=followup.product_source->>'revisionId'
-          AND result.run_id=followup.product_source->>'runId' AND result.content_digest=followup.product_source->>'digest'
-          AND result.artifact_id IS NOT NULL
-        LEFT JOIN runs source ON source.id=result.run_id AND source.project_id=followup.project_id
+        JOIN scratch_runs followup ON followup.run_id=walk.id
+        CROSS JOIN LATERAL (
+          SELECT followup.branch_source_run_id AS id WHERE followup.branch_source_run_id IS NOT NULL
+          UNION ALL
+          SELECT (SELECT result.run_id FROM product_artifact_revisions result
+            WHERE result.id=followup.product_source->>'revisionId'
+              AND result.run_id=followup.product_source->>'runId' AND result.content_digest=followup.product_source->>'digest'
+              AND result.artifact_id IS NOT NULL) WHERE followup.product_source IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM scratch_runs parent WHERE parent.run_id=followup.branch_source_run_id
+              AND parent.product_source=followup.product_source)
+        ) input
+        LEFT JOIN runs source ON source.id=input.id AND source.project_id=followup.project_id
         WHERE NOT walk.refused
       ), classified_sources AS (
         SELECT id, bool_or(refused) AS refused,
@@ -278,7 +285,7 @@ export async function readableKnowledgeRunIds(
       const rows = (
         await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
-        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND (follow.product_source IS NOT NULL OR follow.ambient_sources IS NOT NULL)) AS product_followup FROM runs
+        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND (follow.product_source IS NOT NULL OR follow.ambient_sources IS NOT NULL OR follow.branch_source_run_id IS NOT NULL)) AS product_followup FROM runs
         WHERE id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,

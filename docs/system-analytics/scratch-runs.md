@@ -347,6 +347,38 @@ Message rules while the agent is busy (Implemented — [ADR-182](../decisions/ad
   on every route — the generic message route included — and their composer
   offers only Stop while the agent works.
 
+### Branch from a user request
+
+A project Scratch Run with a retained local Git worktree can branch at a
+recorded turn boundary. Immediately
+before a user request is dispatched as a new agent turn, MAIster captures the
+Git workspace and records which conversation content precedes that request.
+A queued request gets its boundary when it reaches dispatch. An instruction
+steered into an active turn shares that turn and has no separate pre-turn
+checkpoint. Older messages carry a branch action only if a checkpoint exists.
+
+The operator can edit the selected request and choose which original
+attachments to send. Submission uses normal Scratch launch admission. The new
+Run receives its own workspace and a fresh agent session with the recorded
+conversation prefix. The selected request is sent once with the operator's
+edits. The UI opens the new Run as soon as its session is ready, so the
+operator can follow the reply live. Later messages and later workspace edits
+stay in the source Run. An imported history row keeps its original checkpoint
+in the source Run. New turns in the child receive their own checkpoints.
+The child branch starts at the recorded Git HEAD. Captured workspace changes
+appear as unstaged edits, and captured untracked files remain untracked.
+Ignored untracked files fall outside the snapshot. External actions such as
+publishing a pull request retain their original outcomes.
+
+Branch admission requires permission to launch a Run and read repository
+files, along with access to the source conversation. Readers of a derived Run
+must retain access to its source chain and to the protected knowledge carried
+through that chain. Git publication also checks the inherited source audience.
+Project automations retain the audience at event creation and recheck source
+visibility before execution.
+The [Run data model](../db/runs-domain.md) records the
+source request and the conversation versions at each boundary.
+
 ### Permission HITL in scratch dialog (Implemented)
 
 P0-4's read-only saved-answer and reason feedback contract is specified in

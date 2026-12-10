@@ -41,6 +41,18 @@ import {
   completeOwnedScratchCreate,
   ScratchCreateHandoffPending,
 } from "./create-continuation";
+import {
+  assertScratchBranchFiles,
+  loadScratchBranchHistory,
+  materializeScratchBranchContext,
+  persistScratchBranchHistory,
+  readQueuedBranchLaunchPayload,
+  readStagedBranchUploads,
+  type ScratchCheckpointBranch,
+} from "./branch-history";
+import { scratchBranchRequestDigest } from "./branch-request";
+import { assertScratchBranchAdmission } from "./branch-authorization";
+import { applyScratchCheckpointTree, resolveScratchCheckpointParent } from "./checkpoint-worktree";
 import { scratchQuestionFacade } from "./question-facade";
 
 import {
@@ -88,7 +100,7 @@ import {
 import { contentDigest } from "@/lib/evaluations/digest";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
 import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { requireActiveSession, requireProjectAction, requireProjectActionForUser } from "@/lib/authz";
 import { ensureLocalPackageGitExclude } from "@/lib/local-packages/git";
 import {
   assertEditorHoldsLock,
@@ -1249,6 +1261,7 @@ export async function* launchScratchRunStaged(
   args: {
     body: ScratchLaunchInput;
     uploadedFiles?: readonly ScratchUploadedFileInput[];
+    checkpointBranch?: ScratchCheckpointBranch;
     userId: string;
   },
   opts: { signal?: AbortSignal; executionHosts?: ExecutionHosts } = {},
@@ -1256,7 +1269,9 @@ export async function* launchScratchRunStaged(
   const db = getDb() as Db;
   const project = await loadProject(db, args.body.projectId);
 
-  await requireProjectAction(project.id, "launchRun");
+  if (args.checkpointBranch)
+    await requireProjectActionForUser(args.userId, project.id, "launchRun");
+  else await requireProjectAction(project.id, "launchRun");
 
   if (args.body.visibility === "private" && args.body.linkedTaskId) {
     log.warn(
@@ -1280,6 +1295,9 @@ export async function* launchScratchRunStaged(
     args.body.visibility ?? (args.body.linkedTaskId ? "project" : "private");
 
   const launchKey = args.body.launchKey;
+  const branchSource = args.checkpointBranch;
+  if (branchSource && !launchKey)
+    throw new MaisterError("CONFIG", "Branch launch requires a request ID");
 
   if (args.body.productSource && !launchKey)
     throw new MaisterError("CONFIG", "Product source requires a launch intent");
@@ -1299,9 +1317,16 @@ export async function* launchScratchRunStaged(
         ),
       )
       .digest("hex");
-  const launchDigest = launchKey
-    ? digestLaunch({ ...originalBody, visibility: effectiveVisibility })
-    : null;
+  const launchDigest = branchSource
+    ? scratchBranchRequestDigest({
+        runId: branchSource.sourceRunId,
+        messageId: branchSource.sourceMessageId,
+        attachmentIds: branchSource.attachmentIds,
+        content: args.body.prompt,
+      })
+    : launchKey
+      ? digestLaunch({ ...originalBody, visibility: effectiveVisibility })
+      : null;
 
   async function replay(tx: Db): Promise<ScratchRunResponse | null> {
     if (!launchKey) return null;
@@ -1338,6 +1363,7 @@ export async function* launchScratchRunStaged(
     // Before migration 0440 every project scratch was shared, and its receipt
     // covered the original body without a visibility field.
     const replayedLegacyReceipt =
+      !branchSource &&
       receipt.digest !== launchDigest &&
       requestedVisibility !== "private" &&
       receipt.digest === digestLaunch(originalBody);
@@ -1348,7 +1374,7 @@ export async function* launchScratchRunStaged(
         "The launch key was already used for different input",
       );
     }
-    if (args.body.productSource)
+    if (args.body.productSource || branchSource)
       await authorizeRunsKnowledgeDisclosure(
         tx,
         { kind: "user", userId: args.userId },
@@ -1435,29 +1461,43 @@ export async function* launchScratchRunStaged(
   if (!candidate) assertProjectExecutionHost(project, placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
 
+  if (branchSource && hostPreparesWorkspace)
+    throw new MaisterError("PRECONDITION", "This supervisor cannot start a checkpoint branch", {
+      details: { reason: "scratch_checkpoint_unavailable" },
+    });
   await assertScratchCapacityAvailable({ db });
+  const branchAdmission = branchSource && {
+    projectId: project.id,
+    sourceRunId: branchSource.sourceRunId,
+    userId: args.userId,
+  };
+  if (branchAdmission)
+    await db.transaction((tx: Db) => assertScratchBranchAdmission(tx, branchAdmission));
+  const checkpoint = branchSource
+    ? await loadScratchBranchHistory(db, branchSource, project.id)
+    : null;
 
   const runId = randomUUID();
-  const branch = resolveScratchBranch({
-    body: args.body,
-    project,
-    runId,
-    visibility: effectiveVisibility,
-  });
+  // The managed namespace also hides a new shared branch until its workspace ownership row commits.
+  const branch = checkpoint
+    ? `${PRIVATE_SCRATCH_BRANCH_PREFIX}${runId}`
+    : resolveScratchBranch({ body: args.body, project, runId, visibility: effectiveVisibility });
   const observeBase = (host: typeof placementHost) => observeSelectedWorkspaceRevision(
     project.id, args.body.baseBranch, transportForExecutionHost(host, hosts.transport),
   );
-  const baseCommit = hostPreparesWorkspace
-    ? await observeBase(placementHost)
-    : await resolveVisibleProjectBase(
-        {
-          db,
-          projectId: project.id,
-          repoPath: project.repoPath,
-          viewerUserId: effectiveVisibility === "private" ? args.userId : null,
-        },
-        args.body.baseBranch,
-      );
+  const baseCommit = checkpoint
+    ? await resolveScratchCheckpointParent(project.repoPath, checkpoint.commit)
+    : hostPreparesWorkspace
+      ? await observeBase(placementHost)
+      : await resolveVisibleProjectBase(
+          {
+            db,
+            projectId: project.id,
+            repoPath: project.repoPath,
+            viewerUserId: effectiveVisibility === "private" ? args.userId : null,
+          },
+          args.body.baseBranch,
+        );
 
   if (
     !hostPreparesWorkspace &&
@@ -1470,8 +1510,8 @@ export async function* launchScratchRunStaged(
   }
 
   const worktreePath = path.join(worktreesRoot(), project.slug, runId);
-  const rawPrompt = args.body.prompt.trim();
-  const hasInitialPrompt = rawPrompt.length > 0;
+  const rawPrompt = checkpoint ? args.body.prompt : args.body.prompt.trim();
+  const hasInitialPrompt = rawPrompt.length > 0 || Boolean(branchSource?.attachmentIds.length);
 
   if (productSource && !hasInitialPrompt)
     throw new MaisterError(
@@ -1549,6 +1589,7 @@ export async function* launchScratchRunStaged(
 
         if (existing) return existing;
       }
+      if (branchAdmission) await assertScratchBranchAdmission(tx, branchAdmission);
       if (productSource) {
         if (
           !(await lockProjectWriteGrant(tx, project.id, args.userId, [
@@ -1602,6 +1643,8 @@ export async function* launchScratchRunStaged(
         initialPrompt: args.body.prompt,
         launchKey: launchKey ?? null,
         launchDigest,
+        branchSourceRunId: branchSource?.sourceRunId ?? null,
+        branchSourceMessageId: branchSource?.sourceMessageId ?? null,
         productSource: productSource
           ? {
               runId: productSource.revision.runId,
@@ -1625,7 +1668,7 @@ export async function* launchScratchRunStaged(
         lastUserMessageAt: hasInitialPrompt ? now : null,
         updatedAt: now,
       });
-      if (productSource)
+      if (productSource || branchSource)
         await authorizeRunsKnowledgeDisclosure(
           tx,
           { kind: "user", userId: args.userId },
@@ -1677,6 +1720,7 @@ export async function* launchScratchRunStaged(
         );
       }
 
+      if (checkpoint) await persistScratchBranchHistory(tx, runId, checkpoint.history);
       if (initialMessage && messageId) {
         await appendScratchMessage(tx, {
           id: messageId,
@@ -1787,6 +1831,7 @@ export async function* launchScratchRunStaged(
   // the session adapterLaunch below. Empty for cwd adapters (claude/gemini).
   let adapterLaunch: typeof materialized.adapterLaunch;
 
+  let branchContext: Awaited<ReturnType<typeof materializeScratchBranchContext>> | null = null;
   let initialPromptStarted = false;
   // ADR-166: the `launch` generation the run-insert tx mints; the session is
   // created through the client bound to it.
@@ -1796,6 +1841,10 @@ export async function* launchScratchRunStaged(
   try {
     // Cancel here (pre-commit) compensates the worktree+branch via this catch.
     opts.signal?.throwIfAborted();
+    if (checkpoint) {
+      await applyScratchCheckpointTree(worktreePath, checkpoint.commit);
+      await assertScratchBranchFiles(worktreePath, validatedAttachments);
+    }
     yield launchProgress("materializing", executor.agent);
     materialized = await materializeCapabilityProfile({
       runId,
@@ -1827,6 +1876,16 @@ export async function* launchScratchRunStaged(
       ...materialized.adapterLaunch,
       env: { ...materialized.adapterLaunch.env, ...adapterHome.env },
     };
+    if (checkpoint && branchSource) {
+      branchContext = await materializeScratchBranchContext(db, {
+        worktreePath,
+        materializationRoot: materialized.rootPath,
+        checkpoint,
+        sourceRunId: branchSource.sourceRunId,
+        userId: args.userId,
+        repoPath: project.repoPath,
+      });
+    }
     const reservation = await persistScratchRun({
       materializedPath: materialized.rootPath,
       adapterLaunch,
@@ -1888,6 +1947,27 @@ export async function* launchScratchRunStaged(
       assignmentId: launchAssignmentId,
     });
 
+    for (const row of branchContext?.messagesWithAttachments ?? []) {
+      const copies = await storeUploadedFiles({
+        client,
+        runId,
+        messageId: row.childMessageId,
+        scope: row.childMessageId,
+        files: await readStagedBranchUploads(worktreePath, row.uploadedFiles),
+      });
+      const stored = storedAttachmentValues({
+        runId,
+        messageId: row.childMessageId,
+        uploadedAttachments: copies,
+        metadataAttachments: validateScratchAttachments(row.attachments, {
+          projectRepoPath: project.repoPath, worktreePath,
+        }).map(metadataAttachmentRow),
+      });
+      await db.transaction(async (tx: Db) => {
+        await assertRuntimeObjectsReferenceable(tx, uploadedObjectIds(stored));
+        await tx.insert(scratchAttachments).values(stored);
+      });
+    }
     uploadedAttachments = await storeUploadedFiles({
       client,
       runId,
@@ -1961,14 +2041,20 @@ export async function* launchScratchRunStaged(
             userId: args.userId,
             queryText: rawPrompt,
             scratchMessageId: messageId,
-            scratchTurnSeq: 1,
+            scratchTurnSeq: (checkpoint?.history.length ?? 0) + 1,
             persistSnapshot: true,
           })
         : null;
-    const baseLaunchPrompt = appendPackageSkillsPrompt(
+    const policyPrompt = appendPackageSkillsPrompt(
       normalizeScratchPrompt(prompt, executor.agent, { runId }),
       await workspacePackageSkillsPrompt(worktreePath, runId),
     );
+    const branchNotes = checkpoint
+      ? validatedAttachments
+          .filter(({ kind }) => kind === "text_note" || kind === "issue_url")
+          .map(({ kind, label, value }) => JSON.stringify({ kind, label, value }))
+      : [];
+    const baseLaunchPrompt = [policyPrompt, ...branchNotes, branchContext?.prompt].filter(Boolean).join("\n\n");
     const launchPrompt =
       initialAmbient && initialAmbient.promptBlock.length > 0
         ? `${baseLaunchPrompt}\n\n${initialAmbient.promptBlock}`
@@ -2030,7 +2116,7 @@ export async function* launchScratchRunStaged(
             createOwner,
             createContinuation,
           );
-          if (productSource)
+          if (productSource || branchSource)
             await authorizeRunsKnowledgeDisclosure(
               tx,
               { kind: "user", userId: args.userId },
@@ -2240,6 +2326,45 @@ export async function* launchScratchRunStaged(
   }
 }
 
+/** The first prompt is frozen by session_ready; a process restart redrives it through the continuation worker. */
+export async function launchCheckpointBranchUntilReady(
+  args: Parameters<typeof launchScratchRunStaged>[0] & {
+    checkpointBranch: ScratchCheckpointBranch;
+  },
+  opts: { executionHosts?: ExecutionHosts } = {},
+): Promise<{ runId: string }> {
+  const launch = launchScratchRunStaged(args, opts);
+  let step = await launch.next();
+  while (!step.done) {
+    const { stage, runId } = step.value;
+    if (stage === "session_ready" && runId) {
+      // Continue on the ordinary launch driver, including its retry, error state and compensation.
+      // The durable intent and command owner serialize this wake with a worker redrive.
+      void completeScratchLaunch(launch).catch((error: unknown) => {
+        log.warn(
+          { runId, code: isMaisterError(error) ? error.code : "CRASH" },
+          "scratch-branch-dispatch-failed",
+        );
+      });
+      return { runId };
+    }
+    step = await launch.next();
+  }
+  return { runId: step.value.runId };
+}
+
+async function completeScratchLaunch(
+  launch: ReturnType<typeof launchScratchRunStaged>,
+  onProgress?: (event: LaunchProgressEvent) => void,
+): Promise<ScratchRunResponse> {
+  let step = await launch.next();
+  while (!step.done) {
+    onProgress?.(step.value);
+    step = await launch.next();
+  }
+  return step.value;
+}
+
 // Back-compat drain: non-route callers get a Promise<ScratchRunResponse>;
 // `onProgress` observes stages without driving the generator directly.
 export async function launchScratchRun(
@@ -2254,14 +2379,7 @@ export async function launchScratchRun(
   } = {},
 ): Promise<ScratchRunResponse> {
   const gen = launchScratchRunStaged(args, { signal: opts.signal });
-  let step = await gen.next();
-
-  while (!step.done) {
-    opts.onProgress?.(step.value);
-    step = await gen.next();
-  }
-
-  return step.value;
+  return completeScratchLaunch(gen, opts.onProgress);
 }
 
 // --- M36 Phase 5 (ADR-097): docked AI authoring assistant ------------------
@@ -3389,6 +3507,7 @@ export async function dispatchQueuedScratchMessages(
     .select({
       dialogStatus: scratchRuns.dialogStatus,
       errorMetadata: scratchRuns.errorMetadata,
+      branchSourceRunId: scratchRuns.branchSourceRunId,
     })
     .from(scratchRuns)
     .where(eq(scratchRuns.runId, runId));
@@ -3416,6 +3535,7 @@ export async function dispatchQueuedScratchMessages(
     .limit(1);
 
   if (!queued) return { dispatched: false, skipped: "nothing_queued" };
+  let branchLaunchPayload: Awaited<ReturnType<typeof readQueuedBranchLaunchPayload>>;
   let initialSource: Awaited<
     ReturnType<typeof readProductScratchInitialSource>
   >;
@@ -3423,7 +3543,12 @@ export async function dispatchQueuedScratchMessages(
 
   try {
     execution = await scratchExecution(db, runId, executionHosts);
-    initialSource = await readProductScratchInitialSource(db, runId, queued.id);
+    initialSource = candidate.branchSourceRunId
+      ? null
+      : await readProductScratchInitialSource(db, runId, queued.id);
+    branchLaunchPayload = candidate.branchSourceRunId
+      ? await readQueuedBranchLaunchPayload(db, runId, queued.id)
+      : null;
   } catch (err) {
     // Binding precedes the claim: a refusal cannot strand a prompted row.
     // Preserve the visible retry diagnostic only while this queue still waits.
@@ -3600,7 +3725,7 @@ export async function dispatchQueuedScratchMessages(
         sequence: oldest.sequence,
       },
       sourceMessageId: oldest.id,
-      payload: {
+      payload: branchLaunchPayload ?? {
         stepId: scratchStepId(),
         ...productScratchPrompt(
           prompt,

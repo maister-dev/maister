@@ -13,8 +13,10 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { admitScratchPrompt, scratchPromptOperationKey } from "./prompt-owner";
 import { readScratchQuestionMediaForPrompt } from "./question-media-delivery";
+import { recordScratchTurnCheckpoint } from "./turn-checkpoint";
 import { lockScratchRunRows } from "./turn-completion";
 
+import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
 import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
 import { executionCommands, runMessages, scratchRuns } from "@/lib/db/schema";
@@ -160,6 +162,7 @@ export async function admitFrozenScratchPrompt(
     .select({
       intent: scratchRuns.activePromptIntent,
       ambientSources: scratchRuns.ambientSources,
+      branchSourceRunId: scratchRuns.branchSourceRunId,
       launcherId: scratchRuns.createdByUserId,
     })
     .from(scratchRuns)
@@ -197,6 +200,13 @@ export async function admitFrozenScratchPrompt(
       },
     );
   const senderUserId = await scratchIntentSender(tx, intent);
+  if (scratch?.branchSourceRunId) {
+    const actor = senderUserId ?? scratch.launcherId;
+    if (!actor) throw unavailableKnowledgeReference();
+    await authorizeRunsKnowledgeDisclosure(
+      tx, { kind: "user", userId: actor }, [client.assignment.runId],
+    );
+  }
   if (scratch?.ambientSources != null) {
     const initial =
       intent.owner.ref.variant === "initial" ||
@@ -235,6 +245,12 @@ export async function admitFrozenScratchPrompt(
   const blocker = await findScratchPromptObligation(tx, intent);
 
   if (blocker) throw new PromptOwnerInvariantError("scratch_prompt_obligation");
+  // An explicit crash recovery sends a newly written request. Permission-idle resume replays an older turn.
+  const { variant, runId } = intent.owner.ref;
+  if (intent.sourceMessageId && (variant === "initial" || variant === "message" ||
+      (variant === "recovery" && assignment.placementReason === "scratch_recover"))) {
+    await recordScratchTurnCheckpoint(tx, { runId, sourceMessageId: intent.sourceMessageId });
+  }
 
   return admission;
 }

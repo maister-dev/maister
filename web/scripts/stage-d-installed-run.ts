@@ -245,26 +245,7 @@ export async function seedUngrantedProjectTask(database: StartedPostgresTestDb, 
 export async function submitInstalledRun(
   page: Page, projectId: string, title: string, pinnedHostLabel?: string,
 ): Promise<TaskLaunchV2Receipt> {
-  // ConfigPersistBanner fetches asynchronously after hydration and mounts above
-  // the task board, shifting cards downward if Launch is clicked mid-flight.
-  let navigated = false;
-  const onFrameNavigated = (frame: ReturnType<Page["mainFrame"]>): void => {
-    if (frame === page.mainFrame()) navigated = true;
-  };
-  page.on("framenavigated", onFrameNavigated);
-  const configStatus = page.waitForResponse(
-    (result) => navigated && result.request().method() === "GET" &&
-      new URL(result.url()).pathname.endsWith("/persist-config") &&
-      new URL(result.url()).searchParams.get("view") === "workflow",
-    { timeout: 15_000 },
-  );
-  void configStatus.catch(() => undefined);
-  try {
-    await page.goto(`/projects/${projectId}`);
-    await configStatus;
-  } finally {
-    page.off("framenavigated", onFrameNavigated);
-  }
+  await page.goto(`/projects/${projectId}`, { waitUntil: "domcontentloaded" });
   const launchOptionsStatuses: string[] = [];
   const onLaunchOptionsResponse = (result: { request(): { method(): string }; url(): string; status(): number }): void => {
     if (new URL(result.url()).pathname === "/api/runs/launch-options")
@@ -276,10 +257,11 @@ export async function submitInstalledRun(
       .getByText(title, { exact: true }).locator("xpath=ancestor::article")
       .getByRole("button", { name: "Launch", exact: true });
     const dialog = page.getByTestId("task-launch-dialog");
-    await expect(async () => {
-      if (!(await dialog.isVisible())) await launchButton.click();
-      await expect(dialog).toBeVisible({ timeout: 2_000 });
-    }).toPass({ timeout: 15_000 });
+    // The board enables Launch after hydration. Keyboard activation stays on
+    // the selected card even when the configuration banner shifts its position.
+    await expect(launchButton).toBeEnabled({ timeout: 15_000 });
+    await launchButton.press("Enter");
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
     if (pinnedHostLabel) {
       const selector = dialog.getByRole("button", { name: /\bSupervisor$/u });
       await expect(selector).toBeVisible({ timeout: 15_000 });

@@ -32,6 +32,9 @@ import { canonicalProjectors } from "@/lib/execution-host/events/projection-runt
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
+import { captureScratchCheckpoint } from "@/lib/flows/graph/workspace-checkpoint";
+import { readScratchCheckpointHistory } from "@/lib/scratch-runs/turn-checkpoint";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
 import { readOffPageScratchAsk } from "@/lib/scratch-runs/off-page-ask";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
@@ -539,10 +542,14 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       await releasePrompt(runId, 1);
       await done;
       await awaitDialog(runId, "WaitingForUser");
+      const [sourceWorkspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
+      const checkpointRefs = () => git(sourceWorkspace.parentRepoPath!, "for-each-ref", "--format=%(refname)", "refs/maister/checkpoints/" + runId);
+      expect((await checkpointRefs()).trim().split("\n")).toEqual(["refs/maister/checkpoints/" + runId + "/" + before[0].id]);
       const discarded = await discard(new Request(`http://localhost/api/scratch-runs/${runId}/discard`, { method: "POST" }),
         { params: Promise.resolve({ runId }) });
       expect(discarded.status, await discarded.clone().text()).toBe(200);
       expect(await discarded.json()).toMatchObject({ workspaceRemoved: true });
+      expect(await checkpointRefs()).toBe("");
       const open = (suffix = "") => readCapture(new Request(`http://localhost/api/scratch-runs/${runId}/captures/${attachment.id}${suffix}`),
         { params: Promise.resolve({ runId, captureId: attachment.id }) });
       const retained = await open();
@@ -1507,7 +1514,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     expect(await adapterCalls(runId, "session/prompt")).toHaveLength(2);
   }, 150_000);
 
-  it("dispatches several queued messages oldest first, one per turn", async () => {
+  it("dispatches queued messages FIFO and freezes each pre-turn workspace and history", async () => {
     const { runId, done } = await launchHeld("message one");
 
     await runningTurn(runId);
@@ -1515,6 +1522,19 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     const third = await send(runId, "message three");
 
     expect([second.delivery, third.delivery]).toEqual(["queued", "queued"]);
+    const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
+    const cwd = workspace.worktreePath!;
+    const stagedPath = join(cwd, "base.txt");
+    const head = await git(cwd, "rev-parse", "HEAD");
+    await writeFile(stagedPath, "staged before second");
+    await git(cwd, "add", "base.txt");
+    await writeFile(stagedPath, "working before second");
+    const tool = await db.transaction(tx => appendRunMessage(tx, {
+      runId, nodeAttemptId: null, role: "tool", content: "earlier tool result",
+    }));
+    const checkpoints = () => db.select().from(schema.scratchTurnCheckpoints)
+      .where(eq(schema.scratchTurnCheckpoints.runId, runId)).orderBy(asc(schema.scratchTurnCheckpoints.ordinal));
+    expect(await checkpoints()).toHaveLength(1);
     await releasePrompt(runId, 1);
     await done;
     await expect
@@ -1524,6 +1544,23 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       })
       .toBe("prompted");
     expect((await row(third.messageId)).delivery).toBe("queued");
+    await expect.poll(async () => (await checkpoints()).length).toBe(2);
+    const secondSnapshot = (await checkpoints())[1];
+    expect(secondSnapshot.sourceMessageId).toBe(second.messageId);
+    expect(await git(cwd, "show", secondSnapshot.checkpointCommit + ":base.txt")).toBe("working before second");
+    expect(await git(cwd, "show", ":base.txt")).toBe("staged before second");
+    expect(await git(cwd, "rev-parse", "HEAD")).toBe(head);
+    const secondHistory = () => readScratchCheckpointHistory(db, { runId, sourceMessageId: second.messageId });
+    const beforeSecond = await secondHistory();
+    expect(beforeSecond.some(entry => entry.content === "earlier tool result")).toBe(true);
+    expect(beforeSecond.filter(entry => entry.role === "user").map(entry => entry.content)).toEqual(["message one"]);
+    await db.update(schema.runMessages).set({ content: "revised tool result" }).where(
+      and(eq(schema.runMessages.runId, runId), eq(schema.runMessages.sequence, tool.sequence)));
+    await writeFile(stagedPath, "working before third");
+    expect(await captureScratchCheckpoint({
+      worktreePath: cwd, projectRepoPath: workspace.parentRepoPath!, branch: workspace.branch,
+      runId, messageId: second.messageId,
+    })).toBe(secondSnapshot.checkpointCommit);
     await releasePrompt(runId, 2);
     await expect
       .poll(async () => (await row(third.messageId)).delivery, {
@@ -1533,6 +1570,15 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       .toBe("prompted");
     await releasePrompt(runId, 3);
     await awaitDialog(runId, "WaitingForUser");
+    const all = await checkpoints();
+    expect(all.map(ck => ck.sourceMessageId)).toEqual((await userRows(runId)).map(m => m.id));
+    const beforeThird = await readScratchCheckpointHistory(db, { runId, sourceMessageId: third.messageId });
+    expect(beforeThird.filter(entry => entry.role === "user").map(entry => entry.content)).toEqual(["message one", "message two"]);
+    expect(beforeThird.findIndex(entry => entry.content === "revised tool result"))
+      .toBeLessThan(beforeThird.findIndex(entry => entry.id === second.messageId));
+    expect(beforeThird.find(entry => entry.sequence === tool.sequence)?.content).toBe("revised tool result");
+    expect(await git(cwd, "show", all[2].checkpointCommit + ":base.txt")).toBe("working before third");
+    expect(await secondHistory()).toEqual(beforeSecond);
     // Prompt 1 is the launch turn; the queued messages follow oldest first.
     expect(
       (await prompts(runId))
@@ -1960,6 +2006,12 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       const commands = await prompts(runId);
       return commands.length >= 4 && commands.at(-1)?.state === "accepted";
     }, { timeout: 30_000 }).toBe(true);
+    const checkpointMessage = (await userRows(runId)).find(m => m.content === "Start the optional upload round.")!;
+    const earlier = await readScratchCheckpointHistory(db, { runId, sourceMessageId: checkpointMessage.id });
+    expect(earlier.find(m => m.id === pinned!.id)?.content).toContain("Proceed with first?");
+    expect(earlier.find(m => m.id === answerMessage.id)?.content).toBe("Approve? — false\nApply the second round.");
+    expect(earlier.find(m => m.id === withheld.id)?.content).toBe("Approve? — true");
+    expect(earlier.map(m => m.content).join("\n")).not.toContain(attachmentId);
     const omitted = await askRound("omitted", issuer.secret, true);
     expect(omitted.status, await omitted.clone().text()).toBe(202);
     const omittedQuestion = (await omitted.json()).questionId;

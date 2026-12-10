@@ -228,6 +228,16 @@ automatic parent transcript following from moving the page (UX-09A–B).
 - Node, file, tab, review anchor, Git panel, child peek and browser history preserve their existing selectors. An explicit inspector selector controls disclosure. Close restores focus to its trigger.
 - At 1440×1000 and 390×844 the reading path remains available with the inspector or Librarian open. In constrained space the inspector may occupy an overlay with a clear return action.
 
+## Conversation display
+
+**Compact** and **Detailed** apply to the conversation currently on the canvas.
+Compact groups routine tool activity and technical events into expandable
+summaries. User prompts, assistant replies, actionable questions, failed
+operations and attachments remain available. Detailed restores the individual
+entries and their disclosures in transcript order. Both views use the same
+authorized messages, pagination and live stream. The URL records an explicit
+choice so a reload restores the view.
+
 ## Compact USER presentation (Designed)
 
 `TranscriptView` derives presentation only; retained messages, HTTP/SSE,

@@ -2,11 +2,13 @@ import "server-only";
 
 import type { WorkspacePolicy } from "@/lib/config.schema";
 
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import pino from "pino";
+
+import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
 
 import { MaisterError } from "@/lib/errors";
 import { runtimeRoot } from "@/lib/instance-config";
@@ -151,7 +153,11 @@ export async function captureWorkspaceTree(
   };
 
   try {
+    const indexSecond = Math.floor((await stat(indexPath)).mtimeMs / 1000);
     await copyFile(indexPath, indexFile);
+    // A fresh copy's newer mtime makes same-size edits from the index write's second look clean.
+    // Keep Git's racy-timestamp check at least as conservative as it was in the source index.
+    await utimes(indexFile, indexSecond, indexSecond);
     await git(worktreePath, ["add", "-A"], env);
 
     return (await git(worktreePath, ["write-tree"], env)).trim();
@@ -168,6 +174,101 @@ export async function captureWorkspaceTree(
   }
 }
 
+async function createCheckpointCommit(
+  worktreePath: string,
+  description: string,
+): Promise<{ sha: string; tip: string }> {
+  const tip = (await git(worktreePath, ["rev-parse", "HEAD"])).trim();
+  const tree = await captureWorkspaceTree(worktreePath);
+  const sha = (
+    await git(
+      worktreePath,
+      ["commit-tree", tree, "-p", tip, "-m", description],
+      { ...process.env, ...CHECKPOINT_GIT_IDENT_ENV },
+    )
+  ).trim();
+
+  return { sha, tip };
+}
+
+/** A redriven prompt adopts its original Git snapshot even after a DB rollback. */
+export async function captureScratchCheckpoint(args: {
+  worktreePath: string;
+  projectRepoPath: string;
+  branch: string;
+  runId: string;
+  messageId: string;
+}): Promise<string | null> {
+  const ref = checkpointRefName("checkpoints", args.runId, args.messageId);
+  const gitCommon = async (cwd: string): Promise<string> =>
+    realpath(
+      (
+        await git(cwd, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-common-dir",
+        ])
+      ).trim(),
+    );
+  const [worktreeCommon, projectCommon] = await Promise.all([
+    gitCommon(args.worktreePath),
+    gitCommon(args.projectRepoPath),
+  ]);
+  const branch = (
+    await git(args.worktreePath, ["rev-parse", "--symbolic-full-name", "HEAD"])
+  ).trim();
+
+  if (
+    worktreeCommon !== projectCommon ||
+    branch !== `refs/heads/${args.branch}`
+  ) {
+    log.warn(
+      { runId: args.runId, messageId: args.messageId },
+      "Scratch workspace no longer matches its registered Git checkout",
+    );
+
+    return null;
+  }
+  const existing = (
+    await git(args.worktreePath, [
+      "for-each-ref",
+      "--format=%(refname)%00%(objectname)",
+      ref,
+    ])
+  ).trim();
+
+  if (existing) {
+    const [name, sha] = existing.split("\0");
+
+    if (name !== ref || !GIT_OBJECT_ID.test(sha))
+      throw new MaisterError(
+        "CHECKPOINT",
+        "Scratch checkpoint reference is inconsistent",
+      );
+
+    return sha;
+  }
+  const { sha, tip } = await createCheckpointCommit(
+    args.worktreePath,
+    `maister scratch checkpoint ${args.runId}/${args.messageId}`,
+  );
+
+  if (tip !== (await git(args.worktreePath, ["rev-parse", "HEAD"])).trim())
+    throw new MaisterError(
+      "CHECKPOINT",
+      "Scratch workspace HEAD changed during capture",
+    );
+  await git(args.worktreePath, [
+    "update-ref",
+    "--no-deref",
+    ref,
+    sha,
+    "0".repeat(sha.length),
+  ]);
+
+  return sha;
+}
+
 // ADR-079 §1: snapshot tracked + non-ignored untracked content as a commit
 // parented on the current tip and stored under a dangling namespaced ref.
 // The branch never advances; `<ck>^` remains the pre-attempt tip.
@@ -178,22 +279,10 @@ export async function captureCheckpoint(args: {
   id: string;
 }): Promise<{ ref: string; sha: string }> {
   const ref = checkpointRefName(args.namespace, args.runId, args.id);
-  const tip = (await git(args.worktreePath, ["rev-parse", "HEAD"])).trim();
-  const tree = await captureWorkspaceTree(args.worktreePath);
-  const sha = (
-    await git(
-      args.worktreePath,
-      [
-        "commit-tree",
-        tree,
-        "-p",
-        tip,
-        "-m",
-        `maister checkpoint ${args.namespace}/${args.runId}/${args.id}`,
-      ],
-      { ...process.env, ...CHECKPOINT_GIT_IDENT_ENV },
-    )
-  ).trim();
+  const { sha, tip } = await createCheckpointCommit(
+    args.worktreePath,
+    `maister checkpoint ${args.namespace}/${args.runId}/${args.id}`,
+  );
 
   await git(args.worktreePath, ["update-ref", ref, sha]);
 

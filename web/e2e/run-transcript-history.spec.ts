@@ -700,9 +700,9 @@ for (const surface of ["agent", "node"] as const) {
     await expect(
       transcript.getByText("Mixed history 1", { exact: true }),
     ).toHaveCount(1);
-    await transcript
-      .getByRole("button", { name: /Bash ×2/ })
-      .evaluate((element: HTMLButtonElement) => element.click());
+    await expect(
+      transcript.getByRole("button", { name: /Bash ×2/ }),
+    ).toHaveAttribute("aria-expanded", "true");
     for (const label of ["first", "second"]) {
       await transcript
         .getByRole("button", { name: new RegExp(`Bash.*${label} command`) })
@@ -712,6 +712,38 @@ for (const surface of ["agent", "node"] as const) {
     await expect(
       transcript.getByRole("button", { name: /Read.*src\/large.ts/ }),
     ).toHaveCount(1);
+
+    const reading = transcript.getByText("Mixed history 70", { exact: true });
+    const compact = transcript.getByRole("button", {
+      name: "Compact",
+      exact: true,
+    });
+
+    await scrollWithinDocument(reading, 0.35);
+    await expect(reading).toBeInViewport();
+    const before = (await reading.boundingBox())!.y;
+
+    await compact.evaluate((button: HTMLButtonElement) =>
+      button.focus({ preventScroll: true }),
+    );
+    await page.keyboard.press("Enter");
+    await expect(compact).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      transcript.getByRole("button", { name: /Bash.*first command/ }),
+    ).toHaveCount(0);
+    await expect
+      .poll(async () => Math.abs((await reading.boundingBox())!.y - before))
+      .toBeLessThan(3);
+    await page.keyboard.press("Tab");
+    const detailed = transcript.getByRole("button", {
+      name: "Detailed",
+      exact: true,
+    });
+
+    await expect(detailed).toBeFocused();
+    await detailed.press("Space");
+    await expect(detailed).toHaveAttribute("aria-pressed", "true");
+    await expect(transcript).toContainText("first boundary result");
   });
 }
 

@@ -27,7 +27,7 @@ const TestIntlProvider = NextIntlClientProvider as ComponentType<{
 }>;
 
 const { router, stream } = vi.hoisted(() => ({
-  router: { refresh: vi.fn() },
+  router: { refresh: vi.fn(), push: vi.fn() },
   stream: {
     eventCount: 0,
     liveness: "live" as
@@ -180,6 +180,7 @@ function notice(): string {
 beforeEach(() => {
   headerInfo.mockClear();
   router.refresh.mockReset();
+  router.push.mockReset();
   stream.eventCount = 0;
   stream.liveness = "live";
   stream.reconnect.mockReset();
@@ -676,4 +677,113 @@ describe("scratch live refresh and recovery", () => {
       container.querySelector('[data-testid="run-stream-liveness"]'),
     ).toBeNull();
   });
+});
+
+it("edits and retries a checkpointed user turn with its selected attachments before opening a new run", async () => {
+  vi.useRealTimers();
+  const source = detail();
+  const message = {
+    ...source.messages[0],
+    delivery: "prompted" as const,
+    canBranch: true as const,
+  };
+  const attachment = {
+    id: "a-1",
+    runId: message.runId,
+    messageId: message.id,
+    kind: "text_note" as const,
+    value: "Old note",
+    label: null,
+    fileName: null,
+    byteSize: null,
+    mimeType: null,
+    artifactRef: null,
+    sha256: null,
+  };
+  const snapshot: ScratchDetail = {
+    ...source,
+    messages: [message, { ...source.messages[0], id: "m-2", sequence: 2 }],
+    attachments: [attachment],
+  };
+  const post = vi
+    .fn<(init: RequestInit) => Promise<Response>>()
+    .mockResolvedValueOnce(
+      Response.json({ code: "EXECUTOR_UNAVAILABLE" }, { status: 503 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          code: "CONFLICT",
+          details: { reason: "scratch_checkpoint_unavailable" },
+        },
+        { status: 409 },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json({ runId: "child-1" }));
+
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      expect(url).toBe("/api/scratch-runs/run-1/messages/m-1/branch");
+
+      return post(init);
+    }
+
+    return Response.json(snapshot);
+  });
+  await render();
+  const triggers = Array.from(container.querySelectorAll("button")).filter(
+    (button) => button.textContent === en.scratch.branch.action,
+  );
+
+  expect(triggers).toHaveLength(1);
+  await act(async () => triggers[0].click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const textarea = dialog.querySelector("textarea")!;
+  const attachmentInput = dialog.querySelector<HTMLInputElement>(
+    'input[type="checkbox"]',
+  )!;
+  const submit = dialog.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  )!;
+
+  expect(textarea.value).toBe(message.content);
+  expect(attachmentInput.checked).toBe(true);
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => submit.click());
+  expect(router.push).not.toHaveBeenCalled();
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(textarea, "Try the other approach");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    attachmentInput.click();
+  });
+  await act(async () => submit.click());
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+    en.scratch.branch.checkpointUnavailable,
+  );
+  expect(router.push).not.toHaveBeenCalled();
+  await act(async () => submit.click());
+  const payloads = post.mock.calls.map(([init]) =>
+    JSON.parse(String(init.body)),
+  );
+
+  expect(payloads).toEqual([
+    {
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      content: message.content,
+      attachmentIds: [attachment.id],
+    },
+    {
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      content: "Try the other approach",
+      attachmentIds: [],
+    },
+    payloads[1],
+  ]);
+  expect(payloads[0].requestId).not.toBe(payloads[1].requestId);
+  expect(router.push).toHaveBeenCalledWith("/scratch-runs/child-1");
+  expect(container.textContent).toContain(message.content);
 });

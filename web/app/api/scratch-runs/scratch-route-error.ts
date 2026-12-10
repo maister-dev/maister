@@ -32,6 +32,8 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   payload_too_large: [],
   json_body_too_large: [],
   scratch_not_recoverable: ["status", "next"],
+  scratch_checkpoint_unavailable: [],
+  scratch_branch_attachment_unavailable: [],
 };
 
 function httpStatusForError(err: MaisterError): number {

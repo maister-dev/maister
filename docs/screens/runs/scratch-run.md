@@ -105,11 +105,18 @@ The scratch screen uses the conversation as the primary center:
    necessary while the dialog is open, the warning appears and the selected
    task stays selected for confirmation.
 2. **Conversation transcript** - user and assistant turns, Markdown rendering,
-   tool-call groups, thought blocks, permission prompts, copied assistant output,
+   tool-call groups, thought blocks, permission prompts,
    message-level attachments, raw legacy events behind disclosure controls, and
    a collapsed **cleared history** block when the latest exact `/clear` command
    moves earlier transcript entries out of the current view without deleting
-   them from the audit trail. The conversation opens on the newest 100 messages.
+   them from the audit trail. Each text prompt and reply has a visible copy
+   icon in its header. Copy preserves line breaks and the reply's Markdown.
+   The **Compact / Detailed** selector changes the whole transcript. Both views
+   keep the message actions available. See [conversation display](../../system-analytics/workbench.md#conversation-display).
+   **Continue from here** beside a checkpointed user request opens its text and
+   attachments for editing. **Cancel** returns to the conversation. **Send**
+   opens the new Scratch Run once the server accepts the branch.
+   The conversation opens on the newest 100 messages.
    Readers can page in either direction or return directly to the latest
    messages. Live updates refresh the selected page, including edits to
    existing tool output and delivery badges. The current question stays
@@ -228,6 +235,8 @@ The composer shows the active session’s horizontal context bar and compaction 
   user row's `delivery` for the badges. Exact slash commands are forwarded as prompt text; the UI
   may collapse local transcript history after `/clear`, but it does not filter
   the command or delete stored messages.
+- `POST /api/scratch-runs/{runId}/messages/{messageId}/branch` starts a new
+  project Scratch Run at the selected request's [pre-turn checkpoint](../../system-analytics/scratch-runs.md#branch-from-a-user-request).
 - `POST /api/scratch-runs/{runId}/recover` resumes a crashed scratch session
   with a user prompt; with messages still queued from before the crash it
   queues the prompt behind them and answers `delivery: "queued"`, so the

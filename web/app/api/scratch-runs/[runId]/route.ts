@@ -15,7 +15,7 @@ import {
   resolveTranscriptAskReferences,
 } from "@/lib/runs/structured-ask-transcript";
 import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { projectRolesForActions, requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import {
@@ -69,6 +69,7 @@ type Db = { select: any };
 type ScratchWorkspaceRow = {
   id?: string;
   branch: string;
+  ownershipKind: string;
   removedAt: Date | string | null;
 };
 type ScratchCapabilityProfileRow = {
@@ -555,6 +556,16 @@ export async function GET(
     }
     const auth = run.projectId ? await authorizeProjectRead() : null;
     const attachments = await visibleAttachments(runId, sessionUser.id, transcript.attachments);
+    const checkpointMessages = new Set(
+      transcript.messages.filter((row) => row.role === "user" && row.hasCheckpoint).map((row) => row.id),
+    );
+    const canBranch = checkpointMessages.size > 0 &&
+      auth?.access && activeSession?.runnerId && profileRows.length > 0 &&
+      !projectRows[0]?.archivedAt &&
+      workspaceRows.some((workspace: ScratchWorkspaceRow) =>
+        workspace.ownershipKind === "legacy_path" && !workspace.removedAt,
+      ) &&
+      projectRolesForActions(["launchRun", "readRepoFiles"]).includes(auth.access.role);
     const createdByUserId = auth
       ? auth.createdByUserId
       : (run.createdByUserId ?? scratch.createdByUserId ?? null);
@@ -621,7 +632,9 @@ export async function GET(
         lastAgentMessageAt: scratch.lastAgentMessageAt,
       },
       workspace: publicWorkspace(workspaceRows[0]),
-      messages: resolvedMessages,
+      messages: canBranch ? resolvedMessages.map((message) =>
+        checkpointMessages.has(message.id) ? { ...message, canBranch: true } : message,
+      ) : resolvedMessages,
       ...(transcript.page
         ? { messagePage: { ...transcript.page, activeAsk } }
         : {}),

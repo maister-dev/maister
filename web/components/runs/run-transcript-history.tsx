@@ -2,7 +2,10 @@
 
 import type { ReactNode } from "react";
 import type { TranscriptPage } from "@/lib/runs/transcript-page";
-import type { TranscriptLabels } from "@/components/run-transcript/transcript-view";
+import type {
+  TranscriptLabels,
+  TranscriptMode,
+} from "@/components/run-transcript/transcript-view";
 
 import {
   useCallback,
@@ -14,7 +17,7 @@ import {
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
-import { TranscriptView } from "@/components/run-transcript/transcript-view";
+import { TranscriptCanvas } from "@/components/run-transcript/transcript-canvas";
 import { useRunPeek } from "@/components/runs/run-peek-controller";
 import { ContextUsageMeter } from "@/components/runs/context-usage-meter";
 import {
@@ -237,7 +240,7 @@ export function RunTranscriptHistory({
   runId,
   nodeId,
   live = true,
-  compactTools = false,
+  defaultMode = "detailed",
   scope,
   readerId,
   canAnswerStructuredAsk = false,
@@ -246,7 +249,7 @@ export function RunTranscriptHistory({
   runId: string;
   nodeId: string | null;
   live?: boolean;
-  compactTools?: boolean;
+  defaultMode?: TranscriptMode;
   scope?: "run";
   readerId?: string;
   canAnswerStructuredAsk?: boolean;
@@ -1494,8 +1497,11 @@ export function RunTranscriptHistory({
           {last?.projection.state === "caught_up" && messages.length === 0 ? (
             <p>{t("emptyTranscript")}</p>
           ) : null}
-          <TranscriptView
-            compactTools={compactTools}
+          <TranscriptCanvas
+            defaultMode={defaultMode}
+            viewParameter={
+              peek?.selected === runId ? "peekTranscriptView" : "transcriptView"
+            }
             labels={labels}
             messages={messages}
             running={live && stream.liveness === "live"}

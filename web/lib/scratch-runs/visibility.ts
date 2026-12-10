@@ -4,27 +4,28 @@ import type { ProjectAccess, ProjectAction } from "@/lib/authz";
 import type { Db } from "@/lib/execution-host/db";
 import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 
-import { and, eq, type SQL, sql, type SQLWrapper } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { branchAncestorsVisibleSql } from "./visibility-sql";
+
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { requireProjectAction, requireProjectActionForUser } from "@/lib/authz";
 import { projectMembers, runs, scratchRuns, users } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+
+export {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "./visibility-sql";
 
 const log = pino({
   name: "scratch-visibility",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-const SQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function safeSqlIdentifier(identifier: string): string {
-  if (!SQL_IDENTIFIER_RE.test(identifier)) {
-    throw new MaisterError("CONFIG", `Invalid SQL identifier: ${identifier}`);
-  }
-
-  return identifier;
-}
 
 export type AuthorizedScratchRun = {
   runId: string;
@@ -109,7 +110,9 @@ async function readVisibleRunIdentity(
   db: Db,
   runId: string,
   viewerUserId: string | null,
-): Promise<Omit<AuthorizedScratchRun, "access">> {
+): Promise<
+  Omit<AuthorizedScratchRun, "access"> & { branchSourceRunId: string | null }
+> {
   const [run] = await db
     .select({
       id: runs.id,
@@ -129,6 +132,7 @@ async function readVisibleRunIdentity(
           projectId: scratchRuns.projectId,
           createdByUserId: scratchRuns.createdByUserId,
           visibility: scratchRuns.visibility,
+          branchSourceRunId: scratchRuns.branchSourceRunId,
           linkedTaskId: scratchRuns.linkedTaskId,
           visibilityChangedAt: scratchRuns.visibilityChangedAt,
           visibilityChangedBy: scratchRuns.visibilityChangedBy,
@@ -165,9 +169,18 @@ async function readVisibleRunIdentity(
     throw unavailableScratchRun();
   }
 
+  if (scratch?.branchSourceRunId) {
+    const visible = await db.execute<{ allowed: boolean }>(sql`
+      SELECT ${branchAncestorsVisibleSql(sql`${scratch.branchSourceRunId}::text`, sql`${projectId}::text`, viewerUserId)} AS allowed
+    `);
+
+    if (visible.rows[0]?.allowed !== true) throw unavailableScratchRun();
+  }
+
   return {
     runId,
     runKind: run.runKind,
+    branchSourceRunId: scratch?.branchSourceRunId ?? null,
     projectId,
     createdByUserId,
     isOwn,
@@ -188,7 +201,11 @@ export async function authorizeProjectScratchRun(
     authMode?: "session" | "user";
   },
 ): Promise<AuthorizedScratchRun> {
-  const run = await readVisibleRunIdentity(db, runId, viewerUserId);
+  const { branchSourceRunId, ...run } = await readVisibleRunIdentity(
+    db,
+    runId,
+    viewerUserId,
+  );
   const { projectId, visibility } = run;
 
   if (run.runKind !== "scratch" && !opts?.allowMissingScratchRowForNonScratch)
@@ -236,6 +253,19 @@ export async function authorizeProjectScratchRun(
     throw err;
   }
 
+  if (branchSourceRunId && viewerUserId) {
+    try {
+      await assertRunKnowledgeDisclosure(
+        db,
+        { kind: "user", userId: viewerUserId },
+        runId,
+      );
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) throw unavailableScratchRun();
+      throw error;
+    }
+  }
+
   log.debug(
     {
       runId,
@@ -256,38 +286,4 @@ export async function assertScratchRunVisibleForActor(
   viewerUserId: string | null,
 ): Promise<void> {
   await readVisibleRunIdentity(db, runId, viewerUserId);
-}
-
-export function scratchRunVisibleSql(
-  viewerUserId: string | SQL | null,
-  aliases?: { runs?: string; scratchRuns?: string },
-): SQL {
-  const runsAlias = sql.raw(`"${safeSqlIdentifier(aliases?.runs ?? "runs")}"`);
-  const scratchRunsAlias = sql.raw(
-    `"${safeSqlIdentifier(aliases?.scratchRuns ?? "scratch_runs")}"`,
-  );
-
-  const isProjectScoped = sql`COALESCE(${runsAlias}.project_id, ${scratchRunsAlias}.project_id) IS NOT NULL`;
-  const shared = sql`(${scratchRunsAlias}.visibility = 'project' AND ${isProjectScoped})`;
-  const visible =
-    viewerUserId === null
-      ? shared
-      : sql`(${shared} OR (${scratchRunsAlias}.created_by_user_id = ${viewerUserId}
-      AND ${scratchRunsAlias}.visibility IN ('private', 'project')))`;
-
-  return sql`(${runsAlias}.run_kind <> 'scratch'
-    OR (${scratchRunsAlias}.run_id IS NOT NULL AND ${visible}))`;
-}
-
-export function runIdVisibleToViewerSql(
-  runIdCol: SQLWrapper,
-  viewerUserId: string | null,
-): SQL {
-  return sql`(${runIdCol} IS NULL OR EXISTS (
-    SELECT 1
-    FROM runs _vis_r
-    LEFT JOIN scratch_runs _vis_sr ON _vis_sr.run_id = _vis_r.id
-    WHERE _vis_r.id = ${runIdCol}
-      AND ${scratchRunVisibleSql(viewerUserId, { runs: "_vis_r", scratchRuns: "_vis_sr" })}
-  ))`;
 }
