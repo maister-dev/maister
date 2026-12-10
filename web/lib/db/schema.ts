@@ -859,9 +859,7 @@ export const platformRuntimeSettings = pgTable(
   "platform_runtime_settings",
   {
     id: text("id").primaryKey().default("singleton"),
-    defaultRunnerId: text("default_runner_id")
-      .notNull()
-      .references(() => platformAcpRunners.id),
+    defaultRunnerId: text("default_runner_id").references(() => platformAcpRunners.id),
     webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
     autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
       .notNull()

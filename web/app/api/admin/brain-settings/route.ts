@@ -14,6 +14,11 @@ import {
 } from "@/lib/brain/settings";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { privateJson } from "@/lib/api/private-json";
+import {
+  readMemoryAuthoringSettings,
+  skillChangeSchema,
+} from "@/lib/memory-authoring/settings";
 
 // Admin-only platform Project-Brain embedding + distillation config (ADR-122),
 // mirroring the webhook-settings admin route: the singleton
@@ -45,9 +50,18 @@ function statusForCode(code: string): number {
 
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: statusForCode(err.code) },
+    return privateJson(
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details?.reason === "stale_authoring_settings" && {
+          details: {
+            reason: err.details.reason,
+            currentRevision: err.details.currentRevision,
+          },
+        }),
+      },
+      statusForCode(err.code),
     );
   }
 
@@ -88,6 +102,14 @@ const patchSchema = z
     distillBaseUrl: z.string().url().nullable().optional(),
     distillModel: z.string().min(1).nullable().optional(),
     distillApiKeyRef: z.string().regex(ENV_REF_RE).nullable().optional(),
+    knowledgeLanguage: z.enum(["en", "ru"]).optional(),
+    expectedInstallationRevision: z
+      .number()
+      .int()
+      .positive()
+      .max(2147483647)
+      .optional(),
+    skillChange: skillChangeSchema.optional(),
   })
   .strict();
 
@@ -96,7 +118,12 @@ export async function GET(): Promise<NextResponse> {
     await requireGlobalRole("admin");
     await assertBrainSchemaApplied(getDb());
 
-    return NextResponse.json(await getBrainSettings(), { status: 200 });
+    const db = getDb();
+
+    return privateJson({
+      ...(await getBrainSettings(db)),
+      ...(await readMemoryAuthoringSettings(db)),
+    });
   } catch (err) {
     return errorResponse(err);
   }
@@ -104,8 +131,10 @@ export async function GET(): Promise<NextResponse> {
 
 export async function PATCH(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireGlobalRole("admin");
-    await assertBrainSchemaApplied(getDb());
+    const admin = await requireGlobalRole("admin");
+    const db = getDb();
+
+    await assertBrainSchemaApplied(db);
 
     const body = await parseJson(req);
     const parsed = patchSchema.safeParse(body);
@@ -117,9 +146,39 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const updated = await updateBrainSettings(parsed.data);
+    const {
+      knowledgeLanguage,
+      expectedInstallationRevision,
+      skillChange,
+      ...providerPatch
+    } = parsed.data;
+    const modifiesAuthoring =
+      knowledgeLanguage !== undefined || skillChange !== undefined;
 
-    return NextResponse.json(updated, { status: 200 });
+    if (modifiesAuthoring && expectedInstallationRevision === undefined)
+      throw new MaisterError(
+        "CONFIG",
+        "The expected installation revision is required",
+      );
+    const authoring =
+      modifiesAuthoring && expectedInstallationRevision !== undefined
+        ? {
+            actorUserId: admin.id,
+            patch: {
+              knowledgeLanguage,
+              expectedInstallationRevision,
+              skillChange,
+            },
+          }
+        : undefined;
+
+    await readMemoryAuthoringSettings(db);
+    const updated = await updateBrainSettings(providerPatch, db, authoring);
+
+    return privateJson({
+      ...updated,
+      ...(await readMemoryAuthoringSettings(db)),
+    });
   } catch (err) {
     return errorResponse(err);
   }

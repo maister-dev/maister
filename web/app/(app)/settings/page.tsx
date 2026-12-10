@@ -9,6 +9,7 @@ import { readPersonalHostInventory } from "@/lib/execution-host/personal-invento
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
+import { readMemoryAuthoringSettings } from "@/lib/memory-authoring/settings";
 import { BrainSettingsPanel } from "@/components/settings/brain-settings-panel";
 import { LibrarianSettingsCard } from "@/components/settings/librarian-settings-card";
 import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
@@ -181,7 +182,7 @@ export default async function SettingsPage(): Promise<ReactElement> {
                 <PlatformCompletionSettings initial={runtime.completion} />
               ) : null}
               <WebhooksPanel />
-              <BrainSettingsPanel settings={runtime.brainSettings} />
+              <BrainSettingsPanel settings={runtime.brainSettings} authoring={runtime.memoryAuthoring} />
             </div>
           ) : null}
         </>
@@ -209,10 +210,11 @@ async function loadPlatformRuntimeView(
     diagnostics: diagnostics?.kind === "ready" ? diagnostics.diagnostics : null,
   });
 
-  const [runners, settingsRows, brainSettings] = await Promise.all([
+  const [runners, settingsRows, brainSettings, memoryAuthoring] = await Promise.all([
     db.select().from(platformAcpRunners),
     db.select().from(platformRuntimeSettings),
     getBrainSettings(db),
+    readMemoryAuthoringSettings(db),
   ]);
 
   const settingsRow = (
@@ -233,6 +235,7 @@ async function loadPlatformRuntimeView(
     presets: platformRunnerPresetRows(),
     runners,
     brainSettings,
+    memoryAuthoring,
     librarian: librarianSettingsView(settingsRows[0] ?? null, runners),
     completion: settingsRows[0]
       ? {

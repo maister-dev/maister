@@ -1,5 +1,14 @@
+import { NextRequest } from "next/server";
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   seedBrainProject,
@@ -11,7 +20,46 @@ import {
 
 import { embeddingIndexName } from "@/lib/brain/embedding-index";
 import { getBrainSettings, updateBrainSettings } from "@/lib/brain/settings";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  GET as getAdminSettings,
+  PATCH as patchAdminSettings,
+} from "@/app/api/admin/brain-settings/route";
+import { GET as getEditorGuide } from "@/app/api/knowledge/authoring-guide/route";
+import {
+  activateBundledMemoryAuthoring,
+  loadBundledMemoryAuthoring,
+  readMemoryAuthoringRevision,
+} from "@/lib/memory-authoring/settings";
+
+let authorizedAdmin = true;
+const adminId = "test-authoring-admin";
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => ctx.db }));
+vi.mock("@/lib/authz", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/authz")>();
+
+  return {
+    ...original,
+    requireActiveSession: async () => ({
+      id: adminId,
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    }),
+    requireGlobalRole: async () => {
+      if (!authorizedAdmin)
+        throw new MaisterError("UNAUTHORIZED", "Admin required");
+
+      return {
+        id: adminId,
+        role: "admin",
+        accountStatus: "active",
+        mustChangePassword: false,
+      };
+    },
+  };
+});
 
 // T5.1 — platform embedding config (updateBrainSettings service; the admin route
 // is a thin auth wrapper over it).
@@ -263,4 +311,101 @@ describe("updateBrainSettings (T5.1)", () => {
 
     expect(idx.rows).toHaveLength(1); // new dimension → new expression index
   });
+});
+
+it("KW-07 publishes a full replacement, rejects stale writes and restores the current built-in", async () => {
+  await ctx.db.execute(
+    sql`DELETE FROM platform_runtime_settings WHERE id='singleton'`,
+  );
+  const initial = await getAdminSettings();
+
+  expect(initial.status).toBe(200);
+  const existing = await initial.json();
+
+  expect(existing.authoringGuide).toMatchObject({
+    source: "builtin",
+    text: expect.stringContaining("section glossary"),
+  });
+  expect(
+    (
+      await ctx.db.execute(
+        sql`SELECT default_runner_id FROM platform_runtime_settings WHERE id='singleton'`,
+      )
+    ).rows,
+  ).toEqual([{ default_runner_id: null }]);
+
+  const patch = (input: unknown) =>
+    patchAdminSettings(
+      new NextRequest("http://localhost/api/admin/brain-settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+    );
+  const replacement =
+    "# Memory authoring\n\nUse the review glossary for topic names.";
+  const published = await patch({
+    expectedInstallationRevision: existing.installationRevision,
+    skillChange: { action: "publish", text: replacement },
+    knowledgeLanguage: "ru",
+  });
+
+  expect(published.status).toBe(200);
+  const custom = await published.json();
+
+  expect(custom.authoringGuide).toMatchObject({
+    source: "override",
+    text: replacement,
+  });
+  expect(custom.builtinAuthoringGuide).toEqual(existing.authoringGuide);
+  expect(custom.knowledgeLanguage).toBe("ru");
+
+  const stale = await patch({
+    expectedInstallationRevision: existing.installationRevision,
+    skillChange: { action: "restore" },
+  });
+
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({
+    details: { reason: "stale_authoring_settings" },
+  });
+
+  const bundled = await loadBundledMemoryAuthoring();
+  const upgraded = await ctx.db.transaction((tx) =>
+    activateBundledMemoryAuthoring(tx, {
+      ...bundled,
+      release: "next-test-release",
+      revision: bundled.revision + 1,
+      text: bundled.text + "\nPrefer the first glossary definition.\n",
+    }),
+  );
+
+  expect(upgraded.authoringGuide).toEqual(custom.authoringGuide);
+  expect(upgraded.builtinAuthoringGuide.revision).not.toBe(
+    existing.authoringGuide.revision,
+  );
+
+  authorizedAdmin = false;
+  try {
+    expect((await getAdminSettings()).status).toBe(403);
+    const editor = await getEditorGuide();
+
+    expect(editor.status).toBe(200);
+    expect(await editor.json()).toEqual(custom.authoringGuide);
+  } finally {
+    authorizedAdmin = true;
+  }
+  const restored = await patch({
+    expectedInstallationRevision: upgraded.installationRevision,
+    skillChange: { action: "restore" },
+  });
+
+  expect(restored.status).toBe(200);
+  const restoredBody = await restored.json();
+
+  expect(restoredBody.authoringGuide).toEqual(upgraded.builtinAuthoringGuide);
+  expect(
+    await readMemoryAuthoringRevision(ctx.db, custom.authoringGuide.revision),
+  ).toEqual(custom.authoringGuide);
+  expect(restoredBody.knowledgeLanguage).toBe("ru");
 });
