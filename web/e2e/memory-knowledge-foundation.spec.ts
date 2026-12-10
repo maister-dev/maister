@@ -618,7 +618,9 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
       response.request().method() === "POST",
   );
 
-  await staleBar.getByTestId("accept-btn").click();
+  await staleBar
+    .getByTestId("accept-without-confirming-btn")
+    .click({ timeout: 10_000 });
   expect((await staleDecision).status()).toBe(409);
   await expect(
     conflictPage.getByTestId("knowledge-intervening-diff"),
@@ -626,7 +628,10 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   await expect(
     conflictPage.getByTestId("knowledge-proposal-diff"),
   ).toContainText("+Proposed change to the supporting observation");
-  await expect(staleBar.getByTestId("accept-btn")).toHaveCount(0);
+  await expect(
+    staleBar.getByTestId("accept-without-confirming-btn"),
+  ).toHaveCount(0);
+  await expect(staleBar.getByTestId("accept-and-confirm-btn")).toHaveCount(0);
   await expect(staleBar.getByTestId("reject-btn")).toBeEnabled();
 });
 
