@@ -138,7 +138,8 @@ vi.mock("@/lib/authz", () => ({
   })),
 }));
 
-vi.mock("@/lib/instance-config", () => ({
+vi.mock("@/lib/instance-config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/instance-config")>()),
   worktreesRoot: vi.fn(() => "/tmp/maister-worktrees"),
 }));
 

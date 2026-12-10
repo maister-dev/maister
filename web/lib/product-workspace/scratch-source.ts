@@ -18,13 +18,16 @@ async function readScratchSource(db: Db, runId: string) {
   const [scratch] = await db
     .select({
       source: scratchRuns.productSource,
+      branchSourceRunId: scratchRuns.branchSourceRunId,
       actorId: scratchRuns.createdByUserId,
       projectId: scratchRuns.projectId,
     })
     .from(scratchRuns)
     .where(eq(scratchRuns.runId, runId));
 
-  if (!scratch?.source) return null;
+  const sourceRunId = scratch?.source?.runId ?? scratch?.branchSourceRunId;
+
+  if (!scratch || !sourceRunId) return null;
   if (!scratch.actorId || !scratch.projectId)
     throw new MaisterError(
       "PRECONDITION",
@@ -33,6 +36,7 @@ async function readScratchSource(db: Db, runId: string) {
 
   return {
     source: scratch.source,
+    sourceRunId,
     actorId: scratch.actorId,
     projectId: scratch.projectId,
   };
@@ -47,7 +51,7 @@ export async function assertProductScratchSourceAccess(
   if (!context) return;
   await authorizeProjectScratchRun(
     db,
-    context.source.runId,
+    context.sourceRunId,
     context.actorId,
     "readRepoFiles",
     { allowMissingScratchRowForNonScratch: true },
@@ -67,7 +71,7 @@ export async function readProductScratchInitialSource(
 ) {
   const context = await readScratchSource(db, runId);
 
-  if (!context) return null;
+  if (!context?.source) return null;
   const [initial] = await db
     .select({ id: runMessages.id })
     .from(runMessages)
@@ -99,7 +103,7 @@ export function productScratchPrompt(
     prompt: instruction,
     contentBlocks: [
       { type: "text", text: instruction },
-      ...(blocks?.slice(1) ?? []),
+      ...(blocks?.filter((block) => block.type !== "text") ?? []),
       { type: "text", text: source.html },
     ],
   };

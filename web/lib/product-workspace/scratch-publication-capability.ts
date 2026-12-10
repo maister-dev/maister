@@ -5,7 +5,7 @@ import type { BoundClient } from "@/lib/execution-host/client";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE } from "./artifact-publisher";
@@ -22,6 +22,13 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+// A branch request has its own idempotency key. Its original conversation determines facade eligibility.
+const productLaunch = sql<boolean>`CASE WHEN ${scratchRuns.branchSourceRunId} IS NULL THEN ${scratchRuns.launchKey} IS NOT NULL
+  ELSE EXISTS (WITH RECURSIVE lineage(run_id, branch_source_run_id, launch_key) AS (
+    SELECT s.run_id, s.branch_source_run_id, s.launch_key FROM scratch_runs s WHERE s.run_id=${scratchRuns.branchSourceRunId}
+    UNION SELECT s.run_id, s.branch_source_run_id, s.launch_key FROM scratch_runs s JOIN lineage ON s.run_id=lineage.branch_source_run_id
+  ) SELECT 1 FROM lineage WHERE branch_source_run_id IS NULL AND launch_key IS NOT NULL) END`;
+
 export async function productScratchFacade(db: Db, client: BoundClient) {
   const { runId, id: assignmentId, epoch } = client.assignment;
   const [eligible] = await db
@@ -30,7 +37,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
     .where(
       and(
         eq(scratchRuns.runId, runId),
-        isNotNull(scratchRuns.launchKey),
+        productLaunch,
         isNotNull(scratchRuns.projectId),
       ),
     )
@@ -68,7 +75,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       .where(
         and(
           eq(scratchRuns.runId, runId),
-          isNotNull(scratchRuns.launchKey),
+          productLaunch,
           isNull(runs.companyId),
         ),
       )

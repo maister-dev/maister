@@ -2126,12 +2126,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
     ),
     ...classified(
       "lib/flows/graph/workspace-checkpoint.ts",
-      "manager-flow-state",
-      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      "repository-worktree",
+      "Snapshot the registered worktree with a temporary copy of its Git index, and compare canonical Git directories before recording a Scratch checkpoint.",
       [
         ["captureWorkspaceTree", "node:fs/promises.mkdtemp", "write"],
+        ["captureWorkspaceTree", "node:fs/promises.stat", "stat"],
         ["captureWorkspaceTree", "node:fs/promises.copyFile", "write"],
+        ["captureWorkspaceTree", "node:fs/promises.utimes", "write"],
         ["captureWorkspaceTree", "node:fs/promises.rm", "remove"],
+        ["gitCommon", "node:fs/promises.realpath", "stat"],
       ],
     ),
     ...classified(
@@ -2869,6 +2872,35 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "spawn",
           "glab",
         ],
+      ],
+    ),
+    ...classified(
+      "lib/scratch-runs/branch-history.ts",
+      "repository-worktree",
+      "Validate selected file paths against the restored child worktree, stage authorized history in its materialization directory and verify uploads before use.",
+      [
+        ["assertScratchBranchFiles", "node:fs/promises.realpath", "stat"],
+        ["assertScratchBranchFiles", "node:fs/promises.stat", "stat"],
+        ["materializeScratchBranchContext", "lib/atomic.ts#atomicWriteBuffer", "wrapper"],
+        ["materializeScratchBranchContext", "lib/atomic.ts#atomicWriteText", "wrapper"],
+        ["readStagedBranchUploads", "node:fs/promises.readFile", "read"],
+      ],
+    ),
+    ...classified(
+      "lib/scratch-runs/service.ts",
+      "repository-worktree",
+      "A checkpoint branch launches in a new local Git worktree and consumes verified files staged in that worktree.",
+      [
+        ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
+        ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+      ],
+    ),
+    ...classified(
+      "lib/scratch-runs/turn-checkpoint.ts",
+      "repository-worktree",
+      "Prompt admission supplies the retained local Git worktree and its recorded project repository after verifying Scratch workspace provenance.",
+      [
+        ["recordScratchTurnCheckpoint", "lib/flows/graph/workspace-checkpoint.ts#captureScratchCheckpoint", "wrapper"],
       ],
     ),
     ...classified(
@@ -4047,8 +4079,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["runGraph", false],
     ["runReviewHuman", false],
   ]),
-  ...wrappers("lib/flows/graph/workspace-checkpoint.ts", "manager-flow-state", [
+  ...wrappers("lib/flows/graph/workspace-checkpoint.ts", "repository-worktree", [
     ["captureCheckpoint", false],
+    ["captureScratchCheckpoint", true],
     ["captureWorkspaceTree", false],
   ]),
   ...wrappers("lib/flows/lifecycle.ts", "manager-flow-state", [
@@ -4247,6 +4280,14 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/scheduler/handlers/command.ts", "manager-flow-state", [
     ["runCommandJob", false],
   ]),
+  ...wrappers(
+    "lib/scratch-runs/branch-history.ts",
+    "repository-worktree",
+    [
+      ["assertScratchBranchFiles", true],
+      ["readStagedBranchUploads", true],
+    ],
+  ),
   ...wrappers(
     "lib/scratch-runs/local-package-materialization.ts",
     "repository-worktree",

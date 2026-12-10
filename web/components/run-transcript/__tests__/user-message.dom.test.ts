@@ -8,7 +8,8 @@ import { createRoot } from "react-dom/client";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { UserMessage } from "../user-message";
+import { TranscriptView } from "../transcript-view";
+
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
 
@@ -38,7 +39,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 async function render(
-  messages: readonly TranscriptMessage[],
+  messages: TranscriptMessage[],
   locale = "en",
 ): Promise<void> {
   await act(async () =>
@@ -48,15 +49,7 @@ async function render(
         messages: locale === "en" ? en : ru,
         timeZone: "UTC",
         // eslint-disable-next-line react-jsx/no-children-prop -- Non-JSX renderer.
-        children: messages.map((message) =>
-          createElement(UserMessage, {
-            key: message.id + message.content,
-            message,
-            labels,
-            repeated: false,
-            attachments: null,
-          }),
-        ),
+        children: createElement(TranscriptView, { messages, labels }),
       }),
     ),
   );
@@ -76,8 +69,109 @@ async function click(element: Element): Promise<void> {
   await act(async () => (element as HTMLElement).click());
 }
 
+it("copies exact short user text and assistant Markdown after a clipboard refusal", async () => {
+  const userText = "  First line\r\nsecond line  ";
+  const assistantText = "Use **bold** or `code`.";
+  const write = vi.fn().mockResolvedValue(undefined);
+
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: write },
+  });
+  await render([
+    { id: "user", role: "user", content: userText, createdAt: "" },
+    { id: "reply", role: "assistant", content: assistantText, createdAt: "" },
+  ]);
+  const buttons = host.querySelectorAll('button[aria-label="Copy"]');
+
+  expect(buttons).toHaveLength(2);
+  await click(buttons[0]);
+  expect(write).toHaveBeenLastCalledWith(userText);
+  write.mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"));
+  await click(buttons[1]);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    "Could not copy",
+  );
+  await click(buttons[1]);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith(assistantText);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("copies the complete displayed Markdown from a bounded assistant reply on demand", async () => {
+  const markdown = "**Answer**\n\nWith the complete explanation.";
+  const stored = markdown + '\n```maister-flow-assistant-action\n{"v":1}\n```';
+  const fetcher = vi.fn().mockResolvedValue(new Response(stored));
+  const write = vi.fn().mockResolvedValue(undefined);
+
+  vi.stubGlobal("fetch", fetcher);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: write },
+  });
+  await render([
+    {
+      id: "reply",
+      role: "assistant",
+      content: "**Answer**",
+      createdAt: "",
+      preview: { originalBytes: stored.length, fullContentHref: "/full" },
+    },
+  ]);
+  expect(fetcher).not.toHaveBeenCalled();
+  await click(host.querySelector("article button")!);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledWith(markdown);
+});
+
+it("submits bounded text to the clipboard in the click, before the full message arrives", async () => {
+  const response = Promise.withResolvers<Response>();
+  const original = "**Full answer** with a second line.\n";
+
+  class TestClipboardItem {
+    constructor(readonly data: Record<string, Promise<Blob>>) {}
+  }
+  const write = vi.fn(async ([item]: TestClipboardItem[]) => {
+    await item.data["text/plain"];
+  });
+
+  vi.stubGlobal("ClipboardItem", TestClipboardItem);
+  vi.stubGlobal("fetch", () => response.promise);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { write, writeText: vi.fn() },
+  });
+  await render([
+    {
+      id: "reply",
+      role: "assistant",
+      content: "**Full",
+      createdAt: "",
+      preview: { originalBytes: 128, fullContentHref: "/full" },
+    },
+  ]);
+
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>("article button")!.click();
+    expect(write).toHaveBeenCalledTimes(1);
+    response.resolve(new Response(original));
+  });
+
+  const blob = await write.mock.calls[0][0][0].data["text/plain"];
+  const reader = new FileReader();
+  const read = new Promise<string>((resolve) => {
+    reader.onload = () => resolve(String(reader.result));
+  });
+
+  reader.readAsText(blob);
+  expect(blob.type).toBe("text/plain");
+  expect(await read).toBe(original);
+  expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+});
+
 it("synchronizes independent scopes, nested disclosure, URL restoration and history state without writes on restoration", async () => {
   const source = message();
+
   source.content +=
     "\n## Packaged skills\nWhen the task or agent instructions require a packaged skill, read its SKILL.md using the workspace-relative path below. Use this copy for the packaged instructions and resolve its companion files relative to SKILL.md.\n- a: `workspace/a/SKILL.md`";
   await render([source, message("b")]);

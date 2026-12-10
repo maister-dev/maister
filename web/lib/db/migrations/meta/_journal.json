@@ -3396,6 +3396,13 @@
       "when": 1796658021023,
       "tag": "0488_scheduler_jobs_cron_timezone",
       "breakpoints": true
+    },
+    {
+      "idx": 489,
+      "version": "7",
+      "when": 1796910432965,
+      "tag": "0489_scratch_turn_checkpoints",
+      "breakpoints": true
     }
   ]
 }

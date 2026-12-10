@@ -65,6 +65,7 @@ export const CLIENT_NAMESPACES = [
   "taskDetail",
   "taskQualification",
   "transcriptUser",
+  "transcriptView",
   "webPreview",
   "webhooks",
   "workStage",

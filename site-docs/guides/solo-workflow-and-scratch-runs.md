@@ -35,6 +35,15 @@ Inside an active Scratch Run:
 - **Deliver code** — commit, sync with the base branch, publish a branch, or open a pull request directly from the Run's [Git panel](/guides/run-git).
 - **Keep clean boundaries** — if you abandon an experiment, MAIster cleans up the isolated worktree without touching your main checkout.
 
+## Try a different request from the same point
+
+Choose **Continue from here** beside a sent request with a saved checkpoint.
+Edit the text or keep it as written, review its attachments, then choose
+**Send**. A new Scratch Run opens with the conversation and workspace files as
+they were before that request. You can return to the original Run to compare
+the outcomes. Project Scratch Runs record these checkpoints when a request
+starts a turn in a local Git worktree.
+
 ## Pair with your Personal Librarian
 
 Press `Alt+L` or click **Librarian** in the top-right header to open your persistent assistant panel alongside any screen.

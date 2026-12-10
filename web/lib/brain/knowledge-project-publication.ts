@@ -1,15 +1,18 @@
 import "server-only";
 
-import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { Db } from "@/lib/execution-host/db";
 import type { RunResultContract } from "@/lib/run-results/types";
 
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
+import { scratchRuns } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { isNativeFindingsContract } from "@/lib/run-results/contract";
+import { canReadScratchBranchGit } from "@/lib/scratch-runs/branch-git-disclosure";
 
 type PublicationSource = Readonly<{
+  runKind?: string;
   workspaceMode?: unknown;
   resultContract?: RunResultContract | null;
   knowledgeAccess?: unknown;
@@ -60,9 +63,28 @@ function publicationRefusal(policy: ProjectPublicationPolicy): MaisterError {
 
 /** Recheck retained source metadata at the existing mutation boundary; no Brain read or publication authority is inferred. */
 export async function assertNativeProjectPublication(
-  database: () => SqlTransaction,
+  database: () => Pick<Db, "execute" | "select">,
   run: PublicationSource & Readonly<{ id: string; projectId: string }>,
 ): Promise<void> {
+  if (run.runKind === "scratch") {
+    const db = database();
+    const [scratch] = await db
+      .select({ branchSourceRunId: scratchRuns.branchSourceRunId })
+      .from(scratchRuns)
+      .where(
+        and(
+          eq(scratchRuns.runId, run.id),
+          eq(scratchRuns.projectId, run.projectId),
+        ),
+      );
+
+    if (
+      !scratch ||
+      (scratch.branchSourceRunId &&
+        !(await canReadScratchBranchGit(db, run.id, null)))
+    )
+      throw publicationRefusal("restricted");
+  }
   const policy = projectPublicationPolicy(run, run.projectId);
 
   if (policy === "legacy") return;

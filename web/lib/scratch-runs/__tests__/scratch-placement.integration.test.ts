@@ -20,18 +20,19 @@ import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import pino from "pino";
 
 import * as schema from "@/lib/db/schema";
+import { recordScratchTurnCheckpoint } from "@/lib/scratch-runs/turn-checkpoint";
 import { SessionInventoryPending } from "@/lib/execution-host/session-inventory";
 import { MaisterError } from "@/lib/errors";
 import { redriveOwnedScratchCreate } from "@/lib/scratch-runs/create-recovery";
@@ -40,6 +41,7 @@ import {
   completeOwnedScratchCreate,
   ScratchCreateHandoffPending,
 } from "@/lib/scratch-runs/create-continuation";
+import { launchCheckpointBranchUntilReady } from "@/lib/scratch-runs/service";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
@@ -243,6 +245,235 @@ function payloadOf(call: { envelope: { payload: unknown } | null }) {
   return call.envelope?.payload as Record<string, unknown>;
 }
 
+it("branches the frozen pre-request workspace and conversation into one independent fresh session", async () => {
+  const memberId = randomUUID();
+  await db.insert(schema.projectMembers).values({ id: memberId, projectId, userId: USER_ID, role: "owner" });
+  const created = new Set<string>();
+  onTestFinished(async () => {
+    for (const runId of created) {
+      await markScratchCrashed({ db, runId, err: new Error("Branch fixture complete") });
+    }
+    await db.delete(schema.projectMembers).where(eq(schema.projectMembers.id, memberId));
+  });
+  const launch = async (args: Parameters<typeof launchScratchRunStaged>[0]) => {
+    const generator = launchScratchRunStaged(args, { executionHosts: hosts });
+    let step = await generator.next();
+    while (!step.done) step = await generator.next();
+    created.add(step.value.runId);
+    return step.value;
+  };
+  const source = await launch({
+    body: {
+      ...launchBody(),
+      prompt: "first question",
+      attachments: [{ kind: "file_path", value: "base.txt" }],
+    },
+    userId: USER_ID,
+  });
+  const cwd = join(
+    process.env.MAISTER_WORKTREES_ROOT!,
+    projectSlug,
+    source.runId,
+  );
+  await writeFile(join(cwd, "work.txt"), "before the second request");
+  await sendScratchUserMessage({
+    runId: source.runId,
+    body: {
+      content: "original second question",
+      attachments: [
+        { kind: "text_note", value: "kept note" },
+        { kind: "file_path", value: "later-only.txt" },
+      ],
+    },
+    executionHosts: hosts,
+  });
+  const [point] = await db
+    .select({ id: schema.runMessages.id })
+    .from(schema.runMessages)
+    .where(
+      and(
+        eq(schema.runMessages.runId, source.runId),
+        eq(schema.runMessages.content, "original second question"),
+      ),
+    );
+  await writeFile(join(cwd, "work.txt"), "only in original after the request");
+  await sendScratchUserMessage({
+    runId: source.runId,
+    body: { content: "a later question", attachments: [] },
+    executionHosts: hosts,
+  });
+
+  const selected = await db.select().from(schema.scratchAttachments)
+    .where(eq(schema.scratchAttachments.messageId, point.id));
+  const note = selected.find(row => row.kind === "text_note")!;
+  const missing = selected.find(row => row.kind === "file_path")!;
+  const branch = {
+    userId: USER_ID,
+    body: {
+      ...launchBody(),
+      prompt: "edited second question",
+      launchKey: randomUUID(),
+      attachments: [{ kind: "text_note" as const, value: "kept note" }],
+    },
+    checkpointBranch: {
+      sourceRunId: source.runId,
+      sourceMessageId: point.id,
+      attachmentIds: [note.id],
+    },
+  };
+  const repo = join(tmpRoot, "repo");
+  const branchesBefore = (await git(repo, "branch", "--format=%(refname:short)")).trim().split("\n");
+  const treesBefore = (await git(repo, "worktree", "list", "--porcelain")).split("\n").filter(line => line.startsWith("worktree "));
+  await expect(launch({
+    ...branch,
+    body: { ...branch.body, launchKey: randomUUID(), attachments: [{ kind: "file_path", value: "later-only.txt" }] },
+    checkpointBranch: { ...branch.checkpointBranch, attachmentIds: [missing.id] },
+  })).rejects.toMatchObject({ details: { reason: "scratch_branch_attachment_unavailable" } });
+  const [child, retry] = await Promise.all([launch(branch), launch(branch)]);
+  const branchesAfter = (await git(repo, "branch", "--format=%(refname:short)")).trim().split("\n");
+  const treesAfter = (await git(repo, "worktree", "list", "--porcelain")).split("\n").filter(line => line.startsWith("worktree "));
+  expect(branchesAfter.filter(branchName => !branchesBefore.includes(branchName))).toEqual([child.status.branchName]);
+  expect(treesAfter.filter(tree => !treesBefore.includes(tree))).toEqual([expect.stringContaining(child.runId)]);
+  expect(child.runId).toBe(retry.runId);
+  expect(
+    child.status.dialogStatus === "WaitingForUser" ||
+      retry.status.dialogStatus === "WaitingForUser",
+  ).toBe(true);
+  const childCwd = join(
+    process.env.MAISTER_WORKTREES_ROOT!,
+    projectSlug,
+    child.runId,
+  );
+  expect(await readFile(join(childCwd, "work.txt"), "utf8")).toBe(
+    "before the second request",
+  );
+  expect(await readFile(join(cwd, "work.txt"), "utf8")).toBe(
+    "only in original after the request",
+  );
+  expect(
+    await git(childCwd, "status", "--porcelain", "--", "work.txt"),
+  ).toContain("?? work.txt");
+
+  const prompts = fake
+    .callsOf("sendPrompt")
+    .filter((call) => call.envelope?.fence.runId === child.runId);
+  expect(prompts).toHaveLength(1);
+  expect(payloadOf(prompts[0]).prompt).toContain("first question");
+  expect(payloadOf(prompts[0]).prompt).toContain("edited second question");
+  expect(payloadOf(prompts[0]).prompt).toContain("kept note");
+  expect(payloadOf(prompts[0]).prompt).not.toContain(
+    "original second question",
+  );
+  expect(payloadOf(prompts[0]).prompt).not.toContain("a later question");
+  expect(
+    (await scratchAndSession(child.runId)).session.acpSessionId,
+  ).not.toEqual((await scratchAndSession(source.runId)).session.acpSessionId);
+  const childUsers = await db
+    .select()
+    .from(schema.runMessages)
+    .where(
+      and(
+        eq(schema.runMessages.runId, child.runId),
+        eq(schema.runMessages.role, "user"),
+      ),
+    )
+    .orderBy(asc(schema.runMessages.sequence));
+  expect(childUsers.map((row) => row.content)).toEqual([
+    "first question",
+    "edited second question",
+  ]);
+
+  const childAttachments = await db
+    .select()
+    .from(schema.scratchAttachments)
+    .where(eq(schema.scratchAttachments.runId, child.runId));
+  expect(childAttachments).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        messageId: childUsers[0].id,
+        kind: "file_path",
+        value: join(childCwd, "base.txt"),
+      }),
+      expect.objectContaining({
+        messageId: childUsers[1].id,
+        kind: "text_note",
+        value: "kept note",
+      }),
+    ]),
+  );
+  const [childNote] = childAttachments.filter(
+    (row) => row.kind === "text_note",
+  );
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.setPromptBehavior(async () => {
+    await held;
+    return { stopReason: "end_turn", meta: null };
+  });
+  const nested = await launchCheckpointBranchUntilReady(
+    {
+      ...branch,
+      body: { ...branch.body, launchKey: randomUUID(), prompt: "" },
+      checkpointBranch: {
+        sourceRunId: child.runId,
+        sourceMessageId: childUsers[1].id,
+        attachmentIds: [childNote.id],
+      },
+    },
+    { executionHosts: hosts },
+  );
+  created.add(nested.runId);
+  try {
+    await expect
+      .poll(
+        () =>
+          fake
+            .callsOf("sendPrompt")
+            .filter((call) => call.envelope?.fence.runId === nested.runId)
+            .length,
+      )
+      .toBe(1);
+    expect((await scratchAndSession(nested.runId)).scratch.dialogStatus).toBe(
+      "Running",
+    );
+  } finally {
+    release();
+    fake.setPromptBehavior(async () => ({
+      stopReason: "end_turn",
+      meta: null,
+    }));
+  }
+  await expect
+    .poll(
+      async () => (await scratchAndSession(nested.runId)).scratch.dialogStatus,
+    )
+    .toBe("WaitingForUser");
+  const [nestedPrompt] = fake
+    .callsOf("sendPrompt")
+    .filter((call) => call.envelope?.fence.runId === nested.runId);
+  expect(payloadOf(nestedPrompt).prompt).toContain("first question");
+  expect(payloadOf(nestedPrompt).prompt).toContain("kept note");
+  const [replayedNote] = await db
+    .select()
+    .from(schema.scratchAttachments)
+    .innerJoin(
+      schema.runMessages,
+      eq(schema.runMessages.id, schema.scratchAttachments.messageId),
+    )
+    .where(
+      and(
+        eq(schema.scratchAttachments.runId, nested.runId),
+        eq(schema.scratchAttachments.kind, "text_note"),
+      ),
+    );
+  expect(replayedNote.run_messages.content).toBe("");
+  expect(payloadOf(nestedPrompt).prompt).not.toContain(
+    "edited second question",
+  );
+}, 90_000);
+
 it.each([
   "nonempty",
   "empty",
@@ -400,13 +631,15 @@ it.each([
       } catch (error) {
         failure = error;
       }
+      expect(failure).toBeUndefined();
+      expect(response).toBeDefined();
+      createdRunId = response!.runId;
       const [pending] = await db
         .select({ run: schema.runs, scratch: schema.scratchRuns })
         .from(schema.scratchRuns)
         .innerJoin(schema.runs, eq(schema.runs.id, schema.scratchRuns.runId))
-        .where(eq(schema.scratchRuns.initialPrompt, marker));
+        .where(eq(schema.scratchRuns.runId, createdRunId));
 
-      createdRunId = pending.run.id;
       if (postAckFailure)
         expect(
           JSON.stringify({
@@ -416,7 +649,6 @@ it.each([
         ).not.toContain(marker);
       expect(pending.run.status).toBe("Running");
       expect(pending.scratch.dialogStatus).toBe("Starting");
-      expect(failure).toBeUndefined();
       expect(stages).not.toContain("session_ready");
       expect(response).toMatchObject({
         runId: createdRunId,
@@ -1029,6 +1261,12 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
       promptOrdinal: 0,
     });
     expect(recoverCommand?.applicationState).toBe("applied");
+    const checkpoints = await db.select({ content: schema.runMessages.content })
+      .from(schema.scratchTurnCheckpoints)
+      .innerJoin(schema.runMessages, eq(schema.scratchTurnCheckpoints.sourceMessageId, schema.runMessages.id))
+      .where(eq(schema.scratchTurnCheckpoints.runId, runId))
+      .orderBy(asc(schema.scratchTurnCheckpoints.ordinal));
+    expect(checkpoints.at(-1)?.content).toBe("continue");
 
     expect(await assignmentRows(runId)).toEqual([
       expect.objectContaining({ epoch: 1, state: "released" }),
@@ -1840,6 +2078,13 @@ describe("Addressed Scratch preparation", () => {
       const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, id));
       expect(step.value.status.runStatus).toBe("Pending");
       expect(stages).toEqual(["precondition"]);
+      // A host-owned reservation has no local Git worktree from which to retain a checkpoint.
+      const requested = await db.select({ id: schema.runMessages.id }).from(schema.runMessages)
+        .where(and(eq(schema.runMessages.runId, id), eq(schema.runMessages.role, "user")));
+      expect(requested).toHaveLength(1);
+      await db.transaction(tx => recordScratchTurnCheckpoint(tx, { runId: id, sourceMessageId: requested[0].id }));
+      expect(await db.select().from(schema.scratchTurnCheckpoints)
+        .where(eq(schema.scratchTurnCheckpoints.runId, id))).toEqual([]);
       expect(workspace).toMatchObject({
         ownershipKind: "host_owned",
         worktreePath: null,

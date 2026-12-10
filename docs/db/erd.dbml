@@ -4642,6 +4642,23 @@ table scratch_capability_profiles {
   created_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table scratch_checkpoint_message_versions {
+  run_id text [not null]
+  ordinal integer [not null]
+  message_id text [not null]
+  role text [not null]
+  content text [not null]
+  sequence integer [not null]
+  first_ordinal integer [not null]
+  first_in_turn boolean [not null]
+  message_created_at "timestamp with time zone" [not null]
+
+  indexes {
+    (run_id, message_id, ordinal) [pk]
+
+  }
+}
+
 table scratch_runs {
   run_id text [pk, not null]
   project_id text
@@ -4651,6 +4668,8 @@ table scratch_runs {
   initial_prompt text [not null]
   launch_key text
   launch_digest text
+  branch_source_run_id text
+  branch_source_message_id text
   product_source jsonb
   work_mode text [not null, default: 'auto']
   reasoning_effort text [not null, default: 'high']
@@ -4682,8 +4701,25 @@ table scratch_runs {
     (project_id, created_by_user_id, launch_key) [name: 'scratch_runs_launch_key_unique', unique]
 
 
+    (branch_source_run_id, branch_source_message_id) [name: 'scratch_runs_branch_source_idx']
 
 
+
+
+
+  }
+}
+
+table scratch_turn_checkpoints {
+  run_id text [not null]
+  source_message_id text [not null]
+  ordinal integer [not null]
+  checkpoint_commit text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, source_message_id) [pk]
+    (run_id, ordinal) [name: 'scratch_turn_checkpoints_run_ordinal_uq', unique]
 
   }
 }
@@ -7974,6 +8010,8 @@ ref scratch_attachments_message_id_run_messages_id_fk: scratch_attachments.messa
 
 ref scratch_capability_profiles_run_id_scratch_runs_run_id_fk: scratch_capability_profiles.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
+ref scratch_checkpoint_message_versions_checkpoint_fk: scratch_checkpoint_message_versions.(run_id, ordinal) > scratch_turn_checkpoints.(run_id, ordinal) [delete: cascade, update: no action]
+
 ref scratch_runs_run_id_runs_id_fk: scratch_runs.run_id > runs.id [delete: cascade, update: no action]
 
 ref scratch_runs_project_id_projects_id_fk: scratch_runs.project_id > projects.id [delete: cascade, update: no action]
@@ -7985,6 +8023,12 @@ ref scratch_runs_linked_task_id_tasks_id_fk: scratch_runs.linked_task_id > tasks
 ref scratch_runs_created_by_user_id_users_id_fk: scratch_runs.created_by_user_id > users.id [delete: no action, update: no action]
 
 ref scratch_runs_visibility_changed_by_users_id_fk: scratch_runs.visibility_changed_by > users.id [delete: set null, update: no action]
+
+ref scratch_runs_branch_source_fk: scratch_runs.(branch_source_run_id, branch_source_message_id) > scratch_turn_checkpoints.(run_id, source_message_id) [delete: restrict, update: no action]
+
+ref scratch_turn_checkpoints_run_id_runs_id_fk: scratch_turn_checkpoints.run_id > runs.id [delete: cascade, update: no action]
+
+ref scratch_turn_checkpoints_source_message_id_run_messages_id_fk: scratch_turn_checkpoints.source_message_id > run_messages.id [delete: cascade, update: no action]
 
 ref sessions_user_id_users_id_fk: sessions.user_id > users.id [delete: cascade, update: no action]
 

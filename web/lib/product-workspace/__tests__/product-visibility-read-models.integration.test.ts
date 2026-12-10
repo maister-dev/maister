@@ -1139,6 +1139,20 @@ it("Case 4: guards artifact-read, artifact-target, artifact-feedback, productDis
     assertProductScratchSourceAccess(database.db as Db, followupScratch),
   ).resolves.toBeUndefined();
   const followupReader = { kind: "user" as const, userId: teammate.id };
+  const { runId: fork } = await seedScratchRun(database.db, {
+    projectId: project.id, createdByUserId: teammate.id, visibility: "project",
+    status: "Running", dialogStatus: "Running",
+  });
+  await database.pool.query(
+    `INSERT INTO scratch_turn_checkpoints(run_id,source_message_id,ordinal,checkpoint_commit)
+     VALUES($1,$2,1,$3)`, [followupScratch, initMsgId, "c".repeat(40)],
+  );
+  await database.pool.query(
+    `UPDATE scratch_runs child SET branch_source_run_id=source.run_id,branch_source_message_id=$2,
+      product_source=source.product_source FROM scratch_runs source WHERE source.run_id=$1 AND child.run_id=$3`,
+    [followupScratch, initMsgId, fork],
+  );
+  await expect(assertRunKnowledgeDisclosure(database.db, followupReader, fork)).resolves.toBeUndefined();
   const { tokenId } = await issueToken(
     {
       projectId: project.id,
@@ -1184,6 +1198,10 @@ it("Case 4: guards artifact-read, artifact-target, artifact-feedback, productDis
       followupScratch,
     ),
   ).resolves.toBeUndefined();
+  await expect(assertRunKnowledgeDisclosure(database.db, followupReader, fork)).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(assertRunKnowledgeDisclosure(database.db, { kind: "token", tokenId }, fork)).resolves.toBeUndefined();
 
   await expect(
     assertProductScratchSourceAccess(database.db as Db, followupScratch),

@@ -252,7 +252,7 @@ function installCommand(binDir, name, body) {
   chmodSync(path, 0o755);
 }
 
-async function runSetup(reportedSocket, maxSocketBytes) {
+async function runSetup(reportedSocket, maxSocketBytes, corruptArchive) {
   // The owning Unix socket fixture must fit Lima's path bound on both Darwin
   // and Linux; RUNNER_TEMP is padded below to exercise its exact byte limit.
   const root = mkdtempSync("/tmp/ci-");
@@ -272,6 +272,7 @@ async function runSetup(reportedSocket, maxSocketBytes) {
   const sourceSocket = join(root, "fixture.sock");
   const githubEnv = join(root, "github.env");
   const colimaFixture = join(root, "colima-fixture");
+  const archives = join(root, "archives");
   const server = createServer();
 
   try {
@@ -287,15 +288,23 @@ async function runSetup(reportedSocket, maxSocketBytes) {
       "uname",
       '#!/bin/sh\ncase "$1" in -s) printf "Darwin\\n";; -m) printf "x86_64\\n";; *) exit 1;; esac\n',
     );
-    installCommand(
-      binDir,
-      "curl",
-      '#!/bin/sh\nprintf \'{"command":"curl"}\\n\' >> "$EVENTS_PATH"\nwhile test "$#" -gt 0; do if test "$1" = --output; then cp "$COLIMA_FIXTURE" "$2"; exit; fi; shift; done\nexit 1\n',
-    );
-    installCommand(binDir, "shasum", "#!/bin/sh\ncat >/dev/null\n");
-    for (const name of ["tar", "brew", "limactl", "gtimeout"]) {
-      installCommand(binDir, name, "#!/bin/sh\nexit 0\n");
-    }
+    installCommand(binDir, "brew", "#!/bin/sh\nexit 91\n");
+    installCommand(binDir, "curl", `#!/bin/sh
+set -eu
+printf '{"command":"curl"}\\n' >> "$EVENTS_PATH"
+while test "$#" -gt 0; do
+  case "$1" in
+    https://*) asset=\${1##*/} ;;
+    --output) cp "$ARCHIVES/$asset" "$2"; exit ;;
+  esac
+  shift
+done
+exit 1
+`);
+    installCommand(binDir, "shasum", `#!/bin/sh
+read -r digest archive
+test -z "$CORRUPT_ARCHIVE" || test "\${archive##*/}" != "$CORRUPT_ARCHIVE"
+`);
     // These commands model the pinned CLI's home-selection contract. The real
     // setup shell, Node URI/path validation and Unix socket checks still run.
     writeFileSync(
@@ -330,8 +339,13 @@ if (args.includes("start")) {
 }
 `,
     );
+    const tools = join(root, "tool-fixtures");
+    mkdirSync(join(tools, "bin"), { recursive: true });
+    mkdirSync(join(tools, "coreutils/9.11/bin"), { recursive: true });
+    installCommand(join(tools, "bin"), "limactl", "#!/bin/sh\nexit 0\n");
+    installCommand(join(tools, "coreutils/9.11/bin"), "gtimeout", "#!/bin/sh\ntest \"$1\" = --version\n");
     installCommand(
-      binDir,
+      join(tools, "bin"),
       "docker",
       `#!${process.execPath}\n` +
         String.raw`
@@ -339,6 +353,16 @@ import { appendFileSync } from "node:fs";
 appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args: process.argv.slice(2), host: process.env.DOCKER_HOST }) + "\n");
 `,
     );
+    mkdirSync(archives);
+    writeFileSync(join(archives, "colima-Darwin-x86_64"), readFileSync(colimaFixture));
+    for (const [asset, member] of [
+      ["lima-2.2.0-Darwin-x86_64.tar.gz", "bin/limactl"],
+      ["docker-cli_29.10.1.tgz", "bin/docker"],
+      ["sha256:8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f", "coreutils/9.11/bin/gtimeout"],
+    ]) {
+      const packed = spawnSync("tar", ["-czf", join(archives, asset), "-C", tools, member]);
+      assert.equal(packed.status, 0, packed.stderr.toString());
+    }
     const result = spawnSync("bash", [setupPath], {
       encoding: "utf8",
       timeout: 15_000,
@@ -351,7 +375,8 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
         GITHUB_PATH: join(root, "github.path"),
         LIMA_HOME: join(root, "foreign-lima"),
         EVENTS_PATH: eventsPath,
-        COLIMA_FIXTURE: colimaFixture,
+        ARCHIVES: archives,
+        CORRUPT_ARCHIVE: corruptArchive ?? "",
         SOURCE_SOCKET: sourceSocket,
         STATUS_SOCKET: join(root, "status.socket"),
         REPORTED_SOCKET: reportedSocket,
@@ -456,6 +481,16 @@ test("isolation setup creates its job home before Colima and declares the guest 
       ["info", "--format", "{{json .DriverStatus}}"],
     ],
   );
+});
+
+test("isolation setup rejects a corrupt CLI archive before starting Colima", async (context) => {
+  for (const archive of ["docker-cli.tgz", "coreutils.tar.gz"]) {
+    await context.test(archive, async () => {
+      const result = await runSetup("owned", 103, archive);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.events.some((event) => event.command === "colima"), false);
+    });
+  }
 });
 
 test("isolation setup refuses foreign Docker sockets before daemon contact or export", async (context) => {

@@ -28,6 +28,7 @@ import {
   launchScratchRunStaged,
   type ScratchRunResponse,
 } from "@/lib/scratch-runs/service";
+import { POST as branchPost } from "@/app/api/scratch-runs/[runId]/messages/[messageId]/branch/route";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
 import { seedProjectRow, seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
@@ -188,6 +189,7 @@ async function runStagedLaunch(
 async function launchPrivateScratch(opts?: {
   name?: string;
   prompt?: string;
+  attachments?: ScratchLaunchInput["attachments"];
   userId?: string;
 }): Promise<string> {
   const uid = opts?.userId ?? authorId;
@@ -200,7 +202,7 @@ async function launchPrivateScratch(opts?: {
       name: opts?.name ?? "Confidential Scratch Title",
       prompt: opts?.prompt ?? "",
       reasoningEffort: "high",
-      attachments: [],
+      attachments: opts?.attachments ?? [],
     },
     uid,
   );
@@ -393,6 +395,94 @@ afterAll(async () => {
 });
 
 describe("Scratch run visibility routes integration (Suites A-E)", () => {
+  it("resends a retained request once and applies current source visibility to its child", async () => {
+    const runId = await launchPrivateScratch({
+      prompt: "original question",
+      attachments: [
+        { kind: "text_note", value: "retained evidence" },
+        { kind: "text_note", value: "removed evidence" },
+      ],
+    });
+    const [source] = await db.select({ id: schema.runMessages.id })
+      .from(schema.runMessages).where(and(eq(schema.runMessages.runId, runId), eq(schema.runMessages.role, "user")));
+    expect(source).toBeDefined();
+    const [retained] = await db.select({ id: schema.scratchAttachments.id }).from(schema.scratchAttachments)
+      .where(and(eq(schema.scratchAttachments.messageId, source.id), eq(schema.scratchAttachments.value, "retained evidence")));
+    const body = { requestId: randomUUID(), content: "edited question", attachmentIds: [retained.id] };
+    const send = (messageId: string, data: unknown = body) => branchPost(
+      jsonReq(`/api/scratch-runs/${runId}/messages/${messageId}/branch`, "POST", data),
+      { params: Promise.resolve({ runId, messageId }) },
+    );
+    const detail = (id: string) => routes.detailGet(jsonReq(`/api/scratch-runs/${id}`, "GET"), runCtx(id));
+    const visibility = (value: "private" | "project") => routes.visibilityPatch(
+      jsonReq(`/api/scratch-runs/${runId}/visibility`, "PATCH", { visibility: value }), runCtx(runId),
+    );
+    expect(await (await detail(runId)).json()).toMatchObject({
+      messages: expect.arrayContaining([expect.objectContaining({ id: source.id, canBranch: true })]),
+    });
+    expect((await send(source.id, { ...body, content: "  ", attachmentIds: [] })).status).toBe(400);
+    expect((await send(source.id, { ...body, projectId })).status).toBe(400);
+    expect(await (await send(randomUUID())).json()).toMatchObject({ details: { reason: "scratch_checkpoint_unavailable" } });
+    expect(await (await send(source.id, { ...body, attachmentIds: [randomUUID()] })).json())
+      .toMatchObject({ details: { reason: "scratch_branch_attachment_unavailable" } });
+    expect((await visibility("project")).status).toBe(200);
+    sessionState.userId = viewerId;
+    expect((await send(source.id)).status).toBe(403);
+    const viewerDetail = await (await detail(runId)).json();
+    expect(viewerDetail.messages.find((message: { id: string }) => message.id === source.id)).not.toHaveProperty("canBranch");
+    sessionState.userId = teammateId;
+    const entered = Promise.withResolvers<void>();
+    const bothAdmitted = Promise.withResolvers<void>();
+    let enteredOnce = false;
+    sessionState.afterActiveSession = async () => {
+      if (!enteredOnce) {
+        enteredOnce = true;
+        entered.resolve();
+        await bothAdmitted.promise;
+      } else {
+        sessionState.afterActiveSession = undefined;
+        bothAdmitted.resolve();
+      }
+    };
+    const first = send(source.id);
+    await entered.promise;
+    const [submitted, duplicate] = await Promise.all([first, send(source.id)]);
+    expect([submitted.status, duplicate.status]).toEqual([202, 202]);
+    const { runId: childId } = await submitted.json();
+    expect(childId).toEqual(expect.any(String));
+    expect(childId).not.toBe(runId);
+    expect(await duplicate.json()).toEqual({ runId: childId });
+    expect(await db.select({ id: schema.scratchRuns.runId }).from(schema.scratchRuns)
+      .where(eq(schema.scratchRuns.branchSourceRunId, runId))).toEqual([{ id: childId }]);
+    expect(await db.select({ value: schema.scratchAttachments.value }).from(schema.scratchAttachments)
+      .where(eq(schema.scratchAttachments.runId, childId))).toEqual([{ value: "retained evidence" }]);
+    expect(await (await send(source.id)).json()).toEqual({ runId: childId });
+    expect((await send(source.id, { ...body, content: "different edit" })).status).toBe(409);
+    expect((await detail(childId)).status).toBe(200);
+    await vi.waitFor(async () => {
+      const [row] = await db.select({ status: schema.scratchRuns.dialogStatus }).from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, childId));
+      expect(row.status).toBe("WaitingForUser");
+    }, { timeout: 15_000 });
+    sessionState.userId = authorId;
+    expect((await visibility("private")).status).toBe(200);
+    sessionState.userId = teammateId;
+    await expectUnavailable404(await send(source.id), [childId]);
+    await expectUnavailable404(await detail(childId), ["original question", "edited question"]);
+    sessionState.userId = authorId;
+    expect((await detail(childId)).status).toBe(200);
+    expect((await visibility("project")).status).toBe(200);
+    const discarded = await routes.discardPost(jsonReq(`/api/scratch-runs/${runId}/discard`, "POST"), runCtx(runId));
+    expect(discarded.status).toBe(200);
+    sessionState.userId = teammateId;
+    expect(await (await send(source.id)).json()).toEqual({ runId: childId });
+    const expired = await send(source.id, { ...body, requestId: randomUUID() });
+    expect(expired.status).toBe(409);
+    expect(await expired.json()).toMatchObject({ details: { reason: "scratch_checkpoint_unavailable" } });
+    const expiredDetail = await (await detail(runId)).json();
+    expect(expiredDetail.messages.find((message: { id: string }) => message.id === source.id)).not.toHaveProperty("canBranch");
+  });
+
   it("refuses a pending interrupt if hiding wins command admission", async () => {
     const runId = await launchPrivateScratch();
     const setVisibility = (visibility: "private" | "project") =>
