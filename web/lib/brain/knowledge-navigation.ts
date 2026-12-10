@@ -1,0 +1,441 @@
+import "server-only";
+
+import type { Owner } from "@/lib/company/types";
+import type { SQL } from "drizzle-orm";
+import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
+import type { KnowledgePrincipal } from "./knowledge-types";
+import type { KnowledgeRecordSelector } from "./knowledge-records";
+import type {
+  KnowledgeDatabase,
+  KnowledgePrincipalIdentity,
+  KnowledgeTransaction,
+} from "./knowledge-access";
+
+import { sql } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import { resolveKnowledgePrincipal } from "./knowledge-access";
+import {
+  InvalidKeysetCursorError,
+  knowledgeCursorScope,
+  parseKnowledgeCursor,
+  signKnowledgeCursor,
+} from "./knowledge-cursor";
+import {
+  lockKnowledgeReadConsumer,
+  recordKnowledgeDisclosure,
+} from "./knowledge-disclosure";
+import {
+  knowledgeReadPolicyCte,
+  knowledgeRevisionReadPolicyCte,
+} from "./knowledge-query-policy";
+import { readKnowledgeRecord } from "./knowledge-records";
+import { readableWorkspaceRunReferences } from "./knowledge-workspace-sources";
+import {
+  restrictionsForKnowledgeAccess,
+  unavailableKnowledgeReference,
+} from "./knowledge-restrictions";
+
+import { redactQueryError } from "@/lib/db/pg-error";
+import {
+  normalizeKnowledgePath,
+  parseKnowledgeMarkdown,
+} from "@/lib/knowledge-markdown/codec";
+import {
+  isSpaceCompanyKnowledgeEnabled,
+  lockSpaceKnowledgeRead,
+  recordSpaceKnowledgeRead,
+} from "@/lib/spaces/knowledge-disclosure";
+import { truncateUtf16 } from "@/lib/utf8";
+
+const log = pino({
+  name: "brain:knowledge-navigation",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+const cursorSchema = z
+  .object({
+    kind: z.literal("knowledge-navigation"),
+    scope: z.string().length(64),
+    anchor: z.string().min(1).max(1024),
+  })
+  .strict();
+
+type NavigationPage = Readonly<{ limit: number; cursor?: string }>;
+export type KnowledgeFolderQuery = NavigationPage &
+  Readonly<{ owner?: Owner; path: string }>;
+export type KnowledgeConnectionQuery = NavigationPage &
+  KnowledgeRecordSelector &
+  Readonly<{ direction: "in" | "out" }>;
+
+export type KnowledgePageReference = Readonly<{
+  kind: "knowledge";
+  id: string;
+  revision: number;
+  label: string;
+}>;
+
+const folderRowSchema = z.object({
+  kind: z.enum(["folder", "record"]),
+  sort_key: z.string(),
+  name: z.string(),
+  path: z.string(),
+  id: z.string().nullable(),
+  revision: z.number().int().positive().nullable(),
+});
+
+type WorkspaceScope = Readonly<{
+  projects: readonly string[] | null;
+  company: boolean;
+}>;
+
+function scopeSql(scope: WorkspaceScope, alias = "i"): SQL {
+  if (scope.projects === null) return sql`true`;
+  const table = sql.identifier(alias);
+  const selected =
+    scope.projects.length > 0
+      ? sql`${table}.project_id IN (${sql.join(
+          scope.projects.map((id) => sql`${id}`),
+          sql`, `,
+        )})`
+      : sql`false`;
+
+  return sql`(${selected} OR (${scope.company} AND ${table}.company_id IS NOT NULL))`;
+}
+
+async function withNavigation<T>(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  space: SpaceKnowledgeRead | undefined,
+  read: (
+    tx: KnowledgeTransaction,
+    identity: KnowledgePrincipalIdentity,
+    scope: WorkspaceScope,
+  ) => Promise<{
+    result: T;
+    reads: readonly Awaited<ReturnType<typeof readKnowledgeRecord>>[];
+  }>,
+): Promise<T> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      const projects = space ? await lockSpaceKnowledgeRead(tx, space) : null;
+      const company = space
+        ? await isSpaceCompanyKnowledgeEnabled(tx, space.turnId)
+        : true;
+      const consumer = await lockKnowledgeReadConsumer(tx, principal);
+      const identity = await resolveKnowledgePrincipal(
+        tx,
+        principal,
+        "knowledge:read",
+      );
+      const { result, reads } = await read(tx, identity, { projects, company });
+      const disclosures = reads.flatMap(({ access }) =>
+        restrictionsForKnowledgeAccess(access),
+      );
+
+      await recordKnowledgeDisclosure(tx, consumer, disclosures);
+      if (space && projects)
+        await recordSpaceKnowledgeRead(
+          tx,
+          space,
+          projects,
+          reads.map(({ record, access }) => ({
+            ...record,
+            restrictions: restrictionsForKnowledgeAccess(access),
+          })),
+        );
+
+      return result;
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}
+
+function afterCursor(cursor: string | undefined, scope: string): string {
+  if (cursor === undefined) return "";
+  const parsed = cursorSchema.safeParse(parseKnowledgeCursor(cursor));
+
+  if (!parsed.success || parsed.data.scope !== scope)
+    throw new InvalidKeysetCursorError(
+      "Knowledge navigation cursor no longer matches its scope",
+    );
+
+  return parsed.data.anchor;
+}
+
+function continuation(scope: string, anchor: string): string {
+  return signKnowledgeCursor({ kind: "knowledge-navigation", scope, anchor });
+}
+
+function noteReference(record: {
+  id: string;
+  revision: number;
+  title: string;
+}): KnowledgePageReference {
+  return {
+    kind: "knowledge",
+    id: record.id,
+    revision: record.revision,
+    label: record.title,
+  };
+}
+
+export function browseKnowledgeFolders(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: KnowledgeFolderQuery,
+  space?: SpaceKnowledgeRead,
+) {
+  const parent =
+    input.path === "" ? "" : normalizeKnowledgePath(input.path).key + "/";
+
+  return withNavigation(db, principal, space, async (tx, identity, scope) => {
+    const owner = input.owner
+      ? input.owner.kind === "project"
+        ? sql`i.project_id=${input.owner.projectId}`
+        : sql`i.company_id=${input.owner.companyId}`
+      : sql`true`;
+    const scopeId = await knowledgeCursorScope(tx, principal, identity, {
+      operation: "folders",
+      owner: input.owner ?? null,
+      parent,
+      scope,
+      limit: input.limit,
+    });
+    const anchor = afterCursor(input.cursor, scopeId);
+    const policy = knowledgeReadPolicyCte(
+      identity,
+      sql`
+      ${owner} AND ${scopeSql(scope)} AND i.path IS NOT NULL AND starts_with(i.path_key,${parent})
+      AND i.status='active' AND (i.expires_at IS NULL OR i.expires_at > now())
+    `,
+      scope,
+    );
+    const { rows } = await tx.execute(sql`
+      ${policy},
+      children AS (
+        SELECT id,current_revision,title,path,
+          substring(path_key FROM char_length(${parent}) + 1) AS child_key,
+          array_to_string((string_to_array(path,'/'))[1:${parent.split("/").length}],'/') AS child_path
+        FROM knowledge_readable_records
+      ),
+      entries AS (
+        SELECT 'folder' AS kind, 'f/' || split_part(child_key,'/',1) AS sort_key, min(child_path COLLATE "C") AS path,
+          min(reverse(split_part(reverse(child_path),'/',1)) COLLATE "C") AS name, NULL::text AS id, NULL::integer AS revision
+        FROM children WHERE strpos(child_key,'/') > 0 GROUP BY split_part(child_key,'/',1)
+        UNION ALL
+        SELECT 'record', 'r/' || child_key || '/' || id, path, title, id, current_revision
+        FROM children WHERE strpos(child_key,'/') = 0
+      )
+      SELECT * FROM entries WHERE sort_key COLLATE "C" > ${anchor}
+      ORDER BY sort_key COLLATE "C" LIMIT ${input.limit + 1}
+    `);
+    const page = z.array(folderRowSchema).parse(rows.slice(0, input.limit));
+    const folders: { path: string; label: string }[] = [];
+    const reads: Awaited<ReturnType<typeof readKnowledgeRecord>>[] = [];
+
+    for (const row of page) {
+      if (row.kind === "folder")
+        folders.push({ path: row.path, label: row.name });
+      else if (row.id && row.revision !== null)
+        reads.push(
+          await readKnowledgeRecord(tx, principal, {
+            recordId: row.id,
+            revision: row.revision,
+          }),
+        );
+    }
+
+    log.debug(
+      { operation: "folders", folders: folders.length, records: reads.length },
+      "knowledge navigation page read",
+    );
+
+    return {
+      result: {
+        folders,
+        items: reads.map(({ record }) => noteReference(record)),
+        nextCursor:
+          rows.length > input.limit && page.length
+            ? continuation(scopeId, page.at(-1)!.sort_key)
+            : null,
+      },
+      reads,
+    };
+  });
+}
+
+const connectionRowSchema = z.object({
+  sort_key: z.string(),
+  kind: z.enum(["mention", "relation", "shared_tag"]),
+  record_id: z.string(),
+  revision: z.number().int().positive(),
+  start_offset: z.number().int().nonnegative().nullable(),
+  property: z.enum(["depends_on", "related_to"]).nullable(),
+  tags: z.array(z.string()).nullable(),
+});
+
+type ConnectionRow = z.infer<typeof connectionRowSchema>;
+
+export type KnowledgeConnection = Readonly<{
+  kind: ConnectionRow["kind"];
+  source: KnowledgePageReference;
+  target: KnowledgePageReference;
+  context?: string;
+  property?: "depends_on" | "related_to";
+  tags?: readonly string[];
+}>;
+
+function connectionCandidates(
+  record: {
+    id: string;
+    revision: number;
+    isHead: boolean;
+    tags?: readonly string[];
+  },
+  direction: KnowledgeConnectionQuery["direction"],
+  scope: WorkspaceScope,
+): SQL {
+  const attached =
+    direction === "out"
+      ? sql`SELECT CASE WHEN e.kind='source' THEN 'relation' ELSE e.kind END AS kind,t.id AS record_id,coalesce(e.target_revision,t.current_revision) AS revision,
+           e.start_offset,e.property,NULL::text[] AS tags,e.occurrence
+         FROM brain_workspace_link_occurrences e JOIN brain_items t ON t.id=e.target_id AND ${scopeSql(scope, "t")}
+         WHERE e.record_id=${record.id} AND e.revision=${record.revision} AND e.target_kind='knowledge'`
+      : sql`SELECT CASE WHEN e.kind='source' THEN 'relation' ELSE e.kind END AS kind,t.id AS record_id,e.revision,e.start_offset,e.property,NULL::text[] AS tags,e.occurrence
+         FROM brain_workspace_link_occurrences e JOIN brain_items t ON t.id=e.record_id
+           AND t.current_revision=e.revision AND ${scopeSql(scope, "t")}
+         WHERE e.target_id=${record.id} AND e.target_kind='knowledge'
+           AND (e.target_revision=${record.revision} OR (e.target_revision IS NULL AND ${record.isHead}))`;
+
+  return sql`SELECT * FROM (${attached}) bindings
+    UNION ALL
+    SELECT 'shared_tag',i.id,i.current_revision,NULL::integer,NULL::text,matched.tags,-1
+    FROM brain_items i
+    CROSS JOIN LATERAL (
+      SELECT array_agg(tag ORDER BY tag) AS tags FROM (
+        SELECT DISTINCT normalize(lower(btrim(value)), NFC) AS tag FROM jsonb_array_elements_text(i.tags) v(value)
+        INTERSECT SELECT normalize(lower(btrim(value)), NFC) FROM jsonb_array_elements_text(${JSON.stringify(record.tags ?? [])}::jsonb) q(value)
+      ) overlap
+    ) matched
+    WHERE i.id<>${record.id} AND i.status='active' AND (i.expires_at IS NULL OR i.expires_at>now()) AND ${scopeSql(scope)}
+      AND matched.tags IS NOT NULL`;
+}
+
+export function traverseKnowledgeConnections(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  input: KnowledgeConnectionQuery,
+  space?: SpaceKnowledgeRead,
+) {
+  return withNavigation(db, principal, space, async (tx, identity, scope) => {
+    const [selected] = (
+      await tx.execute(sql`
+      SELECT i.current_revision FROM brain_items i WHERE id=${input.recordId} AND ${scopeSql(scope)}
+    `)
+    ).rows;
+
+    if (!selected) throw unavailableKnowledgeReference();
+    const anchorRecord = await readKnowledgeRecord(tx, principal, input);
+    const scopeId = await knowledgeCursorScope(tx, principal, identity, {
+      operation: "connections",
+      id: input.recordId,
+      revision: anchorRecord.record.revision,
+      direction: input.direction,
+      scope,
+      limit: input.limit,
+    });
+    const anchor = afterCursor(input.cursor, scopeId);
+    const candidates = connectionCandidates(
+      {
+        ...anchorRecord.record,
+        isHead: anchorRecord.record.revision === selected.current_revision,
+      },
+      input.direction,
+      scope,
+    );
+    const policy = knowledgeRevisionReadPolicyCte(
+      identity,
+      sql`SELECT record_id,revision FROM (${candidates}) candidates`,
+      scope,
+    );
+    const { rows } = await tx.execute(sql`
+      ${policy}, eligible AS (
+        SELECT e.*, e.kind || '/' || e.record_id || '/' || e.occurrence AS sort_key
+        FROM (${candidates}) e
+        JOIN knowledge_readable_records r ON r.id=e.record_id AND r.selected_revision=e.revision
+      )
+      SELECT * FROM eligible WHERE sort_key COLLATE "C" > ${anchor}
+      ORDER BY sort_key COLLATE "C" LIMIT ${input.limit + 1}
+    `);
+    const page = z.array(connectionRowSchema).parse(rows.slice(0, input.limit));
+    const endpoints = new Map<string, typeof anchorRecord>();
+    const items: KnowledgeConnection[] = [];
+
+    for (const row of page) {
+      const key = row.record_id + "/" + row.revision;
+      const read =
+        endpoints.get(key) ??
+        (await readKnowledgeRecord(tx, principal, {
+          recordId: row.record_id,
+          revision: row.revision,
+        }));
+
+      endpoints.set(key, read);
+      const source =
+        input.direction === "in" ? read.record : anchorRecord.record;
+      const target =
+        input.direction === "in" ? anchorRecord.record : read.record;
+      const context =
+        row.kind === "mention"
+          ? parseKnowledgeMarkdown(source.assertion).links.find(
+              (link) => link.start === row.start_offset,
+            )?.context
+          : undefined;
+
+      items.push({
+        kind: row.kind,
+        source: noteReference(source),
+        target: noteReference(target),
+        ...(context && { context: truncateUtf16(context, 1000) }),
+        ...(row.property && { property: row.property }),
+        ...(row.tags && { tags: row.tags }),
+      });
+    }
+    const sources =
+      input.direction === "out" && input.cursor === undefined
+        ? await readableWorkspaceRunReferences(
+            tx,
+            principal,
+            anchorRecord.record,
+            scope,
+          )
+        : [];
+
+    log.debug(
+      {
+        operation: "connections",
+        direction: input.direction,
+        count: items.length,
+        sourceCount: sources.length,
+      },
+      "knowledge navigation page read",
+    );
+
+    return {
+      result: {
+        items,
+        ...(sources.length > 0 && { sources }),
+        nextCursor:
+          rows.length > input.limit && page.length
+            ? continuation(scopeId, page.at(-1)!.sort_key)
+            : null,
+      },
+      reads: [anchorRecord, ...endpoints.values()],
+    };
+  });
+}

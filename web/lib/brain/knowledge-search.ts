@@ -84,7 +84,7 @@ export type KnowledgeSearchSummaryDto = KnowledgeSummaryDto & {
 export type KnowledgePage = Readonly<{
   items: readonly KnowledgeSearchSummaryDto[];
   nextCursor: string | null;
-  retrievalMode?: RetrievalMode;
+  retrievalMode: RetrievalMode;
 }>;
 
 export type KnowledgeNumberedPage = Readonly<{
@@ -117,6 +117,17 @@ function searchSelection(
     conditions.push(sql`i.company_id=${input.owner.companyId}`);
   if (input.owner?.kind === "project")
     conditions.push(sql`i.project_id=${input.owner.projectId}`);
+  if (input.tags?.length) {
+    conditions.push(sql`
+      NOT EXISTS (
+        SELECT FROM jsonb_array_elements_text(${JSON.stringify(input.tags)}::jsonb) wanted(tag)
+        WHERE NOT EXISTS (
+          SELECT FROM jsonb_array_elements_text(i.tags) stored(tag)
+          WHERE normalize(lower(btrim(ltrim(btrim(stored.tag), '#'))), NFC) = wanted.tag
+        )
+      )
+    `);
+  }
   if (input.kind !== undefined) conditions.push(sql`i.kind=${input.kind}`);
   if (input.confirmation !== undefined)
     conditions.push(
@@ -415,7 +426,7 @@ async function readKnowledgeSearchPage(
 
         if (selected.length === 0) {
           return {
-            page: { items: [], nextCursor: null },
+            page: { items: [], nextCursor: null, retrievalMode },
             scoresById: new Map<string, number>(),
             restrictionsById: new Map(),
           };
@@ -574,6 +585,7 @@ async function readKnowledgeSearchPage(
           );
         }
         const restrictions = restrictionsForKnowledgeAccess(result.access);
+
         restrictionsById.set(summary.id, restrictions);
         if (spaceRead) disclosed.push({ ...summary, restrictions });
         access = { visited, remaining: 256 - visited.length };
@@ -628,7 +640,7 @@ async function readKnowledgeSearchPage(
         page: {
           items,
           nextCursor,
-          ...(items.length > 0 ? { retrievalMode } : {}),
+          retrievalMode,
         },
         scoresById,
         restrictionsById,

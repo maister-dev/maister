@@ -134,11 +134,36 @@ function readableRecord(
 export function knowledgeReadPolicyCte(
   identity: KnowledgePrincipalIdentity,
   selection: SQL,
+  workspaceScope?: KnowledgeWorkspaceReadScope,
 ): SQL {
   return knowledgeRevisionReadPolicyCte(
     identity,
     sql`SELECT i.id AS record_id,i.current_revision AS revision FROM brain_items i WHERE ${selection}`,
+    workspaceScope,
   );
+}
+
+type KnowledgeWorkspaceReadScope = Readonly<{
+  projects: readonly string[] | null;
+  company: boolean;
+}>;
+
+function workspaceDependencyPolicy(
+  scope: KnowledgeWorkspaceReadScope | undefined,
+): SQL {
+  if (scope?.projects == null) return sql`true`;
+  const projects = sql`ARRAY[${sql.join(
+    scope.projects.map((id) => sql`${id}`),
+    sql`, `,
+  )}]::text[]`;
+
+  return sql`CASE
+    WHEN d.kind='record' THEN EXISTS (SELECT 1 FROM brain_items x WHERE x.id=d.identity AND
+      (x.project_id=ANY(${projects}) OR (${scope.company} AND x.company_id IS NOT NULL)))
+    WHEN d.kind='company' THEN ${scope.company}
+    WHEN d.kind IN ('project','project_context','project_visibility','legacy_project_private') THEN d.identity=ANY(${projects})
+    WHEN d.kind IN ('agent_memory','agent_vault_revision_v1') THEN (d.identity::jsonb->>'projectId')=ANY(${projects})
+    ELSE false END`;
 }
 
 function sourceIdentity(reference: SQL): SQL {
@@ -277,6 +302,7 @@ export function knowledgeSourceRestrictionsReadable(
 export function knowledgeRevisionReadPolicyCte(
   identity: KnowledgePrincipalIdentity,
   candidates: SQL,
+  workspaceScope?: KnowledgeWorkspaceReadScope,
 ): SQL {
   return sql`WITH RECURSIVE knowledge_requested_revisions AS (${candidates}), knowledge_candidates AS (
     SELECT DISTINCT i.*,c.revision AS selected_revision FROM knowledge_requested_revisions c JOIN brain_items i ON i.id=c.record_id
@@ -288,7 +314,8 @@ export function knowledgeRevisionReadPolicyCte(
     SELECT d.root_id,d.root_revision,child.kind,child.identity,child.revision FROM knowledge_access_dependencies d ${sourceDependencyJoins(identity)}
   ), ${authorizedRecordDependencies(identity, sql`knowledge_access_dependencies`)}, ${authorizedAssignmentDependencies(identity, sql`knowledge_access_dependencies`)}, knowledge_readable_records AS (
     SELECT i.* FROM knowledge_candidates i WHERE NOT EXISTS (
-      SELECT 1 FROM knowledge_access_dependencies d WHERE d.root_id=i.id AND d.root_revision=i.selected_revision AND NOT (${sourceDependencyPolicy(identity)})
+      SELECT 1 FROM knowledge_access_dependencies d WHERE d.root_id=i.id AND d.root_revision=i.selected_revision
+        AND ((${sourceDependencyPolicy(identity)}) AND (${workspaceDependencyPolicy(workspaceScope)})) IS NOT TRUE
     )
   )`;
 }

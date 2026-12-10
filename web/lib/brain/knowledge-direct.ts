@@ -23,6 +23,10 @@ import {
   lockKnowledgeReadConsumer,
   lockKnowledgeWriteConsumer,
 } from "./knowledge-disclosure";
+import {
+  bindWorkspaceSourceSelections,
+  knowledgeSourceSelectionSchema,
+} from "./knowledge-workspace-sources";
 import { writeKnowledgeRevision } from "./knowledge-proposals";
 import {
   knowledgeOwnerActionPolicy,
@@ -45,6 +49,11 @@ import {
 import { knowledgeTimestamp } from "./knowledge-witnesses";
 import { KNOWLEDGE_KINDS } from "./record-types";
 import { getBrainSettings, isEmbeddingConfigured } from "./settings";
+import {
+  knowledgeActorSchema,
+  knowledgeFreshnessSchema,
+} from "./knowledge-read-types";
+import { knowledgeDraftSchema } from "./knowledge-types";
 
 import { installationCompany } from "@/lib/company/grants";
 import { ownerSchema } from "@/lib/company/types";
@@ -56,6 +65,11 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { postgresTextSchema } from "@/lib/text-schema";
+import {
+  knowledgeLookupKey,
+  normalizeKnowledgePath,
+  parseKnowledgeMarkdown,
+} from "@/lib/knowledge-markdown/codec";
 
 const log = pino({
   name: "brain:knowledge-direct",
@@ -68,6 +82,74 @@ const reasonSchema = postgresTextSchema
   .regex(/\S/, "An actionable reason is required");
 
 const tagSchema = postgresTextSchema.min(1).max(64);
+const knowledgePageFields = {
+  path: postgresTextSchema.min(1).max(512).nullable().optional(),
+  tags: z.array(tagSchema).max(10).optional(),
+  aliases: z.array(postgresTextSchema.min(1).max(256)).max(20).optional(),
+  frontmatter: postgresTextSchema.max(16000).optional(),
+};
+
+function normalizedPageFields(input: {
+  path?: string | null;
+  tags?: readonly string[];
+  aliases?: readonly string[];
+  frontmatter?: string;
+}) {
+  if (input.frontmatter)
+    parseKnowledgeMarkdown(`---
+${input.frontmatter.trimEnd()}
+---
+`);
+
+  return {
+    path:
+      typeof input.path === "string"
+        ? normalizeKnowledgePath(input.path)
+        : input.path,
+    tags: input.tags?.map((tag) => knowledgeLookupKey(tag.replace(/^#/, ""))),
+    aliases: input.aliases?.map((alias) => alias.trim().normalize("NFC")),
+    frontmatter: input.frontmatter,
+  };
+}
+
+function readRetainedFreshness(value: unknown) {
+  const stored = z
+    .object({
+      state: knowledgeFreshnessSchema.shape.state,
+      applicability: knowledgeFreshnessSchema.shape.applicability,
+      observedAt: z.string().nullable(),
+      sourceAt: z.string().nullable(),
+      capturedAt: z.string(),
+    })
+    .safeParse(value);
+
+  if (!stored.success)
+    throw new MaisterError(
+      "CONFIG",
+      "The retained knowledge freshness is invalid",
+    );
+
+  const capturedAt = knowledgeTimestamp(stored.data.capturedAt);
+
+  if (capturedAt === null)
+    throw new MaisterError(
+      "CONFIG",
+      "The retained knowledge freshness has no capture time",
+    );
+
+  return {
+    ...stored.data,
+    observedAt:
+      stored.data.observedAt === null
+        ? null
+        : knowledgeTimestamp(stored.data.observedAt),
+    sourceAt:
+      stored.data.sourceAt === null
+        ? null
+        : knowledgeTimestamp(stored.data.sourceAt),
+    capturedAt,
+  };
+}
 
 export const directKnowledgeCreateSchema = z
   .object({
@@ -76,7 +158,11 @@ export const directKnowledgeCreateSchema = z
     title: postgresTextSchema.min(1).max(256),
     content: postgresTextSchema.min(1).max(32000),
     basis: z.enum(["observed", "inferred", "unknown"]).optional(),
-    tags: z.array(tagSchema).max(10).optional(),
+    ...knowledgePageFields,
+    sourceSelections: z
+      .array(knowledgeSourceSelectionSchema)
+      .max(64)
+      .optional(),
     idempotencyKey: knowledgeDeliveryKeySchema,
   })
   .strict();
@@ -84,9 +170,9 @@ export const directKnowledgeCreateSchema = z
 export const directKnowledgeUpdateSchema = z
   .object({
     expectedRevision: knowledgeRevisionSchema,
-    title: postgresTextSchema.min(1).max(256),
-    content: postgresTextSchema.min(1).max(32000),
-    tags: z.array(tagSchema).max(10).optional(),
+    title: postgresTextSchema.min(1).max(256).optional(),
+    content: postgresTextSchema.min(1).max(32000).optional(),
+    ...knowledgePageFields,
     reason: reasonSchema,
     idempotencyKey: knowledgeDeliveryKeySchema,
   })
@@ -223,6 +309,18 @@ function handleContentHashConflict(
   operation: string,
 ): never {
   if (
+    isUniqueViolation(error, "brain_items_project_path_unique") ||
+    isUniqueViolation(error, "brain_items_company_path_unique")
+  ) {
+    log.debug(
+      { ownerKind, operation, reason: "knowledge_path_conflict" },
+      "knowledge path already in use",
+    );
+    throw new MaisterError("CONFLICT", "The knowledge path is already in use", {
+      details: { reason: "knowledge_path_conflict" },
+    });
+  }
+  if (
     isUniqueViolation(error, "brain_items_active_hash_uq") ||
     isUniqueViolation(error, "brain_items_company_active_hash_uq")
   ) {
@@ -233,6 +331,7 @@ function handleContentHashConflict(
     throw new MaisterError(
       "CONFLICT",
       "An active knowledge record with identical content already exists",
+      { details: { reason: "duplicate_content_hash" } },
     );
   }
 
@@ -253,7 +352,8 @@ export async function createDirectKnowledgeRecord(
 
   const data = parsed.data;
   const basis = data.basis ?? "observed";
-  const tags = data.tags ?? [];
+  const page = normalizedPageFields(data);
+  const tags = page.tags ?? [];
   const digest = contentDigest({
     action: "create",
     owner: data.owner,
@@ -262,6 +362,18 @@ export async function createDirectKnowledgeRecord(
     content: data.content,
     basis,
     tags,
+    ...(page.path !== undefined ? { path: page.path } : {}),
+    ...(page.aliases !== undefined ? { aliases: page.aliases } : {}),
+    ...(page.frontmatter !== undefined
+      ? { frontmatter: page.frontmatter }
+      : {}),
+    ...(data.sourceSelections === undefined
+      ? {}
+      : {
+          sourceSelections: data.sourceSelections.map(
+            ({ label: _label, ...selection }) => selection,
+          ),
+        }),
   });
 
   log.debug(
@@ -350,6 +462,7 @@ export async function createDirectKnowledgeRecord(
 
       try {
         await writeKnowledgeRevision(tx, {
+          principal,
           owner: data.owner,
           draft: {
             title: data.title,
@@ -370,6 +483,7 @@ export async function createDirectKnowledgeRecord(
           restrictions: [],
           provenance: "human_direct",
           confidence: 1.0,
+          ...page,
           tags,
           freshness: {
             state: "current",
@@ -388,6 +502,15 @@ export async function createDirectKnowledgeRecord(
           "create",
         );
       }
+
+      if (data.sourceSelections?.length)
+        await bindWorkspaceSourceSelections(tx, {
+          owner: data.owner,
+          principal,
+          recordId,
+          revision: 1,
+          selections: data.sourceSelections,
+        });
 
       await tx.execute(
         sql`INSERT INTO brain_direct_write_deliveries(project_id,company_id,principal_key,delivery_key,request_digest,record_id,revision) VALUES(${projectId},${companyId},${principalKey},${data.idempotencyKey},${digest},${recordId},${1})`,
@@ -439,14 +562,20 @@ export async function updateDirectKnowledgeRecord(
     throw new MaisterError("CONFIG", "Invalid direct knowledge update input");
 
   const data = parsed.data;
+  const page = normalizedPageFields(data);
   const digest = contentDigest({
     action: "update",
     recordId,
     expectedRevision: data.expectedRevision,
-    title: data.title,
-    content: data.content,
-    tags: data.tags ?? null,
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.content !== undefined ? { content: data.content } : {}),
+    tags: page.tags ?? null,
     reason: data.reason,
+    ...(page.path !== undefined ? { path: page.path } : {}),
+    ...(page.aliases !== undefined ? { aliases: page.aliases } : {}),
+    ...(page.frontmatter !== undefined
+      ? { frontmatter: page.frontmatter }
+      : {}),
   });
 
   log.debug(
@@ -565,7 +694,7 @@ export async function updateDirectKnowledgeRecord(
 
       const priorRevRow = (
         await tx.execute(
-          sql`SELECT basis FROM brain_record_revisions WHERE record_id=${recordId} AND revision=${currentRevision}`,
+          sql`SELECT basis, provenance, attribution, freshness, limitations, missing_evidence, proposal_id FROM brain_record_revisions WHERE record_id=${recordId} AND revision=${currentRevision}`,
         )
       ).rows[0];
       const basis = (
@@ -575,42 +704,81 @@ export async function updateDirectKnowledgeRecord(
           ? priorRevRow.basis
           : "unknown"
       ) as "observed" | "inferred" | "unknown";
-      const restrictions =
-        parseKnowledgeRestrictions(row.source_restrictions) ?? [];
+      const content = data.content ?? row.content;
+      const title = data.title ?? row.title;
+
+      if (
+        typeof content !== "string" ||
+        typeof title !== "string" ||
+        !priorRevRow
+      )
+        throw new MaisterError(
+          "CONFIG",
+          "The retained knowledge revision is invalid",
+        );
+      const metadataOnly = content === row.content;
+      const restrictions = parseKnowledgeRestrictions(row.source_restrictions);
       const nextRevision = currentRevision + 1;
       const now = new Date().toISOString();
 
+      const retainedProvenance = z
+        .enum([
+          "submitted",
+          "human_direct",
+          "legacy_migration",
+          "legacy_writer",
+        ])
+        .parse(priorRevRow.provenance);
+      const draftMetadata = metadataOnly
+        ? {
+            missingEvidence: knowledgeDraftSchema.shape.missingEvidence.parse(
+              priorRevRow.missing_evidence,
+            ),
+            limitations: knowledgeDraftSchema.shape.limitations.parse(
+              priorRevRow.limitations,
+            ),
+          }
+        : { missingEvidence: [], limitations: [] };
+
       try {
         await writeKnowledgeRevision(tx, {
+          principal,
           owner,
           draft: {
-            title: data.title,
+            title,
             kind,
-            assertion: data.content,
+            assertion: content,
             basis,
             evidence: [],
-            missingEvidence: [],
-            limitations: [],
+            ...draftMetadata,
           },
           links: [],
-          proposalId: null,
-          attribution: authority.actor,
+          proposalId:
+            metadataOnly && typeof priorRevRow.proposal_id === "string"
+              ? priorRevRow.proposal_id
+              : null,
+          attribution: metadataOnly
+            ? knowledgeActorSchema.parse(priorRevRow.attribution)
+            : authority.actor,
           reviewer: authority.actor,
           recordId,
           revision: nextRevision,
           priorRevision: currentRevision,
           editReason: data.reason,
           restrictions,
-          provenance: "human_direct",
+          provenance: metadataOnly ? retainedProvenance : "human_direct",
           confidence: 1.0,
-          ...(data.tags !== undefined ? { tags: data.tags } : {}),
-          freshness: {
-            state: "current",
-            applicability: basis === "observed" ? "known" : "unknown",
-            observedAt: basis === "observed" ? now : null,
-            sourceAt: null,
-            capturedAt: now,
-          },
+          ...page,
+          ...(metadataOnly ? { preservePriorEvidence: true } : {}),
+          freshness: metadataOnly
+            ? readRetainedFreshness(priorRevRow.freshness)
+            : {
+                state: "current",
+                applicability: basis === "observed" ? "known" : "unknown",
+                observedAt: basis === "observed" ? now : null,
+                sourceAt: null,
+                capturedAt: now,
+              },
           originatingWork: null,
         });
       } catch (error) {

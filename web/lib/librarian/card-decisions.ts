@@ -304,6 +304,7 @@ export async function decideLibrarianCard(
   }
   await assertCardTargetUnchanged(card, proposal, input.user.id, db);
 
+  if (card.segmentId === null) throw changed();
   const [turn] = await db
     .select({ id: librarianTurns.id })
     .from(librarianTurns)

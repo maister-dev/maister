@@ -24574,7 +24574,7 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/DirectKnowledgeCreateInput"
-            example: { owner: { kind: project, id: maister-project-id }, kind: lesson, title: Task-status presentation, content: Review EN/RU labels, idempotencyKey: maister-topic-01, path: Delivery/Task-status presentation, tags: [workflow, task-status] }
+            example: { owner: { kind: project, projectId: maister-project-id }, kind: lesson, title: Task-status presentation, content: Review EN/RU labels, idempotencyKey: maister-topic-01, path: Delivery/Task-status presentation, tags: [workflow, task-status] }
       responses:
         "200":
           description: Exact content-guarded replay returns the currently accessible prior record without repeating
@@ -34744,6 +34744,11 @@ components:
       additionalProperties: false
       required: [ items, nextCursor ]
       properties:
+        sources:
+          type: array
+          maxItems: 64
+          description: Authorized retained Run references returned on the first outgoing page.
+          items: { $ref: "#/components/schemas/CBWorkspaceReference" }
         items:
           type: array
           maxItems: 50

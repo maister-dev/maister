@@ -9,6 +9,7 @@ import { KNOWLEDGE_KINDS } from "./record-types";
 
 import { postgresTextSchema } from "@/lib/text-schema";
 import { ownerSchema } from "@/lib/company/types";
+import { knowledgeLookupKey } from "@/lib/knowledge-markdown/paths";
 
 const identity = postgresTextSchema.min(1).max(128);
 
@@ -112,6 +113,9 @@ export const knowledgeRecordSchema = z
     revision: knowledgeRevisionSchema,
     title: postgresTextSchema.min(1).max(256),
     tags: z.array(z.string()).optional(),
+    path: postgresTextSchema.max(512).nullable().optional(),
+    aliases: z.array(postgresTextSchema.min(1).max(256)).max(20).optional(),
+    frontmatter: postgresTextSchema.max(16000).optional(),
     editReason: postgresTextSchema.min(1).max(2000).optional(),
     assertion: postgresTextSchema.min(1).max(32000),
     assertionTruncated: z.boolean(),
@@ -182,10 +186,21 @@ export const knowledgeSummarySchema = knowledgeRecordSchema
     snippet: z.array(knowledgeSnippetSegmentSchema).optional(),
   })
   .strict();
+const searchTagSchema = postgresTextSchema
+  .min(1)
+  .max(64)
+  .transform((tag) => knowledgeLookupKey(tag.trimStart().replace(/^#/, "")))
+  .pipe(postgresTextSchema.min(1).max(64));
+
 export const knowledgeSearchSchema = z
   .object({
     owner: ownerSchema.optional(),
     q: postgresTextSchema.min(0).max(2000).default(""),
+    tags: z
+      .array(searchTagSchema)
+      .max(10)
+      .transform((tags) => [...new Set(tags)].sort())
+      .optional(),
     kind: z.enum(KNOWLEDGE_KINDS).optional(),
     confirmation: z.enum(["unconfirmed", "confirmed", "revoked"]).optional(),
     conflict: z.enum(["unresolved", "resolved"]).optional(),

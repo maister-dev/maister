@@ -60,7 +60,7 @@ export const knowledgeToolInputSchemas = {
   assignment_context_update: assignmentContextUpdateSchema.safeExtend({
     assignmentId: assignmentContextReadSchema.shape.assignmentId,
   }),
-  knowledge_search: knowledgeSearchSchema,
+  knowledge_search: knowledgeSearchSchema.omit({ tags: true }),
   knowledge_get: record,
   knowledge_evidence: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_conflicts: record.extend(knowledgePageInputSchema.shape).strict(),

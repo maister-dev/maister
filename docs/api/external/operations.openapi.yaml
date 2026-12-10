@@ -12661,6 +12661,11 @@ components:
       additionalProperties: false
       required: [ items, nextCursor ]
       properties:
+        sources:
+          type: array
+          maxItems: 64
+          description: Authorized retained Run references returned on the first outgoing page.
+          items: { $ref: "#/components/schemas/CBWorkspaceReference" }
         items:
           type: array
           maxItems: 50

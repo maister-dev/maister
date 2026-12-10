@@ -5,7 +5,7 @@ AS $function$
 DECLARE consistent boolean;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM brain_items WHERE id=NEW.id) THEN RETURN NULL; END IF;
-  SELECT (i.title=r.title AND i.content=r.assertion AND i.kind=r.kind AND i.source_restrictions IS NOT DISTINCT FROM r.source_restrictions) INTO consistent
+  SELECT (i.title=r.title AND i.content=r.assertion AND i.kind=r.kind AND i.path IS NOT DISTINCT FROM r.path AND i.tags IS NOT DISTINCT FROM r.tags AND i.source_restrictions IS NOT DISTINCT FROM r.source_restrictions) INTO consistent
   FROM brain_items i JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=i.current_revision
   WHERE i.id=NEW.id;
   IF consistent IS DISTINCT FROM true THEN

@@ -23,6 +23,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { bindWorkspaceLinks } from "./knowledge-workspace-links";
 import { authorizeKnowledge, knowledgeOwner } from "./knowledge-access";
 import {
   knowledgeDraftSchema,
@@ -614,6 +615,7 @@ export async function writeKnowledgeRevision(
   tx: KnowledgeTransaction,
   input: Readonly<{
     owner: Owner;
+    principal: KnowledgePrincipal;
     draft: KnowledgeDraft;
     links: readonly WitnessLink[];
     proposalId: string | null;
@@ -623,10 +625,15 @@ export async function writeKnowledgeRevision(
     revision: number;
     priorRevision: number | null;
     editReason?: string;
-    restrictions: readonly KnowledgeAccessRestriction[];
-    provenance?: "submitted" | "human_direct";
+    restrictions: readonly KnowledgeAccessRestriction[] | null;
+    provenance?:
+      "submitted" | "human_direct" | "legacy_migration" | "legacy_writer";
     confidence?: number;
     tags?: readonly string[];
+    aliases?: readonly string[];
+    frontmatter?: string;
+    path?: Readonly<{ path: string; key: string }> | null;
+    preservePriorEvidence?: true;
     freshness?: KnowledgeFreshness;
     originatingWork?: Readonly<Record<string, unknown>> | null;
   }>,
@@ -648,22 +655,55 @@ export async function writeKnowledgeRevision(
   await tx.execute(
     sql`SELECT set_config('maister.knowledge_writer','native_v1',true)`,
   );
+  const restrictions =
+    input.restrictions === null ? null : JSON.stringify(input.restrictions);
+  const path = input.path?.path ?? null;
+  const pathKey = input.path?.key ?? null;
+  const contentHash = sha256(input.draft.assertion);
+
   if (input.priorRevision === null) {
-    await tx.execute(
-      sql`INSERT INTO brain_items(id,project_id,company_id,current_revision,kind,title,content,confidence,content_hash,source_run_id,source_restrictions,tags) VALUES(${input.recordId},${input.owner.kind === "project" ? input.owner.projectId : null},${input.owner.kind === "company" ? input.owner.companyId : null},${input.revision},${input.draft.kind},${input.draft.title},${input.draft.assertion},${confidence},${sha256(input.draft.assertion)},${input.attribution.runId},${JSON.stringify(input.restrictions)}::jsonb,${JSON.stringify(input.tags ?? [])}::jsonb)`,
-    );
-  } else if (input.tags !== undefined) {
-    await tx.execute(
-      sql`UPDATE brain_items SET source_restrictions=${JSON.stringify(input.restrictions)}::jsonb,current_revision=${input.revision},kind=${input.draft.kind},title=${input.draft.title},content=${input.draft.assertion},content_hash=${sha256(input.draft.assertion)},tags=${JSON.stringify(input.tags)}::jsonb,updated_at=now() WHERE id=${input.recordId}`,
-    );
+    await tx.execute(sql`
+      INSERT INTO brain_items(id,project_id,company_id,current_revision,kind,title,content,confidence,content_hash,source_run_id,source_restrictions,tags,path,path_key)
+      VALUES(${input.recordId},${input.owner.kind === "project" ? input.owner.projectId : null},${input.owner.kind === "company" ? input.owner.companyId : null},
+        ${input.revision},${input.draft.kind},${input.draft.title},${input.draft.assertion},${confidence},${contentHash},${input.attribution.runId},
+        ${restrictions}::jsonb,${JSON.stringify(input.tags ?? [])}::jsonb,${path},${pathKey})
+    `);
   } else {
-    await tx.execute(
-      sql`UPDATE brain_items SET source_restrictions=${JSON.stringify(input.restrictions)}::jsonb,current_revision=${input.revision},kind=${input.draft.kind},title=${input.draft.title},content=${input.draft.assertion},content_hash=${sha256(input.draft.assertion)},updated_at=now() WHERE id=${input.recordId}`,
-    );
+    const updated = await tx.execute(sql`
+      UPDATE brain_items SET source_restrictions=${restrictions}::jsonb,current_revision=${input.revision},
+        kind=${input.draft.kind},title=${input.draft.title},content=${input.draft.assertion},content_hash=${contentHash},
+        tags=coalesce(${input.tags === undefined ? null : JSON.stringify(input.tags)}::jsonb,tags),
+        path=CASE WHEN ${input.path === undefined} THEN path ELSE ${path} END,
+        path_key=CASE WHEN ${input.path === undefined} THEN path_key ELSE ${pathKey} END,
+        updated_at=now()
+      WHERE id=${input.recordId} AND current_revision=${input.priorRevision}
+      RETURNING id
+    `);
+
+    if (updated.rows.length !== 1)
+      throw new MaisterError("CONFLICT", "Knowledge record revision is stale", {
+        details: { reason: "stale_record_revision" },
+      });
   }
-  await tx.execute(
-    sql`INSERT INTO brain_record_revisions(record_id,revision,assertion,title,kind,basis,content_sha256,attribution,freshness,limitations,missing_evidence,proposal_id,provenance,source_restrictions) VALUES(${input.recordId},${input.revision},${input.draft.assertion},${input.draft.title},${input.draft.kind},${input.draft.basis},${sha256(input.draft.assertion)},${JSON.stringify(input.attribution)}::jsonb,${JSON.stringify(freshness)}::jsonb,${JSON.stringify(input.draft.limitations)}::jsonb,${JSON.stringify(input.draft.missingEvidence)}::jsonb,${input.proposalId},${provenance},${JSON.stringify(input.restrictions)}::jsonb)`,
-  );
+  await tx.execute(sql`
+    INSERT INTO brain_record_revisions(record_id,revision,assertion,title,kind,basis,content_sha256,attribution,freshness,limitations,missing_evidence,proposal_id,provenance,source_restrictions,path,tags,aliases,frontmatter)
+    SELECT i.id,${input.revision},i.content,i.title,i.kind,${input.draft.basis},${contentHash},${JSON.stringify(input.attribution)}::jsonb,
+      ${JSON.stringify(freshness)}::jsonb,${JSON.stringify(input.draft.limitations)}::jsonb,${JSON.stringify(input.draft.missingEvidence)}::jsonb,
+      ${input.proposalId},${provenance},i.source_restrictions,i.path,i.tags,
+      coalesce(${input.aliases === undefined ? null : JSON.stringify(input.aliases)}::jsonb,previous.aliases),
+      coalesce(${input.frontmatter ?? null},previous.frontmatter)
+    FROM brain_items i
+    LEFT JOIN brain_record_revisions previous ON previous.record_id=i.id AND previous.revision=${input.priorRevision}
+    WHERE i.id=${input.recordId}
+  `);
+  await bindWorkspaceLinks(tx, input);
+  if (input.preservePriorEvidence) {
+    await tx.execute(sql`
+      INSERT INTO brain_revision_evidence(record_id,revision,witness_id,relation,witness_snapshot)
+      SELECT record_id,${input.revision},witness_id,relation,witness_snapshot
+      FROM brain_revision_evidence WHERE record_id=${input.recordId} AND revision=${input.priorRevision}
+    `);
+  }
   for (const link of input.links)
     await tx.execute(
       sql`INSERT INTO brain_revision_evidence(record_id,revision,witness_id,relation,witness_snapshot) VALUES(${input.recordId},${input.revision},${link.id},${link.relation},${JSON.stringify(link.snapshot)}::jsonb) ON CONFLICT DO NOTHING`,

@@ -36,6 +36,12 @@ import {
 } from "@/lib/brain/proposals";
 import { GET as readEvidence } from "@/app/api/knowledge/[recordId]/evidence/route";
 import { GET as searchRecords } from "@/app/api/knowledge/route";
+import { GET as browseFolders } from "@/app/api/knowledge/folders/route";
+import { GET as readConnections } from "@/app/api/knowledge/[recordId]/connections/route";
+import {
+  createDirectKnowledgeRecord,
+  updateDirectKnowledgeRecord,
+} from "@/lib/brain/knowledge-direct";
 import { GET as getRecord } from "@/app/api/knowledge/[recordId]/route";
 import { GET as browserRevisions } from "@/app/api/knowledge/[recordId]/revisions/route";
 import {
@@ -50,6 +56,7 @@ import { GET as extEvidence } from "@/app/api/v1/ext/knowledge/[recordId]/eviden
 import { GET as extConflicts } from "@/app/api/v1/ext/knowledge/[recordId]/conflicts/route";
 import { GET as extSearch } from "@/app/api/v1/ext/knowledge/route";
 import { GET as extRecord } from "@/app/api/v1/ext/knowledge/[recordId]/route";
+import { GET as extWorkspaceResult } from "@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route";
 import { GET as personalRevisions } from "@/app/api/v1/ext/knowledge/[recordId]/revisions/route";
 import { GET as extWitness } from "@/app/api/v1/ext/knowledge/witnesses/[witnessId]/route";
 import { GET as extProposal } from "@/app/api/v1/ext/knowledge/proposals/[proposalId]/route";
@@ -1249,7 +1256,11 @@ it("IT-CBX-02 the built MCP publishes nested native schemas and calls the real H
       });
     }
     assertContract("CBKnowledgePage", workflow.revokedSearch);
-    expect(workflow.revokedSearch).toEqual({ items: [], nextCursor: null });
+    expect(workflow.revokedSearch).toEqual({
+      items: [],
+      nextCursor: null,
+      retrievalMode: "lexical-only",
+    });
     expect(result.malformed).toHaveLength(8);
     for (const [index, invalid] of result.malformed.entries()) {
       expect(invalid.isError).toBe(true);
@@ -2711,4 +2722,313 @@ it("IT-CBK-06 a review page continues before its combined source footprint excee
 
   expect(second.items[0].id).toBe(proposals[0]);
   expect(second.items.map((item) => item.id)).not.toContain(proposals[1]);
+});
+
+it("KW-03 combines repeated tag filters and keeps an authorized cursor across reordered duplicates", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-navigation-test-secret");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const expected = new Set<string>();
+
+  for (const [position, tags] of [
+    [1, ["review", "delivery"]],
+    [2, ["review", "delivery"]],
+    [3, ["review"]],
+  ] as const) {
+    const id = randomUUID();
+
+    if (position < 3) expected.add(id);
+    await database.pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,tags)
+       VALUES($1,$2,'lesson',$3,$3,1,$4,$5::jsonb)`,
+      [
+        id,
+        projectId,
+        `Note ${position}`,
+        sha256(`Note ${position}`),
+        JSON.stringify(tags),
+      ],
+    );
+  }
+  const url = new URL("http://localhost/api/knowledge");
+
+  url.search = new URLSearchParams({
+    ownerKind: "project",
+    ownerId: projectId,
+    limit: "1",
+  }).toString();
+  url.searchParams.append("tag", "Review");
+  url.searchParams.append("tag", "delivery");
+
+  const first = await searchRecords(new NextRequest(url));
+  const body = await first.json();
+
+  expect(first.status, JSON.stringify(body)).toBe(200);
+
+  expect(body.items).toHaveLength(1);
+  expect(expected.delete(body.items[0].id)).toBe(true);
+  expect(typeof body.nextCursor).toBe("string");
+  expect(body.retrievalMode).toBe("lexical-only");
+
+  url.searchParams.delete("tag");
+  url.searchParams.append("tag", "delivery");
+  url.searchParams.append("tag", "review");
+  url.searchParams.append("tag", "Review");
+  url.searchParams.set("cursor", body.nextCursor);
+  const second = await searchRecords(new NextRequest(url));
+
+  expect(second.status).toBe(200);
+  expect(await second.json()).toMatchObject({
+    items: [{ id: [...expected][0] }],
+    nextCursor: null,
+  });
+
+  url.searchParams.delete("cursor");
+  url.searchParams.append("tag", "unmatched");
+  const empty = await searchRecords(new NextRequest(url));
+
+  expect(await empty.json()).toEqual({
+    items: [],
+    nextCursor: null,
+    retrievalMode: "lexical-only",
+  });
+});
+
+it("KW-03 traverses contextual links to the same note after a move and path reuse", async () => {
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  const membershipId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [membershipId, projectId, readerId],
+  );
+  const principal = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+  const { record: original } = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    {
+      owner,
+      kind: "lesson",
+      title: "Review policy",
+      path: "Delivery/Review",
+      content: "Original project evidence.",
+      idempotencyKey: "original-review-note",
+    },
+  );
+  const { record: topic } = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    {
+      owner,
+      kind: "lesson",
+      title: "Topic",
+      path: "Delivery/Topic",
+      content: "Use [[Delivery/Review|the review rules]].",
+      frontmatter: 'depends_on: ["[[Delivery/Review]]"]',
+      idempotencyKey: "original-topic-note",
+    },
+  );
+
+  await updateDirectKnowledgeRecord(database.db, principal, original.id, {
+    expectedRevision: 1,
+    reason: "Move to rules",
+    path: "Rules/Review",
+    idempotencyKey: "relocate-review-note",
+  });
+  await createDirectKnowledgeRecord(database.db, principal, {
+    owner,
+    kind: "lesson",
+    title: "New occupant",
+    path: "Delivery/Review",
+    content: "A different project note.",
+    idempotencyKey: "path-reuse-occupant",
+  });
+  await updateDirectKnowledgeRecord(database.db, principal, topic.id, {
+    expectedRevision: 1,
+    reason: "Clarify audience",
+    content: "The reviewer must use [[Delivery/Review|the review rules]].",
+    idempotencyKey: "clarify-topic-note",
+  });
+
+  const root = await browseFolders(
+    new NextRequest(
+      `http://localhost/api/knowledge/folders?ownerKind=project&ownerId=${projectId}`,
+    ),
+  );
+
+  expect(root.status).toBe(200);
+  const rootBody = await root.json();
+
+  assertContract("CBWorkspaceFolderPage", rootBody);
+  expect(rootBody.folders.map((entry: { path: string }) => entry.path)).toEqual(
+    ["Delivery", "Rules"],
+  );
+
+  const navigate = (id: string, direction: "in" | "out") =>
+    readConnections(
+      new NextRequest(
+        `http://localhost/api/knowledge/${id}/connections?direction=${direction}`,
+      ),
+      { params: Promise.resolve({ recordId: id }) },
+    );
+  const outgoing = await navigate(topic.id, "out");
+
+  expect(outgoing.status).toBe(200);
+  const result = await outgoing.json();
+
+  assertContract("CBWorkspaceConnectionPage", result);
+  expect(result.items).toEqual([
+    expect.objectContaining({
+      kind: "mention",
+      source: expect.objectContaining({ id: topic.id, revision: 2 }),
+      target: expect.objectContaining({ id: original.id, revision: 2 }),
+      context: "The reviewer must use [[Delivery/Review|the review rules]].",
+    }),
+    expect.objectContaining({
+      kind: "relation",
+      target: expect.objectContaining({ id: original.id, revision: 2 }),
+      property: "depends_on",
+    }),
+  ]);
+  expect((await (await navigate(original.id, "in")).json()).items).toEqual(
+    result.items,
+  );
+
+  await database.pool.query("DELETE FROM project_members WHERE id=$1", [
+    membershipId,
+  ]);
+  expect((await navigate(topic.id, "out")).status).toBe(404);
+});
+
+it("KW-03 reads only the bound exact Run result and keeps captured repository bytes after reindex", async () => {
+  const { id: projectId } = await seedProjectRow(database.db);
+  const sourceId = randomUUID();
+  const chunkId = randomUUID();
+  const captured = "Original indexed file section.";
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_sources(id, project_id, kind, path, chunker_id, chunker_version, source_hash)
+     VALUES($1,$2,'repo_file','AGENTS.md','markdown','1',$3)`,
+    [sourceId, projectId, sha256(captured)],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_chunks(id,source_id,project_id,stable_id,kind,title,path,content,metadata,source_range,content_hash)
+       VALUES($1,$2,$3,'heading','markdown_section','Find the owner','AGENTS.md',$4,'{}','{"startLine":42,"endLine":54}',$5)`,
+    [chunkId, sourceId, projectId, captured, sha256(captured)],
+  );
+  const runId = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Done",
+    createdByUserId: readerId,
+  });
+
+  for (const revision of [1, 2]) {
+    await database.pool.query(
+      `INSERT INTO run_results(id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version)
+       VALUES($1,$2,$3,$6,'result',1,$4,$5::jsonb,22,'flow_node','work','3.15.0')`,
+      [
+        randomUUID(),
+        runId,
+        revision,
+        "a".repeat(64),
+        JSON.stringify({ result: revision }),
+        revision === 1 ? "valid" : "stale",
+      ],
+    );
+  }
+
+  const { record } = await createDirectKnowledgeRecord(
+    database.db,
+    {
+      kind: "user",
+      userId: readerId,
+    },
+    {
+      owner: { kind: "project", projectId },
+      kind: "lesson",
+      title: "Review notes",
+      path: "Delivery/Review notes",
+      content: "Read the indexed guide and accepted outcome.",
+      sourceSelections: [
+        { kind: "repository_section", id: chunkId },
+        { kind: "run_result", id: runId, revision: 1 },
+      ],
+      idempotencyKey: "topic-with-native-evidence",
+    },
+  );
+  const witness = record.evidence[0];
+
+  expect(witness).toMatchObject({
+    witness: { sourceId, sha256: sha256(captured), availability: "available" },
+  });
+  await database.pool.query(
+    "UPDATE brain_sources SET source_hash=$1 WHERE id=$2",
+    [sha256("Reindexed"), sourceId],
+  );
+  await database.pool.query("DELETE FROM brain_chunks WHERE id=$1", [chunkId]);
+  const readBack = await getRecord(
+    new NextRequest(`http://localhost/api/knowledge/${record.id}?revision=1`),
+    { params: Promise.resolve({ recordId: record.id }) },
+  );
+
+  expect(await readBack.json()).toMatchObject({
+    evidence: [
+      {
+        witness: { sourceId, sha256: sha256(captured), availability: "stale" },
+      },
+    ],
+  });
+
+  const credential = await issueToken(
+    {
+      tokenKind: "user",
+      ownerUserId: readerId,
+      projectId,
+      name: "Read exact result",
+      scopes: normalizeTokenScopes(["knowledge:read"]),
+    },
+    database.db,
+  );
+  const open = (revision: string) =>
+    extWorkspaceResult(
+      new NextRequest(
+        `http://localhost/api/v1/ext/knowledge/results/${runId}/${revision}?recordId=${record.id}&recordRevision=1`,
+        {
+          headers: { Authorization: `Bearer ${credential.secret}` },
+        },
+      ),
+      { params: Promise.resolve({ runId, revision }) },
+    );
+  const result = await open("1");
+
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({
+    runId,
+    revision: 1,
+    value: { result: 1 },
+  });
+  expect((await open("2")).status).toBe(404);
 });

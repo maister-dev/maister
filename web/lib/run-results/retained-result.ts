@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { SqlDatabase } from "@/lib/db/sql-types";
+import type { SqlDatabase, SqlTransaction } from "@/lib/db/sql-types";
 import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 import type { RunResultContract } from "./types";
 
@@ -87,6 +87,48 @@ export const retainedResultSchema = z
 
 export type RetainedRunResult = z.infer<typeof retainedResultSchema>;
 
+/** Read the exact retained DTO after the caller authorizes the Run and referring source. */
+export async function inspectAuthorizedRetainedRunResult(
+  tx: SqlTransaction,
+  { runId, revision }: z.infer<typeof retainedResultSelectorSchema>,
+  contract: RunResultContract | null,
+): Promise<RetainedRunResult | null> {
+  const row = (
+    await tx.execute(sql`SELECT r.validity,r.schema_ref,r.schema_sha256,r.schema_version,r.producer_kind,r.producer_ref,r.node_attempt_id,r.value,r.value_bytes,r.invalid_reason,r.created_at,r.first_collected_at,next.revision AS superseded_by_revision
+    FROM run_results r LEFT JOIN run_results next ON next.id=r.superseded_by_id AND next.run_id=r.run_id
+    WHERE r.run_id=${runId} AND r.revision=${revision} FOR SHARE OF r`)
+  ).rows[0];
+
+  if (!row) return null;
+  const findings = projectNativeFindings(contract, row.value);
+  const parsed = retainedResultSchema.safeParse({
+    runId,
+    revision,
+    validity: row.validity,
+    schemaRef: row.schema_ref,
+    schemaSha256: row.schema_sha256,
+    schemaVersion: row.schema_version,
+    producerKind: row.producer_kind,
+    producerRef: row.producer_ref,
+    nodeAttemptId: row.node_attempt_id,
+    value: row.value,
+    valueBytes: row.value_bytes,
+    invalidReason: row.invalid_reason,
+    publishedAt: databaseTimestamp(row.created_at),
+    collectedAt: databaseTimestamp(row.first_collected_at),
+    supersededByRevision: row.superseded_by_revision ?? null,
+    ...(findings ? { findings } : {}),
+  });
+
+  if (!parsed.success)
+    throw new MaisterError(
+      "CRASH",
+      "The retained result does not match its inspection contract",
+    );
+
+  return parsed.data;
+}
+
 /** Human inspection of an exact ledger row; never consumes child work or grants a token direct-grandchild access. */
 export async function loadRetainedResultForUser(
   db: SqlDatabase,
@@ -150,43 +192,12 @@ export async function loadRetainedResultForUser(
       if (projectId === null)
         await assertCompanyRunReadAccessInTransaction(tx, userId, runId);
       else await authorizeRunKnowledgeDisclosure(tx, recipient, runId);
-      const row = (
-        await tx.execute(sql`SELECT r.validity,r.schema_ref,r.schema_sha256,r.schema_version,r.producer_kind,r.producer_ref,r.node_attempt_id,r.value,r.value_bytes,r.invalid_reason,r.created_at,r.first_collected_at,next.revision AS superseded_by_revision
-        FROM run_results r LEFT JOIN run_results next ON next.id=r.superseded_by_id AND next.run_id=r.run_id
-        WHERE r.run_id=${runId} AND r.revision=${revision} FOR SHARE OF r`)
-      ).rows[0];
 
-      if (!row) return null;
-      const findings = projectNativeFindings(
+      return inspectAuthorizedRetainedRunResult(
+        tx,
+        { runId, revision },
         metadata.result_contract as RunResultContract | null,
-        row.value,
       );
-      const parsed = retainedResultSchema.safeParse({
-        runId,
-        revision,
-        validity: row.validity,
-        schemaRef: row.schema_ref,
-        schemaSha256: row.schema_sha256,
-        schemaVersion: row.schema_version,
-        producerKind: row.producer_kind,
-        producerRef: row.producer_ref,
-        nodeAttemptId: row.node_attempt_id,
-        value: row.value,
-        valueBytes: row.value_bytes,
-        invalidReason: row.invalid_reason,
-        publishedAt: databaseTimestamp(row.created_at),
-        collectedAt: databaseTimestamp(row.first_collected_at),
-        supersededByRevision: row.superseded_by_revision ?? null,
-        ...(findings ? { findings } : {}),
-      });
-
-      if (!parsed.success)
-        throw new MaisterError(
-          "CRASH",
-          "The retained result does not match its inspection contract",
-        );
-
-      return parsed.data;
     });
 
     if (projectId === null) await assertCompanyRunReadAccess(db, userId, runId);

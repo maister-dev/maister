@@ -327,7 +327,7 @@ it("creates and edits project knowledge directly with human_direct provenance, t
   const historical = await historicalResponse.json();
 
   expect(historical.editReason).toBe(updateBody.reason);
-  expect(historical).not.toHaveProperty("tags");
+  expect(historical.tags).toEqual(updateBody.tags);
 
   const jobs = (
     await database.pool.query(
@@ -1181,4 +1181,84 @@ it("GET /api/knowledge/status returns authorized counts, retrievalMode, and reje
 
   expect(forbiddenStatusRes.status).toBe(403);
   assertContract("CBError", await forbiddenStatusRes.json());
+});
+
+it("organizes a legacy note without changing its body or provenance and rejects a normalized path collision", async () => {
+  const project = await seedProjectRow(database.db);
+  const legacyId = randomUUID();
+  const body = "Keep the original wording.  \n\n";
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [project.id],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), project.id, readerId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,tags)
+     VALUES($1,$2,'lesson','Task status',$3,1,encode(sha256(convert_to($3,'UTF8')),'hex'),'["legacy"]')`,
+    [legacyId, project.id, body],
+  );
+  const path = "/api/knowledge/" + legacyId;
+  const update = {
+    expectedRevision: 1,
+    path: "Delivery/Cafe\u0301",
+    tags: ["Legacy", "workflow"],
+    reason: "Organize with delivery guidance",
+    idempotencyKey: "organize-legacy-note",
+  };
+  const params = { params: Promise.resolve({ recordId: legacyId }) };
+  const updated = await updateDirectRoute(
+    jsonRequest(path, update, "PATCH"),
+    params,
+  );
+
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toMatchObject({
+    id: legacyId,
+    revision: 2,
+    path: "Delivery/Café",
+    assertion: body,
+    tags: ["legacy", "workflow"],
+    attribution: { kind: "legacy_unknown" },
+  });
+
+  const original = await getRecordRoute(
+    new NextRequest("http://localhost" + path + "?revision=1"),
+    params,
+  );
+
+  expect(await original.json()).toMatchObject({
+    id: legacyId,
+    revision: 1,
+    assertion: body,
+    tags: ["legacy"],
+    attribution: { kind: "legacy_unknown" },
+  });
+
+  const duplicate = await updateDirectRoute(
+    jsonRequest(path, update, "PATCH"),
+    params,
+  );
+
+  expect(await duplicate.json()).toMatchObject({ id: legacyId, revision: 2 });
+
+  const collision = await createDirectRoute(
+    jsonRequest("/api/knowledge/records", {
+      owner: { kind: "project", projectId: project.id },
+      kind: "lesson",
+      title: "Different note",
+      content: "Different lesson content.",
+      path: "delivery/café",
+      idempotencyKey: "attempt-duplicate-path",
+    }),
+  );
+
+  expect(collision.status).toBe(409);
+  expect(await collision.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "knowledge_path_conflict" },
+  });
 });

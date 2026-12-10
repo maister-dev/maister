@@ -424,6 +424,7 @@ export async function decideKnowledgeCard(
       return { statusCode: 200, body: { cardId: card.id, status: "rejected" } };
     }
 
+    if (card.segmentId === null) throw changed();
     const lockedDb = tx as unknown as Db;
     const operation = await admitLibrarianOperation(
       {
