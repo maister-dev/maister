@@ -207,7 +207,7 @@ it("validates visible-label fields and submits POST /api/knowledge/records on cr
     );
     change(
       host.querySelector<HTMLTextAreaElement>('textarea[name="content"]')!,
-      "Always set max_connections > pool size.",
+      "Always set max_connections > pool size.  \n",
     );
     change(
       host.querySelector<HTMLInputElement>('input[name="tags"]')!,
@@ -226,7 +226,7 @@ it("validates visible-label fields and submits POST /api/knowledge/records on cr
       kind: "lesson",
       basis: "observed",
       title: "Connection pool limit",
-      content: "Always set max_connections > pool size.",
+      content: "Always set max_connections > pool size.  \n",
       tags: ["postgres", "pooling"],
     });
     expect(onSuccess).toHaveBeenCalledWith(existingRecord);
@@ -296,10 +296,10 @@ it("submits PATCH /api/knowledge/[recordId] in edit mode and branches errors on 
     expect(JSON.parse(String(init?.body))).toMatchObject({
       expectedRevision: 3,
       title: "Initial title",
-      content: "Initial content",
       tags: [],
       reason: "Clarify PgBouncer defaults",
     });
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("content");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(
       "directEditor.errorStaleRevision",
     );

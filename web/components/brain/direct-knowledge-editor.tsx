@@ -5,10 +5,17 @@ import type { DirectKnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-sel
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 import type { KnowledgeBasis, KnowledgeKind } from "@/lib/brain/record-types";
 import type { Owner } from "@/lib/company/types";
+import type { KnowledgeSourceSelection } from "@/lib/brain/knowledge-workspace-sources";
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
+
+import {
+  WorkspacePageFields,
+  workspaceMetadataPatch,
+  workspacePageMetadata,
+} from "./workspace-page-fields";
 
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
@@ -27,6 +34,9 @@ export interface DirectKnowledgeEditorProps {
   onCancel?: () => void;
   onPendingChange?: (pending: boolean) => void;
   className?: string;
+  initialTitle?: string;
+  initialPath?: string;
+  sourceSelections?: readonly KnowledgeSourceSelection[];
 }
 
 type DirectDelivery = Readonly<{ input: string; key: string }>;
@@ -108,6 +118,9 @@ function directErrorMessageKey(error: unknown): string {
   if (code === "CONFLICT" && reason === "idempotency_payload_mismatch") {
     return "directEditor.errorIdempotencyMismatch";
   }
+  if (code === "CONFLICT" && reason === "knowledge_path_conflict") {
+    return "workspace.pathConflict";
+  }
   if (code === "CONFLICT") {
     return "directEditor.errorDuplicateContent";
   }
@@ -139,11 +152,14 @@ function ownerOptionLabel(
 export function DirectKnowledgeEditor({
   className,
   fixedOwner,
+  initialTitle = "",
+  initialPath = "",
   onCancel,
   onPendingChange,
   onSuccess,
   owners = [],
   record,
+  sourceSelections,
 }: DirectKnowledgeEditorProps): ReactElement {
   const t = useTranslations("knowledge");
   const router = useRouter();
@@ -158,10 +174,13 @@ export function DirectKnowledgeEditor({
   const [basis, setBasis] = useState<KnowledgeBasis>(
     record?.basis ?? "observed",
   );
-  const [title, setTitle] = useState(record?.title ?? "");
+  const [title, setTitle] = useState(record?.title ?? initialTitle);
   const [content, setContent] = useState(record?.assertion ?? "");
-  const initialTags = record?.tags?.join(", ") ?? "";
-  const [tagsRaw, setTagsRaw] = useState(initialTags);
+  const initialMetadata = workspacePageMetadata(record);
+  const [metadata, setMetadata] = useState(() => ({
+    ...initialMetadata,
+    path: record?.path ?? initialPath,
+  }));
   const selectedChoice = owners.find(
     (choice) => choice.value === selectedOwner,
   );
@@ -190,7 +209,7 @@ export function DirectKnowledgeEditor({
     const trimmedContent = content.trim();
     const trimmedReason = reason.trim();
 
-    const resolvedOwner = record?.owner ?? selectedChoice?.owner;
+    const resolvedOwner = record?.owner ?? fixedOwner ?? selectedChoice?.owner;
 
     let invalid = false;
 
@@ -213,23 +232,24 @@ export function DirectKnowledgeEditor({
 
     if (invalid || !resolvedOwner) return;
 
-    const tags = tagsRaw
-      .split(",")
-      .map((tag) => tag.trim())
-      .filter((tag) => tag.length > 0);
-
     setBusy(true);
     onPendingChange?.(true);
 
     let mutationId = "direct-knowledge-editor";
 
     try {
+      const page = workspaceMetadataPatch(
+        initialMetadata,
+        metadata,
+        record?.frontmatter,
+      );
+
       if (record) {
         const bodyBase = {
           expectedRevision: record.revision,
           title: trimmedTitle,
-          content: trimmedContent,
-          ...(tagsRaw !== initialTags ? { tags } : {}),
+          ...(record.assertion !== content && { content }),
+          ...page,
           reason: trimmedReason,
         };
         const idempotencyKey = nextDeliveryKey(deliveryRef, {
@@ -258,9 +278,10 @@ export function DirectKnowledgeEditor({
           owner: resolvedOwner,
           kind,
           title: trimmedTitle,
-          content: trimmedContent,
+          content,
           basis,
-          ...(tags.length > 0 ? { tags } : {}),
+          ...page,
+          ...(sourceSelections?.length && { sourceSelections }),
         };
         const idempotencyKey = nextDeliveryKey(deliveryRef, bodyBase);
 
@@ -334,10 +355,12 @@ export function DirectKnowledgeEditor({
         <div className="grid gap-3 sm:grid-cols-2">
           <SelectField
             isRequired
-            isDisabled={busy || !selectedChoice}
+            isDisabled={busy || (!selectedChoice && !fixedOwner)}
             label={t("directEditor.kindLabel")}
             name="kind"
-            options={(selectedChoice?.kinds ?? []).map((k) => ({
+            options={(
+              selectedChoice?.kinds ?? (fixedOwner ? ["lesson" as const] : [])
+            ).map((k) => ({
               value: k,
               label: t(`kindValue.${k}`),
             }))}
@@ -392,14 +415,10 @@ export function DirectKnowledgeEditor({
         }}
       />
 
-      <TextField
-        font="mono"
-        isDisabled={busy}
-        label={t("directEditor.tagsLabel")}
-        name="tags"
-        placeholder={t("directEditor.tagsPlaceholder")}
-        value={tagsRaw}
-        onChange={setTagsRaw}
+      <WorkspacePageFields
+        disabled={busy}
+        value={metadata}
+        onChange={setMetadata}
       />
 
       {isEdit ? (
