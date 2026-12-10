@@ -14,6 +14,7 @@ import {
   readPinnedProductArtifact,
   type ProductArtifactLink,
 } from "@/lib/product-workspace/artifact-read";
+import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
@@ -337,6 +338,7 @@ export default async function ScratchRunDetailLayout({
             {lessonAudience && lessonResult?.resultStatus === "valid" && lessonResult.revision && (
               <LessonExtraction runId={runId} scratch={{ audience: lessonAudience, selection: { resultRevision: lessonResult.revision } }} />
             )}
+            {detail.projectId && canAct && <RunKnowledgeNavigation userId={user.id} runId={runId} projectId={detail.projectId} />}
             <LiveRunInspector
               actions={inspectorActions}
               changeScope="run"

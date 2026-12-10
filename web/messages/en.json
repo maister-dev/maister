@@ -8971,6 +8971,15 @@
       "errorFailed": "Could not start reindexing."
     },
     "workspace": {
+      "navigationTrace": "Knowledge navigation",
+      "trace": {
+        "search": "Search",
+        "get": "Open revision",
+        "folders": "Browse folder",
+        "connections": "Follow links",
+        "result": "Read Run result",
+        "witness": "Read evidence"
+      },
       "suggestProjectLesson": "Suggest a project lesson",
       "suggestPersonalLesson": "Suggest a personal lesson",
       "extractPersonalLessons": "Extract lessons into My Memory",

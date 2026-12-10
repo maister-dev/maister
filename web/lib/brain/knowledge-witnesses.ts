@@ -14,6 +14,7 @@ export type KnowledgeWitnessSummaryDto = Omit<
   "excerpt" | "excerptTruncated"
 >;
 
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
@@ -103,6 +104,7 @@ async function readKnowledgeWitness(
         restrictionsForKnowledgeAccess(inspection.access),
       );
 
+      await retainKnowledgeNavigation(tx, consumer, "witness", { witnessId }, [{ kind: "witness", id: witnessId }]);
       return inspection;
     });
   } catch (error) {

@@ -15,8 +15,10 @@ import type {
 } from "./knowledge-read-types";
 import type { KnowledgeAccessWalk } from "./knowledge-restrictions";
 
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 
 import {
   buildFtsMatchPredicateSql,
@@ -693,6 +695,8 @@ async function readKnowledgeSearchPage(
           consumer,
           restrictionsForKnowledgeAccess(access),
         );
+        await retainKnowledgeNavigation(tx, consumer, "search", { query: filters.q, tags: filters.tags, retrievalMode },
+          items.map(({ id, revision, position, matchedBy, title }) => ({ kind: "knowledge", id, revision, position, matchedBy, label: title })));
       }
       if (spaceRead && selected)
         await recordSpaceKnowledgeRead(tx, spaceRead, selected, disclosed);

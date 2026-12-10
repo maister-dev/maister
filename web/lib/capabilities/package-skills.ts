@@ -286,6 +286,7 @@ export async function workspacePackageSkillsPrompt(
     }
   }
 
+  skills.delete("memory-authoring");
   if (skills.size === 0) return "";
 
   return [

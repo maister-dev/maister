@@ -223,12 +223,13 @@ async function prepareStart(
 ): Promise<PreparedStart | StartRefusal> {
   return db.transaction(async (tx) => {
     const [ref] = await tx
-      .select({ userId: librarianConversations.userId })
+      .select({ userId: librarianConversations.userId, role: users.role })
       .from(librarianTurns)
       .innerJoin(
         librarianConversations,
         eq(librarianConversations.id, librarianTurns.conversationId),
       )
+      .innerJoin(users, eq(users.id, librarianConversations.userId))
       .where(eq(librarianTurns.id, turnId));
 
     if (!ref) return { refused: true, reason: "turn_missing" };
@@ -348,6 +349,14 @@ async function prepareStart(
       turn.variant === "summary"
         ? null
         : ((message.subject ?? null) as LibrarianSubject | null);
+    const [destination] = subject?.projectSlug && memoryContext
+      ? await tx.select({ language: projects.knowledgeLanguage, id: projects.id })
+        .from(projects).where(eq(projects.slug, subject.projectSlug)).limit(1)
+      : [];
+    const destinationVisible = destination && (await getVisibleProjectIds(ref.userId, ref.role, tx)).includes(destination.id);
+    const destinationLanguage = destinationVisible
+      ? destination.language ?? authoring?.knowledgeLanguage
+      : null;
     const retrieved = await retrieveLibrarianContext(tx, {
       ownerId: ref.userId,
       segmentId: turn.segmentId,
@@ -489,6 +498,7 @@ async function prepareStart(
           : [
               librarianInstructions(),
               memoryContext && formatMemoryAuthoringContext(memoryContext),
+              destinationLanguage && `For drafts published to the active project, use ${destinationLanguage === "ru" ? "Russian" : "English"}. Use the personal memory language above for My Memory.`,
             ]
               .filter(Boolean)
               .join("\n\n"),

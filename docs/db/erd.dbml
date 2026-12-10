@@ -2641,6 +2641,24 @@ table inbox_review_receipts {
   }
 }
 
+table knowledge_navigation_receipts {
+  ordinal bigint [pk, not null]
+  run_id text
+  librarian_turn_id text
+  node_attempt_id text
+  scratch_turn_key text
+  operation text [not null]
+  selection jsonb [not null]
+  references jsonb [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, ordinal) [name: 'knowledge_navigation_receipts_run_idx']
+    (librarian_turn_id, ordinal) [name: 'knowledge_navigation_receipts_librarian_idx']
+
+  }
+}
+
 table librarian_cards {
   id text [pk, not null]
   conversation_id text [not null]
@@ -2798,6 +2816,23 @@ table librarian_memory_links {
   }
 }
 
+table librarian_memory_read_receipts {
+  user_id text [not null]
+  consumer_kind text [not null]
+  consumer_id text [not null]
+  turn_id text [not null]
+  item_id text [not null]
+  revision integer [not null]
+  forget_generation integer [not null]
+  read_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (user_id, consumer_kind, consumer_id, turn_id, item_id, revision, forget_generation) [pk]
+
+
+  }
+}
+
 table librarian_memory_tombstones {
   user_id text [not null]
   content_digest text [not null]
@@ -2868,6 +2903,10 @@ table librarian_scratch_lesson_receipts {
   source_run_id text
   card_id text
   published_item_id text
+  candidate jsonb
+  lease_token text
+  lease_until "timestamp with time zone"
+  generated_at "timestamp with time zone"
   suppressed_at "timestamp with time zone"
   created_at "timestamp with time zone" [not null, default: `now()`]
 
@@ -3390,7 +3429,7 @@ table platform_mcp_servers {
 
 table platform_runtime_settings {
   id text [pk, not null, default: 'singleton']
-  default_runner_id text [not null]
+  default_runner_id text
   webhooks_enabled boolean [not null, default: true]
   autonomous_completion_enabled boolean [not null, default: false]
   autonomous_completion_revision integer [not null, default: 0]
@@ -4731,6 +4770,19 @@ table scratch_capability_profiles {
   created_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table scratch_lesson_source_audiences {
+  run_id text [not null]
+  source_kind text [not null]
+  source_id text [not null]
+  digest text [not null]
+  visibility text [not null]
+
+  indexes {
+    (run_id, source_kind, source_id) [pk]
+
+  }
+}
+
 table scratch_runs {
   run_id text [pk, not null]
   project_id text
@@ -4739,6 +4791,7 @@ table scratch_runs {
   ambient_sources jsonb
   personal_memory_protected_at "timestamp with time zone"
   personal_lesson_generation text
+  personal_lesson_processed_at "timestamp with time zone"
   initial_prompt text [not null]
   launch_key text
   launch_digest text
@@ -7753,6 +7806,12 @@ ref inbox_items_assignment_delivery_id_specialist_delivery_receipts_id_fk: inbox
 
 ref inbox_items_stand_incident_id_stand_incident_episodes_id_fk: inbox_items.stand_incident_id > stand_incident_episodes.id [delete: restrict, update: no action]
 
+ref knowledge_navigation_receipts_run_id_runs_id_fk: knowledge_navigation_receipts.run_id > runs.id [delete: cascade, update: no action]
+
+ref knowledge_navigation_receipts_librarian_turn_id_librarian_turns_id_fk: knowledge_navigation_receipts.librarian_turn_id > librarian_turns.id [delete: cascade, update: no action]
+
+ref knowledge_navigation_receipts_node_attempt_id_node_attempts_id_fk: knowledge_navigation_receipts.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
+
 ref librarian_cards_conversation_id_librarian_conversations_id_fk: librarian_cards.conversation_id > librarian_conversations.id [delete: cascade, update: no action]
 
 ref librarian_cards_segment_id_librarian_segments_id_fk: librarian_cards.segment_id > librarian_segments.id [delete: no action, update: no action]
@@ -7776,6 +7835,10 @@ ref librarian_memory_items_user_id_users_id_fk: librarian_memory_items.user_id >
 ref librarian_memory_items_project_id_projects_id_fk: librarian_memory_items.project_id > projects.id [delete: cascade, update: no action]
 
 ref librarian_memory_links_revision_fk: librarian_memory_links.(item_id, revision) > librarian_memory_item_revisions.(item_id, revision) [delete: cascade, update: no action]
+
+ref librarian_memory_read_receipts_user_id_users_id_fk: librarian_memory_read_receipts.user_id > users.id [delete: cascade, update: no action]
+
+ref librarian_memory_read_revision_fk: librarian_memory_read_receipts.(item_id, revision) > librarian_memory_item_revisions.(item_id, revision) [delete: cascade, update: no action]
 
 ref librarian_memory_tombstones_user_id_users_id_fk: librarian_memory_tombstones.user_id > users.id [delete: cascade, update: no action]
 
@@ -8164,6 +8227,8 @@ ref scratch_attachments_run_id_scratch_runs_run_id_fk: scratch_attachments.run_i
 ref scratch_attachments_message_id_run_messages_id_fk: scratch_attachments.message_id > run_messages.id [delete: cascade, update: no action]
 
 ref scratch_capability_profiles_run_id_scratch_runs_run_id_fk: scratch_capability_profiles.run_id > scratch_runs.run_id [delete: cascade, update: no action]
+
+ref scratch_lesson_source_audiences_run_id_scratch_runs_run_id_fk: scratch_lesson_source_audiences.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref scratch_runs_run_id_runs_id_fk: scratch_runs.run_id > runs.id [delete: cascade, update: no action]
 

@@ -8971,6 +8971,15 @@
       "errorFailed": "Не удалось запустить переиндексацию."
     },
     "workspace": {
+      "navigationTrace": "Переходы по базе знаний",
+      "trace": {
+        "search": "Поиск",
+        "get": "Открытие версии",
+        "folders": "Просмотр папки",
+        "connections": "Переход по ссылкам",
+        "result": "Чтение результата запуска",
+        "witness": "Чтение подтверждения"
+      },
       "suggestProjectLesson": "Предложить урок для проекта",
       "suggestPersonalLesson": "Предложить личный урок",
       "extractPersonalLessons": "Извлечь уроки в мою память",

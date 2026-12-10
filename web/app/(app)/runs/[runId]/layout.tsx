@@ -143,6 +143,7 @@ import {
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
+import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import { hitlRequests, workspaces } from "@/lib/db/schema";
@@ -2172,6 +2173,7 @@ export default async function RunDetailLayout({
             {canAct && canReadRepoFiles && detail.taskNumber !== null && detail.runKind !== "scratch" && isSettledRunStatus(detail.status) ? (
               <LessonExtraction runId={runId} />
             ) : null}
+            {detail.projectId && canReadRepoFiles && <RunKnowledgeNavigation userId={user.id} runId={runId} projectId={detail.projectId} />}
             {!hasWorkbench && checksSummary ? (
               <InspectorFlowChecks>{checksSummary}</InspectorFlowChecks>
             ) : null}

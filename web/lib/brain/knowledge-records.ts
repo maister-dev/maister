@@ -13,6 +13,7 @@ import type {
   KnowledgeRecordEvidenceSummary,
 } from "./knowledge-read-types";
 
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
@@ -130,6 +131,8 @@ export async function getKnowledgeRecord(
         },
         "structured knowledge disclosed",
       );
+
+      await retainKnowledgeNavigation(tx, consumer, "get", selector, [{ kind: "knowledge", id: result.record.id, revision: result.record.revision, label: result.record.title }]);
 
       return result.record;
     });

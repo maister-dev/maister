@@ -12972,6 +12972,27 @@ export const librarianScratchLessonReceipts = pgTable(
   }),
 );
 
+export const knowledgeNavigationReceipts = pgTable(
+  "knowledge_navigation_receipts",
+  {
+    ordinal: bigint("ordinal", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    runId: text("run_id").references(() => runs.id, { onDelete: "cascade" }),
+    librarianTurnId: text("librarian_turn_id").references(() => librarianTurns.id, { onDelete: "cascade" }),
+    nodeAttemptId: text("node_attempt_id").references(() => nodeAttempts.id, { onDelete: "cascade" }),
+    scratchTurnKey: text("scratch_turn_key"),
+    operation: text("operation", { enum: ["search", "get", "folders", "connections", "result", "witness"] }).notNull(),
+    selection: jsonb("selection").$type<Readonly<Record<string, unknown>>>().notNull(),
+    references: jsonb("references").$type<readonly Readonly<Record<string, unknown>>[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    runOrder: index("knowledge_navigation_receipts_run_idx").on(t.runId, t.ordinal.desc()),
+    librarianOrder: index("knowledge_navigation_receipts_librarian_idx").on(t.librarianTurnId, t.ordinal.desc()),
+    consumerShape: check("knowledge_navigation_receipt_consumer_check",
+      sql`(${t.runId} IS NOT NULL) <> (${t.librarianTurnId} IS NOT NULL)`),
+  }),
+);
+
 export const scratchLessonSourceAudiences = pgTable(
   "scratch_lesson_source_audiences",
   {

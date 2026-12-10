@@ -9,6 +9,7 @@ import type { KnowledgePrincipal } from "./knowledge-types";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { Owner } from "@/lib/company/types";
 
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
@@ -417,6 +418,10 @@ export async function readWorkspaceRunResult(
         "authorized exact run result read",
       );
 
+      await retainKnowledgeNavigation(tx, consumer, "result", selector, [
+        { kind: "knowledge", id: selector.recordId, revision: selector.recordRevision },
+        { kind: "run_result", id: selector.runId, revision: selector.revision },
+      ]);
       return result;
     });
   } catch (error) {

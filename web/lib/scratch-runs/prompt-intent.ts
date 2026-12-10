@@ -6,6 +6,8 @@ import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
 import type { SendPromptInput } from "@/lib/execution-host";
 import type { ScratchPromptOwner } from "./prompt-owner";
 
+import { retainRunMemoryAuthoringInTransaction } from "@/lib/memory-authoring/run-context";
+import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
 import { and, eq, ne, notInArray, or, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -114,13 +116,26 @@ export async function freezeScratchPromptIntent(
     input.hostSessionId,
     input.owner,
   );
+  const runId = input.client.assignment.runId;
+  const { rows } = await tx.execute(sql`
+    SELECT 1 FROM project_tokens t WHERE t.bound_run_id=${runId} AND t.origin_kind='scratch_knowledge'
+      AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() LIMIT 1
+  `);
+  const guide = rows.length ? formatMemoryAuthoringContext(await retainRunMemoryAuthoringInTransaction(tx, runId)) : null;
+  const prompt = guide ? `${guide}\n\n${input.payload.prompt}` : input.payload.prompt;
+  const blocks = input.payload.contentBlocks;
+  const payload = guide ? {
+    ...input.payload, prompt,
+    ...(blocks && { contentBlocks: blocks.map((block, index) =>
+      index === 0 && block.type === "text" ? { ...block, text: `${guide}\n\n${block.text}` } : block) }),
+  } : input.payload;
   const intent = readScratchPromptIntent({
     version: 1,
     owner: admission.owner,
     logicalOperationKey: admission.logicalOperationKey,
     hostSessionId: input.hostSessionId,
     sourceMessageId: input.sourceMessageId,
-    payload: input.payload,
+    payload,
   });
 
   await scratchIntentSender(tx, intent);

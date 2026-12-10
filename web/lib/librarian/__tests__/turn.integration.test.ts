@@ -612,6 +612,48 @@ describe("IT-LCV-06: session/resume only under the same epoch and runner", () =>
     ]);
   });
 
+  it("KW-07 delivers a published guide in the same conversation's next turn and restores the built-in", async () => {
+    const { applyMemoryAuthoringPatch, readMemoryAuthoringSettings } = await import("@/lib/memory-authoring/settings");
+    const ownerId = await seedActiveUser(db);
+    const adminId = await seedActiveUser(db, { role: "admin" });
+    const installation = await readMemoryAuthoringSettings(db);
+    const publish = async (change: { action: "restore" } | { action: "publish"; text: string }) => {
+      const current = await readMemoryAuthoringSettings(db);
+      await db.transaction((tx) => applyMemoryAuthoringPatch(tx, {
+        expectedInstallationRevision: current.installationRevision, skillChange: change,
+      }, adminId));
+      return readMemoryAuthoringSettings(db);
+    };
+
+    const first = await send(ownerId, "Keep this earlier conversation context");
+    await settle();
+    const replacement = "Use the shared Delivery entry page for status presentation rules.";
+    const override = await publish({ action: "publish", text: replacement });
+    try {
+      const next = await send(ownerId, "Where does a new status rule belong?");
+      await settle();
+      expect(prompts.at(-1)).toContain(replacement);
+      expect(prompts.at(-1)).toContain("Keep this earlier conversation context");
+      expect(creates().at(-1)).not.toHaveProperty("resumeSessionId");
+      const restored = await publish({ action: "restore" });
+      const last = await send(ownerId, "Follow the authoring guide again");
+      await settle();
+      expect(prompts.at(-1)).toContain(restored.authoringGuide.text);
+      const receipts = rows<{ id: string; conversation_id: string; memory_authoring_revision_id: string; memory_authoring_command_id: string }>(
+        await db.execute(sql`SELECT id,conversation_id,memory_authoring_revision_id,memory_authoring_command_id FROM librarian_turns
+          WHERE id IN (${first.turn!.id},${next.turn!.id},${last.turn!.id})`),
+      );
+      expect(new Set(receipts.map(({ conversation_id }) => conversation_id)).size).toBe(1);
+      const observed = Object.fromEntries(receipts.map((row) => [row.id, row]));
+      for (const [turnId, revision] of [[first.turn!.id, installation.authoringGuide.revision],
+        [next.turn!.id, override.authoringGuide.revision], [last.turn!.id, restored.authoringGuide.revision]] as const) {
+        expect(observed[turnId]).toMatchObject({ memory_authoring_revision_id: revision, memory_authoring_command_id: expect.any(String) });
+      }
+    } finally {
+      if ((await readMemoryAuthoringSettings(db)).authoringGuide.source === "override") await publish({ action: "restore" });
+    }
+  });
+
   it("AV-08 starts a fresh guarded context and masks a derivative reply after project access changes", async () => {
     const contextDb = database.db;
     const ownerId = await seedActiveUser(db);

@@ -11,6 +11,7 @@ import type {
   KnowledgeTransaction,
 } from "./knowledge-access";
 
+import { retainKnowledgeNavigation, type TraceRef } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
@@ -108,12 +109,14 @@ async function withNavigation<T>(
   db: KnowledgeDatabase,
   principal: KnowledgePrincipal,
   space: SpaceKnowledgeRead | undefined,
+  selection: { operation: "folders" | "connections"; query: Readonly<Record<string, unknown>> },
   read: (
     tx: KnowledgeTransaction,
     identity: KnowledgePrincipalIdentity,
     scope: WorkspaceScope,
   ) => Promise<{
     result: T;
+    trace?: readonly TraceRef[];
     reads: readonly Awaited<ReturnType<typeof readKnowledgeRecord>>[];
   }>,
 ): Promise<T> {
@@ -131,12 +134,14 @@ async function withNavigation<T>(
         principal,
         "knowledge:read",
       );
-      const { result, reads } = await read(tx, identity, { projects, company });
+      const { result, reads, trace } = await read(tx, identity, { projects, company });
       const disclosures = reads.flatMap(({ access }) =>
         restrictionsForKnowledgeAccess(access),
       );
 
       await recordKnowledgeDisclosure(tx, consumer, disclosures);
+      await retainKnowledgeNavigation(tx, consumer, selection.operation, selection.query,
+        trace ?? reads.map(({ record }) => ({ kind: "knowledge", id: record.id, revision: record.revision, label: record.title })));
       if (space && projects)
         await recordSpaceKnowledgeRead(
           tx,
@@ -193,7 +198,7 @@ export function browseKnowledgeFolders(
   const parent =
     input.path === "" ? "" : normalizeKnowledgePath(input.path).key + "/";
 
-  return withNavigation(db, principal, space, async (tx, identity, scope) => {
+  return withNavigation(db, principal, space, { operation: "folders", query: { path: input.path } }, async (tx, identity, scope) => {
     const owner = input.owner
       ? input.owner.kind === "project"
         ? sql`i.project_id=${input.owner.projectId}`
@@ -286,6 +291,7 @@ export type KnowledgeConnection = Readonly<{
   source: KnowledgePageReference;
   target: KnowledgePageReference;
   context?: string;
+  offset?: number;
   property?: "depends_on" | "related_to";
   tags?: readonly string[];
 }>;
@@ -332,7 +338,7 @@ export function traverseKnowledgeConnections(
   input: KnowledgeConnectionQuery,
   space?: SpaceKnowledgeRead,
 ) {
-  return withNavigation(db, principal, space, async (tx, identity, scope) => {
+  return withNavigation(db, principal, space, { operation: "connections", query: { recordId: input.recordId, revision: input.revision, direction: input.direction } }, async (tx, identity, scope) => {
     const [selected] = (
       await tx.execute(sql`
       SELECT i.current_revision FROM brain_items i WHERE id=${input.recordId} AND ${scopeSql(scope)}
@@ -438,6 +444,11 @@ export function traverseKnowledgeConnections(
             : null,
       },
       reads: [anchorRecord, ...endpoints.values()],
+      trace: [
+        noteReference(anchorRecord.record),
+        ...items.map((edge) => ({ ...(input.direction === "out" ? edge.target : edge.source), relation: edge.kind, property: edge.property })),
+        ...sources.filter((source) => source.kind === "run_result").map((source) => ({ ...source, kind: "run_result" as const })),
+      ],
     };
   });
 }
