@@ -6,8 +6,6 @@ import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
 import type { SendPromptInput } from "@/lib/execution-host";
 import type { ScratchPromptOwner } from "./prompt-owner";
 
-import { retainRunMemoryAuthoringInTransaction } from "@/lib/memory-authoring/run-context";
-import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
 import { and, eq, ne, notInArray, or, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -17,6 +15,8 @@ import { admitScratchPrompt, scratchPromptOperationKey } from "./prompt-owner";
 import { readScratchQuestionMediaForPrompt } from "./question-media-delivery";
 import { lockScratchRunRows } from "./turn-completion";
 
+import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
+import { retainRunMemoryAuthoringInTransaction } from "@/lib/memory-authoring/run-context";
 import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
 import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
 import { executionCommands, runMessages, scratchRuns } from "@/lib/db/schema";
@@ -121,14 +121,31 @@ export async function freezeScratchPromptIntent(
     SELECT 1 FROM project_tokens t WHERE t.bound_run_id=${runId} AND t.origin_kind='scratch_knowledge'
       AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() LIMIT 1
   `);
-  const guide = rows.length ? formatMemoryAuthoringContext(await retainRunMemoryAuthoringInTransaction(tx, runId)) : null;
-  const prompt = guide ? `${guide}\n\n${input.payload.prompt}` : input.payload.prompt;
+  const guide = rows.length
+    ? formatMemoryAuthoringContext(
+        await retainRunMemoryAuthoringInTransaction(tx, runId),
+      )
+    : null;
+  const prompt = guide
+    ? `${guide}\n\n${input.payload.prompt}`
+    : input.payload.prompt;
   const blocks = input.payload.contentBlocks;
-  const payload = guide ? {
-    ...input.payload, prompt,
-    ...(blocks && { contentBlocks: blocks.map((block, index) =>
-      index === 0 && block.type === "text" ? { ...block, text: `${guide}\n\n${block.text}` } : block) }),
-  } : input.payload;
+  const first = blocks?.[0];
+  const payload = guide
+    ? {
+        ...input.payload,
+        prompt,
+        ...(blocks && {
+          contentBlocks:
+            first?.type === "text"
+              ? [
+                  { ...first, text: `${guide}\n\n${first.text}` },
+                  ...blocks.slice(1),
+                ]
+              : [{ type: "text" as const, text: prompt }, ...blocks],
+        }),
+      }
+    : input.payload;
   const intent = readScratchPromptIntent({
     version: 1,
     owner: admission.owner,
@@ -212,11 +229,13 @@ export async function admitFrozenScratchPrompt(
       },
     );
   const senderUserId = await scratchIntentSender(tx, intent);
+
   if (scratch?.ambientSources != null) {
     const initial =
       intent.owner.ref.variant === "initial" ||
       intent.owner.ref.variant === "package_initial";
     const actor = senderUserId ?? (initial ? scratch.launcherId : null);
+
     if (!actor) throw unavailableKnowledgeReference();
     await authorizeScratchAmbientSources(
       tx,
@@ -289,7 +308,10 @@ async function scratchIntentSender(
 ): Promise<string | null> {
   if (!intent.sourceMessageId) return null;
   const [source] = await tx
-    .select({ senderUserId: runMessages.senderUserId, operationId: runMessages.viaOperationId })
+    .select({
+      senderUserId: runMessages.senderUserId,
+      operationId: runMessages.viaOperationId,
+    })
     .from(runMessages)
     .where(
       and(
@@ -304,10 +326,23 @@ async function scratchIntentSender(
 
   if (!source) throw new PromptOwnerInvariantError("scratch_intent_source");
   const { runId, assignmentId, assignmentEpoch } = intent.owner.ref;
-  const attachments = await readScratchQuestionMediaForPrompt(tx, { runId, assignmentId, assignmentEpoch, operationId: source.operationId });
+  const attachments = await readScratchQuestionMediaForPrompt(tx, {
+    runId,
+    assignmentId,
+    assignmentEpoch,
+    operationId: source.operationId,
+  });
+
   for (const attachment of attachments) {
-    if (!intent.payload.contentBlocks?.some((block) => block.type === "runtime_object" && block.objectId === attachment.value))
+    if (
+      !intent.payload.contentBlocks?.some(
+        (block) =>
+          block.type === "runtime_object" &&
+          block.objectId === attachment.value,
+      )
+    )
       throw new PromptOwnerInvariantError("scratch_intent_source");
   }
+
   return source.senderUserId;
 }

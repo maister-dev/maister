@@ -82,6 +82,8 @@ export async function recordRunMemoryAuthoringDelivery(
     UPDATE runs r SET memory_authoring_command_id=${commandId}
     FROM memory_authoring_revisions v
     WHERE r.id=${runId} AND r.memory_authoring_revision_id=v.id AND r.memory_authoring_command_id IS NULL
+      AND EXISTS(SELECT FROM execution_commands cmd WHERE cmd.id=${commandId} AND cmd.run_id=r.id
+        AND cmd.kind='session.prompt' AND cmd.accepted_at IS NOT NULL)
       AND strpos(${prompt},'## MAIster memory-authoring (' || v.id || ')' || E'\\n\\n' || v.content)>0
   `);
 }

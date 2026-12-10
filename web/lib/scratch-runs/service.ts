@@ -2096,7 +2096,7 @@ export async function* launchScratchRunStaged(
     const promptResult = await sendScratchPromptAndProjectEvents({
       runId,
       sessionId: session.sessionId,
-      ...launchPayload,
+      ...completedCreate.payload,
       execution: { client, admin },
       owner: { variant: "initial" },
     });
@@ -2933,7 +2933,7 @@ export async function* launchLocalPackageAssistantStaged(
     const promptResult = await sendScratchPromptAndProjectEvents({
       runId,
       sessionId: session.sessionId,
-      ...launchPayload,
+      ...completedCreate.payload,
       execution: { client, admin },
       owner: launchOwner,
     });
