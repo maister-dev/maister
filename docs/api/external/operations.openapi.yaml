@@ -5923,8 +5923,7 @@ paths:
       operationId: extSearchPersonalWorkspace
       summary: Search the active consumer's own My Memory
       description: Derive the owner from the verified turn or private Scratch credential. Requires personal memory use and current source access.
-      x-implementation-status: Designed
-      x-maister-designed: true
+      x-implementation-status: Implemented
       x-maister-tool: personal_memory_search
       x-required-scope: librarian:memory
       security:
@@ -6958,7 +6957,6 @@ paths:
           example:
             - workflow
             - task-status
-          x-maister-designed: true
         - name: cursor
           in: query
           schema:
@@ -11728,16 +11726,13 @@ paths:
       operationId: listExtWorkspaceFolders
       summary: Browse immediate folder children
       description: Requires current knowledge:read for the verified owner and each source. The page contains only authorized children, sorted by normalized path and stable ID.
-      x-implementation-status: Designed
-      x-maister-designed: true
+      x-implementation-status: Implemented
       x-maister-tool: knowledge_folders
       x-required-scope: knowledge:read
       security: &a1
         - { projectToken: [] }
         - { librarianTurnToken: [] }
         - { installationAgentToken: [] }
-        - { scratchKnowledgeToken: [] }
-        - { scratchKnowledgeToken: [] }
         - { scratchKnowledgeToken: [] }
       parameters:
         - name: ownerKind
@@ -11791,8 +11786,7 @@ paths:
       operationId: listExtWorkspaceConnections
       summary: Traverse a page revision
       description: Requires current knowledge:read for both endpoints. Return exact authorized context for each retained occurrence, ordered by reference and occurrence position.
-      x-implementation-status: Designed
-      x-maister-designed: true
+      x-implementation-status: Implemented
       x-maister-tool: knowledge_connections
       x-required-scope: knowledge:read
       security: *a1
@@ -11841,8 +11835,7 @@ paths:
       operationId: getWorkspaceExactResult
       summary: Read an exact accepted Run result referenced by a page
       description: Authorize the referring page revision and exact retained result under the verified consumer and current source policy. A reference does not grant broader Run access.
-      x-implementation-status: Designed
-      x-maister-designed: true
+      x-implementation-status: Implemented
       x-maister-tool: knowledge_result_get
       x-required-scope: knowledge:read
       security: *a1
@@ -11855,8 +11848,8 @@ paths:
         - name: revision
           in: path
           required: true
-          schema: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 10 }
-          example: "1"
+          schema: *a6
+          example: 1
         - name: recordId
           in: query
           schema: *a2
@@ -11909,8 +11902,7 @@ paths:
       operationId: extGetPersonalWorkspaceItem
       summary: Read an exact owned personal page
       description: Resolve the owner from the verified credential. Only the owner can retrieve a current, non-forgotten item and its authorized history.
-      x-implementation-status: Designed
-      x-maister-designed: true
+      x-implementation-status: Implemented
       x-maister-tool: personal_memory_get
       x-required-scope: librarian:memory
       security:
@@ -12677,6 +12669,7 @@ components:
               kind: { type: string, enum: [ relation, mention, shared_tag ] }
               source: { $ref: "#/components/schemas/CBWorkspaceReference" }
               target: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              offset: { type: integer, minimum: 0, description: UTF-16 start offset in the source revision for a text mention. }
               context: { type: string, minLength: 1, maxLength: 1000 }
               property: { type: string, enum: [ depends_on, related_to ] }
               tags: &a2
@@ -27648,6 +27641,7 @@ components:
       additionalProperties: false
       required: [id, owner, revision, title, assertionPreview, assertionTruncated, kind, basis, lifecycle, visibility, confirmationState, freshnessState, conflict, updatedAt]
       properties:
+        position: { type: integer, minimum: 1, description: One-based position in the returned page or numbered UI search. }
         matchedBy:
           type: array
           maxItems: 3

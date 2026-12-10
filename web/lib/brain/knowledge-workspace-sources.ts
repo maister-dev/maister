@@ -83,7 +83,7 @@ function sameOwner(left: Owner, right: Owner): boolean {
     : right.kind === "company" && left.companyId === right.companyId;
 }
 
-async function authorizeWorkspaceRun(
+export async function authorizeWorkspaceRun(
   tx: KnowledgeTransaction,
   principal: KnowledgePrincipal,
   owner: Owner,

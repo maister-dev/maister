@@ -11,6 +11,9 @@ export const SPACE_REPOSITORY_FILE_MAX_BYTES = 32_768;
 export const SPACE_LIBRARIAN_TOOLSET = [
   "knowledge_search",
   "knowledge_get",
+  "knowledge_folders",
+  "knowledge_connections",
+  "knowledge_result_get",
   "space_repository_tree",
   "space_repository_file",
 ] as const;

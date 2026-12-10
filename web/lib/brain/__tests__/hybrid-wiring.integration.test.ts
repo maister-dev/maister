@@ -402,6 +402,11 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
 
     expect(p1.retrievalMode).toBe("hybrid");
     expect(p1.items).toHaveLength(2);
+    expect(p1.items[0]).toMatchObject({
+      position: 1,
+      revision: 1,
+      matchedBy: expect.arrayContaining(["vector"]),
+    });
     expect(p1.items[0]?.snippet?.some((s) => s.match)).toBe(true);
     expect(p1.nextCursor).not.toBeNull();
 
@@ -447,7 +452,7 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
       retrievalMode: "hybrid",
     });
     expect(clamped).toMatchObject({
-      items: p2.items,
+      items: p2.items.map((item) => ({ ...item, position: item.position + 2 })),
       total: 3,
       page: 2,
       pageCount: 2,

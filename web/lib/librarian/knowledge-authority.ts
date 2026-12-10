@@ -25,6 +25,7 @@ export async function lockLibrarianKnowledgeContext(
     | "knowledge:read"
     | "agent_memory:read"
     | "librarian:cards"
+    | "librarian:memory"
     | "librarian:history",
 ): Promise<LibrarianKnowledgeContext> {
   const [locators] = (
@@ -53,6 +54,7 @@ export async function lockLibrarianKnowledgeContext(
     WHERE token.id=${tokenId} AND token.token_kind='librarian' AND token.project_id IS NULL AND token.agent_id IS NULL
       AND token.revoked_at IS NULL AND token.expires_at>clock_timestamp() AND token.scopes ? ${scope}
       AND c.id=${locator.conversation_id} AND c.current_segment_id=t.segment_id AND c.reset_state='none'
+      AND (${scope} <> 'librarian:memory' OR c.memory_enabled_next_segment)
       AND t.status='running' AND t.variant IN ('owner_message','explain')
     FOR NO KEY UPDATE OF t
   `)

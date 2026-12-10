@@ -117,6 +117,8 @@ function readableRecord(
   alias: "i" | "r",
 ): SQL {
   const table = sql.identifier(alias);
+  if (identity.kind === "user" && identity.ownerGrantsOnly)
+    return sql`${readableOwner(identity, sql`${table}.project_id`, sql`${table}.company_id`)} AND ${table}.visibility='owner_grants'`;
 
   const initiatingRecordGrant =
     identity.kind === "company_agent"

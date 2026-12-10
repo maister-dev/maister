@@ -4771,6 +4771,8 @@ export function agentFacadeMcpServer(
     | "product-artifact"
     | "product-flow"
     | "scratch-ask"
+    | "scratch-knowledge"
+    | "scratch-private-knowledge"
     | undefined,
 ): AgentMcpServer | null {
   const launch = resolveFacadeLaunch();
@@ -4797,6 +4799,8 @@ function agentFacadeDescriptor(
     | "product-artifact"
     | "product-flow"
     | "scratch-ask"
+    | "scratch-knowledge"
+    | "scratch-private-knowledge"
     | undefined,
   webOrigin: string,
 ): AgentMcpServer {
@@ -4824,6 +4828,8 @@ export async function agentFacadeMcpServerForRun(
     | "product-artifact"
     | "product-flow"
     | "scratch-ask"
+    | "scratch-knowledge"
+    | "scratch-private-knowledge"
     | undefined,
 ): Promise<AgentMcpServer | null> {
   const [owned] = await db

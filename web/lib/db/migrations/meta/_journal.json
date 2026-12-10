@@ -3410,6 +3410,13 @@
       "when": 1796911640691,
       "tag": "0490_authoring_before_runner_setup",
       "breakpoints": true
+    },
+    {
+      "idx": 491,
+      "version": "7",
+      "when": 1796913702617,
+      "tag": "0491_scratch_knowledge_credentials",
+      "breakpoints": true
     }
   ]
 }

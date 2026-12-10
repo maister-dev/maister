@@ -3,6 +3,9 @@ export const COMPANY_FLOW_MCP_SERVER = "maister";
 export const COMPANY_FLOW_TOOL_CONTRACT = [
   { name: "knowledge_search", scope: "knowledge:read" },
   { name: "knowledge_get", scope: "knowledge:read" },
+  { name: "knowledge_folders", scope: "knowledge:read" },
+  { name: "knowledge_connections", scope: "knowledge:read" },
+  { name: "knowledge_result_get", scope: "knowledge:read" },
   { name: "knowledge_evidence", scope: "knowledge:read" },
   { name: "knowledge_conflicts", scope: "knowledge:read" },
   { name: "knowledge_witness_get", scope: "knowledge:read" },

@@ -22,6 +22,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           spaceRead,
         ),
       ),
-    { installation: true, librarian: "read", spaceLibrarian: "read" },
+    { installation: true, librarian: "read", spaceLibrarian: "read", scratch: "read" },
   );
 }

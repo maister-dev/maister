@@ -52,6 +52,6 @@ export async function GET(
         ),
       );
     },
-    { installation: true, librarian: "read", spaceLibrarian: "read" },
+    { installation: true, librarian: "read", spaceLibrarian: "read", scratch: "read" },
   );
 }

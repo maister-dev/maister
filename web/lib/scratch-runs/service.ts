@@ -42,6 +42,7 @@ import {
   ScratchCreateHandoffPending,
 } from "./create-continuation";
 import { scratchQuestionFacade } from "./question-facade";
+import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
 import {
   resolveAmbientMemoryEnabled,
@@ -2001,6 +2002,7 @@ export async function* launchScratchRunStaged(
           ? await productScratchFacade(db, client)
           : null;
         const questions = await scratchQuestionFacade(db, client, runnerResolution.runnerSnapshot);
+        const knowledge = await issueScratchKnowledgeFacade(db, client);
 
         return {
           stepId: scratchStepId(),
@@ -2018,6 +2020,7 @@ export async function* launchScratchRunStaged(
             ...gated.mcpServers,
             ...(facade ? [facade] : []),
             ...(questions ? [questions] : []),
+            ...(knowledge ? [knowledge] : []),
           ],
         };
       },

@@ -28,6 +28,6 @@ export async function GET(
           spaceRead,
         ),
       ),
-    { installation: true, librarian: "read", spaceLibrarian: "read" },
+    { installation: true, librarian: "read", spaceLibrarian: "read", scratch: "read" },
   );
 }

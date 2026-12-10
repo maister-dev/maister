@@ -345,6 +345,7 @@ export async function authorizeKnowledgeRecordRead(
     access,
   );
   if (row.visibility === "restricted") {
+    if (principal.kind === "scratch_read") throw unavailableKnowledgeReference();
     const authority = await authorizeKnowledge(
       tx,
       principal,

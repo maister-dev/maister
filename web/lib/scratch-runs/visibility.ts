@@ -35,6 +35,7 @@ export type AuthorizedScratchRun = {
   linkedTaskId: string | null;
   visibilityChangedAt: Date | null;
   visibilityChangedBy: string | null;
+  personalMemoryProtectedAt?: Date | null;
   isOwn: boolean;
   access: ProjectAccess | null;
 };
@@ -132,6 +133,7 @@ async function readVisibleRunIdentity(
           linkedTaskId: scratchRuns.linkedTaskId,
           visibilityChangedAt: scratchRuns.visibilityChangedAt,
           visibilityChangedBy: scratchRuns.visibilityChangedBy,
+          personalMemoryProtectedAt: scratchRuns.personalMemoryProtectedAt,
         })
         .from(scratchRuns)
         .where(eq(scratchRuns.runId, runId))
@@ -146,7 +148,7 @@ async function readVisibleRunIdentity(
     isScratch &&
     (!scratch ||
       !canViewerReadScratchRun({
-        visibility: scratch.visibility,
+        visibility: scratch.personalMemoryProtectedAt ? "private" : scratch.visibility,
         createdByUserId,
         viewerUserId,
       }) ||
@@ -175,6 +177,7 @@ async function readVisibleRunIdentity(
     linkedTaskId: scratch?.linkedTaskId ?? null,
     visibilityChangedAt: scratch?.visibilityChangedAt ?? null,
     visibilityChangedBy: scratch?.visibilityChangedBy ?? null,
+    personalMemoryProtectedAt: scratch?.personalMemoryProtectedAt ?? null,
   };
 }
 
@@ -268,7 +271,7 @@ export function scratchRunVisibleSql(
   );
 
   const isProjectScoped = sql`COALESCE(${runsAlias}.project_id, ${scratchRunsAlias}.project_id) IS NOT NULL`;
-  const shared = sql`(${scratchRunsAlias}.visibility = 'project' AND ${isProjectScoped})`;
+  const shared = sql`(${scratchRunsAlias}.visibility = 'project' AND ${scratchRunsAlias}.personal_memory_protected_at IS NULL AND ${isProjectScoped})`;
   const visible =
     viewerUserId === null
       ? shared

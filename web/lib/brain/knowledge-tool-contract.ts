@@ -16,6 +16,7 @@ import {
 import { knowledgeRevisionSchema } from "./knowledge-types";
 
 import { postgresTextSchema } from "@/lib/text-schema";
+import { ownerSchema } from "@/lib/company/types";
 import {
   assignmentContextReadSchema,
   assignmentContextUpdateSchema,
@@ -60,8 +61,34 @@ export const knowledgeToolInputSchemas = {
   assignment_context_update: assignmentContextUpdateSchema.safeExtend({
     assignmentId: assignmentContextReadSchema.shape.assignmentId,
   }),
-  knowledge_search: knowledgeSearchSchema.omit({ tags: true }),
+  knowledge_search: knowledgeSearchSchema,
   knowledge_get: record,
+  knowledge_folders: knowledgePageInputSchema
+    .extend({
+      owner: ownerSchema.optional(),
+      path: postgresTextSchema.min(0).max(1024).optional(),
+    })
+    .strict(),
+  knowledge_connections: record
+    .extend({
+      ...knowledgePageInputSchema.shape,
+      direction: z.enum(["in", "out"]),
+    })
+    .strict(),
+  knowledge_result_get: z.strictObject({
+    runId: postgresTextSchema.min(1).max(128),
+    revision: knowledgeRevisionSchema,
+    recordId: record.shape.recordId,
+    recordRevision: knowledgeRevisionSchema,
+  }),
+  personal_memory_search: knowledgePageInputSchema.extend({
+    q: knowledgeSearchSchema.shape.q,
+    tags: knowledgeSearchSchema.shape.tags,
+  }).strict(),
+  personal_memory_get: z.strictObject({
+    itemId: postgresTextSchema.min(1).max(128),
+    revision: knowledgeRevisionSchema.optional(),
+  }),
   knowledge_evidence: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_conflicts: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_capture_source: knowledgeSourceCaptureSchema,

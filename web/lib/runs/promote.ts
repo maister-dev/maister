@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertScratchCanPublish } from "@/lib/scratch-runs/visibility-service";
+
 import type { Run, Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { PublishedTarget } from "@/lib/workbench-git/publication";
@@ -3516,6 +3518,7 @@ async function promoteScratchRun(
     if (!scratch) {
       throw unavailableScratchRun();
     }
+    assertScratchCanPublish(scratch.personalMemoryProtectedAt);
 
     if (scratch.dialogStatus !== "Review") {
       throw new MaisterError(

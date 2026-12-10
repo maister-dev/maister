@@ -7,6 +7,11 @@ export const NATIVE_KNOWLEDGE_TOOL_EFFECTS = {
   assignment_context_update: "write",
   knowledge_search: "read",
   knowledge_get: "read",
+  knowledge_folders: "read",
+  knowledge_connections: "read",
+  knowledge_result_get: "read",
+  personal_memory_search: "read",
+  personal_memory_get: "read",
   knowledge_evidence: "read",
   knowledge_conflicts: "read",
   knowledge_witness_get: "read",
@@ -36,6 +41,8 @@ export const PERSONAL_KNOWLEDGE_TOOLS = [
   "personal_vault_revision_get",
   "knowledge_revisions_list",
 ] as const;
+
+export const PERSONAL_MEMORY_TOOLS = ["personal_memory_search", "personal_memory_get"] as const;
 
 export function isNativeKnowledgeReadTool(name: string): boolean {
   return (

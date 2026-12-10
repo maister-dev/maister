@@ -1,5 +1,7 @@
 import "server-only";
 
+import { lockScratchKnowledgeContext } from "@/lib/scratch-runs/knowledge-credential";
+
 import type {
   KnowledgeAccessCapture,
   KnowledgeAccessRestriction,
@@ -113,6 +115,14 @@ export async function lockKnowledgeReadConsumer(
 
     return { runId: null, librarianTurnId: turnId, capture };
   }
+  if (principal.kind === "scratch_read") {
+    const { run_id: runId } = await lockScratchKnowledgeContext(tx, principal.tokenId);
+    await tx.execute(sql`
+      UPDATE runs SET knowledge_access='{"schemaVersion":2,"state":"complete","generation":1,"restrictions":[]}'::jsonb
+      WHERE id=${runId} AND knowledge_access IS NULL
+    `);
+    return lockRunKnowledgeReadConsumer(tx, runId);
+  }
   if (principal.kind === "execution")
     return lockRunKnowledgeReadConsumer(tx, principal.runId);
   const token = await lockCurrentNativeKnowledgeToken(tx, principal.tokenId);
@@ -173,6 +183,7 @@ export async function lockKnowledgeWriteConsumer(
   if (
     principal.kind === "execution" ||
     principal.kind === "librarian_read" ||
+    principal.kind === "scratch_read" ||
     principal.kind === "personal_read"
   )
     throw new MaisterError(

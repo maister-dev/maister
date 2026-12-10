@@ -41,6 +41,11 @@ const descriptions: Readonly<Record<KnowledgeToolName, string>> = {
   knowledge_get:
     "Inspect an accessible structured record and its exact revision, server attribution, confirmation, missing support and unresolved conflicts. Omit revision to select the current head. Missing or inaccessible references never authorize invented citations." +
     personalVaultScope,
+  knowledge_folders: "Browse accessible knowledge folders and immediate pages, from the root or a folder path. Follow nextCursor to continue.",
+  knowledge_connections: "Traverse outgoing or incoming links for a page revision. Follow typed references to a note or exact source. Shared tags suggest related pages.",
+  knowledge_result_get: "Read the exact retained Run result linked by a specific knowledge page revision. Supply the referring record ID and revision from the prior hop.",
+  personal_memory_search: "Search the owner's enabled My Memory pages. Read the returned page and exact revision before applying a preference.",
+  personal_memory_get: "Read the owner's accessible personal memory page by ID and optional exact revision.",
   knowledge_evidence:
     "Inspect bounded captured evidence for an accessible record revision. Preserve witness identities, content hashes and source versions in findings. Follow nextCursor to inspect the remaining original proof. Capture time is not observation time." +
     personalVaultScope,
@@ -127,11 +132,18 @@ export function knowledgeToolRouting(
     const query = new URLSearchParams();
 
     for (const [key, value] of Object.entries(filters)) {
-      if (value !== undefined) query.set(key, String(value));
+      if (key === "tags" && Array.isArray(value)) {
+        for (const tag of value) query.append("tag", String(tag));
+      } else if (value !== undefined) query.set(key, String(value));
     }
 
     return { method: "GET" as const, path: query.size ? `${path}?${query}` : path };
   };
+  if (name === "personal_memory_search") return get("/api/v1/ext/librarian/memory", args);
+  if (name === "personal_memory_get") {
+    const { itemId, ...filters } = args;
+    return get(`/api/v1/ext/librarian/memory/${encode(itemId)}`, filters);
+  }
 
   if (name === "proposal_reviews_list") return get(reviewRoot, args);
   if (name === "proposal_review_get" || name === "proposal_review_decide") {
@@ -154,6 +166,11 @@ export function knowledgeToolRouting(
     const { recordId, ...filters } = args;
 
     return get(`/api/v1/ext/knowledge/${encode(recordId)}/revisions`, filters);
+  }
+  if (name === "knowledge_result_get") {
+    const { runId, revision, ...filters } = args;
+
+    return get(`/api/v1/ext/knowledge/results/${encode(runId)}/${encode(revision)}`, filters);
   }
   if (name === "assignment_question_ask") {
     const { assignmentId, ...body } = args;
@@ -241,7 +258,9 @@ export function knowledgeToolRouting(
     );
   }
   for (const [key, value] of Object.entries(parameters)) {
-    if (value !== undefined) query.set(key, String(value));
+    if (key === "tags" && Array.isArray(value)) {
+      for (const tag of value) query.append("tag", String(tag));
+    } else if (value !== undefined) query.append(key, String(value));
   }
   const suffix = query.size === 0 ? "" : `?${query.toString()}`;
   let resource: string;
@@ -249,6 +268,9 @@ export function knowledgeToolRouting(
   switch (name) {
     case "knowledge_search":
       resource = "";
+      break;
+    case "knowledge_folders":
+      resource = "/folders";
       break;
     case "knowledge_proposals_list":
       resource = "/proposals";
@@ -267,7 +289,7 @@ export function knowledgeToolRouting(
       ? "/evidence"
       : name === "knowledge_conflicts"
         ? "/conflicts"
-        : "";
+        : name === "knowledge_connections" ? "/connections" : "";
 
   return {
     method: "GET",

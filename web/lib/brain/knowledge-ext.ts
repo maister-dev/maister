@@ -9,6 +9,7 @@ import { knowledgeErrorResponse } from "./knowledge-http";
 import { unavailableKnowledgeReference } from "./knowledge-restrictions";
 
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
+import { SCRATCH_KNOWLEDGE_SCOPE } from "@/lib/scratch-runs/knowledge-credential";
 
 export async function handleKnowledgeExt(
   request: Request,
@@ -22,6 +23,7 @@ export async function handleKnowledgeExt(
     installation?: true;
     librarian?: "read" | "confirm";
     spaceLibrarian?: "read";
+    scratch?: "read";
   }>,
 ): Promise<NextResponse> {
   const isReadMethod = request.method === "GET" || request.method === "HEAD";
@@ -36,6 +38,8 @@ export async function handleKnowledgeExt(
     request,
     {
       scopeLabel,
+      resolveScopeLabel: async ({ actor }) => isReadMethod && admission?.scratch === "read" && actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE)
+        ? SCRATCH_KNOWLEDGE_SCOPE : scopeLabel,
       endpoint,
       method: request.method,
       admitInstallation: admission?.installation,
@@ -43,6 +47,8 @@ export async function handleKnowledgeExt(
       admitSpaceLibrarian,
     },
     async ({ actor }) => {
+      if (isReadMethod && admission?.scratch === "read" && actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE))
+        return work({ kind: "scratch_read", tokenId: actor.tokenId });
       if (actor.tokenKind === "space_librarian") {
         if (
           !admitSpaceLibrarian ||

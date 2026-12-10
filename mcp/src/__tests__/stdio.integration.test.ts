@@ -1206,6 +1206,9 @@ describe("MCP stdio wire contract", () => {
         [
           "knowledge_search",
           "knowledge_get",
+          "knowledge_folders",
+          "knowledge_connections",
+          "knowledge_result_get",
           "knowledge_evidence",
           "knowledge_conflicts",
           "knowledge_witness_get",
@@ -1240,6 +1243,18 @@ describe("MCP stdio wire contract", () => {
         url: "/api/v1/ext/knowledge/record-1?revision=1",
         authorization: "Bearer mai_company_wire",
       });
+      const tagPage = await company.callTool({ name: "knowledge_search", arguments: { tags: ["workflow", "task-status"] } });
+      expect(tagPage.isError).not.toBe(true);
+      const tags = new URL(requests.at(-1)!.url!, baseUrl).searchParams;
+      expect(tags.getAll("tag")).toEqual(["workflow", "task-status"]);
+      const connected = await company.callTool({ name: "knowledge_connections", arguments: { recordId: "record-1", revision: 1, direction: "out" } });
+      expect(connected.isError).not.toBe(true);
+      const selected = new URL(requests.at(-1)!.url!, baseUrl);
+      expect(selected.pathname).toBe("/api/v1/ext/knowledge/record-1/connections");
+      expect(selected.searchParams.get("direction")).toBe("out");
+      const source = await company.callTool({ name: "knowledge_result_get", arguments: { runId: "run-a", revision: 3, recordId: "record-1", recordRevision: 1 } });
+      expect(source.isError).not.toBe(true);
+      expect(requests.at(-1)?.url).toBe("/api/v1/ext/knowledge/results/run-a/3?recordId=record-1&recordRevision=1");
       const intent = {
         expectedRevision: 2,
         inputRevision: 1,

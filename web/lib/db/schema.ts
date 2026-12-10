@@ -10908,7 +10908,7 @@ export const projectTokens = pgTable(
     // Machine INSERT-only opaque binding; retained independently of Run pruning.
     bound_run_id: text("bound_run_id"),
     origin_kind: text("origin_kind", {
-      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question"],
+      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question", "scratch_knowledge"],
     }),
     revocation_reason: text("revocation_reason", {
       enum: ["rotation", "revoked"],
@@ -10975,7 +10975,10 @@ export const projectTokens = pgTable(
             AND ${t.scopes} IN ('["product_artifact:publish"]'::jsonb, '["product_artifact:publish","run_attachment:publish"]'::jsonb))
           OR (${t.origin_kind} = 'scratch_question' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
-            AND ${t.scopes} = '["hitl:scratch:request"]'::jsonb)))) IS TRUE`,
+            AND ${t.scopes} = '["hitl:scratch:request"]'::jsonb)
+          OR (${t.origin_kind} = 'scratch_knowledge' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
+            AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
+            AND ${t.scopes} = '["scratch:knowledge:read"]'::jsonb)))) IS TRUE`,
     ),
     revocationReasonCheck: check(
       "project_tokens_revocation_reason_check",
@@ -12908,6 +12911,25 @@ export const librarianMemoryLinks = pgTable(
       t.targetId,
       t.targetRevision,
     ),
+  }),
+);
+
+export const librarianMemoryReadReceipts = pgTable(
+  "librarian_memory_read_receipts",
+  {
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    consumerKind: text("consumer_kind", { enum: ["librarian", "scratch"] }).notNull(),
+    consumerId: text("consumer_id").notNull(),
+    turnId: text("turn_id").notNull(),
+    itemId: text("item_id").notNull(),
+    revision: integer("revision").notNull(),
+    forgetGeneration: integer("forget_generation").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.consumerKind, t.consumerId, t.turnId, t.itemId, t.revision, t.forgetGeneration] }),
+    revision: foreignKey({ columns: [t.itemId, t.revision], foreignColumns: [librarianMemoryItemRevisions.itemId, librarianMemoryItemRevisions.revision], name: "librarian_memory_read_revision_fk" }).onDelete("cascade"),
+    consumerCheck: check("librarian_memory_read_consumer_check", sql`${t.consumerKind} IN ('librarian','scratch') AND ${t.forgetGeneration} >= 0`),
   }),
 );
 

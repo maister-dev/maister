@@ -264,6 +264,11 @@ const TOOL_OP: Record<string, { method: string; path: string }> = {
     path: "/api/v1/ext/knowledge/{recordId}/confirmations",
   },
   knowledge_search: { method: "get", path: "/api/v1/ext/knowledge" },
+  knowledge_folders: { method: "get", path: "/api/v1/ext/knowledge/folders" },
+  knowledge_connections: { method: "get", path: "/api/v1/ext/knowledge/{recordId}/connections" },
+  knowledge_result_get: { method: "get", path: "/api/v1/ext/knowledge/results/{runId}/{revision}" },
+  personal_memory_search: { method: "get", path: "/api/v1/ext/librarian/memory" },
+  personal_memory_get: { method: "get", path: "/api/v1/ext/librarian/memory/{itemId}" },
   knowledge_revisions_list: {
     method: "get",
     path: "/api/v1/ext/knowledge/{recordId}/revisions",
@@ -859,11 +864,16 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     // Native MCP owner objects map to the two URL selector fields; nested ownership stays closed.
     if (
       toolName === "knowledge_search" ||
+      toolName === "knowledge_folders" ||
       toolName === "knowledge_proposals_list"
     ) {
       delete queryFields.ownerKind;
       delete queryFields.ownerId;
       queryFields.owner = deref({ $ref: "#/components/schemas/CBOwner" });
+    }
+    if (toolName === "knowledge_search" || toolName === "personal_memory_search") {
+      queryFields.tags = queryFields.tag!;
+      delete queryFields.tag;
     }
     const body =
       toolName === "librarian_card_propose"

@@ -15,6 +15,7 @@ import pino from "pino";
 
 import { assertScratchCreateContinuation } from "./create-continuation";
 import { scratchQuestionFacade } from "./question-facade";
+import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
 import {
   mergeRunnerAdapterLaunch,
@@ -423,13 +424,17 @@ export async function respawnScratchSession(args: {
               rows.runnerSnapshot,
             )
           : null;
+        const knowledge = rows.scratch.projectId
+          ? await issueScratchKnowledgeFacade(db as unknown as ExecutionDb, execution.client)
+          : null;
 
         return {
-          ...(facade || ask
+          ...(facade || ask || knowledge
             ? {
                 mcpServers: [
                   ...(facade ? [facade] : []),
                   ...(ask ? [ask] : []),
+                  ...(knowledge ? [knowledge] : []),
                 ],
               }
             : {}),

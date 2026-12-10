@@ -402,6 +402,8 @@ export function traverseKnowledgeConnections(
         source: noteReference(source),
         target: noteReference(target),
         ...(context && { context: truncateUtf16(context, 1000) }),
+        ...(row.kind === "mention" &&
+          row.start_offset !== null && { offset: row.start_offset }),
         ...(row.property && { property: row.property }),
         ...(row.tags && { tags: row.tags }),
       });

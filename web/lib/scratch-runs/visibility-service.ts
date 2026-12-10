@@ -21,6 +21,13 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+export function assertScratchCanPublish(personalMemoryProtectedAt: Date | null | undefined): void {
+  if (personalMemoryProtectedAt)
+    throw new MaisterError("CONFLICT", "This Scratch contains private memory. Start a fresh project-visible Scratch to share work.", {
+      details: { reason: "scratch_personal_memory_protected" },
+    });
+}
+
 export type UpdateScratchVisibilityResult = {
   ok: true;
   runId: string;
@@ -43,8 +50,10 @@ export function assertScratchTaskShareConsent(input: {
   runId: string;
   viewerUserId: string;
   visibility: ScratchVisibility;
+  personalMemoryProtectedAt?: Date | null;
   confirmShare: true | undefined;
 }): void {
+  assertScratchCanPublish(input.personalMemoryProtectedAt);
   if (input.visibility !== "private" || input.confirmShare === true) return;
   log.warn(
     { runId: input.runId, viewerUserId: input.viewerUserId },
@@ -127,6 +136,7 @@ export async function updateScratchRunVisibility(input: {
       };
     }
 
+    if (input.visibility === "project") assertScratchCanPublish(auth.personalMemoryProtectedAt);
     if (input.visibility === "private") {
       const materialRows = await tx
         .select({ id: productTaskMaterials.id })
@@ -289,6 +299,7 @@ export async function linkScratchRunToTask(input: {
       runId: input.runId,
       viewerUserId: input.viewerUserId,
       visibility: auth.visibility,
+      personalMemoryProtectedAt: auth.personalMemoryProtectedAt,
       confirmShare: input.confirmShare,
     });
     await tx

@@ -23,7 +23,7 @@ type Db = any;
 // prefix added there without being added here leaves that credential class
 // editable and forgeable — keep the two in sync.
 export const RESERVED_TOKEN_NAME_PATTERN =
-  /^(orchestrator-run|agent-run|librarian-turn|space-librarian-turn|scratch-question):/i;
+  /^(orchestrator-run|agent-run|librarian-turn|space-librarian-turn|scratch-question|scratch-knowledge):/i;
 
 export type TokenLifecycleEventName =
   "issued" | "scopes_changed" | "renamed" | "expiry_changed" | "revoked";
@@ -84,7 +84,7 @@ export function assertTokenNameAllowed(name: string): void {
     throw new MaisterError(
       "CONFIG",
       "token name must not start with a reserved machine-token prefix " +
-        "(orchestrator-run:, agent-run:, librarian-turn:, space-librarian-turn: or scratch-question:)",
+        "(orchestrator-run:, agent-run:, librarian-turn:, space-librarian-turn:, scratch-question: or scratch-knowledge:)",
       { details: { field: "name" } },
     );
   }
