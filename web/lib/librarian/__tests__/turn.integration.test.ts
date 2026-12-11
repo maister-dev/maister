@@ -5,7 +5,8 @@ import type { SupervisorEvent } from "@/lib/supervisor-client";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import {
   afterAll,
   afterEach,
@@ -38,8 +39,11 @@ import {
   appendConversationMessage,
   lockOwnerConversation,
 } from "@/lib/librarian/conversation";
+import { searchLibrarianHistory } from "@/lib/librarian/history-search";
 import {
+  forgetPersonalMemory,
   listPersonalMemory,
+  rememberAcceptedSuggestion,
   rememberPersonalMemory,
 } from "@/lib/librarian/memory";
 import { admitLibrarianOperation } from "@/lib/librarian/operations";
@@ -904,6 +908,174 @@ describe("IT-LCV-06: session/resume only under the same epoch and runner", () =>
       await librarianMessageDtos(responses, ownerId, contextDb),
     ).toMatchObject([{ body: null, masked: true }]);
   });
+
+  it.each([
+    { method: "get", change: "revocation" },
+    { method: "search", change: "revocation" },
+    { method: "get", change: "Forget" },
+  ] as const)(
+    "rechecks My Memory $method sources after $change",
+    async ({ method, change }) => {
+      const contextDb: Db = database.db;
+      const ownerId = await seedActiveUser(db);
+      const project = await seedProjectRow(db);
+
+      await addProjectMember(db, {
+        projectId: project.id,
+        userId: ownerId,
+        role: "member",
+      });
+      const gate = gatedPrompt();
+      const secret = "Keep the anchored release witness beside its source.";
+
+      reply(secret);
+      const first = await send(ownerId, "Open a general discussion.");
+
+      await gate.entered;
+      let item: string;
+
+      try {
+        // Create the source after dispatch so only the MCP read can disclose it.
+        item =
+          method === "get"
+            ? await rememberPersonalMemory(
+                ownerId,
+                change === "Forget"
+                  ? { kind: "fact", scope: "general", content: secret }
+                  : {
+                      kind: "fact",
+                      scope: "project",
+                      projectSlug: project.slug,
+                      content: secret,
+                    },
+                contextDb,
+              )
+            : await contextDb.transaction(async (tx) => {
+                const { conversation } = await lockOwnerConversation(
+                  tx,
+                  ownerId,
+                );
+
+                return rememberAcceptedSuggestion(
+                  tx,
+                  ownerId,
+                  { kind: "fact", scope: "general", content: secret },
+                  conversation.contextEpoch,
+                  [project.id],
+                );
+              });
+        const servers = creates().at(-1)!.mcpServers as {
+          env: Record<string, string>;
+        }[];
+        const headers = {
+          authorization: `Bearer ${servers[0].env.MAISTER_PROJECT_TOKEN}`,
+        };
+        const baseUrl = "http://localhost/api/v1/ext/librarian/memory";
+        const response =
+          method === "get"
+            ? await (
+                await import("@/app/api/v1/ext/librarian/memory/[itemId]/route")
+              ).GET(new NextRequest(`${baseUrl}/${item}`, { headers }), {
+                params: Promise.resolve({ itemId: item }),
+              })
+            : await (
+                await import("@/app/api/v1/ext/librarian/memory/route")
+              ).GET(
+                new NextRequest(`${baseUrl}?q=anchored+release+witness`, {
+                  headers,
+                }),
+              );
+
+        expect(response.status, await response.clone().text()).toBe(200);
+        expect(await response.text()).toContain(secret);
+      } finally {
+        gate.release();
+        await settle();
+      }
+      expect(prompts[0]).not.toContain(secret);
+      const turnIds = [first.turn!.id];
+      const derivative = "Keep the witness with its release.";
+
+      if (change === "Forget") {
+        reply(derivative);
+        const followup = await send(ownerId, "Clarify your last answer.");
+
+        await settle();
+        expect(prompts.at(-1)).toContain(secret);
+        turnIds.push(followup.turn!.id);
+      }
+      const replies = await contextDb
+        .select()
+        .from(librarianMessages)
+        .where(
+          and(
+            inArray(librarianMessages.turnId, turnIds),
+            eq(librarianMessages.authorKind, "librarian"),
+          ),
+        )
+        .orderBy(librarianMessages.seq);
+      const [turn] = await contextDb
+        .select({ capture: librarianTurns.knowledgeAccess })
+        .from(librarianTurns)
+        .where(eq(librarianTurns.id, first.turn!.id));
+
+      expect(
+        await librarianMessageDtos(replies, ownerId, contextDb),
+      ).toMatchObject([
+        { body: secret, masked: false },
+        ...(change === "Forget" ? [{ body: derivative, masked: false }] : []),
+      ]);
+      expect(
+        await searchLibrarianHistory(
+          ownerId,
+          "anchored release witness",
+          contextDb,
+        ),
+      ).toMatchObject({ hits: [{ excerpt: secret }] });
+
+      if (change === "Forget")
+        await forgetPersonalMemory(ownerId, item!, contextDb);
+      else
+        await removeProjectMember(db, {
+          projectId: project.id,
+          userId: ownerId,
+        });
+      expect(
+        await librarianMessageDtos(replies, ownerId, contextDb),
+      ).toMatchObject([
+        { body: null, masked: true },
+        ...(change === "Forget" ? [{ body: null, masked: true }] : []),
+      ]);
+      expect(
+        await searchLibrarianHistory(
+          ownerId,
+          "anchored release witness",
+          contextDb,
+        ),
+      ).toMatchObject({ hits: [] });
+      if (change === "revocation")
+        expect(turn.capture?.restrictions).toContainEqual({
+          kind: "project_visibility",
+          projectId: project.id,
+        });
+      if (method === "search") {
+        // Turns completed before the fix have only the exact read receipt.
+        await contextDb
+          .update(librarianTurns)
+          .set({ knowledgeAccess: null })
+          .where(eq(librarianTurns.id, first.turn!.id));
+        expect(
+          await librarianMessageDtos(replies, ownerId, contextDb),
+        ).toMatchObject([{ body: null, masked: true }]);
+      }
+      reply("I can continue with the available context.");
+      await send(ownerId, "Continue the discussion.");
+      await settle();
+      expect(creates().at(-1)).not.toHaveProperty("resumeSessionId");
+      expect(prompts.at(-1)).not.toContain(secret);
+      expect(prompts.at(-1)).not.toContain(derivative);
+    },
+  );
 
   it("keeps the active response on A and starts its queued successor on saved B exactly once", async () => {
     const actorId = await seedActiveUser(db, { role: "admin" });

@@ -41,6 +41,12 @@ import {
   knowledgeWitnessSummarySchema,
 } from "./knowledge-read-types";
 import { sha256 } from "./codec";
+import {
+  assertScratchLessonWitnessSource,
+  isScratchLessonWitness,
+  scratchLessonWitnessIsReadable,
+  scratchLessonWitnessReadPolicy,
+} from "./lesson-source-authority";
 
 import { MaisterError } from "@/lib/errors";
 import { truncateUtf8 } from "@/lib/utf8";
@@ -143,6 +149,7 @@ async function inspectKnowledgeWitnessCapture(
   const row = (
     await tx.execute(sql`
     SELECT w.id,w.source_version,w.content_sha256,w.selector,w.restrictions,w.capture_locator,w.captured_at,
+      ${isScratchLessonWitness(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)} AS has_scratch_origin,
       o.source_id,o.project_id,o.company_id,o.attribution,o.observed_at,o.source_at,o.independence_group_id
     FROM brain_evidence_witnesses w JOIN brain_evidence_observations o ON o.id=w.observation_id WHERE w.id=${witnessId} FOR SHARE OF w,o
   `)
@@ -156,6 +163,9 @@ async function inspectKnowledgeWitnessCapture(
     [knowledgeOwner(row), ...(restrictions ?? [])],
     access,
   );
+
+  if (row.has_scratch_origin === true)
+    await assertScratchLessonWitnessSource(tx, witnessId);
   const locator = row.capture_locator as Readonly<{
     kind?: unknown;
     content?: unknown;
@@ -319,11 +329,13 @@ export async function listKnowledgeWitnesses(
       const witnesses = (
         await tx.execute(sql`
           SELECT w.id,w.source_version,w.content_sha256,w.selector,w.restrictions,w.capture_locator,w.captured_at,
+            ${isScratchLessonWitness(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)} AS has_scratch_origin,
             o.source_id,o.project_id,o.company_id,o.attribution,o.observed_at,o.source_at,o.independence_group_id
           FROM brain_evidence_witnesses w
           JOIN brain_evidence_observations o ON o.id=w.observation_id
           WHERE (${policy})
             AND (${knowledgeSourceRestrictionsReadable(identity, sql`w.restrictions`)})
+            AND (${scratchLessonWitnessReadPolicy(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)})
             ${ownerScope}
             ${searchFilter}
           ORDER BY w.captured_at DESC, w.id DESC
@@ -336,6 +348,11 @@ export async function listKnowledgeWitnesses(
       const items: KnowledgeWitnessSummaryDto[] = [];
 
       for (const row of witnesses) {
+        if (
+          row.has_scratch_origin === true &&
+          !(await scratchLessonWitnessIsReadable(tx, String(row.id)))
+        )
+          continue;
         const restrictions = parseKnowledgeRestrictions(row.restrictions);
 
         access = await authorizeSourceRestrictions(

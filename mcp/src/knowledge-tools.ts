@@ -21,7 +21,7 @@ const descriptions: Readonly<Record<KnowledgeToolName, string>> = {
   assignment_context_get:
     "Read the exact authorized working context of your appointed assignment. Preserve its revision, input witness, original authors, evidence and unresolved questions. Context is working material; notes and child completion do not confirm Brain facts or accept the overall assignment.",
   knowledge_witness_get:
-    "Inspect an accessible original evidence witness, including its exact source version, availability and limitations. Missing evidence must remain explicit." +
+    "Inspect an accessible original evidence witness, including its exact source version, availability and limitations. In a Space, pass the recordId and recordRevision from the exact page that disclosed the witness. Missing evidence must remain explicit." +
     personalVaultScope,
   knowledge_propose:
     "Submit an attributable knowledge addition or revision-bound correction for review. Acceptance and factual confirmation are separate actions. Reuse the same idempotencyKey for the same delivery.",
@@ -118,6 +118,12 @@ export function parseKnowledgeToolArguments(
 
   const parsed = (specialist ? specialistMediaValidator : validators[name]).safeParse(input);
 
+  if (
+    name === "knowledge_witness_get" &&
+    (input.recordId === undefined) !== (input.recordRevision === undefined)
+  )
+    return null;
+
   return parsed.success ? (parsed.data as Record<string, unknown>) : null;
 }
 
@@ -171,6 +177,11 @@ export function knowledgeToolRouting(
     const { runId, revision, ...filters } = args;
 
     return get(`/api/v1/ext/knowledge/results/${encode(runId)}/${encode(revision)}`, filters);
+  }
+  if (name === "knowledge_witness_get") {
+    const { witnessId, ...filters } = args;
+
+    return get(`/api/v1/ext/knowledge/witnesses/${encode(witnessId)}`, filters);
   }
   if (name === "assignment_question_ask") {
     const { assignmentId, ...body } = args;
@@ -244,7 +255,7 @@ export function knowledgeToolRouting(
     };
   }
   const query = new URLSearchParams();
-  const { recordId, proposalId, witnessId, owner, ...parameters } = args;
+  const { recordId, proposalId, owner, ...parameters } = args;
 
   if (owner !== undefined) {
     const selected = owner as
@@ -277,9 +288,6 @@ export function knowledgeToolRouting(
       break;
     case "knowledge_proposal_get":
       resource = `/proposals/${encodeURIComponent(String(proposalId))}`;
-      break;
-    case "knowledge_witness_get":
-      resource = `/witnesses/${encodeURIComponent(String(witnessId))}`;
       break;
     default:
       resource = `/${encodeURIComponent(String(recordId))}`;

@@ -3383,6 +3383,19 @@
         "minLength": 1,
         "maxLength": 128,
         "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+      },
+      "recordId": {
+        "description": "Referring page ID. Supply both carrier fields together. Space Librarian reads require them.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^(?:[^\\u0000\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])*$"
+      },
+      "recordRevision": {
+        "description": "Exact revision of the referring page. Supply both carrier fields together. Space Librarian reads require them.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647
       }
     },
     "required": [

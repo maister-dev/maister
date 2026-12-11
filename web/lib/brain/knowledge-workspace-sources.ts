@@ -7,6 +7,8 @@ import type {
   KnowledgeTransaction,
 } from "./knowledge-access";
 import type { KnowledgePrincipal } from "./knowledge-types";
+import type { KnowledgeWitnessDto } from "./knowledge-read-types";
+import type { TraceRef } from "./knowledge-navigation-receipts";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { KnowledgeAccessRestriction, Owner } from "@/lib/company/types";
 
@@ -14,12 +16,16 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
+import {
+  retainKnowledgeNavigation,
+  retainSpaceKnowledgeNavigation,
+} from "./knowledge-navigation-receipts";
 import { projectVisibilityReadPolicy } from "./knowledge-context-policy";
 import { knowledgeOwner, resolveKnowledgePrincipal } from "./knowledge-access";
 import {
   additionalKnowledgeRestrictions,
   canonicalKnowledgeRestrictions,
+  configureKnowledgeReadExecution,
   lockKnowledgeReadConsumer,
   recordKnowledgeDisclosure,
 } from "./knowledge-disclosure";
@@ -636,6 +642,82 @@ export async function readWorkspaceRunResult(
       ]);
 
       return result;
+    });
+  } catch (error) {
+    throw redactQueryError(error);
+  }
+}
+
+export async function readWorkspaceKnowledgeWitness(
+  db: KnowledgeDatabase,
+  principal: KnowledgePrincipal,
+  selector: Readonly<{
+    witnessId: string;
+    recordId: string;
+    recordRevision: number;
+  }>,
+  space?: SpaceKnowledgeRead,
+): Promise<KnowledgeWitnessDto> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
+      await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      await configureKnowledgeReadExecution(tx, principal.kind);
+      const selected = space ? await lockSpaceKnowledgeRead(tx, space) : null;
+      const consumer = await lockKnowledgeReadConsumer(tx, principal);
+      const allowCompany = space
+        ? await isSpaceCompanyKnowledgeEnabled(tx, space.turnId)
+        : false;
+      const { record, access, evidence } = await readKnowledgeRecord(
+        tx,
+        principal,
+        {
+          recordId: selector.recordId,
+          revision: selector.recordRevision,
+        },
+      );
+      const proof = evidence.find(
+        (entry) =>
+          "witness" in entry && entry.witness.id === selector.witnessId,
+      );
+
+      if (!proof || !("witness" in proof))
+        throw unavailableKnowledgeReference();
+      const { witness } = proof;
+      const restrictions = restrictionsForKnowledgeAccess(access);
+      const references: readonly TraceRef[] = [
+        { kind: "knowledge", id: record.id, revision: record.revision },
+        { kind: "witness", id: witness.id },
+      ];
+
+      await recordKnowledgeDisclosure(tx, consumer, restrictions);
+      if (space && selected) {
+        await recordSpaceKnowledgeRead(
+          tx,
+          space,
+          selected,
+          [{ ...record, restrictions }],
+          {
+            allowCompanyKnowledge: allowCompany,
+          },
+        );
+        await retainSpaceKnowledgeNavigation(
+          tx,
+          space.turnId,
+          "witness",
+          selector,
+          references,
+        );
+      }
+      await retainKnowledgeNavigation(
+        tx,
+        consumer,
+        "witness",
+        selector,
+        references,
+      );
+
+      return witness;
     });
   } catch (error) {
     throw redactQueryError(error);

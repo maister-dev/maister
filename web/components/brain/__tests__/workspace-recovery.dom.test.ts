@@ -15,12 +15,13 @@ import { PersonalMemoryPageEditor } from "@/components/librarian/personal-memory
 import { MemoryAuthoringSettingsPanel } from "@/components/settings/memory-authoring-settings";
 
 const fetchMock = vi.fn<typeof fetch>();
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), refresh }),
 }));
 
 (
@@ -32,6 +33,7 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
   fetchMock.mockReset();
+  refresh.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   host = document.createElement("div");
   document.body.append(host);
@@ -124,6 +126,9 @@ it("requires another snapshot preview on a stale apply without discarding the ar
     )
     .mockResolvedValueOnce(
       Response.json({ previewToken: "fresh", entries: [] }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ created: 0, revised: 1, unchanged: 0 }),
     );
   await render(
     createElement(WorkspaceSnapshot, {
@@ -152,6 +157,16 @@ it("requires another snapshot preview on a stale apply without discarding the ar
   const [, init] = fetchMock.mock.calls[2]!;
 
   expect((init?.body as FormData).get("archive")).toBe(archive);
+  await click(button("workspace.snapshot.apply", dialog));
+  expect(dialog.querySelector('[role="status"]')).not.toBeNull();
+  expect(refresh).not.toHaveBeenCalled();
+  await click(
+    dialog.querySelector<HTMLElement>(
+      '[aria-label="workspace.snapshot.close"]',
+    )!,
+  );
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(refresh).toHaveBeenCalledOnce();
 });
 
 it("submits selected lesson evidence once when the action is activated twice before rerender", async () => {

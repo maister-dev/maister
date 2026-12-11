@@ -27,6 +27,7 @@ import {
 import { librarianConfig } from "./config";
 import { lockOwnerConversation } from "./conversation";
 import {
+  inheritLibrarianMemoryReceipts,
   librarianMessageSources,
   recheckLibrarianProjects,
   visibleLibrarianCapture,
@@ -313,13 +314,11 @@ async function prepareStart(
       : [];
 
     if (!message) return { refused: true, reason: "message_missing" };
-    const priorRestrictions = await visibleLibrarianCapture(
-      tx,
-      ref.userId,
-      turn.knowledgeAccess,
-    );
+    const priorRestrictions = (
+      await visibleLibrarianTurnSources(tx, ref.userId, [turn.id])
+    ).get(turn.id);
 
-    if (priorRestrictions === null)
+    if (!priorRestrictions)
       return { refused: true, reason: "source_access_changed" };
     let currentRestrictions = priorRestrictions;
 
@@ -631,6 +630,10 @@ async function prepareStart(
       },
       authzFingerprint: fingerprint,
       contextEpoch: epoch,
+    });
+    await inheritLibrarianMemoryReceipts(tx, ref.userId, turn.id, {
+      messageIds: composed.messageIds,
+      summaryIds: Object.keys(composed.summaryRevisions),
     });
     if (workspaceSnapshotPayload) {
       await tx.execute(sql`

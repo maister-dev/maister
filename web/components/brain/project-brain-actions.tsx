@@ -290,7 +290,7 @@ export function BrainEnableAction({
         size="sm"
         type="button"
         variant="primary"
-        onPress={() => void enable()}
+        onClick={() => void enable()}
       >
         <BoltIcon className="h-3.5 w-3.5" />
         {pending ? t("busy") : label}

@@ -5,7 +5,7 @@ import type { WorkspaceReference } from "./workspace-note-body";
 import type { KnowledgeDelivery } from "./knowledge-client";
 
 import { useTranslations } from "next-intl";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { z } from "zod";
 
@@ -91,7 +91,14 @@ export function WorkspaceSnapshot({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const delivery = useRef<KnowledgeDelivery | null>(null);
+  const refreshAfterClose = useRef(false);
   const root = "/api/knowledge/snapshots";
+
+  useEffect(() => {
+    if (open || !refreshAfterClose.current) return;
+    refreshAfterClose.current = false;
+    router.refresh();
+  }, [open, router]);
 
   async function reviewExport(): Promise<void> {
     if (busy) return;
@@ -191,7 +198,7 @@ export function WorkspaceSnapshot({
       });
 
       setReceipt(receiptShape.parse(await readKnowledgeResponse(response)));
-      router.refresh();
+      refreshAfterClose.current = true;
     } catch (failure) {
       if (
         isMaisterError(failure) &&

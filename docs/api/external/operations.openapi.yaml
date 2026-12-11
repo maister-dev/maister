@@ -8851,7 +8851,7 @@ paths:
           description: Exact accepted revision. The record head must still match the authorized conflict cursor.
   /api/v1/ext/knowledge/witnesses/{witnessId}:
     get:
-      x-librarian-authority: Implemented. The owner-bound librarian turn requires current scope and source rights.
+      x-librarian-authority: Implemented. An owner-bound Librarian turn requires current scope and source rights. A Space Librarian turn requires an exact referring revision within its authorized selection.
       operationId: extKnowledgeWitnessGet
       summary: Inspect an authorized retained evidence witness
       description: Requires current token scope and owner/source read authority. Returns the original witness
@@ -8859,6 +8859,8 @@ paths:
         Missing and inaccessible references share an existence-safe refusal. CONFIG/JSON/schema failures are
         422; unavailable references use 404; other PRECONDITION/CONFLICT failures use 409. Current scope and transactional token audit apply.
         Global personal tokens need explicit agent_memory:read when the witness depends on a vault source.
+        Supply the referring record ID and revision together for a revision-bound read. Space turns require both and record the exact referring revision before returning the witness.
+        Project Scratch captures require the original project audience, current visibility and matching native evidence.
       x-implementation-status: Implemented
       x-required-scope: knowledge:read
       responses:
@@ -8885,6 +8887,7 @@ paths:
       security:
         - projectToken: []
         - librarianTurnToken: []
+        - spaceLibrarianTurnToken: []
       parameters:
         - name: witnessId
           in: path
@@ -8894,6 +8897,14 @@ paths:
             minLength: 1
             maxLength: 128
           description: URL selector resolved and authorized against server state; no filesystem path.
+        - name: recordId
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 128 }
+          description: Referring page ID. Required for a Space Librarian turn.
+        - name: recordRevision
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+          description: Exact referring page revision. Required for a Space Librarian turn.
 
   /api/v1/ext/agent/memory/commands:
     post:

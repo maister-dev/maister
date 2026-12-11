@@ -95,9 +95,19 @@ export const knowledgeToolInputSchemas = {
   knowledge_evidence: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_conflicts: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_capture_source: knowledgeSourceCaptureSchema,
-  knowledge_witness_get: z
-    .object({ witnessId: postgresTextSchema.min(1).max(128) })
-    .strict(),
+  knowledge_witness_get: z.strictObject({
+    witnessId: postgresTextSchema.min(1).max(128),
+    recordId: record.shape.recordId
+      .optional()
+      .describe(
+        "Referring page ID. Supply both carrier fields together. Space Librarian reads require them.",
+      ),
+    recordRevision: knowledgeRevisionSchema
+      .optional()
+      .describe(
+        "Exact revision of the referring page. Supply both carrier fields together. Space Librarian reads require them.",
+      ),
+  }),
   knowledge_propose: knowledgeProposalInputSchema,
   knowledge_proposal_get: z
     .object({ proposalId: postgresTextSchema.min(1).max(128) })

@@ -182,7 +182,7 @@ Browse folders or Unorganized, create a topic from selections and follow relatio
 
 Use **Attach sources** while editing a project note to inspect and select existing notes, indexed sections, Run overviews or exact Run results. The attachments publish with the note. If an indexed section changes before save, search again and select its current version. Search results with a verified vector match can expand the matching **Semantic passage**.
 
-The **Obsidian snapshot** dialog gives import conflicts and file diffs room to read. The import preview identifies missing, ambiguous and out-of-collection links before **Apply import**. If the preview expires, create a fresh preview from the selected archive before applying it.
+The **Obsidian snapshot** dialog gives import conflicts and file diffs room to read. The import preview identifies missing, ambiguous and out-of-collection links before **Apply import**. If the preview expires, create a fresh preview from the selected archive before applying it. After a successful import, close the receipt to return to the refreshed folder tree.
 
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).
 

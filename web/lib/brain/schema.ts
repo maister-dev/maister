@@ -3,6 +3,7 @@ import "server-only";
 import type { KnowledgeDraft } from "./knowledge-types";
 import type { Owner, KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { KnowledgeAttribution, KnowledgeFreshness } from "./record-types";
+import type { ScratchLessonWitnessOrigin } from "./lesson-source-authority";
 
 import { sql } from "drizzle-orm";
 import {
@@ -714,7 +715,11 @@ export const brainEvidenceWitnesses = pgTable("brain_evidence_witnesses", {
     .notNull(),
   captureLocator: jsonb("capture_locator")
     .$type<
-      | { kind: "inline"; content: string }
+      | {
+          kind: "inline";
+          content: string;
+          scratchLessonSource?: ScratchLessonWitnessOrigin;
+        }
       | { kind: "record"; recordId: string; revision: number; content: string }
       | { kind: "vault_revision"; revisionId: string }
     >()

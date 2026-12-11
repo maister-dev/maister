@@ -17,6 +17,7 @@ import {
   assignmentInputOwnerReadPolicy,
 } from "./knowledge-assignment-policy";
 import { standEvidenceReadPolicy } from "./knowledge-stand-policy";
+import { scratchLessonRecordReadPolicy } from "./lesson-source-authority";
 
 import { projectRolesForActions } from "@/lib/authz";
 import { installationProjectAccess } from "@/lib/agents/installation-authority";
@@ -270,6 +271,7 @@ function authorizedRecordDependencies(
     JOIN brain_items r ON requested.kind='record' AND r.id=requested.identity
     JOIN brain_record_revisions v ON v.record_id=r.id AND v.revision=coalesce(requested.revision,r.current_revision)
     WHERE ${readableRecord(identity, "r")}
+      AND ${scratchLessonRecordReadPolicy(sql`r.id`, sql`v.revision`)}
   )`;
 }
 

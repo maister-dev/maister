@@ -48,6 +48,7 @@ import {
   runPrivateScratchLessonSweep,
   submitPersonalScratchLessons,
 } from "@/lib/personal-memory/scratch-lessons";
+import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
 import {
   seedProject,
   seedRun,
@@ -786,7 +787,7 @@ it("binds personal lesson submission keys and releases cards whose target is for
   expect(retargeted.items[0]!.reviewId).not.toBe(submitted.items[0]!.reviewId);
 });
 
-it("leases private extraction while a provider request is in flight and retains a dismissed review on replay", async () => {
+it("protects and leases explicit private extraction before provider dispatch and retains a dismissed review on replay", async () => {
   const userId = await seedActiveUser(instance.db);
   const projectId = await seedProject(instance.db);
 
@@ -807,6 +808,7 @@ it("leases private extraction while a provider request is in flight and retains 
     release: release.promise,
   });
   const first = previewPersonalScratchLessons(instance.db, actor, selection);
+  const settled = Promise.allSettled([first]);
 
   try {
     await Promise.race([
@@ -818,6 +820,17 @@ it("leases private extraction while a provider request is in flight and retains 
       }),
     ]);
     await expect(
+      updateScratchRunVisibility({
+        db: instance.db,
+        runId: actor.runId,
+        viewerUserId: userId,
+        visibility: "project",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scratch_personal_memory_protected" },
+    });
+    await expect(
       previewPersonalScratchLessons(instance.db, actor, selection),
     ).rejects.toMatchObject({
       code: "CONFLICT",
@@ -827,7 +840,7 @@ it("leases private extraction while a provider request is in flight and retains 
   } finally {
     providerHolds.delete(source);
     release.resolve();
-    await first;
+    await settled;
   }
   const preview = await first;
   const candidateId = z.string().parse(preview.candidates[0]?.candidateId);
@@ -874,6 +887,26 @@ it("leases private extraction while a provider request is in flight and retains 
   ]);
   expect(await listPrivateScratchLessonCards(instance.db, userId)).toEqual([]);
   expect((await listPersonalMemory(userId, instance.db)).items).toEqual([]);
+
+  const sharedFirst = await addPrivatePreference(
+    projectId,
+    userId,
+    "Keep the validation summary available.",
+  );
+
+  await expect(
+    updateScratchRunVisibility({
+      db: instance.db,
+      runId: sharedFirst.runId,
+      viewerUserId: userId,
+      visibility: "project",
+    }),
+  ).resolves.toMatchObject({ visibility: "project" });
+  await expect(
+    previewPersonalScratchLessons(instance.db, sharedFirst, {
+      messageId: sharedFirst.messageId,
+    }),
+  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   expect(providerCalls).toBe(previous + 1);
 });
 
@@ -944,6 +977,39 @@ it("updates an existing personal lesson and preserves an intervening change on a
     code: "CONFLICT",
     details: { reason: "stale_lesson_preview" },
   });
+  const refreshedReview = {
+    ...staleReview,
+    edits: {
+      ...staleReview.edits,
+      target: { kind: "personal" as const, id: itemId, revision: 3 },
+      content: "Keep the revision and add a concise check summary.",
+    },
+  };
+  const refreshed = await decideLibrarianCard(refreshedReview, instance.db);
+
+  expect(refreshed.body).toMatchObject({
+    memoryItemId: itemId,
+    revision: 4,
+    status: "accepted",
+  });
+  expect(await decideLibrarianCard(refreshedReview, instance.db)).toEqual(
+    refreshed,
+  );
+  await expect(
+    decideLibrarianCard(
+      {
+        ...refreshedReview,
+        edits: {
+          ...refreshedReview.edits,
+          target: { ...refreshedReview.edits.target, revision: 2 },
+        },
+      },
+      instance.db,
+    ),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_lesson_preview" },
+  });
   const revisions = await instance.pool.query(
     "SELECT revision,content FROM librarian_memory_item_revisions WHERE item_id=$1 ORDER BY revision",
     [itemId],
@@ -955,6 +1021,7 @@ it("updates an existing personal lesson and preserves an intervening change on a
       revision: 3,
       content: "Keep the exact check reference with its revision.",
     },
+    { revision: 4, content: refreshedReview.edits.content },
   ]);
 });
 
@@ -1057,6 +1124,7 @@ it("keeps private Scratch lesson failures out of the sweep backlog and exposes a
         messageId: first.messageId,
       }),
     ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    expect(providerCalls).toBe(previous);
     expect(
       (
         await instance.pool.query(
@@ -1095,6 +1163,25 @@ it("keeps private Scratch lesson failures out of the sweep backlog and exposes a
     "UPDATE scratch_runs SET personal_lesson_processed_at=now() WHERE run_id=ANY($1::text[])",
     [[first.runId, second.runId]],
   );
+  const beforeExplicitRetry = providerCalls;
+
+  await expect(
+    previewPersonalScratchLessons(instance.db, first, {
+      messageId: first.messageId,
+    }),
+  ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+  expect(providerCalls).toBe(beforeExplicitRetry + 1);
+  await expect(
+    updateScratchRunVisibility({
+      db: instance.db,
+      runId: first.runId,
+      viewerUserId: userId,
+      visibility: "project",
+    }),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "scratch_personal_memory_protected" },
+  });
 });
 
 it("settles a tombstoned private lesson without stopping the next owner’s suggestion", async () => {
@@ -1183,11 +1270,12 @@ it("IT-KW-05 extracts an answered choice from a historical failed task Run and r
     runId,
   ]);
   const decisionId = randomUUID();
+  const reviewTipSha = "9".repeat(40);
 
   await instance.pool.query(
     `INSERT INTO hitl_requests
-      (id,run_id,step_id,kind,prompt,schema,response,answer_attribution,responded_at,additional_note)
-     VALUES($1,$2,'review','form','How should failed checks display?',$3::jsonb,$4::jsonb,$5::jsonb,now(),'Reviewers need one line per failure.')`,
+      (id,run_id,step_id,kind,prompt,schema,response,answer_attribution,responded_at,additional_note,review_tip_sha)
+     VALUES($1,$2,'review','form','How should failed checks display?',$3::jsonb,$4::jsonb,$5::jsonb,now(),'Reviewers need one line per failure.',$6)`,
     [
       decisionId,
       runId,
@@ -1198,6 +1286,7 @@ it("IT-KW-05 extracts an answered choice from a historical failed task Run and r
         answeredVia: "session",
         ownerUserId: userId,
       }),
+      reviewTipSha,
     ],
   );
   const commentId = randomUUID();
@@ -1206,6 +1295,38 @@ it("IT-KW-05 extracts an answered choice from a historical failed task Run and r
     `INSERT INTO review_comments(id,run_id,hitl_request_id,node_id,gate_attempt,author_user_id,author_label,file_path,side,line,line_content,body)
      VALUES($1,$2,$3,'review',1,$4,'Reviewer','src/checks.ts','new',18,'return failure;','Keep the recorded failure reason available.')`,
     [commentId, runId, decisionId, userId],
+  );
+  const gateMessageId = randomUUID();
+  const gateReplyId = randomUUID();
+  const failedGateMessageId = randomUUID();
+
+  await instance.pool.query(
+    `INSERT INTO gate_chat_messages(id,run_id,hitl_request_id,node_id,gate_attempt,role,author_user_id,author_label,body,seq)
+     VALUES ($4,$1,$2,'review',1,'user',$3,'Reviewer','Keep the original wording during handoff.',1),
+       ($5,$1,$2,'review',1,'agent',NULL,'Agent','I can keep it.',2),
+       ($6,$1,$2,'review',1,'user',$3,'Reviewer','This prompt failed to complete.',3)`,
+    [
+      runId,
+      decisionId,
+      userId,
+      gateMessageId,
+      gateReplyId,
+      failedGateMessageId,
+    ],
+  );
+  await instance.pool.query(
+    `INSERT INTO gate_chat_turns(id,run_id,hitl_request_id,user_message_id,agent_message_id,state,completed_at,error_code)
+     VALUES ($3,$1,$2,$5,$6,'completed',now(),NULL),
+       ($4,$1,$2,$7,NULL,'failed',now(),'adapter_unavailable')`,
+    [
+      runId,
+      decisionId,
+      randomUUID(),
+      randomUUID(),
+      gateMessageId,
+      gateReplyId,
+      failedGateMessageId,
+    ],
   );
   const actor = { runId, userId };
   const preview = await previewTaskRunLessons(instance.db, actor);
@@ -1230,8 +1351,51 @@ it("IT-KW-05 extracts an answered choice from a historical failed task Run and r
         anchor: "comment:" + commentId,
         excerpt: expect.stringContaining('"path": "src/checks.ts"'),
       }),
+      expect.objectContaining({
+        anchor: "comment:" + gateMessageId,
+        excerpt: expect.stringContaining(
+          "Keep the original wording during handoff.",
+        ),
+      }),
     ]),
   );
+  const gateEvidence = await readAuthorizedTaskEvidence(instance.db, {
+    ...actor,
+    evidenceId: "comment:" + gateMessageId,
+  });
+
+  const retainedComment = choice.evidence.find(
+    ({ anchor }) => anchor === "comment:" + gateMessageId,
+  );
+
+  expect(gateEvidence).toMatchObject({
+    href: retainedComment?.href,
+    excerpt: retainedComment?.excerpt,
+  });
+  expect(JSON.parse(z.string().parse(gateEvidence?.excerpt))).toMatchObject({
+    actorId: userId,
+    visit: 1,
+    turnState: "completed",
+    anchor: {
+      hitlRequestId: decisionId,
+      nodeId: "review",
+      revision: reviewTipSha,
+      sequence: 1,
+    },
+  });
+  const anchors = choice.evidence.map(({ anchor }) => anchor);
+
+  expect(anchors).not.toContain("comment:" + gateReplyId);
+  const failedComment = choice.evidence.find(
+    ({ anchor }) => anchor === "comment:" + failedGateMessageId,
+  );
+
+  expect(JSON.parse(z.string().parse(failedComment?.excerpt))).toMatchObject({
+    actorId: userId,
+    body: "This prompt failed to complete.",
+    turnState: "failed",
+    turnError: "adapter_unavailable",
+  });
   const input = {
     previewToken: z.string().parse(preview.previewToken),
     idempotencyKey: randomUUID(),
@@ -1466,6 +1630,13 @@ it("KW-06 admits only project-emitted Scratch evidence and rechecks visibility b
     await import("@/lib/knowledge-learning/project-lessons");
   const { reviewKnowledgeProposal } =
     await import("@/lib/brain/knowledge-proposals");
+  const { getKnowledgeRecord } = await import("@/lib/brain/knowledge-records");
+  const { findAmbientKnowledgeCandidates } =
+    await import("@/lib/brain/knowledge-search");
+  const { listKnowledgeWitnesses } =
+    await import("@/lib/brain/knowledge-witnesses");
+  const { retainSourceCapture } =
+    await import("@/lib/brain/knowledge-source-capture");
   const userId = await seedActiveUser(instance.db, { role: "admin" });
   const projectId = await seedProject(instance.db);
 
@@ -1528,23 +1699,122 @@ it("KW-06 admits only project-emitted Scratch evidence and rechecks visibility b
   );
   const proposalId = receipt.items[0]!.reviewId;
   const principal = { kind: "user" as const, userId };
+  const readerId = await seedActiveUser(instance.db);
+
+  await addProjectMember(instance.db, {
+    projectId,
+    userId: readerId,
+    role: "member",
+  });
+  const reader = { kind: "user" as const, userId: readerId };
+  const evidence = await instance.pool.query(
+    `SELECT w.id,w.capture_locator->>'content' AS content FROM brain_proposals p
+     JOIN brain_evidence_witnesses w ON w.id=p.draft->'evidence'->0->'reference'->>'id' WHERE p.id=$1`,
+    [proposalId],
+  );
+  const witnessId = z.string().parse(evidence.rows[0]?.id);
+  const owner = { kind: "project" as const, projectId };
+  const legacy = await instance.db.transaction((tx) =>
+    retainSourceCapture(tx, {
+      actor: { kind: "user", id: userId, runId: null, attemptId: null },
+      restrictions: [owner],
+      content: {
+        owner,
+        title: "Run evidence · message",
+        content: z.string().parse(evidence.rows[0]?.content),
+        idempotencyKey: randomUUID(),
+      },
+    }),
+  );
 
   await instance.pool.query(
-    "UPDATE scratch_runs SET visibility='private' WHERE run_id=$1",
-    [runId],
-  );
-  await expect(
-    reviewKnowledgeProposal(instance.db, {
-      principal,
+    `WITH historical AS (
+      INSERT INTO brain_proposals
+      SELECT (jsonb_populate_record(NULL::brain_proposals, to_jsonb(p) || jsonb_build_object(
+        'id',$2::text,'submission_key',$2::text,'request_digest',$4::text,'cluster_hash',NULL,
+        'draft',jsonb_set(p.draft,'{evidence}', $3::jsonb)
+      ))).* FROM brain_proposals p WHERE p.id=$1 RETURNING id
+    ) INSERT INTO brain_lesson_extractions(project_id,run_id,episode_key,candidate_slot,proposal_id,state,candidate)
+      SELECT c.project_id,c.run_id,$4,0,historical.id,c.state,c.candidate
+      FROM brain_lesson_extractions c CROSS JOIN historical WHERE c.proposal_id=$1`,
+    [
       proposalId,
-      decision: "accept",
-      idempotencyKey: randomUUID(),
-      expectedRevision: 1,
-      reason: "Reviewed source eligibility",
-    }),
+      randomUUID(),
+      JSON.stringify([
+        {
+          relation: "derived_from",
+          reference: { kind: "witness", id: legacy.witnessId },
+        },
+      ]),
+      sha256(legacy.witnessId),
+    ],
+  );
+  const chooseWitness = () =>
+    listKnowledgeWitnesses(instance.db, reader, { owner, q: witnessId });
+  const review = {
+    principal,
+    proposalId,
+    decision: "accept" as const,
+    idempotencyKey: randomUUID(),
+    expectedRevision: 1,
+    reason: "Reviewed source eligibility",
+  };
+  const changeVisibility = (visibility: "project" | "private") =>
+    instance.pool.query(
+      "UPDATE scratch_runs SET visibility=$2 WHERE run_id=$1",
+      [runId, visibility],
+    );
+
+  await expect(
+    getKnowledgeWitnessContent(instance.db, reader, witnessId),
+  ).resolves.toContain("The verified review link belongs with its status.");
+  await expect(
+    getKnowledgeWitnessContent(instance.db, reader, legacy.witnessId),
+  ).resolves.toContain("The verified review link belongs with its status.");
+  await expect(chooseWitness()).resolves.toMatchObject([{ id: witnessId }]);
+
+  await changeVisibility("private");
+  await expect(
+    reviewKnowledgeProposal(instance.db, review),
   ).rejects.toMatchObject({
     details: { reason: "knowledge_reference_unavailable" },
   });
+  await expect(
+    getKnowledgeWitnessContent(instance.db, reader, witnessId),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(
+    getKnowledgeWitnessContent(instance.db, reader, legacy.witnessId),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(chooseWitness()).resolves.toEqual([]);
+
+  await changeVisibility("project");
+  const accepted = await reviewKnowledgeProposal(instance.db, review);
+  const recordId = z.string().parse(accepted.acceptedRecordId);
+  const search = () =>
+    findAmbientKnowledgeCandidates(
+      instance.db,
+      reader,
+      { owner, q: "verified review link", limit: 20 },
+      { embedding: null, statementTimeoutMs: 5000 },
+    );
+
+  expect((await search()).page.items.map(({ id }) => id)).toContain(recordId);
+  await instance.pool.query("UPDATE run_messages SET content=$2 WHERE id=$1", [
+    sharedId,
+    "The original feedback has changed.",
+  ]);
+  await expect(
+    getKnowledgeRecord(instance.db, reader, { recordId }),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  expect((await search()).page.items.map(({ id }) => id)).not.toContain(
+    recordId,
+  );
 });
 
 it("retains the resolved authority of Scratch ambient evidence in each lesson audience", async () => {

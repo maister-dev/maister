@@ -61,3 +61,19 @@ export async function retainKnowledgeNavigation(
     ) n ON true WHERE r.id=${consumer.runId}
   `);
 }
+
+/** The Space source ledger governs replay; the underlying Run retains exact tool hops. */
+export async function retainSpaceKnowledgeNavigation(
+  tx: KnowledgeTransaction,
+  turnId: string,
+  command: z.infer<typeof knowledgeNavigationOperation>,
+  selection: Readonly<Record<string, unknown>>,
+  references: readonly TraceRef[],
+): Promise<void> {
+  await tx.execute(sql`
+    INSERT INTO knowledge_navigation_receipts(run_id,operation,selection,"references")
+    SELECT r.id,${command},${JSON.stringify(selection)}::jsonb,${JSON.stringify(references.slice(0, 80))}::jsonb
+    FROM space_discussion_turns t JOIN runs r ON r.id=t.run_id
+    WHERE t.id=${turnId} AND r.run_kind='space_librarian'
+  `);
+}

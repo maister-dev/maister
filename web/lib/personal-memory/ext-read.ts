@@ -2,14 +2,17 @@ import "server-only";
 
 import type { NextResponse } from "next/server";
 import type { Db } from "@/lib/execution-host/db";
+import type { KnowledgeAccessCapture } from "@/lib/company/types";
 import type { TokenActor } from "@/lib/tokens/verify";
 import type { PersonalMemoryReadGuard } from "./page-reader";
 
 import { sql } from "drizzle-orm";
 
 import { privateJson } from "@/lib/api/private-json";
+import { recordKnowledgeDisclosure } from "@/lib/brain/knowledge-disclosure";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { readLibrarianMemorySources } from "@/lib/librarian/disclosed-context";
 import { lockLibrarianKnowledgeContext } from "@/lib/librarian/knowledge-authority";
 import { librarianErrorResponse } from "@/lib/librarian/http";
 import {
@@ -21,10 +24,16 @@ import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 
 type MemoryConsumer = Readonly<{
   ownerId: string;
-  kind: "scratch" | "librarian";
-  runId: string | null;
   turnId: string;
-}>;
+}> &
+  (
+    | Readonly<{ kind: "scratch"; runId: string }>
+    | Readonly<{
+        kind: "librarian";
+        runId: null;
+        capture: KnowledgeAccessCapture;
+      }>
+  );
 
 function scratchMemoryScope(actor: TokenActor): string | undefined {
   return [SCRATCH_PERSONAL_MEMORY_SCOPE, SCRATCH_KNOWLEDGE_SCOPE].find(
@@ -56,6 +65,7 @@ async function resolveConsumer(
         kind: "librarian",
         runId: null,
         turnId: context.turnId,
+        capture: context.capture,
       };
   }
 
@@ -141,6 +151,29 @@ export async function handlePersonalMemoryRead(
           WHERE c.user_id=${consumer.ownerId}
           ON CONFLICT DO NOTHING
         `);
+          if (consumer.kind === "librarian") {
+            const sources = (
+              await readLibrarianMemorySources(tx, consumer.ownerId, [
+                consumer.turnId,
+              ])
+            ).get(consumer.turnId);
+
+            if (!sources)
+              throw new MaisterError(
+                "PRECONDITION",
+                "Personal memory disclosure is unavailable for this turn",
+                { details: { reason: "source_access_changed" } },
+              );
+            await recordKnowledgeDisclosure(
+              tx,
+              {
+                runId: null,
+                librarianTurnId: consumer.turnId,
+                capture: consumer.capture,
+              },
+              sources,
+            );
+          }
         },
       };
 

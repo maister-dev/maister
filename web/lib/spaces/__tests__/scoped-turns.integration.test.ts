@@ -24,6 +24,7 @@ import {
 import { objectDigest } from "../../../../runtime/object-integrity";
 
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
+import { captureKnowledgeSource } from "@/lib/brain/knowledge-source-capture";
 import {
   executionAssignments,
   projectTokens,
@@ -98,6 +99,7 @@ let knowledgeGetRoute: typeof import("@/app/api/v1/ext/knowledge/[recordId]/rout
 let knowledgeFoldersRoute: typeof import("@/app/api/v1/ext/knowledge/folders/route").GET;
 let knowledgeConnectionsRoute: typeof import("@/app/api/v1/ext/knowledge/[recordId]/connections/route").GET;
 let knowledgeResultRoute: typeof import("@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route").GET;
+let knowledgeWitnessRoute: typeof import("@/app/api/v1/ext/knowledge/witnesses/[witnessId]/route").GET;
 let listDiscussionMessages: typeof import("../conversations").listSpaceDiscussionMessages;
 let projectTranscriptEvent: typeof import("@/lib/execution-host/events/transcript-projector").projectTranscriptEvent;
 let authorizeRuntimeObjectActor: typeof import("@/lib/execution-host/runtime-object-access").authorizeRuntimeObjectActor;
@@ -302,6 +304,8 @@ beforeAll(async () => {
     await import("@/app/api/v1/ext/knowledge/[recordId]/connections/route"));
   ({ GET: knowledgeResultRoute } =
     await import("@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route"));
+  ({ GET: knowledgeWitnessRoute } =
+    await import("@/app/api/v1/ext/knowledge/witnesses/[witnessId]/route"));
   ({ listSpaceDiscussionMessages: listDiscussionMessages } =
     await import("../conversations"));
   ({ projectTranscriptEvent } =
@@ -1265,6 +1269,126 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       value: { approved: true },
     });
     expect((await dependentDetail()).status).toBe(200);
+
+    const spaceRunId = randomUUID();
+
+    await database.db.insert(runs).values({
+      id: spaceRunId,
+      runKind: "space_librarian",
+      flowVersion: "space_librarian",
+      flowRevision: "manual",
+      status: "Running",
+      persistent: false,
+      agentWorkspace: "none",
+      createdByUserId: owner.id,
+    });
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({ runId: spaceRunId })
+      .where(eq(spaceDiscussionTurns.id, turnId));
+    const ownerScope = { kind: "project" as const, projectId: projA.id };
+    const { witness } = await captureKnowledgeSource(
+      database.db,
+      { kind: "user", userId: owner.id },
+      {
+        owner: ownerScope,
+        title: "Repository context for the accepted material",
+        content: "Retained source excerpt for this exact page revision.",
+        idempotencyKey: randomUUID(),
+      },
+    );
+
+    await database.pool.query(
+      `INSERT INTO brain_revision_evidence(record_id,revision,witness_id,relation,witness_snapshot)
+       SELECT id,1,$3,'supports',$4::jsonb FROM brain_items WHERE id IN ($1,$2)`,
+      [
+        selectedRecord,
+        outsideRecord,
+        witness.id,
+        JSON.stringify({
+          id: witness.id,
+          sourceId: witness.sourceId,
+          sourceVersion: witness.sourceVersion,
+          sha256: witness.sha256,
+          selector: witness.selector,
+          restrictions: [ownerScope],
+        }),
+      ],
+    );
+    const referring = await knowledgeGetRoute(
+      new NextRequest(`${knowledgeUrl}/${selectedRecord}`, { headers }),
+      { params: Promise.resolve({ recordId: selectedRecord }) },
+    );
+
+    expect(referring.status, await referring.clone().text()).toBe(200);
+    expect(await referring.json()).toMatchObject({
+      id: selectedRecord,
+      revision: 1,
+      evidence: [{ relation: "supports", witness: { id: witness.id } }],
+    });
+    const inspectWitness = (query = "") =>
+      knowledgeWitnessRoute(
+        new NextRequest(`${knowledgeUrl}/witnesses/${witness.id}${query}`, {
+          headers,
+        }),
+        { params: Promise.resolve({ witnessId: witness.id }) },
+      );
+
+    expect((await inspectWitness()).status).toBe(422);
+    expect((await inspectWitness(`?recordId=${selectedRecord}`)).status).toBe(
+      422,
+    );
+    expect((await inspectWitness(`?recordRevision=1`)).status).toBe(422);
+    expect(
+      (await inspectWitness(`?recordId=${outsideRecord}&recordRevision=1`))
+        .status,
+    ).toBe(404);
+    expect(
+      (await inspectWitness(`?recordId=${dependentRecord}&recordRevision=1`))
+        .status,
+    ).toBe(404);
+    expect(
+      (await inspectWitness(`?recordId=${selectedRecord}&recordRevision=2`))
+        .status,
+    ).toBe(404);
+    const witnessRead = await inspectWitness(
+      `?recordId=${selectedRecord}&recordRevision=1`,
+    );
+
+    expect(witnessRead.status, await witnessRead.clone().text()).toBe(200);
+    expect(await witnessRead.json()).toMatchObject(witness);
+    const navigation = await database.pool.query(
+      `SELECT operation,selection,"references" FROM knowledge_navigation_receipts WHERE run_id=$1`,
+      [spaceRunId],
+    );
+
+    expect(navigation.rows).toEqual([
+      {
+        operation: "witness",
+        selection: {
+          witnessId: witness.id,
+          recordId: selectedRecord,
+          recordRevision: 1,
+        },
+        references: [
+          { kind: "knowledge", id: selectedRecord, revision: 1 },
+          { kind: "witness", id: witness.id },
+        ],
+      },
+    ]);
+    expect(
+      await database.db
+        .select()
+        .from(spaceDiscussionTurnSources)
+        .where(eq(spaceDiscussionTurnSources.turnId, turnId)),
+    ).toContainEqual(
+      expect.objectContaining({
+        sourceId: selectedRecord,
+        sourceRevision: "1",
+        restrictionClass: "knowledge_read",
+        knowledgeRestrictions: expect.arrayContaining([ownerScope]),
+      }),
+    );
 
     const companyOnly = await seedSpaceDiscussionWithTurn({
       spaceId: space.id,

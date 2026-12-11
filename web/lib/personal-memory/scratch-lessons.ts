@@ -257,6 +257,8 @@ async function generate(db: Db, actor: ScratchLessonActor, entry: Entry) {
         await db.transaction(async (tx) => {
           await confirmSource(tx, actor, claim.candidate.source);
           await acquireConversation(tx, actor);
+          if (!actor.generation)
+            await protectScratchLessonSource(tx, actor.runId);
         });
 
         return complete(prompt);
@@ -806,11 +808,6 @@ export async function decidePersonalScratchLesson(
 
     if (target) {
       await readTarget(tx, input.userId, target);
-      if (
-        card.targetMemoryItemId === target.id &&
-        card.targetMemoryRevision !== target.revision
-      )
-        throw stale();
       await editPersonalMemory(
         input.userId,
         target.id,
@@ -863,7 +860,7 @@ export async function decidePersonalScratchLesson(
       .set({ publishedItemId: itemId })
       .where(where);
     log.info(
-      { cardId: card.id, outcome: "accepted" },
+      { cardId: card.id, outcome: "accepted", baseRevision: target?.revision },
       "personal lesson reviewed",
     );
 

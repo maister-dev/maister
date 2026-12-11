@@ -29,6 +29,7 @@ const EXPECTED_SPACE_LIBRARIAN_TOOLS = [
   "knowledge_folders",
   "knowledge_connections",
   "knowledge_result_get",
+  "knowledge_witness_get",
   "space_repository_tree",
   "space_repository_file",
 ] as const;

@@ -9,10 +9,12 @@ import {
   and,
   asc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
   lte,
+  or,
   sql,
 } from "drizzle-orm";
 import pino from "pino";
@@ -44,6 +46,7 @@ import {
 import {
   librarianMemoryItemRevisions,
   librarianMemoryItems,
+  librarianMemoryReadReceipts,
   librarianMemoryTombstones,
   librarianConversations,
   librarianMessages,
@@ -744,7 +747,22 @@ export async function retrieveLibrarianContext(
     .where(
       and(
         eq(librarianTurns.segmentId, input.segmentId),
-        isNotNull(librarianTurns.knowledgeAccess),
+        or(
+          isNotNull(librarianTurns.knowledgeAccess),
+          exists(
+            tx
+              .select({ turnId: librarianMemoryReadReceipts.turnId })
+              .from(librarianMemoryReadReceipts)
+              .where(
+                and(
+                  eq(librarianMemoryReadReceipts.userId, input.ownerId),
+                  eq(librarianMemoryReadReceipts.consumerKind, "librarian"),
+                  eq(librarianMemoryReadReceipts.consumerId, librarianTurns.id),
+                  eq(librarianMemoryReadReceipts.turnId, librarianTurns.id),
+                ),
+              ),
+          ),
+        ),
       ),
     )
     .limit(1);
@@ -753,7 +771,8 @@ export async function retrieveLibrarianContext(
     history,
     summaries,
     memoryItems,
-    guardedHistory: guardedTurn !== undefined,
+    guardedHistory:
+      guardedTurn !== undefined || visibleHistory.length < historyRows.length,
     sourceMessages,
     sourceSummaries,
     sourceMemoryItems,

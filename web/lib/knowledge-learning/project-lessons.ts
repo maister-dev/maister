@@ -3,6 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
+import type { ScratchLessonWitnessOrigin } from "@/lib/brain/lesson-source-authority";
 import type { DecisionEpisode } from "./decision-history";
 
 import { randomUUID } from "node:crypto";
@@ -720,9 +721,23 @@ export async function submitTaskRunLessons(
       const evidence = [];
 
       for (const entry of receipt.candidate.evidence) {
+        const origin: ScratchLessonWitnessOrigin | undefined =
+          actor.scratch &&
+          (entry.kind === "message" || entry.kind === "result") &&
+          entry.digest
+            ? {
+                runId: actor.runId,
+                kind: entry.kind,
+                identity: entry.identity,
+                digest: entry.digest,
+              }
+            : undefined;
+
+        if (actor.scratch && !origin) throw stalePreview();
         const witness = await retainSourceCapture(tx, {
           actor: access.authority.actor,
           restrictions,
+          scratchLessonSource: origin,
           content: {
             owner: access.owner,
             title: `Run evidence · ${entry.kind}`,

@@ -1236,6 +1236,44 @@ describe("MCP stdio wire contract", () => {
     }
   });
 
+  it("lists and dispatches revision-bound evidence inspection for the Space Librarian", async () => {
+    const space = await connectClient({
+      token: "mai_space_witness",
+      toolset: "space-librarian",
+    });
+
+    try {
+      const listed = await space.listTools();
+
+      expect(
+        listed.tools.find(({ name }) => name === "knowledge_witness_get")
+          ?.annotations?.readOnlyHint,
+      ).toBe(true);
+      const before = requests.length;
+      const witnessId = "proof/one";
+      const incomplete = await space.callTool({
+        name: "knowledge_witness_get",
+        arguments: { witnessId, recordId: "page-a" },
+      });
+
+      expect(incomplete.isError).toBe(true);
+      expect(requests).toHaveLength(before);
+      const result = await space.callTool({
+        name: "knowledge_witness_get",
+        arguments: { witnessId, recordId: "page-a", recordRevision: 3 },
+      });
+
+      expect(result.isError).not.toBe(true);
+      expect(requests.at(-1)).toMatchObject({
+        method: "GET",
+        url: "/api/v1/ext/knowledge/witnesses/proof%2Fone?recordId=page-a&recordRevision=3",
+        authorization: "Bearer mai_space_witness",
+      });
+    } finally {
+      await closeClient(space);
+    }
+  });
+
   it("the bundled company facade lists the native knowledge and governed work tools and refuses unrelated operations before REST", async () => {
     const company = await connectClient({
       token: "mai_company_wire",

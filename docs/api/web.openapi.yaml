@@ -21941,6 +21941,12 @@ paths:
         The owner's live project role must allow the underlying action (`403`
         otherwise). A promotion or HITL delivery that needs the execution host
         and cannot reach it → `503 EXECUTOR_UNAVAILABLE`.
+
+        For personal Scratch lessons, acceptance checks the candidate version
+        and the exact reviewed target revision. A stale target returns
+        `409 CONFLICT` with `details.reason: "stale_lesson_preview"`. The owner
+        can load the current page and submit its revision in `edits.target`
+        after reviewing the new diff.
       operationId: decideLibrarianCard
       parameters:
         - name: cardId

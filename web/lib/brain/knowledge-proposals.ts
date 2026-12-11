@@ -23,7 +23,11 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { assertScratchLessonProposalSource } from "./lesson-source-authority";
+import {
+  assertScratchLessonProposalSource,
+  assertScratchLessonWitnessSource,
+  isScratchLessonWitness,
+} from "./lesson-source-authority";
 import { bindWorkspaceLinks } from "./knowledge-workspace-links";
 import { authorizeKnowledge, knowledgeOwner } from "./knowledge-access";
 import {
@@ -212,7 +216,8 @@ async function witness(
 ): Promise<Record<string, unknown>> {
   const row = (
     await tx.execute(sql`
-    SELECT w.id,w.source_version,w.content_sha256,w.selector,w.restrictions,w.capture_locator,o.source_id,o.project_id,o.company_id
+    SELECT w.id,w.source_version,w.content_sha256,w.selector,w.restrictions,w.capture_locator,o.source_id,o.project_id,o.company_id,
+      ${isScratchLessonWitness(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)} AS has_scratch_origin
     FROM brain_evidence_witnesses w JOIN brain_evidence_observations o ON o.id=w.observation_id WHERE w.id=${id} FOR SHARE OF w,o
   `)
   ).rows[0];
@@ -225,6 +230,8 @@ async function witness(
     );
   await authorizeSourceRestrictions(tx, principal, [knowledgeOwner(row)]);
   await authorizeSourceRestrictions(tx, principal, row.restrictions);
+  if (row.has_scratch_origin === true)
+    await assertScratchLessonWitnessSource(tx, id);
 
   return row;
 }

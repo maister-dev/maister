@@ -26,7 +26,7 @@ The card displays the suggestion, change preview, evidence links, decision contr
 
 ## States
 
-Pending cards offer a decision. The owner can revisit the stored outcome for a decided card while its source remains available.
+Pending cards offer a decision. When the target has changed, **Load current version** refreshes the comparison and preserves the draft. The card shows the revision used for the diff and requires a fresh comparison before acceptance. The owner can revisit the stored outcome for a decided card while its source remains available.
 
 ## Data & APIs
 

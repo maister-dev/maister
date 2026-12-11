@@ -11,6 +11,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { librarianConfig } from "./config";
+import { visibleLibrarianTurnSources } from "./disclosed-context";
 import { memoryContentDigest } from "./memory";
 
 import {
@@ -145,6 +146,15 @@ export async function writeLibrarianSummary(
     conversation.contextEpoch !== snapshot.contextEpoch
   ) {
     log.warn({ turnId: input.turnId }, "librarian summary write fenced");
+
+    return false;
+  }
+  const sources = await visibleLibrarianTurnSources(tx, input.ownerId, [
+    input.turnId,
+  ]);
+
+  if (!sources.get(input.turnId)) {
+    log.warn({ turnId: input.turnId }, "librarian summary sources changed");
 
     return false;
   }

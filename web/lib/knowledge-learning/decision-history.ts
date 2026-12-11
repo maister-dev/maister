@@ -121,6 +121,18 @@ function taskRunEvidence(runId: string): SQL {
       FROM review_comments c JOIN hitl_requests h ON h.id=c.hitl_request_id AND h.run_id=c.run_id
       LEFT JOIN review_comments p ON p.id=c.parent_id AND p.run_id=c.run_id
       WHERE c.run_id=${runId}
+    ), gate_chat_comments AS (
+      SELECT 'comment',m.id,h.id,m.created_at,
+        jsonb_build_object('body',left(m.body,3500),'actor',m.author_label,'actorId',m.author_user_id,'visit',m.gate_attempt,
+          'turnState',coalesce(turn.state,'unknown'),'turnError',turn.error_code,
+          'anchor',jsonb_build_object('hitlRequestId',h.id,'nodeId',m.node_id,'sequence',m.seq,'revision',h.review_tip_sha))
+      FROM gate_chat_messages m JOIN hitl_requests h ON h.id=m.hitl_request_id AND h.run_id=m.run_id
+      LEFT JOIN LATERAL (
+        SELECT t.state,t.error_code FROM gate_chat_turns t
+        WHERE t.run_id=m.run_id AND t.hitl_request_id=h.id AND t.user_message_id=m.id
+        ORDER BY t.created_at DESC,t.id DESC LIMIT 1
+      ) turn ON true
+      WHERE m.run_id=${runId} AND m.role='user'
     ), attributed_messages AS (
       SELECT 'message',m.id,'message:' || m.id,m.created_at,
         jsonb_build_object('body',left(m.content,3500),'actorId',m.sender_user_id,'attempt',m.node_attempt_id)
@@ -270,7 +282,7 @@ function taskRunEvidence(runId: string): SQL {
       FROM run_results r WHERE r.run_id=${runId} AND r.validity='valid'
     ), evidence_set(kind,source_id,group_id,occurred_at,details) AS (
       SELECT * FROM choices UNION ALL SELECT * FROM anchored_comments UNION ALL SELECT * FROM returned
-      UNION ALL SELECT * FROM attributed_messages UNION ALL SELECT * FROM manual_reviews
+      UNION ALL SELECT * FROM gate_chat_comments UNION ALL SELECT * FROM attributed_messages UNION ALL SELECT * FROM manual_reviews
       UNION ALL SELECT * FROM native_rework_evidence UNION ALL SELECT * FROM verification
       UNION ALL SELECT * FROM followup UNION ALL SELECT * FROM terminal_results
     )`;

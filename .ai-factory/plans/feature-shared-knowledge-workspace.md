@@ -248,7 +248,9 @@ The full Knowledge and Scratch Firefox lane passed 17 checks. The Librarian Fire
 
 The [follow-up review patch](../patches/2026-12-11-11.52.md) records the source attachment, task lesson, snapshot, and semantic passage regressions and their local verification.
 
-The [latest review patch](../patches/2026-12-11-12.44.md) records the external access, Scratch review, persistence, and UI recovery fixes and their local verification.
+The [persistence and recovery patch](../patches/2026-12-11-12.44.md) records the external access, Scratch review, persistence, and UI recovery fixes and their local verification.
+
+The [source access and review patch](../patches/2026-12-11-13.38.md) records Scratch witness visibility, Space evidence traversal, Librarian receipt replay, task gate feedback, and lesson and snapshot review fixes.
 
 ## Stand acceptance and usability
 

@@ -978,6 +978,7 @@ test("E2E-KW-02 organizes existing lessons and exchanges the topic through the O
   await snapshot
     .getByRole("button", { name: copy.workspace.snapshot.close, exact: true })
     .click();
+  await expect(snapshot).toBeHidden();
   await main.getByRole("treeitem", { name: topicTitle, exact: true }).click();
   await expect(
     main.getByText("Present the verified status with its evidence.", {
