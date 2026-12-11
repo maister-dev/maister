@@ -1374,25 +1374,39 @@ it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/p
       { params: Promise.resolve({ recordId }) },
     );
 
-  const search = await extSearch(new NextRequest(
-    "http://localhost/api/v1/ext/knowledge?q=Granted%20company%20claim",
-    { headers: { Authorization: `Bearer ${token.secret}` } },
-  ));
+  const search = await extSearch(
+    new NextRequest(
+      "http://localhost/api/v1/ext/knowledge?q=Granted%20company%20claim",
+      { headers: { Authorization: `Bearer ${token.secret}` } },
+    ),
+  );
 
   expect(search.status, await search.clone().text()).toBe(200);
   expect(await search.json()).toMatchObject({
-    items: [expect.objectContaining({ id: recordId, revision: 1, position: 1 })],
+    items: [
+      expect.objectContaining({ id: recordId, revision: 1, position: 1 }),
+    ],
   });
   expect((await read()).status).toBe(200);
-  const visited = (await database.pool.query(
-    `SELECT operation,"references" FROM knowledge_navigation_receipts
+  const visited = (
+    await database.pool.query(
+      `SELECT operation,"references" FROM knowledge_navigation_receipts
      WHERE run_id=$1 ORDER BY ordinal`,
-    [runId],
-  )).rows;
+      [runId],
+    )
+  ).rows;
 
   expect(visited).toEqual([
-    { operation: "search", references: [expect.objectContaining({ id: recordId, revision: 1, position: 1 })] },
-    { operation: "get", references: [expect.objectContaining({ id: recordId, revision: 1 })] },
+    {
+      operation: "search",
+      references: [
+        expect.objectContaining({ id: recordId, revision: 1, position: 1 }),
+      ],
+    },
+    {
+      operation: "get",
+      references: [expect.objectContaining({ id: recordId, revision: 1 })],
+    },
   ]);
   const capture = (
     await database.pool.query("SELECT knowledge_access FROM runs WHERE id=$1", [
@@ -1499,6 +1513,113 @@ it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/p
       )
     ).rows[0].source_restrictions,
   ).toEqual(inherited.source_restrictions);
+  await database.pool.query(
+    "UPDATE agent_project_links SET can_write_brain=true WHERE project_id=$1 AND agent_id=$2",
+    [project.id, agentId],
+  );
+  const corrected = await extPropose(
+    new NextRequest("http://localhost/api/v1/ext/knowledge/proposals", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token.secret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        idempotencyKey: `${runId}_correct_project_note`,
+        content: {
+          change: "correct",
+          recordId: projectFindingId,
+          expectedRevision: 1,
+          title: "Project-restricted diagnostic",
+          kind: "observation",
+          assertion:
+            "Use the inspection receipt to establish diagnostic status.",
+          basis: "inferred",
+          evidence: [],
+          missingEvidence: [
+            {
+              state: "unknown",
+              reason: "The diagnostic has no retained result witness.",
+            },
+          ],
+          limitations: [],
+        },
+      }),
+    }),
+  );
+
+  expect(corrected.status, await corrected.clone().text()).toBe(201);
+  const correctionId = ((await corrected.json()) as { id: string }).id;
+  const reviewed = await reviewKnowledgeProposal(database.db, {
+    proposalId: correctionId,
+    principal: { kind: "user", userId: readerId },
+    expectedRevision: 1,
+    decision: "accept",
+    reason: "Review the correction against the diagnostic context",
+    idempotencyKey: `${runId}_review_correction`,
+  });
+
+  expect(reviewed).toMatchObject({
+    acceptedRecordId: projectFindingId,
+    acceptedRecordRevision: 2,
+  });
+  const followupId = await seedRun(database.db, {
+    projectId: project.id,
+    status: "Running",
+  });
+
+  await database.pool.query(
+    `UPDATE runs SET run_kind='agent',agent_id=$2,source_agent_id=$2,
+      launched_at=now(),activity_sort_at=now(),activity_timestamp_provenance='launch',
+      agent_activity_snapshot=$3::jsonb,knowledge_access=$4::jsonb WHERE id=$1`,
+    [
+      followupId,
+      agentId,
+      JSON.stringify(snapshot),
+      JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [],
+      }),
+    ],
+  );
+  const nextToken = await issueAgentRunToken({
+    agentId,
+    projectId: project.id,
+    runId: followupId,
+    db: database.db,
+  });
+  const headers = { Authorization: `Bearer ${nextToken.secret}` };
+  const rediscovered = await extSearch(
+    new NextRequest(
+      "http://localhost/api/v1/ext/knowledge?q=diagnostic%20status",
+      { headers },
+    ),
+  );
+
+  expect(rediscovered.status, await rediscovered.clone().text()).toBe(200);
+  const hits = (
+    (await rediscovered.json()) as { items: { id: string; revision: number }[] }
+  ).items;
+  const current = hits.find(({ id }) => id === projectFindingId);
+
+  expect(current?.revision).toBe(2);
+  const exact = await extRecord(
+    new NextRequest(
+      `http://localhost/api/v1/ext/knowledge/${current!.id}?revision=${current!.revision}`,
+      { headers },
+    ),
+    { params: Promise.resolve({ recordId: current!.id }) },
+  );
+
+  expect(exact.status).toBe(200);
+  expect(await exact.json()).toMatchObject({
+    id: projectFindingId,
+    revision: 2,
+    assertion: "Use the inspection receipt to establish diagnostic status.",
+  });
+
   await expect(
     database.pool.query("UPDATE project_tokens SET agent_id=$2 WHERE id=$1", [
       token.tokenId,
