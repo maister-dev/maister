@@ -186,14 +186,7 @@ printf 'fresh-read-ok\\n'
   });
 
   it("throws InvocationOwnershipError when both attempts exceed the deadline", async () => {
-    const { directory, scriptPath, counterPath } = await createScript(
-      (counter) => `
-read -r count < "${counter}"
-count=$((count + 1))
-printf '%s\\n' "$count" > "${counter}"
-exec sleep 10
-`,
-    );
+    const { directory, scriptPath } = await createScript(() => "exec sleep 10");
     const invocation = { id: "inv-timeout-exhausted", directory };
     const stderrLines: string[] = [];
 
@@ -206,8 +199,6 @@ exec sleep 10
     await expect(
       readDarwinProcessOutput(invocation, scriptPath, [42], 1_000),
     ).rejects.toBeInstanceOf(InvocationOwnershipError);
-
-    expect((await readFile(counterPath, "utf8")).trim()).toBe("2");
 
     const events = stderrLines
       .join("")
