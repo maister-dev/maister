@@ -504,13 +504,12 @@ permission. A predecessor's notification cannot change its successor's
 permission or deliver a stored answer to the old session.
 
 The shared scratch authority lock takes `runs FOR NO KEY UPDATE`, then
-`scratch_runs FOR UPDATE`. It serializes status/permission writers while
-allowing the canonical transcript's foreign-key `KEY SHARE` on `runs`;
-permission notices and canonical messages can then share the transcript
-allocator without a run-row/allocator deadlock. These operations never change
-the run's primary key. The real-Postgres permission-terminal suite proves
-concurrent canonical message projection and permission persistence both commit,
-without cancelling the host permission.
+`scratch_runs FOR UPDATE`. Canonical Scratch transcript writers take
+`runs FOR KEY SHARE` and `scratch_runs FOR NO KEY UPDATE` before the transcript
+allocator. This keeps the lesson audience stable while its trigger captures
+each message and gives permission, recovery and projection writers the same
+lock order. The PostgreSQL permission-terminal suite verifies that both
+writers commit, preserving the message sequence and the open permission.
 
 ### Scratch terminal consumer incarnation fence (Implemented — R9 S3)
 
